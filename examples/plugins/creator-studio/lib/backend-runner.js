@@ -1339,6 +1339,7 @@ const runQualityFirstActionRepair = async ({
         run: generatingRun,
         candidate: canonical,
         plan,
+        finalPackageActionId: normalizedActionId,
         actions: Array.isArray(plan?.actions) ? plan.actions.map((entry) => String(entry?.actionId || '')).filter(Boolean) : ['idle'],
         persistRunState: async (nextRun) => {
           if (!nextRun || String(nextRun.runId || '') !== runId) throw new Error('Quality-first idle recovery produced an invalid durable run state')

@@ -199,7 +199,7 @@ const createQualityFirstFullPetOrchestrator = ({
     })
   }
 
-  const continueWithCanonicalIdentity = async ({ run, candidate, plan, actions = [], persistRunState = async () => {} } = {}) => {
+  const continueWithCanonicalIdentity = async ({ run, candidate, plan, actions = [], finalPackageActionId, persistRunState = async () => {} } = {}) => {
     const state = run?.qualityFirst || {}
     const canonicalCandidates = Array.isArray(state.canonicalCandidates)
       ? state.canonicalCandidates.map((entry) => ({
@@ -357,7 +357,10 @@ const createQualityFirstFullPetOrchestrator = ({
       .map(([actionId]) => actionId)
     let packageResult
     try {
-      packageResult = await finalizePackage({ run: durableRun, canonical: selectedCandidate, profile, actionResults })
+      packageResult = await finalizePackage({
+        run: durableRun, canonical: selectedCandidate, profile, actionResults,
+        ...(finalPackageActionId ? { finalPackageActionId } : {})
+      })
     } catch (error) {
       if (isHatchPetBudgetError(error) || error?.code === 'action_checkpoint_invalid') {
         return recover(executionFailureCode(error, 'quality_first_final_package_failed'))

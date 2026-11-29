@@ -19,6 +19,7 @@ const { createRun, readRun, readRunLogs, settleGeneratingRunAfterCommandTerminat
 const { writeCandidateRecord } = require('../../examples/plugins/creator-studio/lib/sprite-candidate-store')
 const { getQualityFirstQualityProfile } = require('../../examples/plugins/creator-studio/lib/pet-generation-quality-profile')
 const { readCreatorWorkflowDiagnostics } = require('../../apps/desktop/src/services/creator-workflow-service')
+const { createBudgetLedger, openActionEvaluatorRetry, reserveEvaluatorCall } = require('../../apps/desktop/src/services/hatch-pet-agent-budget-ledger')
 
 const createDataDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-quality-first-backend-'))
 const LEGACY_PNG_BYTES = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xn9pAAAAAElFTkSuQmCC', 'base64')
@@ -1720,6 +1721,51 @@ test('quality-first idle recovery can rebuild the missing scale profile from a r
     ['resume-actions', 'canonical-1', 'idle,waving']
   ])
   assert.equal(result.run.qualityFirst.actionResults.waving.ok, true)
+})
+
+test('quality-first idle retry uses its evaluator allowance for final package QA after resuming generation', async () => {
+  const dataDir = createDataDir()
+  const plan = { hash: 'plan', actions: [{ actionId: 'idle' }, { actionId: 'waving' }] }
+  const created = createRun({
+    dataDir,
+    input: { petName: 'Idle Retry Pet', backend: 'provider', generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1', actions: plan.actions, questions: [] } }
+  })
+  const canonical = { candidateId: 'canonical-1', sha256: 'a'.repeat(64) }
+  writeRun({ dataDir, run: {
+    ...created,
+    status: 'recovery-required',
+    qualityFirst: { phase: 'recovery-required', acceptedCanonical: canonical, actionResults: { idle: { ok: false } } }
+  } })
+  const retry = { runId: created.runId, actionId: 'idle', retryId: 'retry-idle' }
+  let ledger = createBudgetLedger()
+  for (let call = 0; call < ledger.limits.maxEvaluatorCalls; call++) ledger = reserveEvaluatorCall(ledger)
+  ledger = openActionEvaluatorRetry(ledger, retry)
+  const runQualityFirstAction = async ({ actionId }) => {
+    if (actionId !== 'idle') ledger = reserveEvaluatorCall(ledger)
+    return { ok: true, actionId, selectedCandidateId: 'idle-candidate', candidates: [] }
+  }
+  const finalizePackage = async ({ run, finalPackageActionId }) => {
+    ledger = reserveEvaluatorCall(ledger, {
+      actionEvaluatorRetry: run.runId === retry.runId && finalPackageActionId === retry.actionId ? retry : undefined
+    })
+    return { artifacts: {}, visualEvaluation: { gate: { ok: true } } }
+  }
+  const profile = { hash: 'profile' }
+  const orchestrator = createQualityFirstFullPetOrchestrator({
+    generateCanonicalCandidatePool: async () => { throw new Error('idle retry must reuse the canonical identity') },
+    runQualityFirstAction,
+    createCharacterScaleProfile: async () => profile,
+    finalizePackage
+  })
+  ledger = reserveEvaluatorCall(ledger, { actionEvaluatorRetry: retry })
+  const result = await runQualityFirstActionRepair({
+    dataDir, runId: created.runId, actionId: 'idle', plan, profile,
+    runtime: { runAction: runQualityFirstAction, persistActionResult: async () => {}, finalizePackage, orchestrator }
+  })
+  assert.equal(result.run.status, 'ready_for_review')
+  assert.equal(result.run.qualityFirst.actionResults.waving.failureCode, 'hatch_pet_evaluator_call_budget_exhausted')
+  assert.equal(result.run.qualityFirst.package.visualEvaluation.gate.ok, true)
+  assert.equal(ledger.actionEvaluatorRetries[retry.retryId].usedCalls, 2)
 })
 
 test('quality-first identity retry archives paid candidates and the published package revision', async () => {
