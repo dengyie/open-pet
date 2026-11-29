@@ -1401,7 +1401,7 @@ const runQualityFirstActionRepair = async ({
     const packageResult = idleOk
       ? retainedPackageCurrent
         ? { ...previousPackage, artifacts: run.artifacts || {} }
-        : await finalizeRepairPackage({ runtime, run, canonical, profile: effectiveProfile, actionResults, optionalRows })
+        : await finalizeRepairPackage({ runtime, run, canonical, profile: effectiveProfile, actionResults, optionalRows, finalPackageActionId: normalizedActionId })
       : null
     if (idleOk && (!packageResult || typeof packageResult !== 'object' || !packageResult.artifacts || typeof packageResult.artifacts !== 'object')) {
       const error = new Error('Quality-first final package artifacts are missing')

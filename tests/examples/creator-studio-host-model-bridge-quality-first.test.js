@@ -1221,8 +1221,10 @@ test('final package host passes all visible motion intents, including the mirror
   let captured
   await evaluateQualityFirstFinalPackage({
     dataDir, runId, sourcePath: atlas, canonicalPath: atlas, spritesheetPath: atlas, atlasQaPath, actions: plan.actions,
+    finalPackageActionId: 'review',
     requestEvaluation: async request => { captured = request; return { gate: { ok: true, outcome: 'pass', failures: [] } } }
   })
+  assert.equal(captured.finalPackageActionId, 'review')
   assert.equal(captured.qa.actionIntents.length, 9)
   assert.deepEqual(captured.qa.actionIntents.map(intent => intent.actionId), rows.map(row => row.id))
   for (const intent of captured.qa.actionIntents) {

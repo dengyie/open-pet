@@ -134,7 +134,7 @@ export function createPluginRuntimeServer({ shell, plugins, settings, jobs, netw
 		return plugin
 	}
 
-	async function handleCapability(pluginId, capability, payload = {}, { signal, actionImageRetry } = {}) {
+	async function handleCapability(pluginId, capability, payload = {}, { signal, actionImageRetry, actionEvaluatorRetry } = {}) {
 		const plugin = authorizedPlugin(pluginId, capability)
 		const body = isRecord(payload) ? payload : {}
 		switch (capability) {
@@ -222,13 +222,13 @@ export function createPluginRuntimeServer({ shell, plugins, settings, jobs, netw
 			case "creator:model-health-check":
 				return { ok: true, result: await requireMethod(creator, "modelHealthCheck", "Creator model health check is unavailable")(pluginId, { signal }) }
 			case "creator:model-image-generate":
-				return { ok: true, result: await requireMethod(creator, "modelImageGenerate", "Creator model image generation is unavailable")(pluginId, body, { signal, ...(actionImageRetry ? { actionImageRetry } : {}) }) }
+				return { ok: true, result: await requireMethod(creator, "modelImageGenerate", "Creator model image generation is unavailable")(pluginId, body, { signal, ...(actionImageRetry ? { actionImageRetry } : {}), ...(actionEvaluatorRetry ? { actionEvaluatorRetry } : {}) }) }
 			case "creator:model-video-generate":
 				return { ok: true, result: await requireMethod(creator, "modelVideoGenerate", "Creator model video generation is unavailable")(pluginId, body, { signal }) }
 			case "creator:hatch-pet-plan":
 				return { ok: true, result: await requireMethod(creator, "hatchPetPlan", "Creator hatch-pet planning is unavailable")(pluginId, body, { signal }) }
 			case "creator:hatch-pet-evaluate":
-				return { ok: true, result: await requireMethod(creator, "hatchPetEvaluate", "Creator hatch-pet evaluation is unavailable")(pluginId, body, { signal }) }
+				return { ok: true, result: await requireMethod(creator, "hatchPetEvaluate", "Creator hatch-pet evaluation is unavailable")(pluginId, body, { signal, ...(actionEvaluatorRetry ? { actionEvaluatorRetry } : {}) }) }
 			case "settings:read":
 				return requireMethod(settings, "read", "Settings service is unavailable")()
 			case "logs:write": {

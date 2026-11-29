@@ -71,6 +71,7 @@ test("non-Creator Provider calls do not acquire Hatch reservations", async () =>
 
 test("resident Creator image reservations use only the matching host retry scope", async () => {
 	const actionImageRetry = { runId: "retained-run", retryId: "retry-first", actionId: "jumping" }
+	const actionEvaluatorRetry = { ...actionImageRetry }
 	const reservations = []
 	for (const [runId, actionId, scope] of [
 		["retained-run", "jumping", actionImageRetry],
@@ -80,8 +81,9 @@ test("resident Creator image reservations use only the matching host retry scope
 	]) {
 		await runCreatorProviderCall({
 			pluginId: "openpet.creator-studio",
-			payload: { runId, traceContext: { actionId }, actionImageRetry },
+			payload: { runId, traceContext: { actionId }, actionImageRetry, actionEvaluatorRetry },
 			actionImageRetry: scope,
+			actionEvaluatorRetry: scope && actionEvaluatorRetry,
 			hatchAgentFactory: () => ({
 				reserveProviderCall: (input) => { reservations.push(input); return null },
 			}),
@@ -93,8 +95,8 @@ test("resident Creator image reservations use only the matching host retry scope
 		})
 	}
 	assert.deepEqual(reservations, [
-		{ runId: "retained-run", timeoutMs: 100, actionImageRetry },
-		{ runId: "retained-run", timeoutMs: 50, actionImageRetry },
+		{ runId: "retained-run", timeoutMs: 100, actionImageRetry, actionEvaluatorRetry },
+		{ runId: "retained-run", timeoutMs: 50, actionImageRetry, actionEvaluatorRetry },
 		{ runId: "retained-run", timeoutMs: 0 },
 		{ runId: "other-run", timeoutMs: 0 },
 		{ runId: "retained-run", timeoutMs: 0 },

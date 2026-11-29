@@ -14,7 +14,9 @@ const {
   assertEvaluatorBudget,
   createBudgetLedger,
   createBudgetPublicView,
+  openActionEvaluatorRetry: openActionEvaluatorRetryLedger,
   openActionImageRetry: openActionImageRetryLedger,
+  readActionEvaluatorRetries,
   readActionImageRetries,
   reconcileAbandonedProviderReservations,
   recordProviderCall: recordBudgetProviderCall,
@@ -638,6 +640,7 @@ const createHatchPetAgentService = ({
         : (Number.isFinite(Number(stored.lastRenewedAtMs)) ? Math.max(baseline.startedAtMs, Number(stored.lastRenewedAtMs)) : null),
       lastRenewalReason: normalizeText(stored.lastRenewalReason, 80),
       reservationSequence: restoredSequence,
+      actionEvaluatorRetries: readActionEvaluatorRetries(stored.actionEvaluatorRetries),
       actionImageRetries: readActionImageRetries(stored.actionImageRetries),
       usage: Object.freeze({
         ...baseline.usage,
@@ -681,13 +684,21 @@ const createHatchPetAgentService = ({
     return { runId, retryId, actionId }
   }
 
-  const reserveProviderCall = ({ runId, timeoutMs, actionImageRetry } = {}) => {
+  const openActionEvaluatorRetry = ({ runId, retryId, actionId } = {}) => {
+    const ledger = resolveBudgetLedger({ runId, limits: getStoredConfig().budgets })
+    const opened = openActionEvaluatorRetryLedger(ledger, { retryId, actionId })
+    if (opened === ledger) return null
+    persistBudgetLedger({ runId, ledger: opened })
+    return { runId, retryId, actionId }
+  }
+
+  const reserveProviderCall = ({ runId, timeoutMs, actionImageRetry, actionEvaluatorRetry } = {}) => {
     const config = getStoredConfig()
     const ledger = resolveBudgetLedger({ runId, limits: config.budgets })
     const reservation = reserveBudgetProviderCall(ledger, { timeoutMs, actionImageRetry })
     // Generated Creator assets require a downstream visual evaluation. Refuse
     // paid generation when that stage is already unable to admit any call.
-    assertEvaluatorBudget(ledger)
+    assertEvaluatorBudget(ledger, { actionEvaluatorRetry: actionEvaluatorRetry?.runId === runId ? actionEvaluatorRetry : undefined })
     persistBudgetLedger({ runId, ledger: reservation.ledger })
     liveProviderReservations.add(reservationKey(runId, reservation.reservationId))
     return {
@@ -727,7 +738,7 @@ const createHatchPetAgentService = ({
     return { runId: normalizeText(runId, 128), renewed: true, budgetLedger: renewed, budget: createBudgetPublicView(renewed) }
   }
 
-  const evaluateSprite = async ({ runId, scope, board, qa = {}, profile, budgetLedger = null, signal = null } = {}) => {
+  const evaluateSprite = async ({ runId, scope, board, qa = {}, profile, budgetLedger = null, signal = null, actionEvaluatorRetry, finalPackageActionId } = {}) => {
     signal?.throwIfAborted()
     const config = getStoredConfig()
     if (!config.enabled) throw new Error('Hatch-pet agent is disabled')
@@ -746,6 +757,10 @@ const createHatchPetAgentService = ({
       throw new Error('Sprite evaluator review board escaped the Creator Studio data directory')
     }
     const effectiveProfile = profile || DEFAULT_SPRITE_VISUAL_PROFILE
+    const actionId = scope === 'final-package'
+      ? finalPackageActionId
+      : ['airborne-action', 'grounded-action'].includes(scope) ? qa?.actionIntent?.actionId : undefined
+    const evaluatorRetry = actionEvaluatorRetry?.runId === runId && actionEvaluatorRetry.actionId === actionId ? actionEvaluatorRetry : undefined
     let ledger = resolveBudgetLedger({ runId, supplied: budgetLedger, limits: config.budgets })
     let repairReason = ''
     let transientRetryUsed = false
@@ -758,7 +773,10 @@ const createHatchPetAgentService = ({
         signal?.throwIfAborted()
         // 每次记账前重读磁盘账本：上一次 await 期间可能有 Provider 预约/结算落盘，
         // 沿用循环外的内存快照会把这些增量写没。
-        ledger = reserveEvaluatorCall(resolveBudgetLedger({ runId, supplied: ledger, limits: config.budgets, preferPersisted: true }))
+        ledger = reserveEvaluatorCall(
+          resolveBudgetLedger({ runId, supplied: ledger, limits: config.budgets, preferPersisted: true }),
+          { actionEvaluatorRetry: evaluatorRetry }
+        )
         persistBudgetLedger({ runId, ledger })
         // The first attempt uses the dedicated vision capability. If its
         // provider is transiently unavailable, the retry must cross the
@@ -1204,6 +1222,7 @@ const createHatchPetAgentService = ({
     evaluateSprite,
     planSprite,
     openActionImageRetry,
+    openActionEvaluatorRetry,
     recordProviderCall,
     renewBudgetWindow,
     reserveProviderCall,

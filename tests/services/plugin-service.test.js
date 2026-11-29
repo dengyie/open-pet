@@ -4818,7 +4818,9 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const renewals = []
   const imageRetries = []
+  const evaluatorRetries = []
   const imageReservations = []
+  const evaluations = []
   let serviceEnv
   let openedUrl
   let repairToken = ''
@@ -4838,11 +4840,13 @@ test('Creator Studio dashboard retries through its service bridge and the host c
     hatchPetAgentService: {
       renewBudgetWindow: (input) => renewals.push(input),
       openActionImageRetry: (scope) => { imageRetries.push(scope); return scope },
+      openActionEvaluatorRetry: (scope) => { evaluatorRetries.push(scope); return scope },
       reserveProviderCall: (input) => {
         imageReservations.push(input)
         return { reservationId: 'provider-1', budgetLedger: {} }
       },
-      recordProviderCall: () => {}
+      recordProviderCall: () => {},
+      evaluateSprite: async (input) => { evaluations.push(input); return { gate: { ok: true } } }
     },
     spawnServiceProcess: (_file, _args, { env }) => { serviceEnv = env; return serviceChild },
     spawnCommandProcess: (file, args, { env }) => {
@@ -4908,10 +4912,23 @@ test('Creator Studio dashboard retries through its service bridge and the host c
     assert.equal(image.status, 200, image.body.error)
   }
   assert.deepEqual(imageReservations, [
-    { runId: run.runId, timeoutMs: 0, actionImageRetry: imageRetry },
+    { runId: run.runId, timeoutMs: 0, actionImageRetry: imageRetry, actionEvaluatorRetry: imageRetry },
     { runId: run.runId, timeoutMs: 0 },
     { runId: 'other-run', timeoutMs: 0 }
   ])
+  const evaluation = await requestBridge(`${dispatch.env.OPENPET_BRIDGE_URL}/creator/hatch-pet/evaluate`, {
+    method: 'POST',
+    token: dispatch.env.OPENPET_BRIDGE_TOKEN,
+    body: {
+      runId: run.runId, scope: 'final-package', finalPackageActionId: 'jumping',
+      actionEvaluatorRetry: { retryId: 'body-scope' },
+      board: { relativePath: path.relative(dataDir, referencePath) }
+    }
+  })
+  assert.equal(evaluation.status, 200, evaluation.body.error)
+  assert.deepEqual(evaluatorRetries, imageRetries)
+  assert.equal(evaluations[0].finalPackageActionId, 'jumping')
+  assert.deepEqual(evaluations[0].actionEvaluatorRetry, imageRetry)
   const repair = { scope: 'action', actionId: 'jumping' }
   commandChild.stdout.write(`${JSON.stringify({ ok: true, run, repair })}\n`)
   commandChild.emit('exit', 0, null)
@@ -4945,6 +4962,7 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   assert.deepEqual(identityContext.payload, { runId: run.runId })
   assert.deepEqual(renewals[1], { runId: run.runId, reason: 'retry-identity', force: true })
   assert.equal(imageRetries.length, 1)
+  assert.equal(evaluatorRetries.length, 1)
   assert.equal(identityResponse.status, 200, identityBody.error)
   assert.deepEqual(identityBody.repair, identityRepair)
 })
@@ -4969,6 +4987,7 @@ test('exhausted video-mode running-right retry cannot spend a paid image call on
     },
     hatchPetAgentService: {
       openActionImageRetry: (scope) => scope,
+      openActionEvaluatorRetry: () => assert.fail('Video-mode retry must not open an evaluator allowance'),
       reserveProviderCall: ({ actionImageRetry }) => {
         if (!actionImageRetry) throw budgetError
         return { reservationId: 'provider-73', budgetLedger: {} }

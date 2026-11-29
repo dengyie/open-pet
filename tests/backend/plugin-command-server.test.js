@@ -146,16 +146,16 @@ test("T27 command bridge serves frozen backend capabilities to the command child
 	}
 })
 
-test("only the authenticated Creator action retry command carries an image allowance", async (t) => {
+test("only the authenticated Creator action retry command carries image and evaluator allowances", async (t) => {
 	const { createPluginCommandServer } = await import("../../services/backend/bridge/plugin-command-server.js")
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-creator-retry-scope-"))
 	fs.writeFileSync(path.join(root, "bridge.js"), [
 		";(async () => {",
-		"  for (const route of ['model-image-generate', 'model-video-generate']) {",
+		"  for (const route of ['model-image-generate', 'model-video-generate', 'hatch-pet/evaluate', 'hatch-pet/plan']) {",
 		"    const response = await fetch(process.env.OPENPET_BRIDGE_URL + '/creator/' + route, {",
 		"      method: 'POST',",
 		"      headers: { authorization: 'Bearer ' + process.env.OPENPET_BRIDGE_TOKEN, 'content-type': 'application/json' },",
-		"      body: JSON.stringify({ actionImageRetry: { retryId: 'body-scope' } })",
+		"      body: JSON.stringify({ actionImageRetry: { retryId: 'body-scope' }, actionEvaluatorRetry: { retryId: 'body-scope' } })",
 		"    })",
 		"    if (!response.ok) throw new Error('Bridge command failed: ' + response.status)",
 		"  }",
@@ -164,6 +164,7 @@ test("only the authenticated Creator action retry command carries an image allow
 	].join("\n"))
 	const id = "openpet.creator-studio"
 	const opened = []
+	const openedEvaluator = []
 	const received = []
 	const server = createPluginCommandServer({
 		plugins: {
@@ -175,14 +176,16 @@ test("only the authenticated Creator action retry command carries an image allow
 				},
 			}),
 			runtimeDirs: () => ({ dataDir: root, cacheDir: root, logDir: root }),
-			handleCommandCapability: async (_id, capability, payload, { actionImageRetry }) => {
+			handleCommandCapability: async (_id, capability, payload, { actionImageRetry, actionEvaluatorRetry }) => {
 				assert.equal(payload.actionImageRetry.retryId, "body-scope")
-				received.push([capability, actionImageRetry])
+				assert.equal(payload.actionEvaluatorRetry.retryId, "body-scope")
+				received.push([capability, actionImageRetry, actionEvaluatorRetry])
 				return { ok: true }
 			},
 		},
 		jobs: { insert: (input) => input },
 		openActionImageRetry: (scope) => { opened.push(scope); return scope },
+		openActionEvaluatorRetry: (scope) => { openedEvaluator.push(scope); return scope },
 	})
 	t.after(async () => {
 		await server.close()
@@ -200,6 +203,13 @@ test("only the authenticated Creator action retry command carries an image allow
 	assert.deepEqual(received.filter(([capability]) => capability === "creator:model-image-generate").map(([, scope]) => scope),
 		[undefined, opened[0], opened[1], undefined])
 	assert.ok(received.filter(([capability]) => capability === "creator:model-video-generate").every(([, scope]) => scope === undefined))
+	assert.deepEqual(openedEvaluator, opened)
+	for (const capability of ["creator:model-image-generate", "creator:hatch-pet-evaluate"]) {
+		assert.deepEqual(received.filter(([name]) => name === capability).map(([, , scope]) => scope),
+			[undefined, opened[0], opened[1], undefined])
+	}
+	assert.ok(received.filter(([capability]) => ["creator:model-video-generate", "creator:hatch-pet-plan"].includes(capability))
+		.every(([, , scope]) => scope === undefined))
 })
 
 test("T27 preserves timeoutMs zero as an unlimited command timeout", async () => {
