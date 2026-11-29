@@ -1048,6 +1048,90 @@ test('an exhausted run admits only eight image reservations for each explicitly 
   })
 })
 
+test('an explicit evaluator retry persists and charges every repair and fallback attempt across candidate and package QA', async (t) => {
+  const finalCompletion = { arguments: {
+    schemaVersion: 1, recommendation: 'pass', confidence: 0.95, defects: [],
+    scores: { identity: 96, actionDistinctness: 92, crossAction: 94, smallScale: 90, style: 92, overall: 93 }
+  } }
+  const terminalError = new Error('test candidate failure')
+  let forceCandidateFailures = false
+  const models = []
+  const h = createHarness({
+    completeStructuredVisionTool: async () => {
+      models.push('vision')
+      if (forceCandidateFailures) throw Object.assign(new Error('provider unavailable'), { providerStatus: 503 })
+      return finalCompletion
+    },
+    completeStructuredTool: async () => {
+      models.push('chat')
+      if (models.length === 3) throw new Error('AI provider returned invalid tool arguments for hatch_pet_sprite_evaluation')
+      throw terminalError
+    }
+  })
+  t.after(() => fs.rmSync(h.dataDir, { recursive: true, force: true }))
+  const runId = 'retained-evaluator-run'
+  const boardPath = path.join(h.dataDir, 'board.png')
+  await sharp({ create: { width: 8, height: 8, channels: 4, background: '#fff' } }).png().toFile(boardPath)
+  const ledgerPathFor = (id) => path.join(h.dataDir, 'runs', id, 'budgets', 'ledger.json')
+  const ledger = createBudgetLedger()
+  for (const [id, evaluatorCalls] of [[runId, 67], ['other-run', 68]]) {
+    const file = ledgerPathFor(id)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ ...ledger, usage: { ...ledger.usage, evaluatorCalls } }))
+  }
+  const input = {
+    runId, scope: 'final-package',
+    board: { path: boardPath, sha256: 'a'.repeat(64), regions: [{ regionId: 'source' }, { regionId: 'atlas' }] },
+    profile: getQualityFirstQualityProfile()
+  }
+  const exhausted = { code: 'hatch_pet_evaluator_call_budget_exhausted' }
+  const first = { runId, retryId: 'retry-first', actionId: 'review' }
+  const second = { ...first, retryId: 'retry-second' }
+  assert.equal(h.service.openActionEvaluatorRetry(first), null)
+  assert.equal((await h.service.evaluateSprite(input)).budgetLedger.usage.evaluatorCalls, 68)
+  await assert.rejects(h.service.evaluateSprite(input), exhausted)
+  assert.throws(() => h.service.reserveProviderCall({ runId }), exhausted)
+  assert.deepEqual(h.service.openActionEvaluatorRetry(first), first)
+  for (const wrongScope of [
+    { ...input, finalPackageActionId: 'waiting', actionEvaluatorRetry: first },
+    { ...input, finalPackageActionId: 'review', actionEvaluatorRetry: second },
+    { ...input, runId: 'other-run', finalPackageActionId: 'review', actionEvaluatorRetry: first },
+    { ...input, scope: 'canonical', finalPackageActionId: 'review', actionEvaluatorRetry: first }
+  ]) await assert.rejects(h.service.evaluateSprite(wrongScope), exhausted)
+  assert.throws(() => h.service.reserveProviderCall({ runId, actionEvaluatorRetry: second }), exhausted)
+  const image = h.service.reserveProviderCall({ runId, actionEvaluatorRetry: first })
+  h.service.recordProviderCall({ runId, ...image, ok: true })
+  assert.equal(JSON.parse(fs.readFileSync(ledgerPathFor(runId))).actionEvaluatorRetries[first.retryId].usedCalls, 0)
+
+  forceCandidateFailures = true
+  await assert.rejects(h.service.evaluateSprite({
+    ...input, scope: 'grounded-action',
+    qa: { actionIntent: { actionId: 'review', loop: true, frameCount: 3, framePlan: ['inspect', 'compare', 'acknowledge'] } },
+    actionEvaluatorRetry: first
+  }), terminalError)
+  assert.deepEqual(models, ['vision', 'vision', 'chat', 'chat'])
+  assert.match(h.calls[3].messages[0].content, /previous evaluation was invalid/i)
+  assert.equal(JSON.parse(fs.readFileSync(ledgerPathFor(runId))).actionEvaluatorRetries[first.retryId].usedCalls, 3)
+
+  forceCandidateFailures = false
+  const evaluatePackage = (actionEvaluatorRetry) => h.service.evaluateSprite({ ...input, finalPackageActionId: 'review', actionEvaluatorRetry })
+  for (let attempt = 0; attempt < 12; attempt++) assert.equal((await evaluatePackage(first)).gate.outcome, 'pass')
+  await assert.rejects(evaluatePackage(first), exhausted)
+  assert.equal(h.calls.length, 16)
+  assert.throws(() => h.service.reserveProviderCall({ runId, actionEvaluatorRetry: first }), exhausted)
+  assert.equal(h.service.openActionEvaluatorRetry(first), null)
+  assert.deepEqual(h.service.openActionEvaluatorRetry(second), second)
+  assert.equal((await evaluatePackage(second)).gate.outcome, 'pass')
+  await assert.rejects(h.service.evaluateSprite(input), exhausted)
+  const persisted = JSON.parse(fs.readFileSync(ledgerPathFor(runId)))
+  assert.equal(persisted.limits.maxEvaluatorCalls, 68)
+  assert.equal(persisted.usage.evaluatorCalls, 84)
+  assert.deepEqual(persisted.actionEvaluatorRetries, {
+    'retry-first': { actionId: 'review', usedCalls: 15 },
+    'retry-second': { actionId: 'review', usedCalls: 1 }
+  })
+})
+
 test('restoring a legacy ledger keeps an explicit null renewal timestamp null', () => {
   const h = createHarness()
   const runId = 'run-legacy-null-renewal'

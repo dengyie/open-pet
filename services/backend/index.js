@@ -552,7 +552,7 @@ await initializeBackendRuntime({
 					return { ok: true, config: { provider: config.provider, baseUrl: config.baseUrl, model: config.model, organization: config.organization, project: config.project, timeoutMs: config.timeoutMs, maxConcurrentJobs: config.maxConcurrentJobs, hasApiKey: config.hasApiKey, modelCatalog: config.modelCatalog, creatorWorkflowModelPolicy: config.creatorWorkflowModelPolicy, ...(videoConfig ? { videoGeneration: { provider: videoConfig.provider, baseUrl: videoConfig.baseUrl, model: videoConfig.model, timeoutMs: videoConfig.timeoutMs, maxConcurrentJobs: videoConfig.maxConcurrentJobs, hasApiKey: videoConfig.hasApiKey, modelCatalog: videoConfig.modelCatalog } } : {}) } }
 				},
 				modelHealthCheck: (_pluginId, { signal } = {}) => runtime.ai.checkHealth({ signal }),
-				modelImageGenerate: async (pluginId, payload = {}, { signal, actionImageRetry } = {}) => {
+				modelImageGenerate: async (pluginId, payload = {}, { signal, actionImageRetry, actionEvaluatorRetry } = {}) => {
 					if (!runtime.ai?.generateImage) throw new ApiError("BACKEND_UNAVAILABLE", "Image model generation is unavailable")
 					const dataDir = creatorDataDir(pluginId)
 					const output = payload.output && typeof payload.output === "object" ? payload.output : {}
@@ -561,11 +561,13 @@ await initializeBackendRuntime({
 						...reference,
 						path: containedFile(dataDir, reference?.path, "Creator reference image"),
 					})) : []
+					const canUseRetryAllowance = (actionImageRetry || actionEvaluatorRetry) && !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.())
 					return runCreatorProviderCall({
 						pluginId,
 						payload,
 						signal,
-						actionImageRetry: actionImageRetry && !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.()) ? actionImageRetry : undefined,
+						actionImageRetry: canUseRetryAllowance ? actionImageRetry : undefined,
+						actionEvaluatorRetry: canUseRetryAllowance ? actionEvaluatorRetry : undefined,
 						hatchAgentFactory: getHatchAgent,
 						operation: ({ signal: operationSignal, runProviderAttempt }) => runtime.ai.generateImage({
 							...omitImageProviderOwnerFields(payload),
@@ -599,7 +601,7 @@ await initializeBackendRuntime({
 					})
 				},
 				hatchPetPlan: async (_pluginId, payload, { signal } = {}) => getHatchAgent().planSprite({ runId: String(payload?.runId || ""), userIntent: String(payload?.userIntent || ""), signal }),
-				hatchPetEvaluate: async (pluginId, payload, { signal } = {}) => {
+				hatchPetEvaluate: async (pluginId, payload, { signal, actionEvaluatorRetry } = {}) => {
 					const dataDir = creatorDataDir(pluginId)
 					const board = payload?.board && typeof payload.board === "object" ? payload.board : {}
 					const boardPath = containedFile(dataDir, resolve(dataDir, String(board.relativePath || "")), "Creator review board")
@@ -607,6 +609,8 @@ await initializeBackendRuntime({
 						runId: String(payload?.runId || ""), scope: String(payload?.scope || ""),
 						board: { path: boardPath, relativePath: String(board.relativePath || ""), sha256: String(board.sha256 || ""), regions: Array.isArray(board.regions) ? board.regions : [] },
 						qa: payload?.qa && typeof payload.qa === "object" ? payload.qa : {}, signal,
+						...(actionEvaluatorRetry && !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.())
+							? { actionEvaluatorRetry, finalPackageActionId: payload?.finalPackageActionId } : {}),
 					})
 				},
 			}
@@ -640,6 +644,7 @@ await initializeBackendRuntime({
 				plugins: pluginFacade,
 				jobs: { insert: (input) => runtime.enqueueJob(input) },
 				openActionImageRetry: (scope) => getHatchAgent().openActionImageRetry(scope),
+				openActionEvaluatorRetry: (scope) => !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.()) ? getHatchAgent().openActionEvaluatorRetry(scope) : null,
 				processLedger,
 				logger,
 			})

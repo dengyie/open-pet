@@ -330,7 +330,7 @@ const requestHatchPetSpritePlan = async ({ runId, userIntent, budgetLedger = nul
   return response.result
 }
 
-const requestHatchPetSpriteEvaluation = async ({ runId, scope, board, qa, budgetLedger = null } = {}) => {
+const requestHatchPetSpriteEvaluation = async ({ runId, scope, board, qa, budgetLedger = null, finalPackageActionId } = {}) => {
   const response = await callBridge('/creator/hatch-pet/evaluate', {
     runId: String(runId || ''),
     scope: String(scope || ''),
@@ -340,6 +340,7 @@ const requestHatchPetSpriteEvaluation = async ({ runId, scope, board, qa, budget
       regions: Array.isArray(board?.regions) ? board.regions : []
     },
     qa: qa && typeof qa === 'object' ? qa : {},
+    ...(finalPackageActionId ? { finalPackageActionId } : {}),
     ...(budgetLedger ? { budgetLedger } : {})
   })
   if (!response?.result?.gate) throw new Error('Hatch-pet sprite evaluator returned no gate')
@@ -419,6 +420,7 @@ const resolveQualityFirstInputPath = ({ dataDir, filePath, label }) => {
 const evaluateQualityFirstFinalPackage = async ({
   dataDir,
   runId,
+  finalPackageActionId,
   sourcePath,
   canonicalPath,
   spritesheetPath,
@@ -456,6 +458,7 @@ const evaluateQualityFirstFinalPackage = async ({
   const evaluated = await requestEvaluation({
     runId,
     scope: 'final-package',
+    ...(finalPackageActionId ? { finalPackageActionId } : {}),
     board: {
       relativePath: path.relative(dataDir, board.path).replace(/\\/g, '/'),
       sha256: board.sha256,
@@ -3847,7 +3850,7 @@ const createQualityFirstHostRuntime = async ({ dataDir, run, planOverride = null
     }
     return writeActionCheckpoint({ dataDir, runId: run.runId, result: checkpointResult })
   }
-  const finalizePackage = async ({ canonical, profile, actionResults = {}, finalVisualConfirmation }) => {
+  const finalizePackage = async ({ canonical, profile, actionResults = {}, finalVisualConfirmation, finalPackageActionId }) => {
     const checkpoints = readActionCheckpoints({ dataDir, runId: run.runId })
     const completedActionIds = Object.keys(actionResults).length
       ? Object.keys(actionResults).filter((actionId) => actionResults[actionId]?.ok === true)
@@ -3879,13 +3882,13 @@ const createQualityFirstHostRuntime = async ({ dataDir, run, planOverride = null
     fs.mkdirSync(revisionsDir, { recursive: true })
     const revisionDir = fs.mkdtempSync(path.join(revisionsDir, 'attempt-'))
     try {
-      return await buildFinalPackage({ canonical, finalVisualConfirmation, officialRows, revisionDir })
+      return await buildFinalPackage({ canonical, finalVisualConfirmation, finalPackageActionId, officialRows, revisionDir })
     } catch (error) {
       fs.rmSync(revisionDir, { recursive: true, force: true })
       throw error
     }
   }
-  const buildFinalPackage = async ({ canonical, finalVisualConfirmation, officialRows, revisionDir }) => {
+  const buildFinalPackage = async ({ canonical, finalVisualConfirmation, finalPackageActionId, officialRows, revisionDir }) => {
     const atlasGenerationResult = {
       outputs: [{ dataRelativePath: canonical.relativePath }]
     }
@@ -3902,6 +3905,7 @@ const createQualityFirstHostRuntime = async ({ dataDir, run, planOverride = null
     const visualEvaluation = await evaluateQualityFirstFinalPackage({
       dataDir,
       runId: run.runId,
+      finalPackageActionId,
       sourcePath: sourceReference.path,
       canonicalPath: path.join(dataDir, canonical.relativePath),
       spritesheetPath: packaged.spritesheetPath,

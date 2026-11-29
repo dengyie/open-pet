@@ -1023,15 +1023,20 @@ const createPluginService = ({ settingsService, petService, actionService, actio
         effectiveHatchPetAgentService?.reserveProviderCall &&
         effectiveHatchPetAgentService?.recordProviderCall
       )
-      const actionImageRetry = canAccountProviderCall && bridgeState.actionImageRetry?.runId === runId &&
-        bridgeState.actionImageRetry.actionId === providerPayload.traceContext.actionId &&
-        !usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.()) ? bridgeState.actionImageRetry : null
+      const matchesRetry = (retry) => canAccountProviderCall && retry?.runId === runId &&
+        retry.actionId === providerPayload.traceContext.actionId
+      const imageRetry = matchesRetry(bridgeState.actionImageRetry) ? bridgeState.actionImageRetry : null
+      const evaluatorRetry = matchesRetry(bridgeState.actionEvaluatorRetry) ? bridgeState.actionEvaluatorRetry : null
+      const canUseRetryAllowance = (imageRetry || evaluatorRetry) && !usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())
+      const actionImageRetry = canUseRetryAllowance ? imageRetry : null
+      const actionEvaluatorRetry = canUseRetryAllowance ? evaluatorRetry : null
       const runProviderAttempt = async (operation, { timeoutMs } = {}) => {
         const reservation = canAccountProviderCall
           ? effectiveHatchPetAgentService.reserveProviderCall({
               runId,
               timeoutMs: Math.max(0, Number(timeoutMs) || 0),
-              ...(actionImageRetry ? { actionImageRetry } : {})
+              ...(actionImageRetry ? { actionImageRetry } : {}),
+              ...(actionEvaluatorRetry ? { actionEvaluatorRetry } : {})
             })
           : null
         let result
@@ -1163,6 +1168,8 @@ const createPluginService = ({ settingsService, petService, actionService, actio
       const board = payload.board && typeof payload.board === 'object' ? payload.board : {}
       const boardPath = resolvePluginDataPath(plugin.manifest, board.relativePath)
       if (!fs.statSync(boardPath).isFile()) throw new Error('Creator hatch-pet review board must be a file')
+      const actionEvaluatorRetry = !usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())
+        ? bridgeState.actionEvaluatorRetry : null
       appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.hatch-pet evaluate invoked' })
       return {
         ok: true,
@@ -1176,6 +1183,7 @@ const createPluginService = ({ settingsService, petService, actionService, actio
             regions: Array.isArray(board.regions) ? board.regions : []
           },
           qa: payload.qa && typeof payload.qa === 'object' ? payload.qa : {},
+          ...(actionEvaluatorRetry ? { actionEvaluatorRetry, finalPackageActionId: payload.finalPackageActionId } : {}),
           signal
         })
       }
@@ -2086,11 +2094,15 @@ const createPluginService = ({ settingsService, petService, actionService, actio
         commandRuntimeRegistry.assertNotActive(pluginId, commandId)
         if (pluginId === CREATOR_STUDIO_PLUGIN_ID && commandId === 'retry-action' &&
           typeof payload?.runId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(payload.runId)) {
-          bridgeState.actionImageRetry = effectiveHatchPetAgentService?.openActionImageRetry?.({
+          const retryScope = {
             runId: payload.runId,
             actionId: payload.actionId,
             retryId: `retry-${createPluginBridgeRunId()}`
-          })
+          }
+          bridgeState.actionImageRetry = effectiveHatchPetAgentService?.openActionImageRetry?.(retryScope)
+          if (!usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())) {
+            bridgeState.actionEvaluatorRetry = effectiveHatchPetAgentService?.openActionEvaluatorRetry?.(retryScope)
+          }
         }
       },
       signal,
