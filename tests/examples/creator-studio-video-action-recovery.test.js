@@ -261,11 +261,16 @@ for (const corrupt of [false, true]) test(`recovery ${corrupt ? 'rejects altered
 })
 
 for (const delivered of [false, true, 'local']) test(`Host retry ${delivered === 'local' ? 'directly adopts a downloaded video without contacting the provider' : delivered ? 'processes a recovered MP4 and adopts it' : 'recovers an accepted orphan without evaluation'} and forbids paid replacement`, async t => {
+  const { spawnSync } = require('node:child_process')
+  if (delivered && (spawnSync('ffmpeg', ['-version']).status !== 0 || spawnSync('ffprobe', ['-version']).status !== 0)) {
+    t.skip('ffmpeg and ffprobe are required for real MP4 recovery')
+    return
+  }
   const f = await interrupted()
+  t.after(() => fs.rmSync(f.dataDir, { recursive: true, force: true }))
   let mp4
   if (delivered) {
     const output = path.join(f.dataDir, 'delivered.mp4')
-    const { spawnSync } = require('node:child_process')
     const encoded = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-framerate', '4', '-i', path.join(f.dataDir, 'frame-%d.png'), '-frames:v', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', output], { encoding: 'utf8' })
     assert.equal(encoded.status, 0, encoded.stderr)
     mp4 = fs.readFileSync(output)

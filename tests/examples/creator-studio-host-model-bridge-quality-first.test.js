@@ -2006,9 +2006,14 @@ test('video processor migration retains the action palette instead of dropping i
   assert.ok(green > 100, 'migration must not erase the action-specific sleeve')
 })
 
-test('host migrates a real retained MP4 through the project decoder and current matte without video-provider calls', async () => {
+test('host migrates a real retained MP4 through the project decoder and current matte without video-provider calls', async t => {
   const { spawnSync } = require('node:child_process')
+  if (spawnSync('ffmpeg', ['-version']).status !== 0 || spawnSync('ffprobe', ['-version']).status !== 0) {
+    t.skip('ffmpeg and ffprobe are required for real MP4 migration')
+    return
+  }
   const fixture = await createInterruptedVideoFixture({ repair: true })
+  t.after(() => fs.rmSync(fixture.dataDir, { recursive: true, force: true }))
   const source = path.join(fixture.dataDir, `runs/${fixture.runId}/encoded-source.png`)
   await sharp(Buffer.from('<svg width="512" height="512"><rect width="512" height="512" fill="#12ff4d"/><ellipse cx="256" cy="280" rx="110" ry="155" fill="#ffb344"/><circle cx="256" cy="280" r="25" fill="#12ff4d"/></svg>')).png().toFile(source)
   const encoded = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-loop', '1', '-i', source, '-frames:v', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-y', fixture.records[0].rawVideoPath], { encoding: 'utf8' })
