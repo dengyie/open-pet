@@ -67,10 +67,18 @@ const normalizeText = (value, maxChars = 2000) => String(value || '')
 
 const sanitizeErrorMessage = (error) => sanitizeLogText(error?.message || error || 'Unknown error', { maxChars: 240 })
 const getCompletionCause = (error) => error?.details?.completionError && error.cause instanceof Error ? error.cause : error
+const isProviderToolResponseError = (error) => error?.name === 'ProviderResponseParseError' ||
+  error?.completionError?.category === 'tool_arguments' ||
+  error?.completionError?.category === 'provider_invalid_response'
+const getStructuredRepairReason = (error) => {
+  if (error?.completionError?.category === 'tool_arguments') return 'Provider did not return valid tool arguments'
+  if (error?.completionError?.category === 'provider_invalid_response') return 'Provider returned an invalid response'
+  return error.message
+}
 const createInvalidSpriteEvaluationError = (message) => Object.assign(new Error(`Invalid sprite evaluation: ${message}`), { code: 'invalid_sprite_evaluation' })
 const isInvalidModelDecisionError = (error) => {
   const message = error?.message || ''
-  return error?.name === 'ProviderResponseParseError' ||
+  return isProviderToolResponseError(error) ||
     /^Invalid hatch-pet decision:/.test(message) ||
     message === `AI provider did not return required tool call: ${HATCH_PET_DECISION_TOOL_NAME}` ||
     message === `AI provider returned invalid tool arguments for ${HATCH_PET_DECISION_TOOL_NAME}`
@@ -78,7 +86,7 @@ const isInvalidModelDecisionError = (error) => {
 
 const isInvalidSpriteEvaluationError = (error) => {
   const message = error?.message || ''
-  return error?.name === 'ProviderResponseParseError' ||
+  return isProviderToolResponseError(error) ||
     error?.code === 'invalid_sprite_evaluation' ||
     /^Invalid sprite evaluation:/.test(message) ||
     message === 'AI provider did not return required tool call: hatch_pet_sprite_evaluation' ||
@@ -100,8 +108,9 @@ const TRANSIENT_STRUCTURED_PROVIDER_CODES = new Set([
 ])
 
 const isTransientStructuredProviderError = (error) => {
-  if (error?.name === 'TimeoutError') return true
-  const providerStatus = Number(error?.providerStatus)
+  const completionError = error?.completionError
+  if (error?.name === 'TimeoutError' || completionError?.category === 'provider_timeout') return true
+  const providerStatus = Number(error?.providerStatus ?? (completionError?.category === 'provider_http' ? completionError.upstreamStatus : undefined))
   if (Number.isFinite(providerStatus) && providerStatus > 0) {
     return providerStatus === 408 || (providerStatus >= 500 && providerStatus <= 599)
   }
@@ -122,7 +131,7 @@ const createInvalidSpritePlanError = (message) => {
 }
 const isInvalidSpritePlanError = (error) => {
   const message = error?.message || ''
-  return error?.name === 'ProviderResponseParseError' ||
+  return isProviderToolResponseError(error) ||
     error?.code === 'invalid_sprite_plan' ||
     /^Invalid sprite plan:/.test(message) ||
     message === `AI provider did not return required tool call: ${HATCH_PET_SPRITE_PLAN_TOOL_NAME}` ||
@@ -812,7 +821,7 @@ const createHatchPetAgentService = ({
         if (signal?.aborted || cause?.name === 'AbortError') throw error
         const canRetry = attempt + 1 < attemptLimit
         if (isInvalidSpriteEvaluationError(cause) && canRetry) {
-          repairReason = cause.message
+          repairReason = getStructuredRepairReason(cause)
           continue
         }
         if (isTransientStructuredProviderError(cause) && canRetry && !transientRetryUsed) {
@@ -891,7 +900,7 @@ const createHatchPetAgentService = ({
           error.budgetLedger = ledger
           throw error
         }
-        repairReason = cause.message
+        repairReason = getStructuredRepairReason(cause)
       }
     }
     throw new Error('Sprite planner exhausted its repair attempts')
@@ -1028,7 +1037,7 @@ const createHatchPetAgentService = ({
           legalDecisions,
           completionConfig,
           signal,
-          repairReason: cause.message
+          repairReason: getStructuredRepairReason(cause)
         })
       }
 
