@@ -34,6 +34,10 @@ const CREATOR_OPERATION_SET = new Set([
 	"export-recovery",
 	"import-actions",
 ])
+// Creator generation commands can spend hours polling an asynchronous video
+// task. Match the bundled plugin deadline plus one minute for Shell cleanup.
+const CREATOR_EXECUTION_TIMEOUT_MS = 43_560_000
+const CREATOR_LONG_OPERATIONS = new Set(["generate-character", "generate-action", "run-workflow", "retry-action", "retry-identity", "accept-identity", "accept-action-candidate"])
 
 const SENSITIVE_KEY = /api.?key|password|secret|token|credential|authorization|cookie/i
 
@@ -185,7 +189,7 @@ function publicArtifact(row) {
 function normalizeJobInput(kind, input) {
 	const source = object(input, "job input")
 	const base = { operation: source.operation || kind, flowId: source.flowId || "" }
-	for (const key of ["backend", "characterName", "stylePrompt", "actionName", "motionPrompt", "runId", "actionId", "candidateId", "sha256", "qualityOverride", "acknowledgedWarningCodes", "activate", "relativePath"]) {
+	for (const key of ["backend", "characterName", "stylePrompt", "actionName", "motionPrompt", "runId", "actionId", "candidateId", "retainedCandidateId", "sha256", "qualityOverride", "acknowledgedWarningCodes", "activate", "relativePath"]) {
 		if (source[key] !== undefined) base[key] = redact(source[key], key)
 	}
 	return redact(base)
@@ -208,14 +212,14 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 		if (typeof shell?.request !== "function") throw new ApiError("BACKEND_UNAVAILABLE", "Creator Shell authority unavailable")
 		let reply
 		try {
+			const requestPayload = redact(payload, "", { allowReferenceTokens: true })
+			// uploadReference already bounds and validates this binary payload.
+			// Display-text truncation would corrupt its decoded image bytes.
+			if (operation === "upload-reference") requestPayload.dataBase64 = payload.dataBase64
 			reply = await shell.request(
-				{ type: "creator.request", operation, payload: redact(payload, "", { allowReferenceTokens: true }) },
-				{
-					expectedType: "creator.result",
-					expectedOperation: operation,
-					...(LONG_CREATOR_OPERATIONS.has(operation) ? { timeoutMs: CREATOR_GENERATION_TIMEOUT_MS } : {}),
-					...(LONG_CREATOR_OPERATIONS.has(operation) || operation === "evaluate-sprite" ? { signal } : {}),
-				},
+				{ type: "creator.request", operation, payload: requestPayload },
+				{ expectedType: "creator.result", expectedOperation: operation,
+					...(CREATOR_LONG_OPERATIONS.has(operation) ? { timeoutMs: CREATOR_EXECUTION_TIMEOUT_MS } : {}) },
 			)
 		} catch (cause) {
 			signal?.throwIfAborted()
@@ -509,7 +513,7 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 		const phase = String(progress?.phaseLabel || progress?.phase || diagnostics?.currentStep || "generating").slice(0, 120)
 		const completedActions = Object.values(qualityFirst?.actionResults || {}).filter((action) => action?.ok === true).length
 		let percent = Math.max(10, Number(progress?.runStatus === "awaiting_identity_review" ? 30 : 0))
-		if (["generating-idle", "generating-actions", "ready_for_review", "recovery-required"].includes(String(qualityFirst?.phase || ""))) {
+		if (["generating-idle", "generating-actions", "repairing-final-package", "ready_for_review", "recovery-required"].includes(String(qualityFirst?.phase || ""))) {
 			percent = qualityFirst.phase === "ready_for_review" || qualityFirst.phase === "recovery-required"
 				? 98
 				: Math.min(90, 30 + Math.round(completedActions / 8 * 60))

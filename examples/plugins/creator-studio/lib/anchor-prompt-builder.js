@@ -61,6 +61,7 @@ const createVisualAction = ({ action = {}, keyframeRole = '', frameCount = 0 } =
     name,
     animationType: inferAnimationType(action),
     moment,
+    ...(['running', 'review'].includes(action.actionId) ? { heldObject: 'task-tablet-v1' } : {}),
     viewDirection: resolveViewDirection(action),
     ...(action.actionContract ? { facing: action.actionContract.facing } : {}),
     loopType: resolveActionLoop(action) === undefined ? normalizeActionText(action.loopType) : '',
@@ -135,6 +136,7 @@ const buildCharacterAnchorPrompt = ({
 const buildActionKeyframePrompt = ({
   model = 'gpt-image-2',
   referenceRole = 'single-character-reference',
+  referenceInterpretation,
   action = {},
   keyframeRole = 'start',
   qualityGuidance = null,
@@ -160,6 +162,7 @@ const buildActionKeyframePrompt = ({
     stage: normalizedKeyframeRole,
     canvas,
     referenceRole,
+    referenceInterpretation,
     subject: DEFAULT_FULL_BODY_SUBJECT,
     action: visualAction,
     appearanceIntent: resolvedVisualPlan.subject.mediumAndStyle,

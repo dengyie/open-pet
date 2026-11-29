@@ -171,7 +171,7 @@ const createOpenPetRuntime = ({
     onCreatorRequest: async ({ operation, payload = {} }, { signal } = {}) => {
       switch (operation) {
         case 'pick-reference': {
-          const selected = await showOpenDialogForEvent(null, {
+          const selected = await dialog.showOpenDialog({
             title: '选择 Creator 参考图片',
             properties: ['openFile'],
             filters: [{ name: 'Reference Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
@@ -222,9 +222,9 @@ const createOpenPetRuntime = ({
           jobId: payload.jobId,
           signal
         })
-        case 'retry-action': return creatorWorkflowService.retryFullPetAction({ runId: payload.runId, actionId: payload.actionId, signal })
-        case 'retry-identity': return creatorWorkflowService.retryFullPetIdentity({ runId: payload.runId, signal })
-        case 'accept-identity': return creatorWorkflowService.acceptCreatorIdentity({ ...payload, signal })
+        case 'retry-action': return creatorWorkflowService.retryFullPetAction({ runId: payload.runId, actionId: payload.actionId, retainedCandidateId: payload.retainedCandidateId })
+        case 'retry-identity': return creatorWorkflowService.retryFullPetIdentity({ runId: payload.runId })
+        case 'accept-identity': return creatorWorkflowService.acceptCreatorIdentity(payload)
         case 'accept-action-candidate': return creatorWorkflowService.acceptCreatorActionCandidate(payload)
         case 'export-recovery': return creatorWorkflowService.exportRecoveryBundle({ runId: payload.runId })
         case 'import-actions': return creatorWorkflowService.importAvailableActions({ runId: payload.runId, activate: payload.activate !== false })

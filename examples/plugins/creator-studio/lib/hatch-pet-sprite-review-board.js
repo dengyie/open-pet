@@ -58,13 +58,13 @@ const isOfficialAtlas = ({ width, height }) => (
 
 // Share the atlas coordinate system across every action. Per-row or per-frame
 // fitting can invent scale drift and erase the very movement under review.
-const readAtlasProofFrames = async (sourcePath) => {
+const readAtlasProofFrames = async (sourcePath, rows = OFFICIAL_FULL_PET_ROWS) => {
   const metadata = await sharp(sourcePath).metadata()
   const cellWidth = metadata.width / ATLAS_COLUMNS
   const cellHeight = metadata.height / ATLAS_ROWS
   const frames = new Map()
   let left = cellWidth, top = cellHeight, right = -1, bottom = -1
-  for (const row of OFFICIAL_FULL_PET_ROWS) {
+  for (const row of rows) {
     for (let index = 0; index < row.frameCount; index++) {
       const frame = await sharp(sourcePath).extract({ left: index * cellWidth, top: row.row * cellHeight, width: cellWidth, height: cellHeight }).ensureAlpha().raw().toBuffer()
       frames.set(row.row * ATLAS_COLUMNS + index, frame)
@@ -90,18 +90,18 @@ const representativeFrameIndexes = (row) => {
   return [...new Set(indexes)].map((index) => row.row * ATLAS_COLUMNS + index)
 }
 
-const createActionMontage = async ({ sourcePath, width, height, framesPerAction = 3 }) => {
-  const atlas = await readAtlasProofFrames(sourcePath)
+const createActionMontage = async ({ sourcePath, width, height, actionRows = OFFICIAL_FULL_PET_ROWS, framesPerAction = 3 }) => {
+  const atlas = await readAtlasProofFrames(sourcePath, actionRows)
   const columns = 3
-  const rows = 3
+  const rows = Math.ceil(actionRows.length / columns)
   const cardWidth = Math.floor(width / columns)
   const cardHeight = Math.floor(height / rows)
   const gap = Math.max(4, Math.floor(Math.min(cardWidth, cardHeight) * 0.04))
   const slotWidth = Math.max(1, Math.floor((cardWidth - (gap * (framesPerAction + 1))) / framesPerAction))
   const slotHeight = Math.max(1, cardHeight - (gap * 2))
   const composites = []
-  for (let actionIndex = 0; actionIndex < OFFICIAL_FULL_PET_ROWS.length; actionIndex += 1) {
-    const row = OFFICIAL_FULL_PET_ROWS[actionIndex]
+  for (let actionIndex = 0; actionIndex < actionRows.length; actionIndex += 1) {
+    const row = actionRows[actionIndex]
     const frameIndexes = representativeFrameIndexes(row).slice(0, framesPerAction)
     for (let frameIndex = 0; frameIndex < frameIndexes.length; frameIndex += 1) {
       composites.push({
@@ -116,17 +116,17 @@ const createActionMontage = async ({ sourcePath, width, height, framesPerAction 
   }).composite(composites).png().toBuffer()
 }
 
-const createFinalAtlasProof = async ({ sourcePath, width, height }) => {
-  const atlas = await readAtlasProofFrames(sourcePath)
+const createFinalAtlasProof = async ({ sourcePath, width, height, actionRows = OFFICIAL_FULL_PET_ROWS }) => {
+  const atlas = await readAtlasProofFrames(sourcePath, actionRows)
   const slotWidth = Math.floor(width / ATLAS_COLUMNS)
-  const slotHeight = Math.floor(height / ATLAS_ROWS)
+  const slotHeight = Math.floor(height / actionRows.length)
   const gap = 6
   const composites = []
-  for (const row of OFFICIAL_FULL_PET_ROWS) {
+  for (const [proofRow, row] of actionRows.entries()) {
     for (let index = 0; index < row.frameCount; index++) {
       const input = await renderAtlasProofFrame({ atlas, frameIndex: row.row * ATLAS_COLUMNS + index, width: slotWidth - gap * 2, height: slotHeight - gap * 2 })
       const rendered = await sharp(input).metadata()
-      composites.push({ input, left: index * slotWidth + Math.floor((slotWidth - rendered.width) / 2), top: row.row * slotHeight + Math.floor((slotHeight - rendered.height) / 2) })
+      composites.push({ input, left: index * slotWidth + Math.floor((slotWidth - rendered.width) / 2), top: proofRow * slotHeight + Math.floor((slotHeight - rendered.height) / 2) })
     }
   }
   return sharp({ create: { width, height, channels: 4, background: TRANSPARENT } })
@@ -135,15 +135,15 @@ const createFinalAtlasProof = async ({ sourcePath, width, height }) => {
     .toBuffer()
 }
 
-const renderFinalVisualRegion = async ({ sourcePath, region, mode }) => {
+const renderFinalVisualRegion = async ({ sourcePath, region, mode, actionRows }) => {
   const input = assertImage(sourcePath, `Review-board ${region.regionId}`)
   const metadata = await sharp(input).metadata()
   let buffer
   let renderMode = 'contain'
   if (isOfficialAtlas({ width: Number(metadata.width) || 0, height: Number(metadata.height) || 0 })) {
     buffer = mode === 'action-montage'
-      ? await createActionMontage({ sourcePath: input, width: region.width, height: region.height })
-      : await createFinalAtlasProof({ sourcePath: input, width: region.width, height: region.height })
+      ? await createActionMontage({ sourcePath: input, width: region.width, height: region.height, actionRows })
+      : await createFinalAtlasProof({ sourcePath: input, width: region.width, height: region.height, actionRows })
     renderMode = mode === 'action-montage'
       ? 'readable-action-montage'
       : 'complete-action-sequences'
@@ -267,27 +267,37 @@ const createActionEvaluatorBoard = async ({ sourcePath, canonicalPath, adjacentP
 }
 
 const createFinalPackageEvaluatorBoard = async ({ sourcePath, canonicalPath, actionReviewPath, atlasPath, availableActionIds = OFFICIAL_FULL_PET_ROWS.map(row => row.id), outputPath }) => {
+  const metadata = await sharp(atlasPath).metadata()
+  const officialAtlas = isOfficialAtlas(metadata)
+  if (!Array.isArray(availableActionIds) || !availableActionIds.length ||
+    new Set(availableActionIds).size !== availableActionIds.length ||
+    availableActionIds.some(id => !OFFICIAL_FULL_PET_ROWS.some(row => row.id === id))) {
+    throw new Error('Final package available action IDs must be unique official actions')
+  }
+  // Keep original atlas row IDs while compacting absent rows out of the proof.
+  // Every selected frame still uses one shared crop and scale across actions.
+  const actionRows = OFFICIAL_FULL_PET_ROWS.filter(row => availableActionIds.includes(row.id))
+  const proofHeight = officialAtlas ? Math.min(1536, actionRows.length * 256) : 1536
   const definitions = [
     { sourcePath, region: { regionId: 'source', role: 'source-identity', x: 0, y: 0, width: 512, height: 512 } },
     { sourcePath: canonicalPath, region: { regionId: 'canonical', role: 'canonical-identity', x: 512, y: 0, width: 512, height: 512 } },
     { sourcePath: actionReviewPath, region: { regionId: 'action-review', role: 'action-contact-sheet', x: 1024, y: 0, width: 1024, height: 512 } },
-    { sourcePath: atlasPath, region: { regionId: 'atlas', role: 'final-atlas', x: 0, y: 512, width: 2048, height: 1536 } }
+    { sourcePath: atlasPath, region: { regionId: 'atlas', role: 'final-atlas', x: 0, y: 512, width: 2048, height: proofHeight } }
   ]
   const rendered = await Promise.all([
     renderRegion(definitions[0]),
     renderRegion(definitions[1]),
-    renderFinalVisualRegion({ ...definitions[2], mode: 'action-montage' }),
-    renderFinalVisualRegion({ ...definitions[3], mode: 'atlas-proof' })
+    renderFinalVisualRegion({ ...definitions[2], mode: 'action-montage', actionRows }),
+    renderFinalVisualRegion({ ...definitions[3], mode: 'atlas-proof', actionRows })
   ])
-  const metadata = await sharp(atlasPath).metadata()
-  const board = await writeBoard({ width: 2048, height: 2048, outputPath, rendered })
-  if (isOfficialAtlas(metadata)) {
+  const board = await writeBoard({ width: 2048, height: 512 + proofHeight, outputPath, rendered })
+  if (officialAtlas) {
     // The row regions share the exact pixels in the atlas proof. Their IDs let
     // the evaluator name a failing action instead of blaming an entire atlas.
-    const rowHeight = Math.floor(1536 / ATLAS_ROWS)
-    board.regions.push(...OFFICIAL_FULL_PET_ROWS.filter(row => availableActionIds.includes(row.id)).map(row => ({
+    const rowHeight = Math.floor(proofHeight / actionRows.length)
+    board.regions.push(...actionRows.map((row, proofRow) => ({
       regionId: `sequence-${row.id}`, role: 'final-action-sequence',
-      x: 0, y: 512 + row.row * rowHeight, width: row.frameCount * (2048 / ATLAS_COLUMNS), height: rowHeight
+      x: 0, y: 512 + proofRow * rowHeight, width: row.frameCount * (2048 / ATLAS_COLUMNS), height: rowHeight
     })))
     fs.writeFileSync(board.metadataPath, `${JSON.stringify({ version: 1, width: board.width, height: board.height, sha256: board.sha256, regions: board.regions }, null, 2)}\n`)
   }

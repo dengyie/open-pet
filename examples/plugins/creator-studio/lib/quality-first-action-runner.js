@@ -1,5 +1,6 @@
 const { selectBestPassingCandidate } = require('./sprite-candidate-store')
 const { normalizeCandidateDecision } = require('./candidate-decision')
+const { videoDirectUseDecision } = require('./video-use-policy')
 
 const unique = (values) => [...new Set(values.filter(Boolean).map((value) => String(value)))]
 const hammingDistance = (left, right) => {
@@ -35,7 +36,15 @@ const executionFailureCode = (error, fallback) => (
   String(error?.code || fallback).replace(/[^A-Za-z0-9:_-]/g, '_').slice(0, 120)
 )
 const RETRYABLE_TRANSPORT_CODES = new Set(['provider_transport_failed', 'provider_timeout', 'provider_request_error', 'PROVIDER_TIMEOUT'])
-const isRetryableGenerationError = (error) => error?.retryable !== false && RETRYABLE_TRANSPORT_CODES.has(error?.code)
+const isRetryableGenerationError = error => error?.retryable !== false && RETRYABLE_TRANSPORT_CODES.has(error?.code)
+const isProviderDependencyError = error => ['provider_http_error', 'provider_timeout', 'provider_request_error', 'auth_failed'].includes(error?.code)
+const isCancellation = error => error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || /^video_.*cancel(?:ed|led)$/.test(String(error?.code || ''))
+const isUncertainVideoOutcome = error => error?.code === 'video_generation_outcome_unknown' || (
+  error?.retryable === false &&
+  error?.code !== 'video_generation_failed' &&
+  /^video_/.test(String(error?.code || '')) &&
+  ['submit', 'poll', 'content'].includes(error?.stage)
+)
 
 const runQualityFirstAction = async ({
   context = {},
@@ -49,8 +58,9 @@ const runQualityFirstAction = async ({
   archiveCandidateRevision = () => {}
 } = {}) => {
   const actionId = String(context.actionId || '')
+  const directVideo = context.generationKind === 'video'
   if (!actionId) throw new Error('Quality-first action runner requires an actionId')
-  if (typeof reserveCreativeDispatch !== 'function' || typeof generateCandidate !== 'function' || typeof processCandidate !== 'function' || typeof evaluateCandidate !== 'function') {
+  if (typeof reserveCreativeDispatch !== 'function' || typeof generateCandidate !== 'function' || typeof processCandidate !== 'function' || (!directVideo && typeof evaluateCandidate !== 'function')) {
     throw new Error('Quality-first action runner requires generation, processing, evaluation, and reservation callbacks')
   }
   const thresholds = context.duplicateThresholds || {}
@@ -89,7 +99,8 @@ const runQualityFirstAction = async ({
       }
       const modelAttempts = Array.isArray(error?.modelAttempts) ? error.modelAttempts.slice(0, 16) : []
       const failureCode = executionFailureCode(error, 'provider-generation-failed')
-      stopDispatching = Boolean(generationFailureCode) || !isRetryableGenerationError(error)
+      stopDispatching = !directVideo && (Boolean(generationFailureCode) || (error?.code !== 'video_generation_failed' && !isRetryableGenerationError(error)))
+      if (directVideo && error?.code !== 'video_generation_failed') stopDispatching = true
       generationFailureCode = failureCode
       const failedCandidate = {
         candidateId: assignedCandidateId,
@@ -97,17 +108,37 @@ const runQualityFirstAction = async ({
         attemptKind,
         dispatchIndex,
         provider: String(context.provider || ''),
-        model: String(modelAttempts.at(-1)?.model || context.model || ''),
-        requestId: String(modelAttempts.at(-1)?.requestId || error?.requestId || error?.taskId || ''),
+        // Image model calls used to prepare a video start/peak pose are
+        // dependency evidence only. Keep the candidate bound to the video
+        // model selected for this action, even when preparation failed first.
+        model: String(context.generationKind === 'video'
+          ? (context.model || '')
+          : (modelAttempts.at(-1)?.model || context.model || '')),
+        ...(context.generationKind === 'video' ? { strategyId: `video-${context.model}` } : {}),
+        // A request id is a video task identity only after the video provider
+        // accepted a task. Never promote an image preparation request id.
+        requestId: String(context.generationKind === 'video'
+          ? (error?.taskId || '')
+          : (modelAttempts.at(-1)?.requestId || error?.taskId || '')),
         modelAttempts,
+        ...(error?.videoCandidateEvidence ? {
+          artifacts: error.videoCandidateEvidence.artifacts,
+          rawVideoPath: error.videoCandidateEvidence.rawVideoPath,
+          promptRelativePath: error.videoCandidateEvidence.promptRelativePath
+        } : {}),
         technicalEligible: false,
         recommended: false,
         technicalFailureCodes: [failureCode],
         qualityWarningCodes: [],
         failureCodes: [failureCode]
       }
+      failureCodes.push(failureCode)
       dispatches.push(failedCandidate)
       allCandidates.push(failedCandidate)
+      await persistCandidate(failedCandidate)
+      if (isCancellation(error) || isUncertainVideoOutcome(error) || (directVideo && isProviderDependencyError(error))) {
+        throw error
+      }
       return failedCandidate
     }
     if (!generated) throw new Error(`Quality-first action ${actionId} returned an invalid candidate`)
@@ -115,22 +146,25 @@ const runQualityFirstAction = async ({
     const candidateId = dispatches.some((entry) => entry.candidateId === requestedCandidateId)
       ? `${requestedCandidateId}-${dispatchIndex}`.slice(0, 128)
       : requestedCandidateId
-    const candidate = { ...generated, candidateId, actionId, attemptKind, dispatchIndex }
+    const candidate = { ...generated, candidateId, actionId, attemptKind, dispatchIndex, evaluationState: 'pending' }
     dispatches.push(candidate)
-    if (!hasDescriptors(candidate)) {
+    if (!directVideo && !hasDescriptors(candidate)) {
       candidate.invalidCandidate = true
       candidate.failureCodes = ['candidate-descriptor-missing']
       allCandidates.push(candidate)
+      await persistCandidate(candidate)
       return candidate
     }
-    const duplicateOf = distinctCandidates.find((existing) => areSpriteCandidatesDuplicates(existing, candidate, thresholds))
+    const duplicateOf = !directVideo && distinctCandidates.find((existing) => areSpriteCandidatesDuplicates(existing, candidate, thresholds))
     if (duplicateOf) {
       candidate.duplicateOfCandidateId = duplicateOf.candidateId
       allCandidates.push(candidate)
+      await persistCandidate(candidate)
       return candidate
     }
     distinctCandidates.push(candidate)
     allCandidates.push(candidate)
+    await persistCandidate(candidate)
     return candidate
   }
 
@@ -149,21 +183,41 @@ const runQualityFirstAction = async ({
     }
     dispatches.push(candidate)
     allCandidates.push(candidate)
-    if (!hasDescriptors(candidate)) continue
-    const duplicateOf = distinctCandidates.find((existing) => areSpriteCandidatesDuplicates(existing, candidate, thresholds))
+    if (!directVideo && !hasDescriptors(candidate)) {
+      failureCodes.push(...(candidate.technicalFailureCodes || candidate.failureCodes || []))
+      continue
+    }
+    const duplicateOf = !directVideo && distinctCandidates.find((existing) => areSpriteCandidatesDuplicates(existing, candidate, thresholds))
     if (duplicateOf) candidate.duplicateOfCandidateId = candidate.duplicateOfCandidateId || duplicateOf.candidateId
     else distinctCandidates.push(candidate)
   }
 
-  const existingInitialCount = dispatches.filter((candidate) => candidate.attemptKind === 'initial').length
-  for (let index = existingInitialCount; index < 2 && !stopDispatching; index += 1) await dispatch('initial')
-  if (!stopDispatching && distinctCandidates.length < 2 && !dispatches.some((candidate) => candidate.attemptKind === 'duplicate-replacement')) {
-    await dispatch('duplicate-replacement')
+  // A video retry starts another direct-use generation when explicitly
+  // requested; artistic failure codes never select a repair attempt.
+  const repairOnly = context.repairOnly === true && !directVideo
+  const noPaidGeneration = context.noPaidGeneration === true
+  if (noPaidGeneration) {
+    if (!allCandidates.length) throw new Error('Local video reprocessing requires retained candidates')
+  } else if (repairOnly) {
+    if (context.resumeEvaluation === true) {
+      if (allCandidates.length !== 1 || allCandidates[0].attemptKind !== 'repair') throw new Error('Repair evaluation recovery requires one retained repair candidate')
+    } else {
+      if (allCandidates.length) throw new Error('Package repair requires a fresh candidate scope')
+      await dispatch('repair', unique(Array.isArray(context.failureCodes) ? context.failureCodes : []))
+    }
+  } else {
+    const existingInitialCount = dispatches.filter((candidate) => candidate.attemptKind === 'initial').length
+    for (let index = directVideo && allCandidates.length ? 1 : existingInitialCount; !stopDispatching && index < (directVideo ? 1 : 2); index += 1) await dispatch('initial')
+    if (!stopDispatching && !directVideo && distinctCandidates.length < 2 &&
+      !dispatches.some((candidate) => candidate.attemptKind === 'duplicate-replacement')) {
+      await dispatch('duplicate-replacement')
+    }
   }
 
   const evaluatedCandidates = []
   const evaluateGeneratedCandidate = async (candidate) => {
-    if (!hasDescriptors(candidate) || candidate.invalidCandidate) return null
+    if ((!directVideo && (!hasDescriptors(candidate) || candidate.invalidCandidate)) ||
+      (directVideo && candidate.technicalEligible === false && !candidate.processed && !candidate.sha256)) return null
     let withQa
     try {
       const processed = await processCandidate(candidate)
@@ -174,9 +228,10 @@ const runQualityFirstAction = async ({
         technicalFailureCodes: processed?.technicalEligible === false
           ? (processed.technicalFailureCodes || ['candidate-processing-incomplete'])
           : [],
-        qualityWarningCodes: processed?.qa?.failures || []
+        qualityWarningCodes: [...(processed?.qa?.failures || []), ...(processed?.qa?.warnings || []), ...(processed?.qualityWarningCodes || [])]
       })
     } catch (error) {
+      if (isCancellation(error)) throw error
       withQa = normalizeCandidateDecision({
         candidate: { ...candidate, qa: { ok: false, failures: ['candidate-processing-failed'], error: errorSummary(error) } },
         technicalEligible: false,
@@ -184,6 +239,36 @@ const runQualityFirstAction = async ({
         technicalFailureCodes: ['candidate-processing-failed'],
         qualityWarningCodes: []
       })
+    }
+    if (directVideo) {
+      // Processing owns decode/path/frame integrity. Artistic verdicts from
+      // old runs cannot trigger evaluation, rejection or paid quality repair.
+      const {
+        evaluation,
+        evaluationEvidenceRelativePath,
+        gate,
+        score,
+        qualityWarningCodes: _qualityWarningCodes,
+        failureCodes: priorFailureCodes,
+        duplicateOfCandidateId,
+        invalidCandidate,
+        ...usable
+      } = withQa
+      const decision = videoDirectUseDecision()
+      withQa = { ...usable, ...decision,
+        technicalEligible: usable.technicalEligible === true,
+        recommended: usable.technicalEligible === true,
+        disposition: usable.technicalEligible === true ? 'accepted' : 'unusable',
+        qualityWarningCodes: [],
+        failureCodes: usable.technicalEligible === true
+          ? []
+          : unique(priorFailureCodes || []).filter(code => !/^visual-(?:defect|score)-/i.test(code)),
+        qa: { ok: usable.technicalEligible === true, failures: usable.technicalFailureCodes || [] } }
+      Object.assign(candidate, withQa)
+      for (const key of ['evaluation', 'evaluationEvidenceRelativePath', 'score', 'duplicateOfCandidateId', 'invalidCandidate']) delete candidate[key]
+      candidate.evaluationState = 'skipped'
+      evaluatedCandidates.push(candidate)
+      return candidate
     }
     if (withQa.qa?.ok === true) {
       try {
@@ -195,11 +280,15 @@ const runQualityFirstAction = async ({
         }
         evaluationFailureCode = executionFailureCode(error, 'candidate-evaluation-failed')
         evaluatorUnavailable = evaluationFailureCode !== 'invalid_sprite_evaluation'
-        Object.assign(candidate, withQa, { gate: {
+        Object.assign(candidate, withQa, { recommended: false,
+          qualityWarningCodes: unique([...(withQa.qualityWarningCodes || []), 'candidate-evaluation-failed', evaluationFailureCode]),
+          evaluationState: 'failed', gate: {
           ok: false, outcome: 'cannot-evaluate', failures: [evaluationFailureCode], error: errorSummary(error),
           ...(error?.completionError ? { completionError: error.completionError } : {})
         } })
-        return null
+        if (isCancellation(error) || error?.providerStatus || error?.name === 'TimeoutError' ||
+          (evaluationFailureCode === 'invalid_sprite_evaluation' && actionId !== 'idle')) throw error
+        return candidate
       }
     } else failureCodes.push(...(withQa.qa?.failures || []))
     failureCodes.push(...(withQa.gate?.failures || []))
@@ -211,26 +300,29 @@ const runQualityFirstAction = async ({
       qualityWarningCodes: [
         ...(withQa.qualityWarningCodes || []),
         ...(withQa.qa?.failures || []),
-        ...(withQa.gate?.failures || [])
+        ...(withQa.gate?.failures || []),
+        ...(withQa.gate?.warnings || [])
       ]
     })
     Object.assign(candidate, withQa)
+    candidate.evaluationState = 'completed'
     evaluatedCandidates.push(candidate)
     return candidate
   }
   for (const [index, candidate] of allCandidates.entries()) {
+    if (evaluatorUnavailable) break
     try {
       if (!evaluatorUnavailable) await evaluateGeneratedCandidate(candidate)
     } catch (error) {
       // Retain all assets already paid for, including the unevaluated tail of
-      // the initial batch, before stopping on a budget admission failure.
+      // the initial batch, before stopping on evaluation/admission failure.
       for (const pending of allCandidates.slice(index)) await persistCandidate(pending)
       throw error
     }
     await persistCandidate(candidate)
   }
-  let selected = selectBestPassingCandidate({ candidates: evaluatedCandidates })
-  if (!selected && !stopDispatching && !evaluationFailureCode && failureCodes.length > 0) {
+  let selected = directVideo ? evaluatedCandidates.find(candidate => candidate.technicalEligible === true) : selectBestPassingCandidate({ candidates: evaluatedCandidates })
+  if (!selected && !directVideo && !repairOnly && !noPaidGeneration && !stopDispatching && !generationFailureCode && !evaluationFailureCode) {
     const repairCodes = unique(failureCodes)
     await prepareRepair({ actionId, attemptKind: 'repair', failureCodes: repairCodes.slice() })
     const archiveRelativePath = String(await archiveCandidateRevision({ actionId, reasonCodes: repairCodes }) || '').replace(/\\/g, '/')
@@ -251,17 +343,17 @@ const runQualityFirstAction = async ({
     }
     selected = selectBestPassingCandidate({ candidates: evaluatedCandidates })
   }
-  const diversityStatus = distinctCandidates.length >= 2 ? 'sufficient' : 'degraded'
+  const diversityStatus = directVideo ? 'not-required' : distinctCandidates.length >= 2 ? 'sufficient' : 'degraded'
   const warningCodes = diversityStatus === 'degraded' ? ['action_candidate_diversity_insufficient'] : []
   const evidence = {
     diversityStatus,
     warningCodes,
     distinctCandidateCount: distinctCandidates.length,
-    evaluatedCandidateCount: evaluatedCandidates.length
+    evaluatedCandidateCount: directVideo ? 0 : evaluatedCandidates.length
   }
   const result = selected
     ? { ok: true, actionId, disposition: 'accepted', selectedCandidateId: selected.candidateId, selectedCandidate: selected, candidates: allCandidates, ...evidence }
-    : { ok: false, actionId, disposition: actionId === 'idle' ? 'blocked' : 'omitted', failureCode: evaluationFailureCode || generationFailureCode || 'action_quality_gate_failed', candidates: allCandidates, selectedCandidateId: '', ...evidence }
+    : { ok: false, actionId, disposition: actionId === 'idle' ? 'blocked' : 'omitted', failureCode: generationFailureCode || evaluationFailureCode || (directVideo ? 'video_media_unusable' : 'action_quality_gate_failed'), candidates: allCandidates, selectedCandidateId: '', ...evidence }
   return result
 }
 
@@ -269,6 +361,7 @@ module.exports = {
   areSpriteCandidatesDuplicates,
   executionFailureCode,
   isHatchPetBudgetError,
+  isProviderDependencyError,
   isRetryableGenerationError,
   runQualityFirstAction
 }

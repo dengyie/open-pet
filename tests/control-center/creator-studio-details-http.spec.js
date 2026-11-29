@@ -178,9 +178,9 @@ for (const resumePackage of [false, true]) test(`Create offers ${resumePackage ?
     window.controlCenterAPI = demoControlCenterAPI
   })
   await page.getByRole('button', { name: 'Create', exact: true }).click()
-  const latestRun = page.getByTestId('creator-last-run')
+  const latestRun = page.getByTestId('creator-result')
   await expect(latestRun).toContainText(`Run ID ${runId}`)
-  await expect(latestRun).toContainText('State 已取消')
+  await expect(latestRun).toContainText('已取消')
   const recover = latestRun.getByTestId('creator-recover-running-left')
   if (resumePackage) await expect(recover).toHaveText('继续打包已保存的跑步动作')
   await recover.click()

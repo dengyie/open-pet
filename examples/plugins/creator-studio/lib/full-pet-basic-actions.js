@@ -83,7 +83,7 @@ const normalizeBasicActionRows = (rows) => (
 const isOfficialRealRow = (row) => (
   row &&
   row.fallback !== true &&
-  (row.quality === 'row-real' || row.quality === 'approved-mirror' || row.quality === 'approved-rig')
+  (row.quality === 'row-real' || row.quality === 'approved-mirror' || row.quality === 'approved-rig' || row.quality === 'video-direct-use')
 )
 
 const getMissingRequiredRealActionIds = (basicActions, { defaultRequiredActionIds = [] } = {}) => {

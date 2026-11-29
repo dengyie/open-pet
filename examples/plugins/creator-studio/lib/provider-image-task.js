@@ -376,6 +376,7 @@ const normalizeAction = (value, sheet) => {
       'name',
       'animationType',
       'moment',
+      'heldObject',
       'viewDirection',
       'facing',
       'loopType',
@@ -390,10 +391,12 @@ const normalizeAction = (value, sheet) => {
     'action'
   )
   const frameBeats = normalizeFrameBeats(value.frameBeats ?? value.framePlan, sheet)
+  if (value.heldObject != null && value.heldObject !== 'task-tablet-v1') throw createTaskError('image_prompt_contract_invalid', 'Unsupported held action object')
   return deepFreeze({
     name: sanitizeVisualDirective(value.name),
     animationType: sanitizeVisualDirective(value.animationType),
     moment: sanitizeVisualDirective(value.moment),
+    ...(value.heldObject ? { heldObject: value.heldObject } : {}),
     viewDirection: sanitizeVisualDirective(value.viewDirection),
     ...(['reference', 'viewer-left', 'viewer-right'].includes(value.facing) ? { facing: value.facing } : {}),
     loopType: sanitizeVisualDirective(value.loopType),
@@ -423,6 +426,7 @@ const createProviderImageTask = (input = {}) => {
       'stylePreferences',
       'strategyId',
       'requestedChanges',
+      'backgroundColor',
       'actionClass',
       'anchorPolicy',
       'componentPolicy',
@@ -433,6 +437,9 @@ const createProviderImageTask = (input = {}) => {
     'imageTask'
   )
   const taskType = String(input.taskType || '')
+  if (input.backgroundColor !== undefined && !/^#[0-9a-f]{6}$/i.test(input.backgroundColor)) {
+    throw createTaskError('image_prompt_contract_invalid', 'Background color must be a six digit hex color')
+  }
   const stage = String(input.stage || '')
   if (!TASK_TYPES.has(taskType)) {
     throw createTaskError('image_prompt_contract_invalid', 'Image task type is invalid')
@@ -517,6 +524,7 @@ const createProviderImageTask = (input = {}) => {
     ...(stylePreferences ? { stylePreferences: { ...stylePreferences } } : {}),
     strategyId,
     requestedChanges: normalizeVisualDirectives(input.requestedChanges),
+    ...(input.backgroundColor ? { backgroundColor: input.backgroundColor.toLowerCase() } : {}),
     ...qualityFirstPolicy
   })
 }

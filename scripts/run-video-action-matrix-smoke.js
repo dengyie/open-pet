@@ -11,7 +11,7 @@ const {
   createVideoCandidateArtifacts,
   runVideoAction
 } = require('../examples/plugins/creator-studio/lib/video-action-runner')
-const { isGrokVideoModel } = require('../examples/plugins/creator-studio/lib/video-provider-capabilities')
+const { isSupportedVideoModel } = require('../examples/plugins/creator-studio/lib/video-provider-capabilities')
 
 const DEFAULT_OUTPUT_DIR = path.join(__dirname, '..', 'release', 'video-action-matrix-smoke')
 const DEFAULT_MODELS = Object.freeze(['grok-imagine-video-1.5', 'grok-imagine-video'])
@@ -31,7 +31,7 @@ const usage = () => [
   '  --output-dir <dir>             Evidence root. Default: release/video-action-matrix-smoke',
   '  --provider-keys-file <file>    JSON key store. The key value is never written to output.',
   '  --base-url <url>               Provider base URL. Default: https://api.mangoqwq.com/v1',
-  '  --models <csv>                 Grok video models. Default: 1.5 and legacy.',
+  '  --models <csv>                 Supported video models (Grok or muse-video). Default: 1.5 and legacy.',
   '  --actions <csv>                Registered actions. Default: idle,waving,jumping.',
   '  --timeout-ms <ms>              Per-provider-operation timeout. Default: 300000.',
   '  --json                         Print the redacted report.',
@@ -116,7 +116,7 @@ const parseArgs = (argv) => {
   if (!fs.existsSync(options.referenceImage) || !fs.statSync(options.referenceImage).isFile()) {
     throw new Error('--reference-image must point to a file')
   }
-  if (!options.models.every(isGrokVideoModel)) throw new Error('--models contains an unsupported video model')
+  if (!options.models.every(isSupportedVideoModel)) throw new Error('--models contains an unsupported video model')
   for (const actionId of options.actions) createMotionDriver({ actionId })
   return options
 }
@@ -232,7 +232,8 @@ const runVideoActionMatrixSmoke = async ({
   const report = {
     schemaVersion: 1,
     evidenceType: 'video-action-matrix-smoke',
-    claimBoundary: 'Real Provider and technical artifact evidence; human art approval is separate.',
+    acceptancePolicy: 'video-direct-use-v1',
+    claimBoundary: 'Real Provider generation and runtime artifact conversion; no video-art score or review gate is applied.',
     sessionId,
     generatedAt: now().toISOString(),
     provider: { id: 'mango-api', baseUrl: new URL(baseUrl).origin, models: [...models] },
@@ -275,7 +276,10 @@ const runVideoActionMatrixSmoke = async ({
           expectedFrameCount: action.frameCount,
           characterClass: 'grounded-compact-character'
         })
-        entry.ok = result.temporalQuality.ok === true
+        // A completed Provider response that converts into the runtime
+        // artifacts is directly usable. Temporal/artistic diagnostics remain
+        // in the report for context but never reject a video candidate.
+        entry.ok = true
         entry.durationMs = Math.max(0, now().getTime() - startedAt.getTime())
         entry.providerTaskId = String(result.rawVideo.taskId || '')
         entry.rawVideo = {
@@ -288,7 +292,7 @@ const runVideoActionMatrixSmoke = async ({
           frameCount: Array.isArray(result.decoded?.framePaths) ? result.decoded.framePaths.length : 0,
           fps: Number(result.decoded?.fps) || Number(result.driver?.fps) || 0
         }
-        entry.technicalQuality = result.temporalQuality
+        entry.processingDiagnostics = result.temporalQuality || null
         entry.artifacts = {
           processedSheet: publicArtifact({ sessionDir, artifact: artifacts.processedSheet }),
           rawSheet: publicArtifact({ sessionDir, artifact: artifacts.rawSheet }),

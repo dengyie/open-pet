@@ -9,9 +9,20 @@ const { createHatchPetAgentService } = require("../../apps/desktop/src/services/
 const { createBudgetLedger } = require("../../apps/desktop/src/services/hatch-pet-agent-budget-ledger")
 
 let runCreatorProviderCall
+let runCreatorVideoCall
 
 test.before(async () => {
-	({ runCreatorProviderCall } = await import("../../services/backend/bridge/creator-provider-call.js"))
+	({ runCreatorProviderCall, runCreatorVideoCall } = await import("../../services/backend/bridge/creator-provider-call.js"))
+})
+
+test("resident video recovery forwards cancellation without reserving another creative dispatch", async () => {
+	const signal = new AbortController().signal
+	const result = await runCreatorVideoCall({
+		pluginId: "openpet.creator-studio", payload: { runId: "run-video", resumeTask: { taskId: "accepted-task" } }, signal,
+		hatchAgentFactory: () => assert.fail("read-only recovery must not reserve generation budget"),
+		operation: async input => { assert.equal(input.signal, signal); return { recovered: true } },
+	})
+	assert.equal(result.recovered, true)
 })
 
 test("resident Creator Provider calls settle successful usage with the operation result", async () => {

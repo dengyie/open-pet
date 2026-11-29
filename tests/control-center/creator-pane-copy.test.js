@@ -7,12 +7,12 @@ const creatorPanePath = path.resolve(__dirname, '../../apps/control-center/src/p
 const creatorPaneHookPath = path.resolve(__dirname, '../../apps/control-center/src/hooks/useCreatorPane.ts')
 const demoControlCenterApiPath = path.resolve(__dirname, '../../apps/control-center/src/api/demo-control-center-api.ts')
 
-test('creator pane copy explains internal anchor preparation instead of rejecting composite-board wording', () => {
+test('creator pane copy explains default-first progressive creation', () => {
   const source = fs.readFileSync(creatorPanePath, 'utf-8')
 
   assert.doesNotMatch(source, /不要使用拼图、三视图或多视图合成图/)
-  assert.match(source, /OpenPet 会在内部准备角色锚定视图和动作锚定视图/)
-  assert.match(source, /上传的图片仍是身份最高优先级/)
+  assert.match(source, /先生成 idle 即可启用桌宠/)
+  assert.match(source, /其他动作之后随时单独添加或替换/)
 })
 
 test('creator pane exposes only bounded hatch-pet diagnostics fields', () => {

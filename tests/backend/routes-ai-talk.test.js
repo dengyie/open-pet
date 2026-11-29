@@ -153,20 +153,20 @@ test("Hatch start validates before enqueue and creates a run-scoped Job", async 
 	assert.deepEqual(fixture.jobs[0].input, { runId: "run-1", mode: "full-pet", stage: "planning", scope: {}, workflowEvidence: { provider: {} } })
 })
 
-test("Hatch config enforces the same 200 Provider call maximum as the Control Center", async (t) => {
+test("Hatch config enforces the same 400 Provider call maximum as the Control Center", async (t) => {
 	const fixture = aiRuntimeFixture()
 	await withAiRuntimeServer(t, { ...fixture, jobs: fixture.jobDispatcher }, async ({ request }) => {
-		const accepted = await request("/ai/hatch/config", { method: "PATCH", body: { config: { budgets: { maxProviderCalls: 200 } } } })
+		const accepted = await request("/ai/hatch/config", { method: "PATCH", body: { config: { budgets: { maxProviderCalls: 400 } } } })
 		const result = await accepted.json()
 		assert.equal(accepted.status, 200, JSON.stringify(result))
-		assert.equal(result.data.budgets.maxProviderCalls, 200)
-		const rejected = await request("/ai/hatch/config", { method: "PATCH", body: { config: { budgets: { maxProviderCalls: 201 } } } })
+		assert.equal(result.data.budgets.maxProviderCalls, 400)
+		const rejected = await request("/ai/hatch/config", { method: "PATCH", body: { config: { budgets: { maxProviderCalls: 401 } } } })
 		assert.equal(rejected.status, 400)
 		for (const budgets of [null, [], "invalid", { unsupported: 1 }]) {
 			const invalid = await request("/ai/hatch/config", { method: "PATCH", body: { config: { budgets } } })
 			assert.equal(invalid.status, 400)
 		}
-		assert.equal(fixture.domain.getHatchConfig().budgets.maxProviderCalls, 200)
+		assert.equal(fixture.domain.getHatchConfig().budgets.maxProviderCalls, 400)
 	})
 })
 
@@ -177,7 +177,7 @@ test("Hatch evaluator limit can be raised without changing other budgets and rej
 		assert.equal(response.status, 200, JSON.stringify(await response.clone().json()))
 		assert.equal((await response.json()).data.budgets.maxEvaluatorCalls, 100)
 		assert.equal(fixture.domain.getHatchConfig().budgets.maxProviderCalls, 20)
-		for (const maxEvaluatorCalls of [0, 201, 100.5, "100"]) {
+		for (const maxEvaluatorCalls of [0, 401, 100.5, "100"]) {
 			const rejected = await request("/ai/hatch/config", { method: "PATCH", body: { config: { budgets: { maxEvaluatorCalls } } } })
 			assert.equal(rejected.status, 400)
 		}

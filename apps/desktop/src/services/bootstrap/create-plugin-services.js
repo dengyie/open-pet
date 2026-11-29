@@ -73,6 +73,7 @@ const createPluginServices = ({
   })
 
   const pluginService = createPluginService({
+    projectRoot,
     settingsService,
     petService,
     actionService,

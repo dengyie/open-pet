@@ -48,6 +48,7 @@ const MAX_PROVIDER_IMAGE_URL_REDIRECTS = 3
 // provider timeout in the upstream image edit queue.
 const MAX_REFERENCE_IMAGE_DIMENSION = 768
 const MAX_REFERENCE_IMAGE_BYTES = 512 * 1024
+const MAX_LOSSLESS_REFERENCE_DIMENSION = 1536
 const REFERENCE_IMAGE_WEBP_QUALITY = 85
 const SAFE_TRACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/
 
@@ -649,13 +650,19 @@ const normalizeReferenceImages = async (referenceImages = [], { dataDir } = {}) 
       let bytes = sourceBytes
       let normalizedFileName = fileName
       let normalizedMimeType = mimeType
-      // Avoid decoding ordinary small references on the request path. The
-      // production failure is caused by large uploads; those are always
-      // decoded and bounded before the multipart request is built.
+      // Keep small references untouched. Larger pixel-art and reference-board
+      // PNGs often fit the upload budget losslessly without losing geometry.
       const needsCompression = sourceBytes.byteLength > MAX_REFERENCE_IMAGE_BYTES
       if (needsCompression) {
         try {
-          const normalizedBytes = await sharp(sourceBytes)
+          const metadata = await sharp(sourceBytes).metadata()
+          let normalizedBytes
+          if (metadata.width > 0 && metadata.height > 0 &&
+              metadata.width <= MAX_LOSSLESS_REFERENCE_DIMENSION && metadata.height <= MAX_LOSSLESS_REFERENCE_DIMENSION) {
+            const lossless = await sharp(sourceBytes).rotate().webp({ lossless: true, effort: 4 }).toBuffer()
+            if (lossless.byteLength <= MAX_REFERENCE_IMAGE_BYTES) normalizedBytes = lossless
+          }
+          normalizedBytes ||= await sharp(sourceBytes)
             .rotate()
             .resize({
               width: MAX_REFERENCE_IMAGE_DIMENSION,

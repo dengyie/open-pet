@@ -43,7 +43,8 @@ const sanitizeTraceId = (value) => {
 }
 const sanitizeStrategyId = (value) => {
   const normalized = String(value || '').trim()
-  return /^[a-z0-9][a-z0-9-]{0,79}$/.test(normalized) ? normalized : ''
+  // Video strategies embed versioned model IDs, such as grok-imagine-video-1.5.
+  return /^[a-z0-9][a-z0-9.-]{0,79}$/.test(normalized) ? normalized : ''
 }
 const sanitizeTraceContext = (value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -60,6 +61,7 @@ const sanitizeQuality = (value) => {
   return {
     ok: value.ok === true,
     failures: sanitizeFailures(value.failures),
+    ...(Array.isArray(value.warnings) ? { warnings: sanitizeFailures(value.warnings) } : {}),
     metrics: Object.fromEntries(Object.entries(value.metrics || {}).filter(([, entry]) => typeof entry === 'number' && Number.isFinite(entry)).slice(0, 64)),
     ...(value.error ? { error: String(value.error).replace(/\s+/g, ' ').slice(0, 240) } : {})
   }
@@ -71,11 +73,13 @@ const sanitizeGate = (value) => {
     ? (Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599 ? { category, upstreamStatus } : null)
     : (['provider_timeout', 'provider_invalid_response', 'tool_arguments', 'internal'].includes(category) ? { category } : null)
   return {
+    ...(['dynamic-perceptual-v1', 'video-direct-use-v1'].includes(value.policy) ? { version: 2, policy: value.policy } : {}),
+    ...(completionError ? { completionError } : {}),
     ok: value.ok === true,
-    outcome: ['pass', 'repair', 'reject', 'cannot-evaluate'].includes(value.outcome) ? value.outcome : (value.ok === true ? 'pass' : 'reject'),
+    outcome: ['pass', 'repair', 'reject', 'cannot-evaluate', ...(value.policy === 'video-direct-use-v1' ? ['not-evaluated'] : [])].includes(value.outcome) ? value.outcome : (value.ok === true ? 'pass' : 'reject'),
     failures: sanitizeFailures(value.failures),
-    ...(value.error ? { error: String(value.error).replace(/\s+/g, ' ').slice(0, 240) } : {}),
-    ...(completionError && value.outcome === 'cannot-evaluate' ? { completionError } : {})
+    ...(Array.isArray(value.warnings) ? { warnings: sanitizeFailures(value.warnings) } : {}),
+    ...(value.error ? { error: String(value.error).replace(/\s+/g, ' ').slice(0, 240) } : {})
   }
 }
 const sanitizeModelAttempts = (value) => Array.isArray(value) ? value.slice(0, 16).map((attempt) => {
@@ -169,9 +173,12 @@ const sanitizeCandidate = ({ dataDir, candidate, actionId }) => {
   }
   return {
     candidateId,
+    ...(source.originCandidateId && SAFE_SEGMENT.test(String(source.originCandidateId)) ? { originCandidateId: String(source.originCandidateId) } : {}),
+    ...(Number.isInteger(source.sourceProcessorVersion) && source.sourceProcessorVersion > 0 ? { sourceProcessorVersion: source.sourceProcessorVersion } : {}),
     ...(sha256 ? { sha256 } : {}),
     attemptKind: ['initial', 'duplicate-replacement', 'repair'].includes(source.attemptKind) ? source.attemptKind : 'initial',
     dispatchIndex: Number.isInteger(source.dispatchIndex) ? source.dispatchIndex : 0,
+    ...(['pending', 'completed', 'skipped'].includes(source.evaluationState) ? { evaluationState: source.evaluationState } : {}),
     ...(sanitizeStrategyId(source.strategyId) ? { strategyId: sanitizeStrategyId(source.strategyId) } : {}),
     provider: String(source.provider || '').slice(0, 160),
     model: String(source.model || '').slice(0, 160),

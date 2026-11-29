@@ -33,6 +33,14 @@ test('creator pane renders recommended, warned, selected, and technically unusab
   assert.match(source, /creator-retry-identity-candidates/)
 })
 
+test('creator pane offers an identity retry when planner failure occurred before quality-first state existed', () => {
+  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  assert.match(source, /creator-planning-failed/)
+  assert.match(source, /progress\?\.runStatus === 'failed' && !progress\.qualityFirst/)
+  assert.match(source, /creator-retry-planning/)
+  assert.match(source, /重试规划并生成主形象/)
+})
+
 test('creator pane treats quality as advice while reserving hard disablement for technical failures', () => {
   const source = read('apps/control-center/src/panes/CreatorPane.tsx')
   const hook = read('apps/control-center/src/hooks/useCreatorPane.ts')
@@ -69,6 +77,16 @@ test('creator pane surfaces final package quality warnings after a human overrid
   assert.match(source, /packageReview/)
   assert.match(contracts, /packageReview/)
   assert.match(contracts, /qualityWarningCodes/)
+})
+
+test('creator pane exposes bounded final-package repair progress and consumed-round state', () => {
+  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const contracts = read('packages/shared/src/openpet-contracts.ts')
+  assert.match(source, /最终包返修进行中/)
+  assert.match(source, /最终包返修已完成/)
+  assert.match(source, /最终包返修已中断/)
+  assert.match(source, /本轮已消耗/)
+  assert.match(contracts, /finalPackageRepair/)
 })
 
 test('creator pane exposes recovery bundle guidance for idle failure', () => {
@@ -109,11 +127,14 @@ test('identity acceptance is hash-bound through the Creator backend API', () => 
 })
 
 test('public quality-first diagnostics expose candidates and next action without absolute paths', () => {
-  const service = read('apps/desktop/src/services/creator-workflow-service.js')
-  assert.match(service, /canonicalCandidates/)
-  assert.match(service, /nextAction/)
-  assert.match(service, /candidateRecordRelativePath|relativePath/)
-  assert.match(service, /awaiting_identity_review/)
-  assert.match(service, /recovery-required/)
-  assert.match(service, /stripPreviewDataUrlsFromValue|sanitizeProgressReason/)
+  const facade = read('apps/desktop/src/services/creator-workflow-service.js')
+  const candidates = read('apps/desktop/src/services/creator-workflow/candidates.js')
+  const progress = read('apps/desktop/src/services/creator-workflow/progress.js')
+  const sources = `${facade}\n${candidates}\n${progress}`
+  assert.match(sources, /canonicalCandidates/)
+  assert.match(sources, /nextAction/)
+  assert.match(sources, /candidateRecordRelativePath|relativePath/)
+  assert.match(sources, /awaiting_identity_review/)
+  assert.match(sources, /recovery-required/)
+  assert.match(sources, /stripPreviewDataUrlsFromValue|sanitizeProgressReason/)
 })

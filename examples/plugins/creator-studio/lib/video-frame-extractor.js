@@ -74,16 +74,29 @@ const selectJumpingFrameIndexes = (frames) => {
     }
     return best
   }
-  // The fourth contract pose is landing, not halfway through descent. Select
-  // the first return to the grounded root before the final recovery frame.
-  const groundTolerance = 0.02
-  const landing = roots.findIndex((root, index) => index > peak && index < roots.length - 1 && Math.abs(root - roots[0]) <= groundTolerance)
-  if (landing < 0 || Math.abs(roots.at(-1) - roots[0]) > groundTolerance) throw extractorError('jumping needs a grounded landing before recovery')
+  // The fourth contract pose is a settled landing, not a transient frame near
+  // baseline during descent. Require two consecutive samples within 1% of the
+  // starting root so pose changes cannot prematurely mark contact.
+  const groundTolerance = 0.01
+  const landingHoldFrames = 2
+  const isGrounded = root => Math.abs(root - roots[0]) <= groundTolerance + 1e-9
+  let landing = -1
+  for (let index = peak + 1; index <= roots.length - landingHoldFrames; index += 1) {
+    const grounded = roots.slice(index, index + landingHoldFrames)
+      .every(isGrounded)
+    if (grounded) {
+      landing = index
+      break
+    }
+  }
+  if (landing < 0 || !isGrounded(roots.at(-1))) throw extractorError('jumping needs a grounded landing before recovery')
+  let recovery = landing + landingHoldFrames - 1
+  while (recovery + 1 < roots.length && isGrounded(roots[recovery + 1])) recovery += 1
   return Object.freeze([0,
     closest(1, peak, (roots[0] + roots[peak]) / 2),
     peak,
     landing,
-    roots.length - 1])
+    recovery])
 }
 
 module.exports = {

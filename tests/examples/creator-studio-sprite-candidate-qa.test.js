@@ -3,6 +3,21 @@ const assert = require('node:assert/strict')
 
 const { analyzeSpriteCandidate } = require('../../examples/plugins/creator-studio/lib/sprite-candidate-qa')
 
+test('articulated silhouette and anchor variation reaches perceptual review as diagnostics', () => {
+  const result = analyzeSpriteCandidate({
+    actionId: 'review',
+    rawMetrics: { frames: [0.61, 0.88, 0.65, 0.86].map((height, index) => ({
+      empty: false, edgeTouch: false, pasteClamped: false, unmatchedComponentCount: 0,
+      outputSubjectHeightRatio: height, outputAnchorYRatio: index % 2 ? 0.9 : 0.74
+    })) },
+    profile: { runtimeStandingHeightPx: 92, runtimeCell: { width: 128, height: 128 }, maxBodyScaleCv: 0.08, maxAnchorYStd: 0.05 }
+  })
+  assert.equal(result.ok, true, 'pose geometry alone cannot establish wrong identity')
+  assert.deepEqual(result.failures, [])
+  assert.ok(result.warnings.includes('body-scale-variance-high'))
+  assert.ok(result.warnings.includes('anchor-baseline-drift'))
+})
+
 test('candidate qa rejects raw contamination, clamp, and scale drift', () => {
   const result = analyzeSpriteCandidate({
     actionId: 'idle',
@@ -16,11 +31,20 @@ test('candidate qa rejects raw contamination, clamp, and scale drift', () => {
   })
 
   assert.equal(result.ok, false)
-  assert.ok(result.failures.includes('cell-edge-contact'))
+  assert.ok(result.warnings.includes('cell-edge-contact'))
   assert.ok(result.failures.includes('paste-clamped'))
-  assert.ok(result.failures.includes('detached-effect-contamination'))
-  assert.ok(result.failures.includes('body-scale-profile-drift'))
-  assert.ok(result.failures.includes('anchor-baseline-drift'))
+  assert.ok(result.warnings.includes('detached-effect-contamination'))
+  assert.ok(result.warnings.includes('body-scale-profile-drift'))
+  assert.ok(result.warnings.includes('anchor-baseline-drift'))
+})
+
+test('a visible subject touching a cell edge reaches perceptual review instead of failing geometry', () => {
+  const result = analyzeSpriteCandidate({ actionId: 'waiting', rawMetrics: { frames: [
+    { empty: false, edgeTouch: true, pasteClamped: false, subjectHeightRatio: 0.72, anchorY: 0.9 }
+  ] } })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.failures, [])
+  assert.ok(result.warnings.includes('cell-edge-contact'))
 })
 
 test('candidate qa accepts bounded raw metrics', () => {
@@ -156,7 +180,7 @@ test('candidate qa accepts null profile while the idle scale profile is being es
   assert.deepEqual(result.failures, [])
 })
 
-test('candidate qa rejects a jumping row without a readable raw trajectory', () => {
+test('candidate qa sends a small jump trajectory to perceptual review', () => {
   const result = analyzeSpriteCandidate({
     actionId: 'jumping',
     rawMetrics: {
@@ -170,8 +194,9 @@ test('candidate qa rejects a jumping row without a readable raw trajectory', () 
     actionPolicy: { minJumpExcursionRatio: 0.1 }
   })
 
-  assert.equal(result.ok, false)
-  assert.ok(result.failures.includes('jumping-trajectory-missing'))
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.failures, [])
+  assert.ok(result.warnings.includes('jumping-trajectory-missing'))
 })
 
 test('jump QA checks output excursion even when the raw source has a large jump', () => {
@@ -179,5 +204,27 @@ test('jump QA checks output excursion even when the raw source has a large jump'
     frames: [0.8, 0.79, 0.8].map((anchorY) => ({ empty: false, subjectHeightRatio: 0.7, anchorY })),
     rawTrajectory: { minY: 0.3, maxY: 0.8 }, outputTrajectory: { minY: 0.79, maxY: 0.8 }
   }, actionPolicy: { anchorPolicy: 'action-relative-root-v1' } })
-  assert.ok(result.failures.includes('jumping-trajectory-missing'))
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.failures, [])
+  assert.ok(result.warnings.includes('jumping-trajectory-missing'))
+  assert.ok(result.metrics.jumpExcursion < 0.02)
+})
+
+test('skipped geometric grounding correction does not reject an intact jump sequence', () => {
+  const result = analyzeSpriteCandidate({ actionId: 'jumping', rawMetrics: {
+    frames: [{ empty: false, pasteClamped: false, groundingRejected: true,
+      outputSubjectHeightRatio: 0.7, outputAnchorYRatio: 0.9 }],
+    outputTrajectory: { minY: 0.6, maxY: 0.9 }
+  } })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.failures, [])
+  assert.ok(result.warnings.includes('jumping-grounding-correction-too-large'))
+})
+
+test('unusable empty or suppressed output remains a technical failure', () => {
+  for (const frame of [{ empty: true }, { empty: false, pasteClamped: true }]) {
+    const result = analyzeSpriteCandidate({ actionId: 'jumping', rawMetrics: { frames: [frame] } })
+    assert.equal(result.ok, false)
+    assert.ok(result.failures.includes(frame.empty ? 'empty-used-cell' : 'paste-clamped'))
+  }
 })

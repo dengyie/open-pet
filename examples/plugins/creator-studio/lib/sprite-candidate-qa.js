@@ -21,10 +21,12 @@ const analyzeSpriteCandidate = ({ actionId, rawMetrics = {}, profile = {}, actio
   profile = profile && typeof profile === 'object' ? profile : {}
   const frames = Array.isArray(rawMetrics.frames) ? rawMetrics.frames : []
   const failures = []
+  const warnings = []
   if (!frames.length || frames.some((frame) => frame.empty)) failures.push('empty-used-cell')
-  if (frames.some((frame) => frame.edgeTouch)) failures.push('cell-edge-contact')
+  if (frames.some((frame) => frame.edgeTouch)) warnings.push('cell-edge-contact')
   if (frames.some((frame) => frame.pasteClamped)) failures.push('paste-clamped')
-  if (frames.some((frame) => Number(frame.unmatchedComponentCount) > 0)) failures.push('detached-effect-contamination')
+  if (frames.some((frame) => Number(frame.unmatchedComponentCount) > 0)) warnings.push('detached-effect-contamination')
+  if (String(actionId) === 'jumping' && frames.some(frame => frame.groundingRejected === true)) warnings.push('jumping-grounding-correction-too-large')
   // Scale QA uses the final runtime cell when the processor supplied it. The
   // provider may legitimately frame different poses at different raw scales;
   // the processed output is the asset that ships and is normalized by the
@@ -60,17 +62,21 @@ const analyzeSpriteCandidate = ({ actionId, rawMetrics = {}, profile = {}, actio
   const crossActionScaleDrift = representativeHeight > 0
     ? Math.abs(representativeHeight - canonicalHeight) / canonicalHeight
     : 0
-  if (bodyScaleCv > (Number(profile.maxBodyScaleCv) || 0.08)) failures.push('body-scale-variance-high')
-  if (crossActionScaleDrift > (Number(profile.maxCrossActionScaleDrift) || 0.08)) failures.push('body-scale-profile-drift')
+  // A changing silhouette is expected during articulation, hair motion and
+  // self-occlusion. Geometry alone cannot establish changed identity.
+  if (bodyScaleCv > (Number(profile.maxBodyScaleCv) || 0.08)) warnings.push('body-scale-variance-high')
+  if (crossActionScaleDrift > (Number(profile.maxCrossActionScaleDrift) || 0.08)) warnings.push('body-scale-profile-drift')
   if (actionPolicy.anchorPolicy !== 'action-relative-root-v1' && anchorYStd > (Number(profile.maxAnchorYStd) || 0.05)) {
-    failures.push('anchor-baseline-drift')
+    warnings.push('anchor-baseline-drift')
   }
   const trajectory = rawMetrics.outputTrajectory || rawMetrics.rawTrajectory
   const jumpExcursion = trajectory
     ? Math.max(0, Number(trajectory.maxY) - Number(trajectory.minY))
     : 0
+  // Geometric excursion is evidence for the visual reviewer, not a proxy for
+  // whether the action reads as a jump at runtime size.
   if (String(actionId) === 'jumping' && jumpExcursion < (Number(actionPolicy.minJumpExcursionRatio) || 0.08)) {
-    failures.push('jumping-trajectory-missing')
+    warnings.push('jumping-trajectory-missing')
   }
   const normalizedFailures = unique(failures)
   return Object.freeze({
@@ -78,6 +84,7 @@ const analyzeSpriteCandidate = ({ actionId, rawMetrics = {}, profile = {}, actio
     actionId: String(actionId || ''),
     ok: normalizedFailures.length === 0,
     failures: normalizedFailures,
+    warnings: unique(warnings),
     metrics: Object.freeze({ bodyScaleCv, anchorYStd, crossActionScaleDrift, jumpExcursion, frameCount: frames.length })
   })
 }

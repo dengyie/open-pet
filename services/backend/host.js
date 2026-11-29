@@ -16,6 +16,7 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 20_000
 const DEFAULT_SESSION_TTL_MS = 30_000
 const DEFAULT_WEB_TOKEN_TTL_MS = 4 * 60 * 60 * 1_000
 const DEFAULT_PROVIDER_KEYS_FILE = ""
+const CREATOR_EXECUTION_TIMEOUT_MS = 43_560_000
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024
 const MAX_SESSION_BYTES = 1024 * 1024
 const MAX_WEB_LOGIN_BYTES = 16 * 1024
@@ -24,6 +25,11 @@ const REQUEST_TYPES = new Set([
 	"settings.apply.request", "settings.command.request", "secrets.persist.request",
 	"catalog.request", "pet-packs.request", "ai.talk.request", "actions.request",
 ])
+const shellRequestTimeoutMs = (body, fallback = 65_000) => (
+	body?.type === "creator.request" && new Set(["generate-character", "generate-action", "run-workflow", "retry-action", "retry-identity", "accept-identity", "accept-action-candidate"]).has(body.operation)
+		? CREATOR_EXECUTION_TIMEOUT_MS
+		: fallback
+)
 
 function safeEqual(left, right) {
 	if (typeof left !== "string" || typeof right !== "string") return false
@@ -289,7 +295,8 @@ export function createBackendHost(options = {}) {
 	async function requestShell(active, envelope, waitForReply = true) {
 		if (!active.bridgeReady || !active.bridgeToken) throw new Error("desktop Shell bridge is not connected")
 		const controller = new AbortController()
-		const timer = setTimeout(() => controller.abort(new Error("Shell bridge request timed out")), config.bridgeRequestTimeoutMs)
+		const timeoutMs = shellRequestTimeoutMs(envelope.body, config.bridgeRequestTimeoutMs)
+		const timer = setTimeout(() => controller.abort(new Error("Shell bridge request timed out")), timeoutMs)
 		timer.unref?.()
 		const reply = waitForReply ? new Promise((resolveReply, rejectReply) => {
 			active.pendingShell.set(envelope.id, { resolve: resolveReply, reject: rejectReply, timer })
@@ -795,6 +802,8 @@ export function createBackendHost(options = {}) {
 		getState: () => ({ status: session ? "ready" : "idle", mode: session?.resident ? "resident" : "session", port: config.port, bindHost: config.bindHost }),
 	}
 }
+
+export const __testInternals = { shellRequestTimeoutMs }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
 	const host = createBackendHost({

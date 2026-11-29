@@ -12,6 +12,11 @@ import type {
 
 export type CreatorPaneMode = 'new-character' | 'existing-character'
 
+const CHARACTER_ACTIONS = [
+  ['idle', '默认待机'], ['waving', '挥手'], ['jumping', '跳跃'], ['running-right', '左右奔跑'],
+  ['failed', '失落'], ['waiting', '等待'], ['running', '工作'], ['review', '检查']
+] as const
+
 interface NewCharacterDraft {
   characterName: string
   stylePrompt: string
@@ -58,7 +63,7 @@ export interface CreatorPaneProps {
   onGenerateExistingAction: () => void | Promise<void>
   onPreviewResult: () => void | Promise<void>
   onRestoreClickAction: () => void | Promise<void>
-  onRetryFullPetAction: (actionId: string) => void | Promise<void>
+  onRetryFullPetAction: (actionId: string, retainedCandidateId?: string) => void | Promise<void>
   onRetryFullPetIdentity: () => void | Promise<void>
   onAcceptCreatorIdentity: (candidateId: string, sha256: string, options: CandidateAcceptanceOptions) => void | Promise<void>
   onAcceptCreatorActionCandidate: (actionId: string, candidateId: string, sha256: string, options: CandidateAcceptanceOptions) => void | Promise<void>
@@ -189,7 +194,7 @@ const ActionMatrix = ({
   actions: CreatorActionAttemptViewState[]
   running: boolean
   canRepair: boolean
-  onRetryFullPetAction: (actionId: string) => void | Promise<void>
+  onRetryFullPetAction: (actionId: string, retainedCandidateId?: string) => void | Promise<void>
 }) => (
   <div className="creator-action-matrix" data-testid="creator-action-matrix">
     {actions.map((action) => (
@@ -234,7 +239,7 @@ const AssetReviewBench = ({
   actionAssets: CreatorActionAssetViewState[]
   processAssets?: CreatorActionAssetViewState[]
   onCopyText?: (text: string, label?: string, key?: string) => void | Promise<void>
-  onRetryFullPetAction: (actionId: string) => void | Promise<void>
+  onRetryFullPetAction: (actionId: string, retainedCandidateId?: string) => void | Promise<void>
   running: boolean
   canRepair: boolean
   onLoadAssetPreview?: (relativePath: string) => Promise<string>
@@ -651,11 +656,13 @@ const ActionCandidateReview = ({
   progress,
   running,
   onAcceptCreatorActionCandidate,
+  onRetryFullPetAction,
   onLoadAssetPreview
 }: {
   progress: CreatorWorkflowProgressViewState
   running: boolean
   onAcceptCreatorActionCandidate: (actionId: string, candidateId: string, sha256: string, options: CandidateAcceptanceOptions) => void | Promise<void>
+  onRetryFullPetAction: (actionId: string, retainedCandidateId?: string) => void | Promise<void>
   onLoadAssetPreview?: (relativePath: string) => Promise<string>
 }) => {
   const [confirmingKey, setConfirmingKey] = useState('')
@@ -702,6 +709,17 @@ const ActionCandidateReview = ({
                   >
                     {candidate.recommended ? '复用已有资产' : '按我的选择复用'}
                   </button>
+                  {candidate.candidateId.startsWith('video-') && !candidate.recommended && candidate.technicalEligible ? (
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={running}
+                      onClick={() => onRetryFullPetAction(actionId, candidate.candidateId)}
+                      data-testid={`creator-rereview-video-${actionId}-${candidate.candidateId}`}
+                    >
+                      用原视频重新处理和质检
+                    </button>
+                  ) : null}
                   {confirmingKey === key ? (
                     <div className="creator-quality-override-confirmation" data-testid={`creator-action-quality-override-${actionId}-${candidate.candidateId}`}>
                       <strong>该动作候选未达推荐标准</strong>
@@ -731,13 +749,24 @@ const ActionCandidateReview = ({
 
 const PackageQualityReview = ({ progress }: { progress: CreatorWorkflowProgressViewState }) => {
   const review = progress.qualityFirst?.packageReview
-  if (!review) return null
+  const repair = progress.qualityFirst?.finalPackageRepair
+  if (!review && !repair) return null
   return (
-    <div className={`creator-package-quality-review ${review.recommended ? 'ok' : 'error'}`} data-testid="creator-package-quality-review">
-      <strong>{review.recommended ? '最终包达到自动质量建议' : '最终包未达推荐标准，但已保留给你复查'}</strong>
-      {!review.recommended ? <span>质量系统只提供建议；你选择的候选、原始失败证据和最终审美决定均被保留。</span> : null}
-      {review.qualityWarningCodes.length ? <span className="creator-candidate-failures">质量建议：{review.qualityWarningCodes.join('、')}</span> : null}
-      {review.evidenceRelativePath ? <code title={review.evidenceRelativePath}>{review.evidenceRelativePath}</code> : null}
+    <div className={`creator-package-quality-review ${review?.recommended ? 'ok' : 'error'}`} data-testid="creator-package-quality-review">
+      {review ? <>
+        <strong>{review.recommended ? '最终包达到自动质量建议' : '最终包未达推荐标准，但已保留给你复查'}</strong>
+        {!review.recommended ? <span>质量系统只提供建议；你选择的候选、原始失败证据和最终审美决定均被保留。</span> : null}
+        {review.qualityWarningCodes.length ? <span className="creator-candidate-failures">质量建议：{review.qualityWarningCodes.join('、')}</span> : null}
+        {review.evidenceRelativePath ? <code title={review.evidenceRelativePath}>{review.evidenceRelativePath}</code> : null}
+      </> : null}
+      {repair ? <>
+        <strong>{repair.status === 'in-progress' ? '最终包返修进行中' : repair.status === 'completed' ? '最终包返修已完成' : '最终包返修已中断'}</strong>
+        <span>本轮已消耗，目标动作：{repair.targets.map(target => target.actionId).join('、') || '无可安全定位动作'}。中断时不会自动再次生成。</span>
+        {repair.targets.flatMap(target => target.failureCodes).length ? (
+          <span className="creator-candidate-failures">定位原因：{repair.targets.flatMap(target => target.failureCodes).join('、')}</span>
+        ) : null}
+        {repair.evidenceRelativePath ? <code title={repair.evidenceRelativePath}>{repair.evidenceRelativePath}</code> : null}
+      </> : null}
     </div>
   )
 }
@@ -785,7 +814,7 @@ const ResultCard = ({
   openingDashboard: boolean
   onPreviewResult: () => void | Promise<void>
   onRestoreClickAction: () => void | Promise<void>
-  onRetryFullPetAction: (actionId: string) => void | Promise<void>
+  onRetryFullPetAction: (actionId: string, retainedCandidateId?: string) => void | Promise<void>
   onRetryFullPetIdentity: () => void | Promise<void>
   onAcceptCreatorIdentity: (candidateId: string, sha256: string, options: CandidateAcceptanceOptions) => void | Promise<void>
   onAcceptCreatorActionCandidate: (actionId: string, candidateId: string, sha256: string, options: CandidateAcceptanceOptions) => void | Promise<void>
@@ -826,7 +855,6 @@ const ResultCard = ({
   const repairableActionIds = canRepairFullPet
     ? createUniqueActionIds([
       ...failedActionIds,
-      ...(basicActions?.omittedActionIds || []),
       ...(basicActions?.missingRequiredOfficialActionIds || []),
       ...progressActions.filter((action) => action.status === 'failed').map((action) => action.actionId)
     ]).filter((actionId) => actionId !== 'running-left' && !(canRecoverRunningLeft && actionId === 'running-right'))
@@ -834,6 +862,7 @@ const ResultCard = ({
   const canImportAvailable = result.run?.mode === 'full-pet' &&
     availableActionIds.length > 0 &&
     ['review-required', 'preview-ready', 'import-failed'].includes(String(result.state))
+  const canManageActions = canRepairFullPet && (availableActionIds.includes('idle') || progress?.qualityFirst?.actionResults?.idle?.ok === true)
   const previewActionId = String(
     result.clickAction ||
     result.importedAction?.actionId ||
@@ -855,6 +884,21 @@ const ResultCard = ({
         <span data-testid="creator-result-phase">阶段：{progress.phaseLabel}</span>
       ) : null}
       {progress ? <WorkflowProgressPanel progress={progress} /> : null}
+      {result.run?.mode === 'full-pet' && progress?.runStatus === 'failed' && !progress.qualityFirst ? (
+        <div className="creator-recovery-panel error" data-testid="creator-planning-failed">
+          <strong>主形象规划未完成</strong>
+          <span>{progress.failureReason || '规划模型请求失败；参考图和任务已保留，可以重试规划并继续生成。'}</span>
+          <button
+            type="button"
+            className="primary"
+            disabled={running}
+            onClick={onRetryFullPetIdentity}
+            data-testid="creator-retry-planning"
+          >
+            重试规划并生成主形象
+          </button>
+        </div>
+      ) : null}
       {progress?.qualityFirst?.identityReview?.candidates.length ? (
         <IdentityReviewPanel
           progress={progress}
@@ -869,6 +913,7 @@ const ResultCard = ({
           progress={progress}
           running={running}
           onAcceptCreatorActionCandidate={onAcceptCreatorActionCandidate}
+          onRetryFullPetAction={onRetryFullPetAction}
           onLoadAssetPreview={onLoadAssetPreview}
         />
       ) : null}
@@ -905,6 +950,11 @@ const ResultCard = ({
           canRepair={canRepairFullPet}
           onRetryFullPetAction={onRetryFullPetAction}
         />
+      ) : null}
+      {progress?.qualityFirst?.lastActionAttempt?.retainedPrevious && progress.qualityFirst.lastActionAttempt.ok === false ? (
+        <span className="creator-result-cta" data-testid="creator-action-replacement-failed">
+          {`动作 ${progress.qualityFirst.lastActionAttempt.actionId} 本次替换未完成，原动作仍已保留。`}
+        </span>
       ) : null}
       {(progressActions.length || actionAssets.length || processAssets.length) ? (
         <AssetReviewBench
@@ -958,6 +1008,22 @@ const ResultCard = ({
               onRecover={() => onRetryFullPetAction('running-left')}
             />
           ) : null}
+        </div>
+      ) : null}
+      {canManageActions && result.run?.runId ? (
+        <div className="creator-action-manager" data-testid="creator-action-manager">
+          <strong>角色动作</strong>
+          <p>默认形象和 idle 完成后即可使用。其他动作按需生成；替换失败会保留原动作。完成后导入更新即可在桌宠中使用。</p>
+          <div className="header-actions">
+            {CHARACTER_ACTIONS.map(([actionId, label]) => {
+              const available = availableActionIds.includes(actionId) || progress?.qualityFirst?.actionResults?.[actionId]?.ok === true
+              return <button key={actionId} type="button" className="ghost" disabled={running || previewing}
+                data-testid={`creator-manage-action-${actionId}`} onClick={() => onRetryFullPetAction(actionId)}>
+                {available ? '替换' : '生成'} {label}
+              </button>
+            })}
+          </div>
+          <span>新动作沿用默认形象与体型，首尾衔接 idle；左右奔跑一起更新。</span>
         </div>
       ) : null}
       {result.state === 'completed' ? (
@@ -1137,7 +1203,7 @@ export function CreatorPane({
       <header className="pane-header">
         <div>
           <h1>Create</h1>
-          <p>普通用户默认主路径：上传一张清晰来源图并可补充描述；OpenPet 会在内部准备角色锚定视图和动作锚定视图，上传的图片仍是身份最高优先级。</p>
+          <p>上传参考图并确认默认形象，先生成 idle 即可启用桌宠；其他动作之后随时单独添加或替换。</p>
         </div>
         <div className="segmented" role="group" aria-label="创建模式">
           <button

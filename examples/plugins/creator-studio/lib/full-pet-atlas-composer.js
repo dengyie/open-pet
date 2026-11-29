@@ -1,4 +1,3 @@
-const crypto = require('crypto')
 const sharp = require('sharp')
 const { sanitizeNearTransparentPixels } = require('./edge-background-cutout')
 const { OFFICIAL_FULL_PET_ROWS } = require('./full-pet-row-contract')
@@ -26,22 +25,38 @@ const countVisiblePixels = async (imagePath) => {
   return visiblePixels
 }
 
+const measureAlphaShape = async (imagePath) => {
+  const { data, info } = await sharp(imagePath).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  let count = 0
+  let minX = info.width, minY = info.height, maxX = -1, maxY = -1, sumX = 0, sumY = 0
+  for (let y = 0; y < info.height; y += 1) {
+    for (let x = 0; x < info.width; x += 1) {
+      if (data[(y * info.width + x) * info.channels + 3] <= 0) continue
+      count += 1
+      minX = Math.min(minX, x); minY = Math.min(minY, y)
+      maxX = Math.max(maxX, x); maxY = Math.max(maxY, y)
+      sumX += x; sumY += y
+    }
+  }
+  if (!count) return 'empty'
+  return [minX, minY, maxX, maxY, Math.round(sumX / count), Math.round(sumY / count)].join(':')
+}
+
 const countUniqueRowFrames = async ({ spritesheetPath, row }) => {
-  const hashes = new Set()
+  const shapes = new Set()
   for (let column = 0; column < row.frameCount; column += 1) {
-    const { data } = await sharp(spritesheetPath)
+    const frame = await sharp(spritesheetPath)
       .extract({
         left: column * CODEX_ATLAS.cellWidth,
         top: row.row * CODEX_ATLAS.cellHeight,
         width: CODEX_ATLAS.cellWidth,
         height: CODEX_ATLAS.cellHeight
       })
-      .ensureAlpha()
-      .raw()
-      .toBuffer({ resolveWithObject: true })
-    hashes.add(crypto.createHash('sha256').update(data).digest('hex'))
+      .png()
+      .toBuffer()
+    shapes.add(await measureAlphaShape(frame))
   }
-  return hashes.size
+  return shapes.size
 }
 
 const composeOfficialFullPetAtlas = async ({ outputPath, rowFramesByActionId }) => {

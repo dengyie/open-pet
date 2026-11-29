@@ -24,6 +24,11 @@ const ensureDataRelativePath = (dataDir, filePath) => {
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
     throw new Error(`Action checkpoint frame path escapes Creator Studio data directory: ${filePath}`)
   }
+  const realRoot = fs.realpathSync.native(dataDir)
+  const realFile = fs.realpathSync.native(absolute)
+  if (!realFile.startsWith(`${realRoot}${path.sep}`)) {
+    throw new Error(`Action checkpoint frame symlink escapes Creator Studio data directory: ${filePath}`)
+  }
   return { absolute, relative: relative.split(path.sep).join('/') }
 }
 
@@ -36,6 +41,8 @@ const normalizeResult = ({ dataDir, result }) => {
   const normalized = {
     actionId: result.actionId,
     ok: result.ok === true,
+    ...(typeof result.selectedCandidateId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(result.selectedCandidateId)
+      ? { selectedCandidateId: result.selectedCandidateId } : {}),
     outputCount: Number(result.outputCount || 0),
     ...(Array.isArray(result.requestIds) ? { requestIds: normalizeRequestIds(result.requestIds) } : {}),
     ...(result.model ? { model: result.model } : {}),
@@ -104,17 +111,23 @@ const writeCheckpointFile = ({ dataDir, runId, checkpoints, now = () => new Date
   return next
 }
 
-const writeActionCheckpoint = ({ dataDir, runId, result, now = () => new Date().toISOString() }) => {
+const writeActionCheckpoints = ({ dataDir, runId, results, now = () => new Date().toISOString() }) => {
+  if (!Array.isArray(results) || results.length === 0) throw new Error('Action checkpoint batch requires results')
+  const actionIds = results.map(result => result?.actionId)
+  if (actionIds.some(id => typeof id !== 'string' || !/^[a-z][a-z-]{0,63}$/.test(id))) throw new Error('Action checkpoint batch has an invalid action id')
+  if (new Set(actionIds).size !== actionIds.length) throw new Error('Action checkpoint batch has duplicate actions')
+  const updatedAt = now()
+  // Resolve and hash every row before touching the durable checkpoint file.
+  const prepared = results.map(result => ({ ...normalizeResult({ dataDir, result }), updatedAt }))
   const checkpoints = readActionCheckpoints({ dataDir, runId })
   checkpoints.actions = checkpoints.actions || {}
-  checkpoints.actions[result.actionId] = {
-    ...normalizeResult({ dataDir, result }),
-    updatedAt: now()
-  }
-  const written = writeCheckpointFile({ dataDir, runId, checkpoints, now })
-  return written.actions[result.actionId]
+  for (const result of prepared) checkpoints.actions[result.actionId] = result
+  return writeCheckpointFile({ dataDir, runId, checkpoints, now: () => updatedAt }).actions
 }
 
+const writeActionCheckpoint = ({ dataDir, runId, result, now }) => (
+  writeActionCheckpoints({ dataDir, runId, results: [result], now })[result.actionId]
+)
 const normalizeInvalidationReason = (value, fallback) => (
   String(value || '').trim().slice(0, 160) || fallback
 )
@@ -204,5 +217,6 @@ module.exports = {
   invalidateAllActionCheckpoints,
   readActionCheckpoints,
   resolveReusableActionResult,
-  writeActionCheckpoint
+  writeActionCheckpoint,
+  writeActionCheckpoints
 }

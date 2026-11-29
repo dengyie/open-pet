@@ -1,0 +1,101 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const path = require('node:path')
+
+const harness = async ({ stopMotion = async () => {} } = {}) => {
+  const elements = {}, callbacks = {}, timers = [], motionStarts = [], moves = []
+  const style = () => ({ setProperty() {} })
+  for (const id of ['pet', 'cat', 'bubble', 'menu', 'custom-cursor-overlay']) elements[id] = {
+    style: style(), classList: { add() {}, remove() {}, contains() { return false } },
+    addEventListener() {}, setPointerCapture() {}, appendChild() {}
+  }
+  const actions = [{ id: 'idle', sprite: 'idle.webp', loop: true, frameCount: 1, frameMs: 100, frameWidth: 192, frameHeight: 208 },
+    { id: 'jumping', sprite: 'jump.webp', loop: false, frameCount: 120, frameMs: 50, frameWidth: 300, frameHeight: 208, atlas: { columns: 8, rows: 15 }, motion: { type: 'jump' } },
+    ...['running-right', 'running-left'].map(id => ({ id, sprite: 'run.webp', loop: true, frameCount: 48, frameMs: 42, frameWidth: 192, frameHeight: 208, atlas: { columns: 8, rows: 6 } }))]
+  const context = { console, document: { getElementById: id => elements[id], documentElement: { style: style() }, body: { style: style() } }, window: {
+    Image: class { set src(value) { this.onload?.() } },
+    innerWidth: 104, innerHeight: 176, clearTimeout() {}, setTimeout: cb => { timers.push(cb); return timers.length }, setInterval() {}, addEventListener() {},
+    OpenPetActionMotion: { createActionMotionController: options => {
+      callbacks.turn = options.onTurn
+      callbacks.complete = options.onComplete
+      return { start: async action => { motionStarts.push(action.id) }, stop: stopMotion }
+    } },
+    petAPI: { getAnimations: async () => ({ actions, defaultAction: 'idle', clickAction: 'idle' }), getMovementState: async () => ({ atLeft: true }),
+      setViewport() {}, setMousePassthrough() {}, recordAppLog() {}, onSettingsChanged() {}, onPetSay() {}, onAnimationsChanged() {},
+      onPetAction: cb => { callbacks.action = cb }, onPetMenuCommand() {}, getBounds: async () => ({ x: 0, y: 0 }), moveBy: async delta => { moves.push(delta); return { x: 0, y: 0 } } }
+  } }
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../apps/desktop/renderer.js'), 'utf8'), context)
+  await Promise.resolve(); await Promise.resolve()
+  return { context, elements, callbacks, motionStarts, moves }
+}
+
+test('native video atlases advance onto the next row instead of sampling outside the image', async () => {
+  const h = await harness()
+  h.callbacks.action({ actionId: 'running-right' })
+  vm.runInNewContext('state.frameIndex = 8; renderCurrentFrame()', h.context)
+  assert.equal(h.elements.cat.style.backgroundPositionX, '0px')
+  assert.equal(h.elements.cat.style.backgroundPositionY, '-104px')
+  vm.runInNewContext('state.frameIndex = 47; renderCurrentFrame()', h.context)
+  assert.equal(h.elements.cat.style.backgroundPositionX, '-672px')
+  assert.equal(h.elements.cat.style.backgroundPositionY, '-520px')
+})
+
+test('walking uses directional video frames with a single movement driver', async () => {
+  const h = await harness()
+  await vm.runInNewContext('toggleWalk()', h.context)
+  assert.equal(vm.runInNewContext('state.action', h.context), 'running-right')
+  assert.equal(h.motionStarts.includes('running-right'), false)
+  await vm.runInNewContext('tickWalk()', h.context)
+  assert.equal(h.moves.length, 1)
+  vm.runInNewContext('turnWalk()', h.context)
+  assert.equal(vm.runInNewContext('state.action', h.context), 'running-left')
+  await vm.runInNewContext('toggleWalk()', h.context)
+  assert.equal(vm.runInNewContext('state.action', h.context), 'idle')
+})
+
+test('boundary sprite switch preserves the existing run controller', async () => {
+  const h = await harness()
+  h.callbacks.action({ actionId: 'running-right' })
+  const starts = h.motionStarts.length
+  h.callbacks.turn(-1)
+  assert.equal(vm.runInNewContext('state.action', h.context), 'running-left')
+  assert.equal(h.motionStarts.length, starts)
+})
+
+test('extra horizontal jump canvas does not reduce the displayed body scale', async () => {
+  const h = await harness()
+  const dims = vm.runInNewContext('getDisplayDimensions({ frameWidth: 336, frameHeight: 208, motion: { type: "jump" } })', h.context)
+  assert.equal(dims.fitScale, 1)
+  assert.equal(dims.height, 208)
+  assert.equal(dims.width, 336)
+  assert.ok(vm.runInNewContext('getDisplayDimensions({ frameWidth: 336, frameHeight: 208 }).fitScale', h.context) < 1, 'ordinary large sprites retain the existing display cap')
+})
+
+test('movement completion cannot skip the final jumping pose before its frame duration elapses', async () => {
+  const h = await harness()
+  h.callbacks.action({ actionId: 'jumping' })
+  vm.runInNewContext('state.frameIndex = 118; renderCurrentFrame()', h.context)
+  h.callbacks.complete('jumping')
+  assert.equal(vm.runInNewContext('state.action', h.context), 'jumping', 'motion timer must not preempt the frame player')
+  vm.runInNewContext('tickFrame()', h.context)
+  assert.equal(vm.runInNewContext('state.frameIndex', h.context), 119)
+  assert.equal(vm.runInNewContext('state.action', h.context), 'jumping', 'canonical landing frame must be displayed')
+  vm.runInNewContext('tickFrame()', h.context)
+  assert.equal(vm.runInNewContext('state.action', h.context), 'idle')
+  h.callbacks.action({ actionId: 'running-right' })
+  h.callbacks.complete('running-right')
+  assert.equal(vm.runInNewContext('state.action', h.context), 'idle', 'looping running still ends when motion completes')
+})
+
+test('pointer release during native motion cancellation cannot resurrect a drag', async () => {
+  const stopped = Promise.withResolvers()
+  const h = await harness({ stopMotion: () => stopped.promise })
+  const down = vm.runInNewContext('onPointerDown({ button: 0, pointerId: 7, clientX: 10, clientY: 10, screenX: 50, screenY: 50 })', h.context)
+  assert.equal(vm.runInNewContext('state.drag.pointerId', h.context), 7)
+  vm.runInNewContext('onPointerUp({ pointerId: 7, clientX: 10, clientY: 10, screenX: 50, screenY: 50 })', h.context)
+  stopped.resolve()
+  await down
+  assert.equal(vm.runInNewContext('state.drag', h.context), null)
+})
