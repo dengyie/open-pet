@@ -314,6 +314,19 @@ const normalizeEndpointForLog = (baseUrl) => {
 }
 
 const sanitizeDiagnosticText = (value) => sanitizeLogText(value, { maxChars: 240 })
+const providerErrorDiagnostic = error => {
+  if (error?.providerStatus) return 'AI provider returned an error response'
+  if (error?.providerCode === 'response_parse_failed') return 'AI provider response body could not be parsed'
+  if (error?.providerCode === 'response_too_large') return 'AI provider response exceeded the configured limit'
+  if (error?.name === 'TimeoutError') return 'AI provider request timed out'
+  if (error?.name === 'AbortError') return 'AI provider request canceled'
+  if (error instanceof StructuredToolArgumentsError) return 'AI provider returned invalid tool arguments'
+  return 'AI provider request failed'
+}
+const safeTransportDiagnostic = (value) => {
+  const normalized = String(value || '').trim()
+  return /^[A-Za-z0-9_.:-]{1,80}$/.test(normalized) ? normalized : ''
+}
 
 const resolveRuntimeProviderConfig = (config, label = 'AI') => {
   const normalized = normalizeCompletionConfig(config)
@@ -1342,7 +1355,10 @@ const createAiService = ({
           providerCode: error?.providerCode || '',
           durationMs: Date.now() - startedAt,
           elapsedMs: Date.now() - startedAt,
-          errorName: sanitizeDiagnosticText(error?.name || 'Error')
+          errorName: sanitizeDiagnosticText(error?.name || 'Error'),
+          transportErrorName: sanitizeDiagnosticText(error?.cause?.name || ''),
+          transportErrorCode: safeTransportDiagnostic(error?.cause?.code || error?.code),
+          errorMessage: providerErrorDiagnostic(error)
         }
       })
       throw error
@@ -1670,9 +1686,7 @@ const createAiService = ({
           chunkCount,
           partialReplyChars: reply.length,
           errorName: sanitizeDiagnosticText(reportedError?.name || 'Error'),
-          errorMessage: reportedError?.providerStatus
-            ? 'AI provider returned an error response'
-            : sanitizeDiagnosticText(reportedError?.diagnosticMessage || reportedError?.message)
+          errorMessage: providerErrorDiagnostic(reportedError)
         }
       })
       throw reportedError
@@ -1791,7 +1805,12 @@ const createAiService = ({
         details: {
           ...baseDetails,
           status: error?.providerStatus || response?.status || 0,
-          elapsedMs: Date.now() - startedAt
+          providerCode: error?.providerCode || '',
+          elapsedMs: Date.now() - startedAt,
+          errorName: sanitizeDiagnosticText(error?.name || 'Error'),
+          transportErrorName: sanitizeDiagnosticText(error?.cause?.name || ''),
+          transportErrorCode: safeTransportDiagnostic(error?.cause?.code || error?.code),
+          errorMessage: providerErrorDiagnostic(error)
         }
       })
       throw error

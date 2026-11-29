@@ -130,7 +130,7 @@ const createPetMovementPolicy = ({ screen }) => {
     const bounds = getAllowedLandingBounds(display, windowBounds)
     const requestedLanding = {
       x: Math.round(currentLanding.x + (Number(delta?.x) || 0)),
-      y: normalizedSettings.grounded ? bounds.groundY : Math.round(currentLanding.y + (Number(delta?.y) || 0))
+      y: normalizedSettings.grounded && delta?.motion !== 'jump' ? bounds.groundY : Math.round(currentLanding.y + (Number(delta?.y) || 0))
     }
 
     let minLandingX = bounds.minLandingX

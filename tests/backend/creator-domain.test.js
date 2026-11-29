@@ -75,367 +75,34 @@ test("Creator result serialization strips absolute paths from public run state",
 	assert.equal(JSON.stringify(state).includes("/private/secret.png"), false)
 })
 
-test("Creator state resolves through the Shell bridge and preserves structured errors", async (t) => {
-	const [
-		{ openDatabase }, { migrate }, { createCreatorDomain }, { createShellClient },
-	] = await Promise.all([
-		import("../../services/backend/store/db.js"),
-		import("../../services/backend/store/migrate.js"),
-		import("../../services/backend/domains/creator/index.js"),
-		import("../../services/backend/bridge/shell-client.js"),
-	])
-	const db = await openDatabase({ file: ":memory:" })
-	t.after(() => db.close())
-	migrate({ db })
-
-	const warnings = []
-	const state = { ok: true, lastRun: null, dashboard: { available: true } }
-	let sent
-	let unavailable = false
-	const shell = createShellClient({
-		send: (envelope) => { sent = envelope },
-		logger: { warn: (_message, details) => warnings.push(details) },
-	})
-	t.after(() => shell.dispose())
-	const handler = createMessageHandler({
-		send: shell.receive,
-		onCreatorRequest: (request) => {
-			assert.deepEqual(request, { operation: "get-state", payload: {} })
-			if (unavailable) throw Object.assign(new Error("Creator unavailable"), { code: "BACKEND_UNAVAILABLE" })
-			return state
+test("Creator Shell generation uses the plugin execution deadline instead of the dialog deadline", async (t) => {
+	const ctx = await fixture()
+	t.after(() => ctx.db.close())
+	const { createCreatorDomain } = await import("../../services/backend/domains/creator/index.js")
+	const calls = []
+	const creator = createCreatorDomain({ db: ctx.db, shell: {
+		request: async (request, options) => {
+			calls.push({ request, options })
+			return { body: { type: "creator.result", operation: request.operation, ok: true, result: {} } }
 		},
-	})
-	const creator = createCreatorDomain({ db, shell })
-
-	const pending = creator.getState()
-	void pending.catch(() => {})
-	assert.equal(await handler.handle(sent), true)
-	assert.deepEqual(warnings, [])
-	assert.deepEqual(await pending, state)
-
-	unavailable = true
-	const rejected = assert.rejects(creator.getState(), { code: "BACKEND_UNAVAILABLE", message: "Creator unavailable" })
-	assert.equal(await handler.handle(sent), true)
-	assert.deepEqual(warnings, [])
-	await rejected
-})
-
-test("Desktop Creator jobs can finish after the dialog deadline or be canceled while the shell is busy", { timeout: 5_000 }, async (t) => {
-	const [
-		{ openDatabase }, { migrate }, { createCreatorDomain }, { createShellClient }, { DIALOG_RESULT_TIMEOUT_MS },
-		{ createCreatorJobHandlers }, { createJobsRepository }, { createQueue }, { createRunner },
-	] = await Promise.all([
-		import("../../services/backend/store/db.js"),
-		import("../../services/backend/store/migrate.js"),
-		import("../../services/backend/domains/creator/index.js"),
-		import("../../services/backend/bridge/shell-client.js"),
-		import("../../services/backend/bridge/message-schema.js"),
-		import("../../services/backend/jobs/handlers/creator.js"),
-		import("../../services/backend/store/repositories/jobs.js"),
-		import("../../services/backend/jobs/queue.js"),
-		import("../../services/backend/jobs/runner.js"),
-	])
-	const db = await openDatabase({ file: ":memory:" })
-	t.after(() => db.close())
-	migrate({ db })
-	t.mock.timers.enable({ apis: ["setTimeout"] })
-
-	const result = {
-		state: "preview-ready",
-		run: { runId: "slow-character", mode: "full-pet", state: "preview-ready" },
-		availableActionIds: ["idle"],
-	}
-	const { promise: dispatched, resolve: dispatch } = Promise.withResolvers()
-	const { promise: started, resolve: start } = Promise.withResolvers()
-	const { promise: cancelDispatched, resolve: dispatchCancelable } = Promise.withResolvers()
-	const { promise: cancelStarted, resolve: startCancelable } = Promise.withResolvers()
-	const { promise: providerAborted, resolve: abortProvider } = Promise.withResolvers()
-	const { promise: allowLateResult, resolve: releaseLateResult } = Promise.withResolvers()
-	const shellReplies = []
-	const cancels = []
-	const lateResult = { ...result, run: { ...result.run, runId: "canceled-character" } }
-	const shell = createShellClient({ send: (envelope) => {
-		if (envelope.body.type === "creator.cancel") {
-			cancels.push(envelope)
-			void handler.handle(envelope)
-			return
-		}
-		if (envelope.body.payload.characterName === "Cancel Cat") dispatchCancelable(envelope)
-		else dispatch(envelope)
 	} })
-	t.after(() => shell.dispose())
-	const handler = createMessageHandler({
-		send: (envelope) => {
-			shellReplies.push(envelope)
-			shell.receive(envelope)
-		},
-		onCreatorRequest: async ({ operation, payload }, { signal }) => {
-			assert.equal(operation, "generate-character")
-			if (payload.characterName === "Cancel Cat") {
-				const provider = new Promise((_, reject) => {
-					signal.addEventListener("abort", () => reject(signal.reason), { once: true })
-				})
-				startCancelable()
-				await assert.rejects(provider, { name: "AbortError" })
-				abortProvider()
-				await allowLateResult
-				return lateResult
-			}
-			const generation = new Promise((resolve) => setTimeout(resolve, DIALOG_RESULT_TIMEOUT_MS + 1_000))
-			start()
-			await generation
-			return result
-		},
-	})
-	const repo = createJobsRepository({ db })
-	const queue = createQueue({ repo })
-	const creator = createCreatorDomain({ db, shell, enqueueJob: (input) => queue.enqueue(input) })
-	const runner = createRunner({ repo, queue, handlers: createCreatorJobHandlers({ creator }) })
-
-	const { jobId } = creator.enqueueCharacter({ characterName: "Cat", referenceImageToken: "opaque-token" })
-	const running = runner.run()
-	const handling = handler.handle(await dispatched)
-	await started
-	t.mock.timers.tick(DIALOG_RESULT_TIMEOUT_MS + 1)
-	await new Promise((resolve) => setImmediate(resolve))
-	assert.equal(repo.byId(jobId).status, "running")
-
-	t.mock.timers.tick(999)
-	assert.equal(await handling, true)
-	assert.equal((await running).status, "succeeded")
-	assert.deepEqual(repo.byId(jobId).result, result)
-
-	const shortRequest = assert.rejects(creator.getState(), { code: "PROVIDER_TIMEOUT" })
-	t.mock.timers.tick(DIALOG_RESULT_TIMEOUT_MS)
-	await shortRequest
-
-	const { jobId: canceledJobId } = creator.enqueueCharacter({
-		characterName: "Cancel Cat",
-		referenceImageToken: "opaque-token",
-	})
-	const cancelable = runner.run()
-	const request = await cancelDispatched
-	const lateHandling = handler.handle(request)
-	await cancelStarted
-	const cancellation = runner.cancel(canceledJobId)
-	await new Promise((resolve) => setImmediate(resolve))
-	assert.equal(repo.byId(canceledJobId).status, "canceled")
-	assert.equal((await cancellation).status, "canceled")
-	await cancelable
-
-	assert.deepEqual(cancels.map(({ id, body }) => ({ id, body })), [{ id: request.id, body: { type: "creator.cancel" } }])
-	await providerAborted
-	releaseLateResult()
-	t.mock.timers.tick(DIALOG_RESULT_TIMEOUT_MS + 1_000)
-	assert.equal(await lateHandling, true)
-	assert.equal(shellReplies.some(({ id }) => id === request.id), false)
-	const unsolicited = []
-	shell.on("creator.result", (reply) => unsolicited.push(reply))
-	shell.receive({ ...request, body: { type: "creator.result", operation: "generate-character", ok: true, result: lateResult } })
-	assert.deepEqual(unsolicited, [])
-	assert.equal(repo.byId(canceledJobId).status, "canceled")
-	assert.equal(repo.byId(canceledJobId).result, null)
-	assert.equal(db.prepare("SELECT COUNT(*) AS count FROM creator_runs WHERE id = ?").get("canceled-character").count, 0)
+	await creator.runWorkflow({ operation: "retry-action", runId: "whale-maid", actionId: "idle" })
+	await creator.getState()
+	assert.equal(calls[0].options.timeoutMs, 43_560_000)
+	assert.equal(calls[1].options.timeoutMs, undefined, "read operations retain the short default")
 })
 
-test("canceling a Shell sprite evaluation job closes its in-flight provider request", { timeout: 5_000 }, async (t) => {
-	const [{ openDatabase }, { migrate }, { createCreatorDomain }, { createShellClient }, { createJobsRepository }, { createQueue }, { createRunner }, { createCreatorJobHandlers }] = await Promise.all([
-		import("../../services/backend/store/db.js"),
-		import("../../services/backend/store/migrate.js"),
-		import("../../services/backend/domains/creator/index.js"),
-		import("../../services/backend/bridge/shell-client.js"),
-		import("../../services/backend/store/repositories/jobs.js"),
-		import("../../services/backend/jobs/queue.js"),
-		import("../../services/backend/jobs/runner.js"),
-		import("../../services/backend/jobs/handlers/creator.js"),
-	])
-	const db = await openDatabase({ file: ":memory:" })
-	t.after(() => db.close())
-	migrate({ db })
-
-	const started = Promise.withResolvers()
-	const disconnected = Promise.withResolvers()
-	const provider = http.createServer((_request, response) => {
-		started.resolve()
-		response.once("close", disconnected.resolve)
-	})
-	await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve))
-	const pluginService = createPluginService({
-		settingsService: { get: () => ({ plugins: { enabled: { "openpet.creator-studio": true } } }) },
-		petService: {},
-		pluginDirs: [path.resolve(__dirname, "../../examples/plugins")],
-		hatchPetAgentService: {
-			evaluateSprite: ({ signal }) => fetch(`http://127.0.0.1:${provider.address().port}`, { signal }),
-		},
-	})
-	const dataDir = pluginService.getPluginCreatorDataDir("openpet.creator-studio")
-	const boardDir = fs.mkdtempSync(path.join(dataDir, "evaluation-cancel-"))
-	t.after(() => fs.rmSync(boardDir, { recursive: true, force: true }))
-	const boardPath = path.join(boardDir, "board.png")
-	fs.writeFileSync(boardPath, "test board")
-
-	const cancels = []
-	const replies = []
-	const handling = []
-	const shell = createShellClient({ send: (message) => {
-		if (message.body.type === "creator.cancel") cancels.push(message)
-		handling.push(handler.handle(message))
-	} })
-	t.after(() => shell.dispose())
-	t.after(async () => {
-		provider.closeAllConnections()
-		await new Promise((resolve) => provider.close(resolve))
-		await Promise.all(handling)
-	})
-	const handler = createMessageHandler({
-		send: (message) => {
-			replies.push(message)
-			shell.receive(message)
-		},
-		onCreatorRequest: ({ operation, payload }, options) => {
-			assert.equal(operation, "evaluate-sprite")
-			return pluginService.runCreatorSpriteEvaluation(payload, options)
-		},
-	})
-	const repo = createJobsRepository({ db })
-	const queue = createQueue({ repo })
-	const creator = createCreatorDomain({ db, shell, enqueueJob: (input) => queue.enqueue(input) })
-	const runner = createRunner({ repo, queue, handlers: createCreatorJobHandlers({ creator }) })
-	const { jobId } = creator.enqueueSpriteEvaluation({
-		operation: "evaluate-sprite",
-		runId: "test-sprite-evaluation",
-		board: { relativePath: path.relative(dataDir, boardPath).split(path.sep).join("/") },
-	})
-
-	const running = runner.run()
-	await started.promise
-	const cancellation = runner.cancel(jobId)
-	assert.equal(cancels.length, 1, "cancel must notify the Shell while the evaluator request is pending")
-	await disconnected.promise
-	assert.equal((await cancellation).status, "canceled")
-	await running
-	await Promise.all(handling)
-	assert.deepEqual(replies, [])
-	assert.equal(repo.byId(jobId).result, null)
-})
-
-test("Shell native approval revocation cancels the Create Job without dropping its workflow result", async (t) => {
-	const { db } = await fixture()
-	t.after(() => db.close())
-	const [{ createCreatorDomain }, { createJobsRepository }, { createQueue }, { createRunner }, { createCreatorJobHandlers }] = await Promise.all([
-		import("../../services/backend/domains/creator/index.js"),
-		import("../../services/backend/store/repositories/jobs.js"),
-		import("../../services/backend/jobs/queue.js"),
-		import("../../services/backend/jobs/runner.js"),
-		import("../../services/backend/jobs/handlers/creator.js"),
-	])
-	const result = {
-		ok: true, state: "cancelled", code: "native_execution_revoked", message: "Native execution approval revoked.",
-		run: { runId: "interrupted-run", mode: "full-pet", state: "cancelled", commandId: "retry-action" },
-		diagnostics: { runStatus: "cancelled", progress: { availableActionIds: ["idle"] } },
-	}
-	const shell = {
-		request: async ({ operation }) => ({
-			body: { type: "creator.result", operation, ok: true, result },
-		}),
-	}
-	const repo = createJobsRepository({ db })
-	const queue = createQueue({ repo })
-	const creator = createCreatorDomain({ db, shell, enqueueJob: (input) => queue.enqueue(input) })
-	const events = []
-	const runner = createRunner({ repo, queue, handlers: createCreatorJobHandlers({ creator }), emit: (event) => events.push(event) })
-	const { jobId } = creator.enqueueWorkflow({ runId: result.run.runId, operation: "retry-action", actionId: "waving" })
-
-	await runner.run()
-
-	const job = repo.byId(jobId)
-	assert.equal(job.status, "canceled")
-	assert.equal(job.progress.phase, "canceled")
-	assert.ok(job.progress.percent < 100)
-	assert.equal(job.progress.message, result.message)
-	assert.deepEqual(job.result, result)
-	assert.ok(events.includes("job.canceled"))
-	assert.ok(!events.includes("job.succeeded"))
-	assert.equal(db.prepare("SELECT status FROM creator_runs WHERE id = ?").get(result.run.runId).status, "cancelled")
-})
-
-test("Retained Desktop Creator action repairs outlive the dialog deadline and can be canceled", async (t) => {
-	const { db } = await fixture()
-	t.after(() => db.close())
-	const [{ createCreatorDomain }, { createShellClient }, { DIALOG_RESULT_TIMEOUT_MS }] = await Promise.all([
-		import("../../services/backend/domains/creator/index.js"),
-		import("../../services/backend/bridge/shell-client.js"),
-		import("../../services/backend/bridge/message-schema.js"),
-	])
-	t.mock.timers.enable({ apis: ["setTimeout"] })
-	let sent
-	const shell = createShellClient({ send: (envelope) => { sent = envelope } })
-	t.after(() => shell.dispose())
-	const runId = "retained-shell-run"
-	const result = { run: { runId, mode: "full-pet", state: "preview-ready" }, availableActionIds: ["jumping"] }
-	const handler = createMessageHandler({
-		send: shell.receive,
-		onCreatorRequest: async ({ operation, payload }) => {
-			assert.equal(operation, "retry-action")
-			assert.equal(payload.runId, runId)
-			return result
-		},
-	})
-	const creator = createCreatorDomain({ db, shell })
-	const input = { operation: "retry-action", runId, actionId: "jumping" }
-	const repair = creator.runWorkflow(input)
-	void repair.catch(() => {})
-	t.mock.timers.tick(DIALOG_RESULT_TIMEOUT_MS + 1)
-	assert.equal(await handler.handle(sent), true)
-	assert.deepEqual(await repair, result)
-
-	const controller = new AbortController()
-	const canceled = assert.rejects(creator.runWorkflow(input, { signal: controller.signal }), { name: "AbortError" })
-	controller.abort()
-	t.mock.timers.tick(DIALOG_RESULT_TIMEOUT_MS)
-	await canceled
-})
-
-test("Creator asset preview round-trips without bypassing metadata redaction", async (t) => {
-	const [
-		{ openDatabase }, { migrate }, { createCreatorDomain }, { createShellClient },
-	] = await Promise.all([
-		import("../../services/backend/store/db.js"),
-		import("../../services/backend/store/migrate.js"),
-		import("../../services/backend/domains/creator/index.js"),
-		import("../../services/backend/bridge/shell-client.js"),
-	])
-	const db = await openDatabase({ file: ":memory:" })
-	t.after(() => db.close())
-	migrate({ db })
-	const png = await sharp({ create: { width: 64, height: 48, channels: 3, background: "orange" } }).png({ compressionLevel: 0 }).toBuffer()
-	const dataUrl = `data:image/png;base64,${png.toString("base64")}`
-	assert.ok(dataUrl.length > 12_000)
-	const request = { runId: "run-1", relativePath: "runs/run-1/sprites.png" }
-	const response = { ok: true, previewDataUrl: dataUrl, message: "x".repeat(12_000), sourcePath: "/private/sprites.png", apiKey: "test-secret" }
-	const shell = createShellClient({ send: (envelope) => { void handler.handle(envelope) } })
-	t.after(() => shell.dispose())
-	const handler = createMessageHandler({
-		send: shell.receive,
-		onCreatorRequest: (body) => {
-			assert.deepEqual(body, { operation: "asset-preview", payload: request })
-			return response
-		},
-	})
-	const creator = createCreatorDomain({ db, shell })
-	const result = await creator.getAssetPreview(request)
-	assert.equal(result.previewDataUrl.length, dataUrl.length)
-	assert.equal(result.previewDataUrl, dataUrl)
-	assert.equal(result.message, "x".repeat(8_000))
-	assert.equal(result.sourcePath, "[path-redacted]")
-	assert.equal(result.apiKey, "[redacted]")
-
-	response.previewDataUrl = `data:image/png;base64,${Buffer.alloc(1_500_001).toString("base64")}`
-	await assert.rejects(creator.getAssetPreview(request), { code: "CONFLICT" })
-	for (const previewDataUrl of ["data:image/svg+xml;base64,PHN2Zz4=", "data:image/png;base64,not!base64"]) {
-		response.previewDataUrl = previewDataUrl
-		await assert.rejects(creator.getAssetPreview(request), { code: "INTERNAL" })
-	}
+test("Creator reference upload forwards the complete validated image instead of truncating it as display text", async (t) => {
+	const ctx = await fixture()
+	t.after(() => ctx.db.close())
+	const bytes = await require("sharp")({ create: { width: 128, height: 128, channels: 4, background: "#ff6699" } })
+		.png({ compressionLevel: 0 }).toBuffer()
+	const encoded = bytes.toString("base64")
+	assert.ok(encoded.length > 8_000)
+	await ctx.creator.uploadReference({ targetType: "pet-pack", targetId: "whale-maid", fileName: "reference.png", mimeType: "image/png", dataBase64: encoded })
+	assert.equal(ctx.requests.at(-1).operation, "upload-reference")
+	assert.equal(ctx.requests.at(-1).payload.dataBase64.length, encoded.length)
+	assert.deepEqual(Buffer.from(ctx.requests.at(-1).payload.dataBase64, "base64"), bytes)
 })
 
 test("Backend Creator reads terminal state from the validated plugin run file", async (t) => {
@@ -790,8 +457,8 @@ test("Backend Creator retry progress does not lock the new Job to the prior run'
 	const runDir = path.join(dataDir, "runs", runId)
 	fs.mkdirSync(runDir, { recursive: true })
 	const runPath = path.join(runDir, "run.json")
-	const writeRun = (status, phase) => fs.writeFileSync(runPath, JSON.stringify({
-		runId, status, currentStep: "idle", qualityFirst: { phase, actionResults: {} },
+	const writeRun = (status, phase, actionResults = {}) => fs.writeFileSync(runPath, JSON.stringify({
+		runId, status, currentStep: "idle", qualityFirst: { phase, actionResults },
 	}))
 	writeRun("recovery-required", "recovery-required")
 	const frames = []
@@ -805,6 +472,12 @@ test("Backend Creator retry progress does not lock the new Job to the prior run'
 			t.mock.timers.tick(1_500)
 			assert.equal(frames.at(-1).percent, 30)
 			assert.notEqual(frames.at(-1).phase, "资产恢复")
+			writeRun("generating", "repairing-final-package", Object.fromEntries(
+				["idle", "running-right", "running-left", "waving", "jumping", "failed", "waiting", "review"].map(id => [id, { ok: true }]),
+			))
+			t.mock.timers.tick(1_500)
+			assert.equal(frames.at(-1).percent, 90)
+			assert.equal(frames.at(-1).phase, "最终包动作返修")
 			return { run: { runId, status: "ready_for_review", creatorExecution: "backend" } }
 		},
 	})

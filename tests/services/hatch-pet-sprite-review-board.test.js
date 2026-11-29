@@ -286,3 +286,50 @@ test('final summary preserves airborne motion instead of trimming each represent
   })
   assert.ok(centers[0] - centers[1] > 60, `the summary must preserve jump displacement (${centers.join(', ')})`)
 })
+
+test('partial package proof compacts only available rows without losing phases, row identity or shared scale', async () => {
+  const dir = createTempDir()
+  const atlasPath = path.join(dir, 'partial.png')
+  const rows = require('../../examples/plugins/creator-studio/lib/full-pet-row-contract').OFFICIAL_FULL_PET_ROWS.filter(row => ['idle', 'waving', 'failed'].includes(row.id))
+  const composites = []
+  for (const row of rows) for (let index = 0; index < row.frameCount; index++) {
+    const width = row.id === 'failed' ? 90 : 60
+    const input = await sharp({ create: { width, height: 110, channels: 4, background: { r: 40 + index * 25, g: 40 + row.row * 30, b: 190, alpha: 1 } } }).png().toBuffer()
+    composites.push({ input, left: index * 192 + Math.floor((192 - width) / 2), top: row.row * 208 + 49 })
+  }
+  await sharp({ create: { width: 1536, height: 1872, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite(composites).png().toFile(atlasPath)
+  const board = await createFinalPackageEvaluatorBoard({ sourcePath: atlasPath, canonicalPath: atlasPath, actionReviewPath: atlasPath, atlasPath,
+    availableActionIds: ['failed', 'idle', 'waving'], outputPath: path.join(dir, 'proof.png') })
+  assert.equal(board.height, 1280, 'three rows need three 256px proof bands instead of nine mostly blank bands')
+  const sequences = board.regions.filter(region => region.role === 'final-action-sequence')
+  assert.deepEqual(sequences.map(region => [region.regionId, region.y, region.height]), [
+    ['sequence-idle', 512, 256], ['sequence-waving', 768, 256], ['sequence-failed', 1024, 256]
+  ])
+  const widths = []
+  for (const [rowIndex, row] of rows.entries()) {
+    const region = sequences[rowIndex]
+    assert.equal(region.width, row.frameCount * 256)
+    for (let index = 0; index < row.frameCount; index++) {
+      const { data, info } = await sharp(board.path).extract({ left: index * 256, top: region.y, width: 256, height: region.height }).raw().toBuffer({ resolveWithObject: true })
+      let left = 256, right = -1, count = 0
+      for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) {
+        const i = (y * info.width + x) * info.channels
+        if (data[i] === 40 + index * 25 && data[i + 1] === 40 + row.row * 30 && data[i + 2] === 190) {
+          count++; left = Math.min(left, x); right = Math.max(right, x)
+        }
+      }
+      assert.ok(count > 12000, `${row.id} phase ${index} must remain readable inside its declared sequence`)
+      if (index === 0) widths[rowIndex] = right - left + 1
+    }
+  }
+  assert.equal(widths[0], widths[1], 'equal subjects keep equal scale across actions')
+  assert.ok(widths[2] / widths[0] > 1.4 && widths[2] / widths[0] < 1.6, 'real size drift must not be normalized away')
+  const persisted = JSON.parse(fs.readFileSync(board.metadataPath, 'utf8'))
+  assert.deepEqual(persisted.regions, board.regions)
+  assert.equal(persisted.sha256, board.sha256)
+  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(board.path)).digest('hex'), board.sha256)
+  for (const availableActionIds of [[], ['idle', 'idle'], ['unknown-action']]) {
+    await assert.rejects(createFinalPackageEvaluatorBoard({ sourcePath: atlasPath, canonicalPath: atlasPath, actionReviewPath: atlasPath, atlasPath,
+      availableActionIds, outputPath: path.join(dir, 'invalid.png') }), /available.*action/i)
+  }
+})

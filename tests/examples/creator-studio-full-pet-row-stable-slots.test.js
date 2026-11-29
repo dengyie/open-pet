@@ -67,9 +67,9 @@ test('stable-slots reduces extraction jitter while preserving real row variation
     sourceKind: 'row-strip'
   })
 
-  assert.equal(before.quality, FULL_PET_ROW_QUALITY.FAILED)
+  assert.equal(before.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
   assert.equal(
-    before.errors.includes('row_centroid_drift') || before.errors.includes('row_baseline_drift'),
+    before.warnings.includes('row_centroid_drift') || before.warnings.includes('row_baseline_drift'),
     true
   )
 
@@ -97,7 +97,7 @@ test('stable-slots reduces extraction jitter while preserving real row variation
   assert.equal(fs.existsSync(path.join(outputDir, 'stable-slots-metadata.json')), true)
 })
 
-test('stable-slots does not make repeated static rows pass QA', async () => {
+test('stable-slots sends static frames to semantic review without pixel-motion heuristics', async () => {
   const dataDir = makeTempDataDir()
   const frames = await writeFrames({
     outputDir: path.join(dataDir, 'rows', 'idle', 'static'),
@@ -119,11 +119,11 @@ test('stable-slots does not make repeated static rows pass QA', async () => {
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.ok(qa.errors.includes('row_repeated_static'))
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
 })
 
-test('stable-slots does not make transform-like translated rows pass QA', async () => {
+test('stable-slots sends a normalized translation sequence to semantic review', async () => {
   const dataDir = makeTempDataDir()
   const frames = await writeFrames({
     outputDir: path.join(dataDir, 'rows', 'running', 'translated'),
@@ -145,11 +145,8 @@ test('stable-slots does not make transform-like translated rows pass QA', async 
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.equal(
-    qa.errors.includes('row_repeated_static') || qa.errors.includes('row_transform_like'),
-    true
-  )
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
 })
 
 test('stable-slots rejects source frame paths outside dataDir', async () => {

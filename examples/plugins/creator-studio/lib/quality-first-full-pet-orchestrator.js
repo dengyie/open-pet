@@ -1,4 +1,5 @@
 const crypto = require('node:crypto')
+const { finalizePackageWithRepair } = require('./final-package-workflow')
 const {
   createCandidateSelection,
   normalizeStoredCandidateDecision
@@ -111,6 +112,8 @@ const publicActionResult = (result) => ({
   disposition: String(result?.disposition || ''),
   selectedCandidateId: normalizeId(result?.selectedCandidateId),
   failureCode: String(result?.failureCode || ''),
+  ...(normalizeSafeRelativePath(result?.failureEvidenceRelativePath)
+    ? { failureEvidenceRelativePath: normalizeSafeRelativePath(result.failureEvidenceRelativePath) } : {}),
   diversityStatus: result?.diversityStatus === 'degraded' ? 'degraded' : 'sufficient',
   warningCodes: unique(result?.warningCodes).slice(0, 16),
   distinctCandidateCount: Math.max(0, Number(result?.distinctCandidateCount) || 0),
@@ -139,6 +142,7 @@ const createQualityFirstFullPetOrchestrator = ({
   createCharacterScaleProfile,
   mirrorRunningLeft,
   persistActionResult = async () => {},
+  persistActionResults = null,
   persistScaleProfile = async () => {},
   finalizePackage = async () => null,
   createRecoveryBundle = async () => null,
@@ -184,6 +188,7 @@ const createQualityFirstFullPetOrchestrator = ({
         selectedCanonical: selection.selectedCanonical,
         acceptedCanonical: identityReviewRequired ? null : selection.selectedCanonical,
         actionResults: {},
+        ...(run?.qualityFirst?.finalPackageRepair ? { finalPackageRepair: run.qualityFirst.finalPackageRepair } : {}),
         passingCandidateCount: selection.passingCandidateCount,
         requireIdentityReviewBeforeActions: identityReviewRequired,
         nextAction: identityReviewRequired ? 'accept-canonical-identity' : 'generate-idle'
@@ -199,7 +204,7 @@ const createQualityFirstFullPetOrchestrator = ({
     })
   }
 
-  const continueWithCanonicalIdentity = async ({ run, candidate, plan, actions = [], finalPackageActionId, persistRunState = async () => {} } = {}) => {
+  const continueWithCanonicalIdentity = async ({ run, candidate, plan, actions = [], finalPackageActionId, allowPartialActions = false, persistRunState = async () => {} } = {}) => {
     const state = run?.qualityFirst || {}
     const canonicalCandidates = Array.isArray(state.canonicalCandidates)
       ? state.canonicalCandidates.map((entry) => ({
@@ -232,7 +237,7 @@ const createQualityFirstFullPetOrchestrator = ({
       }
     }
     await persistRunState(acceptedRun)
-    const actionResults = {}
+    let actionResults = {}
     let durableRun = { ...acceptedRun, qualityFirst: { ...acceptedRun.qualityFirst, actionResults } }
     const recover = async (reason) => {
       const recovery = await createRecoveryBundle({ run: durableRun, actionResults, reason })
@@ -248,23 +253,18 @@ const createQualityFirstFullPetOrchestrator = ({
       return durableRun
     }
     const saveCheckpoint = async (input) => {
-      try {
-        await persistActionResult({ ...input, canonical: selectedCandidate })
-        return true
-      } catch {
-        recordEvent({ scope: 'action', status: 'failed', runId: normalizeId(run?.runId), actionId: input.actionId, failureCode: 'action_checkpoint_write_failed' })
-        return false
-      }
+      await persistActionResult({ ...input, canonical: selectedCandidate })
+      return true
     }
     const actionFailed = ({ actionId, error }) => {
       const failureCode = executionFailureCode(error, 'action_generation_error')
       recordEvent({ scope: 'action', status: 'failed', runId: normalizeId(run?.runId), actionId, failureCode, message: String(error?.message || error).slice(0, 240) })
       return { ok: false, actionId, disposition: actionId === 'idle' ? 'blocked' : 'omitted', failureCode, candidates: [] }
     }
-    const runActionWithEvents = async ({ actionId, profile = null }) => {
+    const runActionWithEvents = async ({ actionId, profile = null, reasonDirectedRepair = false, forceNewVideoBatch = false, failureCodes = [] }) => {
       recordEvent({ scope: 'action', status: 'started', runId: normalizeId(run?.runId), actionId })
       try {
-        const result = await runQualityFirstAction({ actionId, plan, canonical: selectedCandidate, profile })
+        const result = await runQualityFirstAction({ actionId, plan, canonical: selectedCandidate, profile, reasonDirectedRepair, forceNewVideoBatch, failureCodes })
         recordEvent({
           scope: 'action',
           status: result?.ok === true ? 'completed' : 'failed',
@@ -279,12 +279,33 @@ const createQualityFirstFullPetOrchestrator = ({
         })
         return result
       } catch (error) {
-        return actionFailed({ actionId, error })
+        recordEvent({ scope: 'action', status: 'failed', runId: normalizeId(run?.runId), actionId, failureCode: String(error?.code || 'action_generation_error'), message: String(error?.message || error).slice(0, 240) })
+        const evidence = normalizeSafeRelativePath(error?.evidenceRelativePath)
+        // A reviewed source-pose refusal belongs to this optional action. Keep
+        // its evidence and continue independent actions; never reinterpret
+        // budget, integrity, persistence or repair errors as art rejections.
+        if (!reasonDirectedRepair && ['jumping', 'running'].includes(actionId) &&
+          error?.code === 'action_pose_visual_gate_failed' &&
+          evidence.startsWith(`runs/${normalizeId(run?.runId)}/references/${actionId}/`) && evidence.endsWith('-verdict.json')) {
+          return { ok: false, actionId, failureCode: error.code, failureEvidenceRelativePath: evidence, candidates: [] }
+        }
+        if (!reasonDirectedRepair && allowPartialActions && actionId !== 'idle' &&
+          (!error?.code || ['provider_request_error', 'provider_transport_failed', 'provider_timeout', 'video_generation_failed'].includes(error.code)) &&
+          !isHatchPetBudgetError(error) && error?.name !== 'AbortError' && error?.code !== 'ABORT_ERR' &&
+          error?.code !== 'video_generation_outcome_unknown' &&
+          !(error?.retryable === false && /^video_/.test(error?.code || '') && error?.code !== 'video_generation_failed')) {
+          return actionFailed({ actionId, error })
+        }
+        throw error
       }
     }
-    const idle = await runActionWithEvents({ actionId: 'idle' })
-    if (!await saveCheckpoint({ actionId: 'idle', result: idle, profile: null })) return recover('action_checkpoint_write_failed')
+    const idle = await runActionWithEvents({ actionId: 'idle', forceNewVideoBatch: true })
+    await persistActionResult({ actionId: 'idle', result: idle, canonical: selectedCandidate, profile: null })
     actionResults.idle = publicActionResult(idle)
+    durableRun = {
+      ...acceptedRun,
+      qualityFirst: { ...acceptedRun.qualityFirst, actionResults }
+    }
     await persistRunState(durableRun)
     if (!idle?.ok) {
       return recover(isHatchPetBudgetError({ code: idle?.failureCode }) ? idle.failureCode : 'idle_generation_failed')
@@ -293,7 +314,8 @@ const createQualityFirstFullPetOrchestrator = ({
     await persistScaleProfile({ profile, canonical: selectedCandidate, idle })
     if (!await saveCheckpoint({ actionId: 'idle', result: idle, profile })) return recover('action_checkpoint_write_failed')
     actionResults.idle = { ...publicActionResult(idle), scaleProfileHash: profile.hash }
-    const requestedActions = unique(actions.length ? actions : ACTION_ORDER)
+    // The plan is the stable action catalog; initial scheduling only needs idle.
+    const requestedActions = unique(actions.length ? actions : ['idle'])
     const orderedActions = ACTION_ORDER.filter((actionId) => requestedActions.includes(actionId) && actionId !== 'idle')
     durableRun = {
       ...durableRun,
@@ -333,11 +355,20 @@ const createQualityFirstFullPetOrchestrator = ({
       }
       if (!await saveCheckpoint({ actionId, result, profile })) return recover('action_checkpoint_write_failed')
       actionResults[actionId] = publicActionResult(result)
+      // Publish the completed checkpoint before dependent mirror work. A
+      // thrown mirror must not hide a paid, accepted right-facing action.
+      durableRun = {
+        ...durableRun,
+        updatedAt: now(),
+        qualityFirst: { ...durableRun.qualityFirst, actionResults: { ...actionResults } }
+      }
+      await persistRunState(durableRun)
       if (actionId === 'running-right' && result?.ok && typeof mirrorRunningLeft === 'function') {
         let mirrored
         try {
           mirrored = await mirrorRunningLeft({ source: result, profile, canonical: selectedCandidate })
         } catch (error) {
+          if (!allowPartialActions || isHatchPetBudgetError(error) || error?.name === 'AbortError' || error?.code === 'ABORT_ERR') throw error
           mirrored = actionFailed({ actionId: 'running-left', error })
         }
         if (!await saveCheckpoint({ actionId: 'running-left', result: mirrored, profile })) return recover('action_checkpoint_write_failed')
@@ -352,27 +383,14 @@ const createQualityFirstFullPetOrchestrator = ({
       }
       await persistRunState(durableRun)
     }
-    const failedOptional = Object.entries(actionResults)
-      .filter(([actionId, result]) => actionId !== 'idle' && result?.ok !== true)
-      .map(([actionId]) => actionId)
-    let packageResult
-    try {
-      packageResult = await finalizePackage({
-        run: durableRun, canonical: selectedCandidate, profile, actionResults,
-        ...(finalPackageActionId ? { finalPackageActionId } : {})
-      })
-    } catch (error) {
-      if (isHatchPetBudgetError(error) || error?.code === 'action_checkpoint_invalid') {
-        return recover(executionFailureCode(error, 'quality_first_final_package_failed'))
-      }
-      throw error
-    }
-    if (!packageResult || typeof packageResult !== 'object' || !packageResult.artifacts || typeof packageResult.artifacts !== 'object') {
-      const error = new Error('Quality-first final package artifacts are missing')
-      error.code = 'quality_first_final_package_missing'
-      error.retryable = false
-      throw error
-    }
+    const finalized = await finalizePackageWithRepair({
+      run: durableRun, canonical: selectedCandidate, profile, actionResults, finalPackageActionId, repairableActionIds: orderedActions,
+      finalizePackage, runAction: runActionWithEvents, mirrorRunningLeft, persistActionResult, persistActionResults,
+      persistRunState, serializeActionResult: publicActionResult, now
+    })
+    durableRun = finalized.run
+    actionResults = finalized.actionResults
+    const { packageResult } = finalized
     const { artifacts: packageArtifacts, ...publicPackageResult } = packageResult && typeof packageResult === 'object'
       ? packageResult
       : {}
@@ -390,7 +408,9 @@ const createQualityFirstFullPetOrchestrator = ({
         phase: 'ready_for_review',
         actionResults,
         scaleProfileHash: profile.hash,
-        omittedActionIds: failedOptional,
+        omittedActionIds: Object.entries(actionResults)
+          .filter(([actionId, result]) => actionId !== 'idle' && result?.ok !== true)
+          .map(([actionId]) => actionId),
         ...(packageResult ? { package: publicPackageResult } : {}),
         nextAction: 'human-review'
       }
@@ -429,6 +449,7 @@ const createQualityFirstFullPetOrchestrator = ({
     return continueWithCanonicalIdentity({
       run,
       candidate: { ...normalizedCandidate, selection },
+      allowPartialActions: true,
       plan,
       actions,
       persistRunState

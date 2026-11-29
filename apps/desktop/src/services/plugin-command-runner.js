@@ -31,6 +31,7 @@ const readCommandResult = (stdoutText) => {
 
 const runPluginCommandEntryProcess = async ({
   plugin,
+  projectRoot,
   commandEntry,
   commandId,
   payload,
@@ -93,6 +94,7 @@ const runPluginCommandEntryProcess = async ({
       OPENPET_DATA_DIR: creatorDirs.dataDir,
       OPENPET_CACHE_DIR: creatorDirs.cacheDir,
       OPENPET_LOG_DIR: creatorDirs.logDir,
+      ...(projectRoot ? { OPENPET_APP_ROOT: projectRoot } : {}),
       OPENPET_BRIDGE_URL: bridgeBaseUrl,
       OPENPET_BRIDGE_TOKEN: bridgeToken
     },

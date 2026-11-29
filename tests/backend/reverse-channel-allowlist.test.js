@@ -52,6 +52,14 @@ async function contractBackendToShellTypes() {
 }
 
 	describe("T28 reverse-channel allowlist", () => {
+	it("uses unique message discriminators in both bridge directions and parses startup", async () => {
+		const { backendToShellSchema, shellToBackendSchema } = await import("@openpet/contracts")
+		for (const schema of [backendToShellSchema, shellToBackendSchema]) {
+			const types = schema.options.map(option => option.shape.type.value)
+			assert.equal(new Set(types).size, types.length, "duplicate bridge types prevent every message from being parsed")
+		}
+		assert.equal(shellToBackendSchema.safeParse({ type: "init", userDataDir: "/tmp/openpet-test" }).success, true)
+	})
 	it("keeps the Backend and Shell allowlists exactly aligned with the contract types", async () => {
 		const backendSchema = await import("../../services/backend/bridge/message-schema.js")
 
@@ -59,6 +67,14 @@ async function contractBackendToShellTypes() {
 		assert.deepEqual(backendSchema.BACKEND_TO_SHELL_TYPES, EXPECTED_BACKEND_TO_SHELL_TYPES)
 		assert.deepEqual(SHELL_BACKEND_TO_SHELL_TYPES, EXPECTED_BACKEND_TO_SHELL_TYPES)
 		assert.equal(new Set(SHELL_BACKEND_TO_SHELL_TYPES).size, 26)
+	})
+
+	it("accepts the AI host reply emitted by the Shell and rejects ambiguous result bodies", async () => {
+		const { shellToBackendSchema } = await import("@openpet/contracts")
+		assert.equal(shellToBackendSchema.safeParse({ type: "ai.host.result", operation: "context", ok: true, result: { actions: [] } }).success, true)
+		assert.equal(shellToBackendSchema.safeParse({ type: "ai.host.result", operation: "present", ok: false, error: "unavailable" }).success, true)
+		assert.equal(shellToBackendSchema.safeParse({ type: "ai.host.result", operation: "context", ok: true, result: {}, error: "unexpected" }).success, false)
+		assert.equal(shellToBackendSchema.safeParse({ type: "ai.host.result", operation: "present", ok: false, result: {} }).success, false)
 	})
 
 	it("drops malformed and non-allowlisted envelopes and logs each rejection", async () => {

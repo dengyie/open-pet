@@ -1,4 +1,14 @@
-export async function runCreatorProviderCall({ pluginId, payload = {}, signal = null, actionImageRetry, actionEvaluatorRetry, hatchAgentFactory, operation } = {}) {
+// The video owner service treats any defined resumeTask exclusively as receipt
+// recovery. It validates that receipt and never falls back to a generation POST.
+export async function runCreatorVideoCall(options = {}) {
+	if (options.payload?.resumeTask !== undefined) {
+		if (typeof options.operation !== "function") throw new TypeError("Creator video recovery operation is required")
+		return options.operation({ signal: options.signal ?? null })
+	}
+	return runCreatorProviderCall(options)
+}
+
+export async function runCreatorProviderCall({ pluginId, payload = {}, signal = null, hatchAgentFactory, actionImageRetry, actionEvaluatorRetry, operation } = {}) {
 	if (typeof operation !== "function") throw new TypeError("Creator Provider operation is required")
 	const runId = String(payload?.runId || "").trim()
 	const shouldAccount = pluginId === "openpet.creator-studio" && runId

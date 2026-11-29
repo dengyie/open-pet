@@ -5,6 +5,14 @@ const { selectFrameIndexes } = require('./video-frame-extractor')
 
 const decoderError = (message, code = 'video_decoder_invalid') => Object.assign(new Error(message), { code })
 
+// A balanced expression keeps ffmpeg's expression parser depth bounded even for
+// 120+ samples, while selecting exactly the source indexes recorded as evidence.
+const balancedSelection = indexes => {
+  if (indexes.length === 1) return `eq(n\\,${indexes[0]})`
+  const middle = Math.floor(indexes.length / 2)
+  return `(${balancedSelection(indexes.slice(0, middle))}+${balancedSelection(indexes.slice(middle))})`
+}
+
 const safeRelative = (value, label) => {
   const normalized = String(value || '').trim().replace(/\\/g, '/')
   if (!normalized || normalized.startsWith('/') || normalized.split('/').includes('..') || /^[a-zA-Z]:\//.test(normalized)) {
@@ -79,6 +87,7 @@ const extractVideoFrames = async ({
   fps = 12,
   maxFrames = 32,
   minFrames = maxFrames,
+  maxDimension = null,
   loop = false,
   ffmpegPath = 'ffmpeg',
   ffprobePath = 'ffprobe',
@@ -96,12 +105,14 @@ const extractVideoFrames = async ({
   if (!Number.isInteger(normalizedMaxFrames) || normalizedMaxFrames < 1 || normalizedMaxFrames > 128) throw decoderError('Video decode frame limit is invalid')
   if (!Number.isInteger(normalizedMinFrames) || normalizedMinFrames < 1 || normalizedMinFrames > normalizedMaxFrames) throw decoderError('Video decode minimum frame count is invalid')
   if (typeof loop !== 'boolean') throw decoderError('Video decode loop must be a boolean')
+  if (maxDimension !== null && (!Number.isInteger(maxDimension) || maxDimension < 128 || maxDimension > 2048)) throw decoderError('Video decode dimension limit is invalid')
   const sourceFrameCount = await probeFrameCount({ videoPath: inputPath, dataDir, ffprobePath, spawnImpl, signal })
   const usableFrameCount = sourceFrameCount - (loop ? 1 : 0)
   if (usableFrameCount < normalizedMinFrames) throw decoderError('Provider video contains fewer distinct frames than the action contract', 'video_decoder_frame_count_mismatch')
   const selectedCount = Math.min(usableFrameCount, normalizedMaxFrames)
   const selection = selectFrameIndexes({ sourceFrameCount, sourceFps: 1, targetFrameCount: selectedCount, targetFps: normalizedFps, loop })
-  const selectFilter = selection.indexes.map((index) => `eq(n\\,${index})`).join('+')
+  const scaleFilter = maxDimension === null ? '' : `,scale=${maxDimension}:${maxDimension}:force_original_aspect_ratio=decrease`
+  const selectFilter = `select=${balancedSelection(selection.indexes)}${scaleFilter},setpts=N/${normalizedFps}/TB`
   fs.mkdirSync(absoluteOutputDir, { recursive: true })
   const outputPattern = path.join(absoluteOutputDir, '%04d.png')
   await runProcess({
@@ -112,7 +123,7 @@ const extractVideoFrames = async ({
     unavailableMessage: 'ffmpeg is required to decode Provider videos',
     startFailedMessage: 'ffmpeg failed to start',
     failedMessage: 'ffmpeg failed to decode the video',
-    args: ['-hide_banner', '-loglevel', 'error', '-i', inputPath, '-vf', `select=${selectFilter},setpts=N/${normalizedFps}/TB`, '-vsync', '0', '-frames:v', String(selectedCount), '-y', outputPattern]
+    args: ['-hide_banner', '-loglevel', 'error', '-i', inputPath, '-vf', selectFilter, '-fps_mode', 'passthrough', '-frames:v', String(selectedCount), '-y', outputPattern]
   })
   const framePaths = fs.readdirSync(absoluteOutputDir)
     .filter((entry) => /^\d{4}\.png$/.test(entry))

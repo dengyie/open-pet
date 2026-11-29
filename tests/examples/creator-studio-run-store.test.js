@@ -7,6 +7,8 @@ const path = require('node:path')
 const {
   GENERATION_COMMAND_TERMINATED_REASON,
   createRun,
+  createGenerationLease,
+  createGenerationLeaseHeartbeat,
   materializeBackendReferenceForRun,
   appendRunLog,
   readRunLogs,
@@ -15,6 +17,7 @@ const {
   resolveRunId,
   writeRun
 } = require('../../examples/plugins/creator-studio/lib/run-store')
+const { GENERATION_LEASE_HEARTBEAT_INTERVAL_MS } = require('../../examples/plugins/creator-studio/lib/full-pet-workflow-contract')
 
 const makeDataDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-creator-run-store-'))
 
@@ -151,4 +154,102 @@ test('run journal preserves valid events and reports malformed JSONL lines', () 
   assert.equal(logs.at(-1).event, 'run.log-corrupt-line')
   assert.equal(logs.at(-1).data.lineNumber, 2)
   assert.equal(JSON.stringify(logs).includes('{"truncated"'), false)
+})
+
+test('saving progress from an older snapshot cannot expire the active generation lease', () => {
+  const dataDir = makeDataDir()
+  const startedAt = '2026-07-15T00:00:00.000Z'
+  const run = createRun({ dataDir, now: () => startedAt })
+  const generating = writeRun({ dataDir, run: {
+    ...run, status: 'generating',
+    generationLease: createGenerationLease({ commandId: 'run-step', startedAt, leaseId: 'active' })
+  } })
+  writeRun({ dataDir, run: {
+    ...generating,
+    generationLease: { ...generating.generationLease, heartbeatAt: '2026-07-15T00:05:30.000Z' }
+  } })
+
+  const progress = writeRun({ dataDir, run: {
+    ...generating, currentStep: 'waving', qualityFirst: { actionResults: { idle: { ok: true } } }
+  } })
+  assert.equal(progress.generationLease.heartbeatAt, '2026-07-15T00:05:30.000Z')
+  assert.deepEqual(recoverStaleGeneratingRuns({ dataDir, now: () => '2026-07-15T00:06:00.000Z' }), [])
+  const stored = readRun({ dataDir, runId: run.runId })
+  assert.equal(stored.status, 'generating')
+  assert.equal(stored.currentStep, 'waving')
+  assert.equal(stored.qualityFirst.actionResults.idle.ok, true)
+
+  const replacement = writeRun({ dataDir, run: {
+    ...stored, generationLease: createGenerationLease({ startedAt, leaseId: 'replacement' })
+  } })
+  assert.equal(replacement.generationLease.heartbeatAt, startedAt)
+  writeRun({ dataDir, run: { ...replacement, status: 'ready_for_review', generationLease: undefined } })
+  assert.equal(readRun({ dataDir, runId: run.runId }).generationLease, undefined)
+})
+
+test('heartbeat survives a transient storage failure and renews on the next tick', (t) => {
+  const dataDir = makeDataDir()
+  const startedAt = '2026-07-15T00:00:00.000Z'
+  const renewedAt = '2026-07-15T00:00:30.000Z'
+  const run = createRun({ dataDir, now: () => startedAt })
+  writeRun({ dataDir, run: { ...run, status: 'generating', generationLease: createGenerationLease({ startedAt, leaseId: 'active' }) } })
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const stop = createGenerationLeaseHeartbeat({ dataDir, runId: run.runId, leaseId: 'active', now: () => renewedAt })
+  t.after(stop)
+  const rename = fs.renameSync
+  const fault = t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) })
+  assert.doesNotThrow(() => t.mock.timers.tick(GENERATION_LEASE_HEARTBEAT_INTERVAL_MS))
+  assert.equal(readRun({ dataDir, runId: run.runId }).generationLease.heartbeatAt, startedAt)
+  assert.equal(readRunLogs({ dataDir, runId: run.runId }).at(-1).event, 'generate.heartbeat-failed')
+  fault.mock.mockImplementation(rename)
+  t.mock.timers.tick(GENERATION_LEASE_HEARTBEAT_INTERVAL_MS)
+  assert.equal(readRun({ dataDir, runId: run.runId }).generationLease.heartbeatAt, renewedAt)
+  stop()
+  const writes = t.mock.method(fs, 'renameSync')
+  t.mock.timers.tick(GENERATION_LEASE_HEARTBEAT_INTERVAL_MS)
+  assert.equal(writes.mock.callCount(), 0)
+})
+
+test('heartbeat bounds diagnostics when both renewal and the journal are unavailable', (t) => {
+  const dataDir = makeDataDir()
+  const startedAt = '2026-07-15T00:00:00.000Z'
+  const run = createRun({ dataDir, now: () => startedAt })
+  writeRun({ dataDir, run: { ...run, status: 'generating', generationLease: createGenerationLease({ startedAt, leaseId: 'active' }) } })
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const stop = createGenerationLeaseHeartbeat({ dataDir, runId: run.runId, leaseId: 'active' })
+  t.after(stop)
+  const warnings = t.mock.method(console, 'warn', () => {})
+  const unavailable = () => { throw Object.assign(new Error('private path must not appear in diagnostics'), { code: 'EIO' }) }
+  const rename = t.mock.method(fs, 'renameSync', unavailable)
+  t.mock.method(fs, 'appendFileSync', unavailable)
+  assert.doesNotThrow(() => t.mock.timers.tick(3 * GENERATION_LEASE_HEARTBEAT_INTERVAL_MS))
+  assert.equal(warnings.mock.callCount(), 1)
+  assert.equal(warnings.mock.calls[0].arguments[0], 'Creator Studio generation heartbeat failed: EIO')
+  assert.equal(readRun({ dataDir, runId: run.runId }).generationLease.heartbeatAt, startedAt)
+  rename.mock.restore()
+  t.mock.timers.tick(GENERATION_LEASE_HEARTBEAT_INTERVAL_MS)
+  const renewed = readRun({ dataDir, runId: run.runId })
+  assert.notEqual(renewed.generationLease.heartbeatAt, startedAt)
+  // An independent later failure is observable again after recovery.
+  t.mock.method(fs, 'renameSync', unavailable)
+  assert.doesNotThrow(() => t.mock.timers.tick(GENERATION_LEASE_HEARTBEAT_INTERVAL_MS))
+  assert.equal(warnings.mock.callCount(), 2)
+})
+
+test('an old heartbeat cannot renew a replacement lease or a completed run', (t) => {
+  const dataDir = makeDataDir()
+  const startedAt = '2026-07-15T00:00:00.000Z'
+  const run = createRun({ dataDir, now: () => startedAt })
+  const active = writeRun({ dataDir, run: { ...run, status: 'generating', generationLease: createGenerationLease({ startedAt, leaseId: 'active' }) } })
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const stop = createGenerationLeaseHeartbeat({ dataDir, runId: run.runId, leaseId: 'active' })
+  t.after(stop)
+  writeRun({ dataDir, run: { ...active, generationLease: createGenerationLease({ startedAt, leaseId: 'replacement' }) } })
+  t.mock.timers.tick(GENERATION_LEASE_HEARTBEAT_INTERVAL_MS)
+  assert.equal(readRun({ dataDir, runId: run.runId }).generationLease.heartbeatAt, startedAt)
+  writeRun({ dataDir, run: { ...active, status: 'ready_for_review', generationLease: undefined } })
+  t.mock.timers.tick(GENERATION_LEASE_HEARTBEAT_INTERVAL_MS)
+  const completed = readRun({ dataDir, runId: run.runId })
+  assert.equal(completed.status, 'ready_for_review')
+  assert.equal(completed.generationLease, undefined)
 })

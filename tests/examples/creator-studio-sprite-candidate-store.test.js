@@ -14,6 +14,14 @@ const {
 const createDataDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-candidate-store-'))
 const sha256 = (filePath) => crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
 
+for (const strategyId of ['../escape', 'video/model', 'video model', 'a'.repeat(81), '.hidden']) {
+  test(`candidate store omits invalid strategy identifiers: ${strategyId}`, () => {
+    const record = writeCandidateRecord({ dataDir: createDataDir(), runId: 'invalid-strategy', scope: 'action-waving',
+      candidate: { candidateId: 'candidate-1', strategyId } })
+    assert.equal(Object.hasOwn(record.candidate, 'strategyId'), false)
+  })
+}
+
 test('candidate store writes atomic hash-verified relative asset records', () => {
   const dataDir = createDataDir()
   const assetPath = path.join(dataDir, 'runs', 'run-1', 'raw.png')
@@ -33,8 +41,8 @@ test('candidate store writes atomic hash-verified relative asset records', () =>
       requestId: 'provider-request-1',
       traceContext: { runId: 'run-1', actionId: 'waving', stage: 'action-candidate', candidateId: 'candidate-1' },
       artifacts: [{ role: 'raw-sheet', path: assetPath, sha256: sha256(assetPath) }],
-      qa: { ok: false, failures: ['cell-edge-contact'] },
-      gate: { ok: false, outcome: 'repair', failures: ['visual-score-overall-below-minimum'] },
+      qa: { ok: false, failures: ['cell-edge-contact'], warnings: ['body-scale-profile-drift'] },
+      gate: { version: 2, policy: 'dynamic-perceptual-v1', ok: false, outcome: 'repair', failures: ['visual-score-overall-below-minimum'], warnings: ['visual-defect-style-drift'] },
       ignoredSecret: 'sk-private'
     }
   })
@@ -42,6 +50,9 @@ test('candidate store writes atomic hash-verified relative asset records', () =>
   assert.equal(record.relativePath, 'runs/run-1/candidates/action-waving/candidate-1/candidate.json')
   assert.equal(record.candidate.artifacts[0].relativePath, 'runs/run-1/raw.png')
   assert.equal(record.candidate.gate.outcome, 'repair')
+  assert.deepEqual(record.candidate.qa.warnings, ['body-scale-profile-drift'])
+  assert.equal(record.candidate.gate.policy, 'dynamic-perceptual-v1')
+  assert.deepEqual(record.candidate.gate.warnings, ['visual-defect-style-drift'])
   assert.equal(record.candidate.requestId, 'provider-request-1')
   assert.equal(record.candidate.strategyId, 'identity-strict-motion-v1')
   assert.equal(record.candidate.traceContext.actionId, 'waving')

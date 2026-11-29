@@ -457,9 +457,14 @@ const getKeyframePoseInstruction = ({ action = {}, keyframeRole = 'start' } = {}
   const isStart = /start|first|neutral/i.test(normalizeText(keyframeRole))
   const animationType = inferAnimationType(action)
   const changesFacing = hasExplicitFacing(action)
-  if (isWorkStateAction(action)) {
+  if (isWorkStateAction(action) || getActionId(action) === 'review') {
+    const leadSide = action.motionParameters?.leadSide === 'viewer-right' ? 'viewer-right' : 'viewer-left'
+    if (isStart && getActionId(action) === 'running' && action.name === 'stationary focused work with downward head') return `Pose: existing ${leadSide} tip crosses far rim and presses lower dark screen bar. Other appendage grips side only; no third tip on rim. Tilt head down; pupils aim at screen, not viewer. Feet planted. Screen up like a lap drawing board.`
+    if (isStart && getActionId(action) === 'running') return `Pose: existing ${leadSide} appendage tip touches the screen interior, pads toward screen. Opposite appendage grips tablet side. Gaze down at screen; feet planted. Screen faces up, visible to viewer like a lap drawing board.`
+    if (!isStart && getActionId(action) === 'running' && action.name === 'articulated focused work lift') return `Pose: keep exact white paw outline and pixel texture. No toe beads or pad dots. Wrist/arm stay still. Raise only leading tip edge four pixels above lower bar. Other tip grips side; gaze down; feet planted.`
+    if (!isStart && getActionId(action) === 'running') return `Pose: lift existing ${leadSide} tip one paw-height above screen interior, below chin; show a clear air gap. Pads down toward screen, back toward viewer. Other appendage grips rigid tablet. Gaze down at screen; feet planted.`
     return isStart
-      ? `Pose: neutral focused work-state pose with the full body anchored and the ${changesFacing ? 'specified' : 'canonical'} viewpoint preserved.`
+      ? `Pose: the existing ${leadSide} appendage tip rests over a held tablet, ready to tap. The opposite appendage grips the tablet side. Both feet planted; head, open eyes, closed beak and viewpoint unchanged.`
       : 'Pose: clearest processing, focus, or scanning moment using only a small identity-safe local motion while the body root, scale, and viewpoint remain fixed.'
   }
   if (isIdleAction(action)) {
@@ -470,11 +475,13 @@ const getKeyframePoseInstruction = ({ action = {}, keyframeRole = 'start' } = {}
       : `Pose: preserve the quiet pose and silhouette ${changesFacing ? 'in the specified facing' : 'from the reference'} with only one subtle identity-safe local change; no action extreme, large appendage movement, or body-root motion.`
   }
   if (isStart) {
-    if (animationType === 'locomotion_loop') return `Pose: first contact pose of an in-place gait, full body visible, ${action.actionContract ? '' : 'in a strict side profile '}with both locomotion legs and feet clearly visible and separated: one foot planted under the body and the other extended forward or back.`
+    if (animationType === 'locomotion_loop') return 'Pose: side-profile first contact, full body visible. Preserve source limb count and anatomy. Keep locomotion limbs and feet readable and separated, one foot planted under the body, opposing limbs extended, near/far limbs staggered.'
+    if (animationType === 'vertical_bounce' && action.name === 'grounded jump anticipation') return 'Pose: bend existing support joints deeply; lower chest and pelvis toward planted feet without shrinking head or torso. For a quadruped, bend front elbows and rear hocks, not straight forelegs or an upright seated chest.'
     if (animationType === 'vertical_bounce') return 'Pose: grounded anticipation pose at the original baseline, full body visible and ready to jump.'
     return 'Pose: full-body neutral pose with the body anchored and visible motion appendages at rest unless the source image clearly uses a different neutral stance.'
   }
-  if (animationType === 'locomotion_loop') return 'Pose: opposite contact or passing pose of the gait cycle, with both locomotion legs and feet clearly visible and reversed from the start while identity, scale, and root remain stable.'
+  if (animationType === 'locomotion_loop') return 'Pose: opposite contact or passing pose of the gait cycle, with the source character\'s existing locomotion limbs and feet readable and reversed from the start while original anatomy, identity, scale, and root remain stable.'
+  if (animationType === 'vertical_bounce' && action.name === 'articulated airborne jump apex') return 'Pose: edit only existing limb joints: flex front elbows with tips below chest, fold support feet under belly. Preserve head, torso and tail pixels, positions and scale. Do not redraw the face or move the whole body.'
   if (animationType === 'vertical_bounce') return 'Pose: airborne peak with the full body clearly above the starting baseline; preserve identity, scale, and horizontal root alignment so the final sequence can return to the same baseline.'
   if (isWavingAction(action)) return 'Pose: full-body action pose with the selected visible waving appendage clearly changed from neutral and fully raised into a readable greeting while the rest of the identity, scale, and lower-center root remain stable.'
   return `Pose: full-body action peak with the ${resolvePrimaryAnimatedPart(action)} clearly changed from neutral while identity, scale, and lower-center root remain stable.`

@@ -149,6 +149,26 @@ const normalizeAction = (action) => {
       width: toPositiveInteger(action.atlas.width, `action(${action.id}).atlas.width`),
       height: toPositiveInteger(action.atlas.height, `action(${action.id}).atlas.height`)
     }
+    if ((normalized.frameRow || 0) * normalized.atlas.columns + (normalized.frameColumn || 0) + frameCount > normalized.atlas.columns * normalized.atlas.rows) {
+      throw new Error(`pet pack action(${action.id}) frames exceed atlas bounds`)
+    }
+  }
+  if (action.motion != null) {
+    if (!['none', 'run', 'jump'].includes(action.motion?.type)) throw new Error(`pet pack action(${action.id}).motion.type is invalid`)
+    normalized.motion = { type: action.motion.type }
+    for (const field of ['speed', 'height']) {
+      if (action.motion[field] != null) normalized.motion[field] = toPositiveInteger(action.motion[field], `action(${action.id}).motion.${field}`, { max: 1000 })
+    }
+    if (action.motion.direction != null) {
+      if (![1, -1].includes(action.motion.direction)) throw new Error(`pet pack action(${action.id}).motion.direction is invalid`)
+      normalized.motion.direction = action.motion.direction
+    }
+    if (action.motion.trajectory != null) {
+      if (!Array.isArray(action.motion.trajectory) || action.motion.trajectory.length !== frameCount || action.motion.trajectory.some(value => !Number.isFinite(value) || value < 0 || value > 1)) {
+        throw new Error(`pet pack action(${action.id}).motion.trajectory must match frameCount and contain values in [0,1]`)
+      }
+      normalized.motion.trajectory = action.motion.trajectory.slice()
+    }
   }
 
   return normalized

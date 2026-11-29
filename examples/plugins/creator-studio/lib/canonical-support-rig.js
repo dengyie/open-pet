@@ -118,37 +118,65 @@ const renderInspectionFrames = async ({ source, width, height, outputDir, transf
   return frames
 }
 
-const renderCanonicalSupportRig = async ({ dataDir, canonical, poseReference, action, characterClass = 'grounded-compact-character', outputRelativeDir, profile = {}, signal } = {}) => {
+const renderCanonicalSupportRig = async ({ dataDir, canonical, poseReference, peakReference, action, characterClass = 'grounded-compact-character', outputRelativeDir, profile = {}, signal } = {}) => {
   canceled(signal)
   dataDir = fs.realpathSync(dataDir)
   if (!supportsCanonicalRig({ actionId: action?.actionId, characterClass })) throw error('Canonical support rig does not support this action or anatomy', 'canonical_rig_unsupported')
+  if (peakReference && !['running', 'jumping'].includes(action.actionId)) throw error('Prepared motion peak is unsupported for this action')
   const sourcePath = inside(dataDir, canonical?.relativePath)
   const outputDir = inside(dataDir, outputRelativeDir)
   const sourceBytes = fs.readFileSync(sourcePath)
   if (!/^[a-f0-9]{64}$/.test(String(canonical?.sha256 || '')) || hash(sourceBytes) !== canonical.sha256) throw error('Canonical rig source hash mismatch', 'canonical_rig_source_mismatch')
   const isGait = action.actionId === 'running-right'
+  const preparedJump = action.actionId === 'jumping' && Boolean(poseReference)
+  const needsPose = isGait || action.actionId === 'running' || action.actionId === 'review' || preparedJump
   let poseBytes
+  let measuredPose
   let retainedPoseReference
-  if (isGait) {
-    if (!poseReference) throw error('Articulated running requires a separately prepared side pose', 'canonical_rig_pose_required')
+  let peakBytes
+  let peakPose
+  let workScaleCorrection
+  let retainedPeakReference
+  let poseDimensions
+  if (needsPose) {
+    if (!poseReference) throw error('Running rigs require a separately prepared action pose', 'canonical_rig_pose_required')
     poseBytes = fs.readFileSync(inside(dataDir, poseReference.relativePath))
     if (!/^[a-f0-9]{64}$/.test(String(poseReference.sha256 || '')) || hash(poseBytes) !== poseReference.sha256) throw error('Canonical rig pose source hash mismatch')
     const decodedPose = await sharp(poseBytes, { limitInputPixels: 2048 * 2048 }).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
     if (decodedPose.info.width < 64 || decodedPose.info.height < 64 || decodedPose.info.width > 2048 || decodedPose.info.height > 2048) throw error('Canonical rig pose dimensions must be 64 to 2048 pixels')
     const pose = measureBodyMask({ data: decodedPose.data, width: decodedPose.info.width, height: decodedPose.info.height, characterClass })
+    measuredPose = pose
+    poseDimensions = { width: decodedPose.info.width, height: decodedPose.info.height }
     if (pose.empty || pose.unmatchedComponents.length || pose.bodyBounds.minX <= 0 || pose.bodyBounds.minY <= 0 || pose.bodyBounds.maxX >= decodedPose.info.width - 1 || pose.bodyBounds.maxY >= decodedPose.info.height - 1) throw error('Canonical rig side pose must be one complete unclipped body')
+  }
+  if (peakReference) {
+    peakBytes = fs.readFileSync(inside(dataDir, peakReference.relativePath))
+    if (!/^[a-f0-9]{64}$/.test(String(peakReference.sha256 || '')) || hash(peakBytes) !== peakReference.sha256) throw error('Canonical rig peak source hash mismatch')
+    if (hash(peakBytes) === hash(poseBytes)) throw error('Prepared motion sources must be distinct')
+    const peakMetadata = await sharp(peakBytes, { limitInputPixels: 2048 * 2048 }).metadata()
+    if (peakMetadata.width < 64 || peakMetadata.height < 64 || peakMetadata.width / peakMetadata.height !== poseDimensions.width / poseDimensions.height) throw error('Prepared motion sources must share an aspect ratio and valid dimensions')
+    const decodedPeak = await sharp(peakBytes, { limitInputPixels: 2048 * 2048 }).resize(poseDimensions.width, poseDimensions.height).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    peakPose = measureBodyMask({ data: decodedPeak.data, width: decodedPeak.info.width, height: decodedPeak.info.height, characterClass })
+    if (peakPose.empty || peakPose.unmatchedComponents.length || peakPose.bodyBounds.minX <= 0 || peakPose.bodyBounds.minY <= 0 || peakPose.bodyBounds.maxX >= decodedPeak.info.width - 1 || peakPose.bodyBounds.maxY >= decodedPeak.info.height - 1) throw error('Canonical rig peak must be one complete unclipped body')
+    const contactHeight = measuredPose.bodyBounds.maxY - measuredPose.bodyBounds.minY + 1
+    const liftHeight = peakPose.bodyBounds.maxY - peakPose.bodyBounds.minY + 1
+    workScaleCorrection = contactHeight / liftHeight
+    // Independent keyframes share canvas dimensions, not subject magnification.
+    // Large corrections remain a source rejection, not a repair.
+    if (workScaleCorrection < 0.8 || workScaleCorrection > 1.25) throw error('Prepared-pose registration scale correction must remain within 0.8 to 1.25', 'canonical_rig_registration_rejected')
   }
   const decoded = await sharp(sourceBytes, { limitInputPixels: 2048 * 2048 }).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
   const { data, info } = decoded
   if (info.width < 64 || info.height < 64 || info.width > 2048 || info.height > 2048) throw error('Canonical rig source dimensions must be 64 to 2048 pixels')
   const measured = measureBodyMask({ data, width: info.width, height: info.height, characterClass })
   if (measured.empty || measured.unmatchedComponents.length) throw error('Canonical rig requires one complete source body')
-  const b = measured.bodyBounds
-  if (b.minX <= 0 || b.minY <= 0 || b.maxX >= info.width - 1 || b.maxY >= info.height - 1) throw error('Canonical rig source body is clipped')
+  const canonicalBounds = measured.bodyBounds
+  if (canonicalBounds.minX <= 0 || canonicalBounds.minY <= 0 || canonicalBounds.maxX >= info.width - 1 || canonicalBounds.maxY >= info.height - 1) throw error('Canonical rig source body is clipped')
+  const b = preparedJump ? measuredPose.bodyBounds : canonicalBounds
   const width = b.maxX - b.minX + 1
   const height = b.maxY - b.minY + 1
   const split = Math.round(height * 0.84)
-  const source = await sharp(sourceBytes).extract({ left: b.minX, top: b.minY, width, height }).png().toBuffer()
+  const source = await sharp(preparedJump ? poseBytes : sourceBytes).extract({ left: b.minX, top: b.minY, width, height }).png().toBuffer()
   const upper = await sharp(source).extract({ left: 0, top: 0, width, height: split }).png().toBuffer()
   const lower = await sharp(source).extract({ left: 0, top: split, width, height: height - split }).png().toBuffer()
   const driver = createMotionDriver({ actionId: action.actionId, motionPresetId: action.motionPresetId, motionParameters: action.motionParameters })
@@ -156,17 +184,17 @@ const renderCanonicalSupportRig = async ({ dataDir, canonical, poseReference, ac
   const motionScale = driver.motionParameters.intensity === 'subtle' ? 0.85 : 1
   let transforms = action.actionId === 'running' ? [
     { phase: 'neutral', inward: 0, lift: 0 },
-    { phase: 'engage', inward: 0.004, lift: 0.035 },
-    { phase: 'work-peak-a', inward: 0.006, lift: 0.010 },
-    { phase: 'recover-working', inward: 0.004, lift: 0.030 },
-    { phase: 'work-peak-b', inward: 0.005, lift: 0.012 },
+    { phase: 'engage', inward: 0, lift: 0.030 },
+    { phase: 'work-peak-a', inward: 0, lift: -0.070 },
+    { phase: 'recover-working', inward: 0, lift: 0.026 },
+    { phase: 'work-peak-b', inward: 0, lift: -0.080 },
     { phase: 'neutral-return', inward: 0, lift: 0 }
   ].map(transform => ({ ...transform, inward: transform.inward * motionScale, lift: transform.lift * motionScale })) : action.actionId === 'review' ? [
     { phase: 'neutral', headTiltDegrees: 0, nodOffset: 0 },
-    { phase: 'inspect-left', headTiltDegrees: -8, nodOffset: 0 },
-    { phase: 'compare-right', headTiltDegrees: 8, nodOffset: 0 },
-    { phase: 'acknowledge-nod', headTiltDegrees: 0, nodOffset: 0.035 },
-    { phase: 'recover', headTiltDegrees: 0, nodOffset: 0.012 },
+    { phase: 'inspect-left', headTiltDegrees: -12, nodOffset: 0.014 },
+    { phase: 'compare-right', headTiltDegrees: 12, nodOffset: 0.014 },
+    { phase: 'acknowledge-nod', headTiltDegrees: 0, nodOffset: 0.065 },
+    { phase: 'recover', headTiltDegrees: 0, nodOffset: 0.021 },
     { phase: 'neutral-return', headTiltDegrees: 0, nodOffset: 0 }
   ].map(transform => ({ ...transform, headTiltDegrees: transform.headTiltDegrees * motionScale, nodOffset: transform.nodOffset * motionScale })) : [
     { phase: 'anticipation', lift: -0.015, supportScaleY: 0.72 },
@@ -185,19 +213,90 @@ const renderCanonicalSupportRig = async ({ dataDir, canonical, poseReference, ac
   let workingRig
   if (isGait) {
     const gait = await renderArticulatedBipedGait({ sourceBytes: poseBytes, outputDir, motionScale, signal })
-    // Keyframe output paths are reused by later Provider attempts. Keep the
-    // validated bytes with this candidate so retries cannot invalidate it.
-    const retainedPosePath = path.join(outputDir, 'pose-source.png')
-    fs.writeFileSync(retainedPosePath, poseBytes, { flag: 'wx' })
-    retainedPoseReference = { relativePath: relative(dataDir, retainedPosePath), sha256: hash(poseBytes) }
     framePaths.push(...gait.framePaths)
     transforms = gait.transforms
     gaitRig = gait.rig
   } else if (action.actionId === 'running') {
-    const work = await renderWorkingFrames({ source, width, height, outputDir, transforms, leadSide: driver.motionParameters.leadSide, signal })
-    framePaths.push(...work.framePaths)
-    workingRig = work.rig
-  } else if (action.actionId === 'review') framePaths.push(...await renderInspectionFrames({ source, width, height, outputDir, transforms, signal }))
+    const pb = measuredPose.bodyBounds
+    const poseWidth = pb.maxX - pb.minX + 1
+    const poseHeight = pb.maxY - pb.minY + 1
+    const workSource = await sharp(poseBytes).extract({ left: pb.minX, top: pb.minY, width: poseWidth, height: poseHeight }).png().toBuffer()
+    if (peakReference) {
+      const scale = Math.min(512 * 0.74 / poseHeight, 512 * 0.70 / poseWidth)
+      const peakSource = await sharp(peakBytes).resize(poseDimensions.width, poseDimensions.height).png().toBuffer()
+      const states = { contact: { bytes: poseBytes, bounds: pb }, lift: { bytes: peakSource, bounds: peakPose.bodyBounds } }
+      const sources = {}
+      const scales = { contact: scale, lift: scale * workScaleCorrection }
+      for (const [name, state] of Object.entries(states)) {
+        const b = state.bounds
+        const width = b.maxX - b.minX + 1, height = b.maxY - b.minY + 1
+        const targetWidth = Math.round(width * scales[name]), targetHeight = Math.round(height * scales[name])
+        if (targetWidth >= 512 || targetHeight >= 450) throw error('Work pose exceeds the declared canvas')
+        const input = await sharp(state.bytes).extract({ left: b.minX, top: b.minY, width, height }).resize(targetWidth, targetHeight).png().toBuffer()
+        sources[name] = await sharp({ create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input, left: Math.round((512 - targetWidth) / 2), top: 450 - targetHeight }]).png().toBuffer()
+      }
+      transforms = ['contact', 'lift', 'contact', 'lift', 'contact', 'contact'].map((pose, index) => ({ phase: driver.framePlan[index], pose }))
+      for (const [index, transform] of transforms.entries()) {
+        canceled(signal)
+        const file = path.join(outputDir, `source-${index + 1}.png`)
+        fs.writeFileSync(file, sources[transform.pose], { flag: 'wx' })
+        framePaths.push(file)
+      }
+      workingRig = { type: 'prepared-work-motion', scale, poseDimensions, contactBounds: pb, liftBounds: peakPose.bodyBounds, interpolation: 'none',
+        registration: { policy: 'subject-height-and-baseline-v1', targetHeight: Math.round(poseHeight * scale), baseline: 450, scales, correctionLimits: { min: 0.8, max: 1.25 } } }
+      const retainedPeakPath = path.join(outputDir, 'peak-source.png')
+      fs.writeFileSync(retainedPeakPath, peakBytes, { flag: 'wx' })
+      retainedPeakReference = { relativePath: relative(dataDir, retainedPeakPath), sha256: hash(peakBytes) }
+    } else {
+      const work = await renderWorkingFrames({ source: workSource, width: poseWidth, height: poseHeight, outputDir, transforms, leadSide: driver.motionParameters.leadSide, signal })
+      framePaths.push(...work.framePaths)
+      workingRig = work.rig
+    }
+  } else if (action.actionId === 'review') {
+    const pb = measuredPose.bodyBounds
+    const poseWidth = pb.maxX - pb.minX + 1
+    const poseHeight = pb.maxY - pb.minY + 1
+    const reviewSource = await sharp(poseBytes).extract({ left: pb.minX, top: pb.minY, width: poseWidth, height: poseHeight }).png().toBuffer()
+    framePaths.push(...await renderInspectionFrames({ source: reviewSource, width: poseWidth, height: poseHeight, outputDir, transforms, signal }))
+  }
+  else if (preparedJump && peakReference) {
+    const poseBounds = measuredPose.bodyBounds
+    const peakBounds = peakPose.bodyBounds
+    const poseWidth = poseBounds.maxX - poseBounds.minX + 1
+    const poseHeight = poseBounds.maxY - poseBounds.minY + 1
+    const peakWidth = peakBounds.maxX - peakBounds.minX + 1
+    const peakHeight = peakBounds.maxY - peakBounds.minY + 1
+    const targetHeight = Math.round(poseHeight * scale)
+    const poses = {
+      crouch: { bytes: poseBytes, bounds: poseBounds, width: poseWidth, height: poseHeight, scale: targetHeight / poseHeight },
+      apex: { bytes: peakBytes, bounds: peakBounds, width: peakWidth, height: peakHeight, scale: targetHeight / peakHeight }
+    }
+    transforms = [
+      { phase: 'anticipation', pose: 'crouch', lift: 0 },
+      { phase: 'takeoff', pose: 'crouch', lift: 0.05 },
+      { phase: 'airborne-peak', pose: 'apex', lift: 0.29 },
+      { phase: 'landing', pose: 'apex', lift: 0.12 },
+      { phase: 'grounded-recovery', pose: 'crouch', lift: 0 }
+    ].map(transform => ({ ...transform, lift: transform.lift * motionScale }))
+    for (const [index, transform] of transforms.entries()) {
+      canceled(signal)
+      const current = poses[transform.pose]
+      const targetWidth = Math.round(current.width * current.scale)
+      const resized = await sharp(current.bytes).extract({ left: current.bounds.minX, top: current.bounds.minY, width: current.width, height: current.height })
+        .resize({ width: targetWidth, height: targetHeight, fit: 'fill' }).png().toBuffer()
+      const top = Math.round(450 - targetHeight - transform.lift * targetHeight)
+      if (top <= 0 || top + targetHeight >= 512) throw error('Prepared jump phase exceeds the declared canvas')
+      const file = path.join(outputDir, `source-${index + 1}.png`)
+      await sharp({ create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+        .composite([{ input: resized, left: Math.round((512 - targetWidth) / 2), top }]).png().toFile(file)
+      framePaths.push(file)
+    }
+    workingRig = { type: 'prepared-jump-motion', interpolation: 'whole-pose-translation', targetHeight, baseline: 450,
+      scales: { crouch: poses.crouch.scale, apex: poses.apex.scale }, correctionLimits: { min: 0.8, max: 1.25 } }
+    const retainedPeakPath = path.join(outputDir, 'peak-source.png')
+    fs.writeFileSync(retainedPeakPath, peakBytes, { flag: 'wx' })
+    retainedPeakReference = { relativePath: relative(dataDir, retainedPeakPath), sha256: hash(peakBytes) }
+  }
   else for (const [index, transform] of transforms.entries()) {
     canceled(signal)
     const lowerHeight = Math.max(1, Math.round((height - split) * transform.supportScaleY))
@@ -215,6 +314,13 @@ const renderCanonicalSupportRig = async ({ dataDir, canonical, poseReference, ac
     await sharp({ create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input: posed, left: Math.round((512 - targetWidth) / 2), top }]).png().toFile(file)
     framePaths.push(file)
   }
+  if (needsPose) {
+    // Provider keyframe paths are reused by retries; retain the exact bytes
+    // consumed by this candidate for independent restore and package export.
+    const retainedPosePath = path.join(outputDir, 'pose-source.png')
+    fs.writeFileSync(retainedPosePath, poseBytes, { flag: 'wx' })
+    retainedPoseReference = { relativePath: relative(dataDir, retainedPosePath), sha256: hash(poseBytes) }
+  }
   const preserveSourceCoordinates = action.actionId === 'running' || action.actionId === 'review'
   const normalized = await processFrameSequence({ framePaths, outputDir: path.join(outputDir, 'normalized'), canvasWidth: 512, canvasHeight: 512, backgroundMode: 'source-alpha', anchorPolicy: isGait ? 'action-relative-root-v1' : action.anchorPolicy, targetStandingHeightRatio: (Number(profile.runtimeStandingHeightPx) || 92) / (Number(profile.runtimeCell?.height) || 128), preserveSourceCoordinates, signal })
   canceled(signal)
@@ -226,8 +332,9 @@ const renderCanonicalSupportRig = async ({ dataDir, canonical, poseReference, ac
   const runtimeFrames = await Promise.all(processed.frames.map(async frame => ({ relativePath: relative(dataDir, frame.path), sha256: frame.sha256, pixelSha256: hash(await sharp(frame.path).ensureAlpha().raw().toBuffer()), paddedPixelSha256: hash(await paddedFramePixels(frame.path)) })))
   const manifest = {
     version: 1, renderer: RENDERER, actionId: action.actionId,
-    source: { relativePath: canonical.relativePath, sha256: canonical.sha256, width: info.width, height: info.height, bounds: b },
-    ...(isGait ? { poseReference: retainedPoseReference } : {}),
+    source: { relativePath: canonical.relativePath, sha256: canonical.sha256, width: info.width, height: info.height, bounds: canonicalBounds },
+    ...(needsPose ? { poseReference: retainedPoseReference } : {}),
+    ...(retainedPeakReference ? { peakReference: retainedPeakReference } : {}),
     rig: isGait ? gaitRig : workingRig || (action.actionId === 'review'
       ? { type: RIG_TYPE_BY_ACTION[action.actionId], pivotX: 0.5, pivotHeightRatio: 0.55, blendEndHeightRatio: 0.44, blendHeightRatio: 0.24, interpolation: 'premultiplied-bilinear', inverseIterations: 4 }
       : { type: RIG_TYPE_BY_ACTION[action.actionId], splitY: b.minY + split, assemblyPadding: 0 }),
@@ -243,7 +350,7 @@ const renderCanonicalSupportRig = async ({ dataDir, canonical, poseReference, ac
   const manifestPath = path.join(outputDir, 'rig-manifest.json')
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
   canceled(signal)
-  return { processed, temporalQuality, driver, manifestPath, ...(retainedPoseReference ? { poseReference: retainedPoseReference } : {}), provenance: { kind: 'canonical-rig', renderer: RENDERER, canonicalSha256: canonical.sha256, motionDriverSha256: driver.sha256, manifest: { relativePath: relative(dataDir, manifestPath), sha256: fileHash(manifestPath) } } }
+  return { processed, temporalQuality, driver, manifestPath, ...(retainedPoseReference ? { poseReference: retainedPoseReference } : {}), ...(retainedPeakReference ? { peakReference: retainedPeakReference } : {}), provenance: { kind: 'canonical-rig', renderer: RENDERER, canonicalSha256: canonical.sha256, motionDriverSha256: driver.sha256, manifest: { relativePath: relative(dataDir, manifestPath), sha256: fileHash(manifestPath) } } }
 }
 
 const readCanonicalRigManifest = ({ dataDir, provenance, actionId, canonicalSha256 }) => {
@@ -257,7 +364,14 @@ const readCanonicalRigManifest = ({ dataDir, provenance, actionId, canonicalSha2
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
   if (manifest.version !== 1 || manifest.renderer !== RENDERER || (actionId && manifest.actionId !== actionId) || !supportsCanonicalRig({ actionId: manifest.actionId })) throw error('Canonical rig manifest action or renderer mismatch')
   if (fileHash(inside(dataDir, manifest.source.relativePath)) !== provenance.canonicalSha256 || manifest.source.sha256 !== provenance.canonicalSha256) throw error('Canonical rig source hash mismatch')
-  if (manifest.actionId === 'running-right' && (!manifest.poseReference || !/^[a-f0-9]{64}$/.test(String(manifest.poseReference.sha256 || '')) || fileHash(inside(dataDir, manifest.poseReference.relativePath)) !== manifest.poseReference.sha256)) throw error('Canonical rig pose source hash mismatch')
+  if ((manifest.poseReference || ['running-right', 'running', 'review'].includes(manifest.actionId)) && (!manifest.poseReference || !/^[a-f0-9]{64}$/.test(String(manifest.poseReference.sha256 || '')) || fileHash(inside(dataDir, manifest.poseReference.relativePath)) !== manifest.poseReference.sha256)) throw error('Canonical rig pose source hash mismatch')
+  if (manifest.rig?.type === 'prepared-work-motion' || manifest.rig?.type === 'prepared-jump-motion' || manifest.peakReference) {
+    const work = manifest.actionId === 'running'
+    const expectedType = work ? 'prepared-work-motion' : 'prepared-jump-motion'
+    if (!['running', 'jumping'].includes(manifest.actionId) || manifest.rig?.type !== expectedType || !manifest.peakReference || !/^[a-f0-9]{64}$/.test(String(manifest.peakReference.sha256 || '')) || fileHash(inside(dataDir, manifest.peakReference.relativePath)) !== manifest.peakReference.sha256) throw error('Canonical rig peak source hash mismatch')
+    const expectedPoses = work ? ['contact', 'lift', 'contact', 'lift', 'contact', 'contact'] : ['crouch', 'crouch', 'apex', 'apex', 'crouch']
+    if (manifest.peakReference.sha256 === manifest.poseReference.sha256 || JSON.stringify(manifest.transforms?.map(t => t.pose)) !== JSON.stringify(expectedPoses)) throw error('Canonical rig prepared motion sequence mismatch')
+  }
   const driver = createMotionDriver(manifest.driver)
   if (driver.sha256 !== manifest.driver.sha256 || driver.sha256 !== provenance.motionDriverSha256) throw error('Canonical rig motion driver hash mismatch')
   if (manifest.runtimeFrames?.length !== driver.frameCount || manifest.sourceFrames?.length !== driver.frameCount || manifest.processed?.reviewFrames?.length !== driver.frameCount) throw error('Canonical rig frame count mismatch')
@@ -299,10 +413,14 @@ const restoreCanonicalRigCandidate = async ({ dataDir, provenance, actionId, can
 }
 
 const exportCanonicalRigEvidence = async ({ dataDir, outputDir, provenance, frames, actionId, canonicalSha256 }) => {
+  dataDir = fs.realpathSync(dataDir)
   const manifest = await validateCanonicalRigRow({ dataDir, provenance, frames, actionId, canonicalSha256 })
   fs.mkdirSync(outputDir, { recursive: true })
-  const rowFrames = frames.map(frame => ({ relativePath: relative(fs.realpathSync(dataDir), frame.path || inside(dataDir, frame.relativePath)), sha256: fileHash(frame.path || inside(dataDir, frame.relativePath)) }))
-  const files = [provenance.manifest, manifest.source, ...(manifest.poseReference ? [manifest.poseReference] : []), ...manifest.sourceFrames, ...manifest.runtimeFrames, ...processedFiles(manifest.processed), ...rowFrames]
+  const rowFrames = frames.map(frame => {
+    const framePath = inside(dataDir, relative(dataDir, fs.realpathSync(frame.path || inside(dataDir, frame.relativePath))))
+    return { relativePath: relative(dataDir, framePath), sha256: fileHash(framePath) }
+  })
+  const files = [provenance.manifest, manifest.source, ...(manifest.poseReference ? [manifest.poseReference] : []), ...(manifest.peakReference ? [manifest.peakReference] : []), ...manifest.sourceFrames, ...manifest.runtimeFrames, ...processedFiles(manifest.processed), ...rowFrames]
   for (const entry of files) {
     const source = inside(dataDir, entry.relativePath)
     const target = inside(outputDir, entry.relativePath)

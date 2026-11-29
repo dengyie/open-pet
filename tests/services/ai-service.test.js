@@ -160,6 +160,28 @@ test('ai service structured completion keeps its timeout active while reading th
   assert.equal(bodyAborted, true)
 })
 
+test('ai service structured failure logs safe transport cause codes for network diagnosis', async () => {
+  const logs = []
+  const transportError = Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })
+  const service = createAiService({
+    settingsService: createSettingsService(),
+    secretService: { getSecretValue: () => 'sk-private', setSecret: () => {} },
+    appLogService: { record: entry => logs.push(entry) },
+    fetchImpl: async () => { throw Object.assign(new TypeError('fetch failed'), { cause: transportError }) }
+  })
+
+  await assert.rejects(service.completeStructuredTool({
+    messages: [{ role: 'user', content: 'probe' }],
+    tool: { type: 'function', function: { name: 'required_tool', parameters: { type: 'object' } } }
+  }), /fetch failed/)
+
+  const failure = logs.find(entry => entry.event === 'ai.structured.request.failed')
+  assert.equal(failure.details.transportErrorName, 'Error')
+  assert.equal(failure.details.transportErrorCode, 'ECONNRESET')
+  assert.equal(JSON.stringify(logs).includes('socket reset'), false)
+  assert.equal(JSON.stringify(logs).includes('sk-private'), false)
+})
+
 test('behavior tool definition exposes action candidates reason and display mode', () => {
   const tool = getBehaviorToolDefinition({
     actions: [

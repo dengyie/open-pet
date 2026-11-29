@@ -70,7 +70,7 @@ test('AiPane video recommendations follow the live Mango catalog without droppin
   const pane = read('apps/control-center/src/panes/AiPane.tsx')
   const demo = read('apps/control-center/src/api/demo-control-center-api.ts')
   const defaults = read('apps/control-center/src/lib/defaults.ts')
-  for (const model of ['grok-imagine-video', 'grok-imagine-video-1.5']) {
+  for (const model of ['grok-imagine-video', 'grok-imagine-video-1.5', 'muse-video']) {
     assert.match(pane, new RegExp(`'${model}'`))
     assert.match(demo, new RegExp(`'${model}'`))
   }

@@ -124,13 +124,13 @@ const normalizeHatchPetBudgets = (value = {}) => {
       source.maxEvaluatorCalls,
       DEFAULT_HATCH_PET_BUDGETS.maxEvaluatorCalls,
       1,
-      200
+      400
     ),
     maxProviderCalls: clampInteger(
       source.maxProviderCalls,
       DEFAULT_HATCH_PET_BUDGETS.maxProviderCalls,
       1,
-      200
+      400
     ),
     maxElapsedMs: clampInteger(
       source.maxElapsedMs,

@@ -255,10 +255,6 @@ const sanitizeRowQa = (qa) => ({
   qualityProfile: qa.qualityProfile,
   frameCount: qa.frameCount,
   expectedFrameCount: qa.expectedFrameCount,
-  uniqueFrameCount: qa.uniqueFrameCount,
-  alphaMaskUniqueFrameCount: qa.alphaMaskUniqueFrameCount,
-  upperAlphaMaskUniqueFrameCount: qa.upperAlphaMaskUniqueFrameCount,
-  lowerAlphaMaskUniqueFrameCount: qa.lowerAlphaMaskUniqueFrameCount,
   centroidDrift: qa.centroidDrift,
   centroidYRange: qa.centroidYRange,
   baselineDrift: qa.baselineDrift,
@@ -462,7 +458,7 @@ const buildOfficialAtlasFromRows = async ({
     if (requestedQuality === FULL_PET_ROW_QUALITY.APPROVED_RIG) {
       await validateCanonicalRigRow({ dataDir, provenance: input.provenance, frames, actionId: row.id, canonicalSha256: sha256File(entries[0].sourcePath) })
     }
-    const sourceKind = requestedQuality === FULL_PET_ROW_QUALITY.APPROVED_MIRROR
+    const sourceKind = requestedQuality === 'video-direct-use' ? 'video-direct-use' : requestedQuality === FULL_PET_ROW_QUALITY.APPROVED_MIRROR
       ? 'approved-mirror'
       : 'row-strip'
     const rowAnalysis = await analyzeOfficialRowWithStableSlots({

@@ -11,6 +11,7 @@ const {
   runQualityFirstActionRepair,
   runQualityFirstIdentityRetry,
   runQualityFirstIdentityStage,
+  shouldRestartIdentityPlanning,
   runGenerationStep
 } = require('../../examples/plugins/creator-studio/lib/backend-runner')
 const backendRunnerModule = require('../../examples/plugins/creator-studio/lib/backend-runner')
@@ -39,6 +40,15 @@ const createCandidateBindings = ({ planHash, canonicalHash, profileHash = '' }) 
   profileHash,
   processorVersion: 1,
   qualityProfileHash: getQualityFirstQualityProfile().hash
+})
+
+test('identity retry restarts planning only when the first planning attempt failed before writing a plan', () => {
+  const run = { status: 'failed', generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1' } }
+  assert.equal(shouldRestartIdentityPlanning({ run, hasPlan: false }), true)
+  assert.equal(shouldRestartIdentityPlanning({ run, hasPlan: true }), false)
+  assert.equal(shouldRestartIdentityPlanning({ run: { ...run, qualityFirst: { phase: 'identity-generation-failed' } }, hasPlan: false }), false)
+  assert.equal(shouldRestartIdentityPlanning({ run: { ...run, status: 'ready_for_review' }, hasPlan: false }), false)
+  assert.equal(shouldRestartIdentityPlanning({ run: { ...run, generationTask: { mode: 'full-pet', pipeline: 'legacy' } }, hasPlan: false }), false)
 })
 
 const writeLegacyActionCandidateRecord = ({ dataDir, runId, actionId, candidateId, complete = true, eligible = true, bindings }) => {
@@ -108,6 +118,52 @@ test('backend persists awaiting identity review and resumes only after exact acc
     'quality-first.identity.awaiting-review',
     'quality-first.identity.accepted'
   ])
+})
+
+test('planning failure persists a failed run with retryable planning state before any image generation', async () => {
+  const dataDir = createDataDir()
+  const created = createRun({
+    dataDir,
+    input: { petName: 'Planner Retry', backend: 'provider', generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1', actions: [{ actionId: 'idle' }], questions: [] } }
+  })
+  const upstream = Object.assign(new Error('AI provider is temporarily unavailable'), { providerStatus: 503, code: 'provider_unavailable', budgetLedger: { usage: { plannerCalls: 2 } } })
+
+  await assert.rejects(runGenerationStep({ dataDir, runId: created.runId, createRuntime: async () => { throw upstream } }), /temporarily unavailable/)
+
+  const failed = readRun({ dataDir, runId: created.runId })
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.currentStep, 'planning')
+  assert.equal(failed.error, 'AI provider is temporarily unavailable')
+  assert.equal(failed.qualityFirst, undefined)
+  assert.equal(fs.existsSync(path.join(dataDir, 'runs', created.runId, 'sprite-plan.json')), false)
+  const log = readRunLogs({ dataDir, runId: created.runId }).find(entry => entry.event === 'quality-first.planning.failed')
+  assert.deepEqual(log.data, { failureCode: 'provider_unavailable', providerStatus: 503, plannerCalls: 2 })
+})
+
+test('identity candidate failure is not overwritten as a planning failure', async () => {
+  const dataDir = createDataDir()
+  const created = createRun({
+    dataDir,
+    input: { petName: 'Identity Candidate Failure', backend: 'provider', generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1', actions: [{ actionId: 'idle' }], questions: [] } }
+  })
+  const identityError = Object.assign(new Error('Canonical identity provider failed'), { code: 'canonical_provider_failed' })
+
+  await assert.rejects(runGenerationStep({
+    dataDir,
+    runId: created.runId,
+    createRuntime: async () => ({
+      plan: { hash: 'plan' },
+      orchestrator: { start: async () => { throw identityError } }
+    })
+  }), error => error === identityError)
+
+  const failed = readRun({ dataDir, runId: created.runId })
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.currentStep, 'canonical-candidates')
+  assert.equal(failed.qualityFirst?.phase, undefined)
+  const events = readRunLogs({ dataDir, runId: created.runId }).map(entry => entry.event)
+  assert.ok(events.includes('quality-first.identity.failed'))
+  assert.ok(!events.includes('quality-first.planning.failed'))
 })
 
 test('backend forwards a hash-bound quality override for a technical non-recommended canonical', async () => {
@@ -649,7 +705,73 @@ test('backend preserves the latest accepted identity state when action generatio
   assert.doesNotMatch(JSON.stringify(failureEvent), /\/Users\/|provider prompt|api[_-]?key/i)
 })
 
-test('quality-first action repair reruns only the requested action and preserves accepted identity', async () => {
+for (const throws of [false, true]) test(`failed replacement preserves the accepted action and checkpoint (${throws ? 'provider error' : 'unusable result'})`, async t => {
+  const dataDir = createDataDir()
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+  const created = createRun({ dataDir, input: { petName: 'Progressive Pet', backend: 'provider', generationTask: {
+    mode: 'full-pet', pipeline: 'quality-first-v1', actions: [{ actionId: 'idle' }, { actionId: 'waving' }], questions: []
+  } } })
+  const oldAction = { ok: true, disposition: 'accepted', selectedCandidateId: 'old-waving' }
+  const oldCheckpoint = { ok: true, actionId: 'waving', row: { frames: [] } }
+  const checkpointFile = path.join(dataDir, 'runs', created.runId, 'full-pet-action-checkpoints.json')
+  fs.writeFileSync(checkpointFile, JSON.stringify({ actions: { waving: oldCheckpoint } }))
+  const oldRun = { ...created, status: 'imported', qualityFirst: { phase: 'ready_for_review', acceptedCanonical: {
+    candidateId: 'canonical', sha256: 'a'.repeat(64)
+  }, actionResults: { idle: { ok: true }, waving: oldAction }, package: { retained: true } } }
+  writeRun({ dataDir, run: oldRun })
+  const execute = () => runQualityFirstActionRepair({ dataDir, runId: created.runId, actionId: 'waving',
+    profile: { hash: 'profile' }, plan: { hash: 'plan' }, runtime: {
+      runAction: async ({ forceNewVideoBatch }) => {
+        assert.equal(forceNewVideoBatch, true, 'replacement must request a new batch instead of reusing the accepted checkpoint')
+        assert.deepEqual(JSON.parse(fs.readFileSync(checkpointFile)).actions.waving, oldCheckpoint)
+        if (throws) throw Object.assign(new Error('Provider unavailable'), { code: 'video_provider_unavailable' })
+        return { ok: false, actionId: 'waving', failureCode: 'video_decode_failed' }
+      },
+      persistActionResult: async () => assert.fail('failed replacement must not publish a rejected checkpoint'),
+      finalizePackage: async () => assert.fail('unchanged accepted actions must retain the published package')
+    } })
+  if (throws) await assert.rejects(execute, /Provider unavailable/)
+  else await execute()
+  const after = readRun({ dataDir, runId: created.runId })
+  assert.equal(after.status, 'imported')
+  assert.deepEqual(after.qualityFirst.actionResults.waving, oldAction)
+  assert.deepEqual(after.qualityFirst.package, oldRun.qualityFirst.package)
+  assert.deepEqual(JSON.parse(fs.readFileSync(checkpointFile)).actions.waving, oldCheckpoint)
+  assert.equal(after.qualityFirst.lastActionAttempt.actionId, 'waving')
+  assert.equal(after.qualityFirst.lastActionAttempt.ok, false)
+})
+
+test('package failure during a replacement restores the previous action checkpoint and published package', async t => {
+  const dataDir = createDataDir()
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+  const created = createRun({ dataDir, input: { petName: 'Packaged Pet', backend: 'provider', generationTask: {
+    mode: 'full-pet', pipeline: 'quality-first-v1', actions: [{ actionId: 'idle' }, { actionId: 'waving' }], questions: []
+  } } })
+  const checkpointFile = path.join(dataDir, 'runs', created.runId, 'full-pet-action-checkpoints.json')
+  const checkpointBytes = Buffer.from(JSON.stringify({ actions: { waving: { ok: true, actionId: 'waving', row: { frames: [] } } } }))
+  fs.writeFileSync(checkpointFile, checkpointBytes)
+  const accepted = { ok: true, selectedCandidateId: 'previous-waving' }
+  const oldRun = { ...created, status: 'imported', qualityFirst: { phase: 'ready_for_review', acceptedCanonical: {
+    candidateId: 'canonical', sha256: 'a'.repeat(64)
+  }, actionResults: { idle: { ok: true }, waving: accepted }, package: { bundleSha256: 'b'.repeat(64) } } }
+  writeRun({ dataDir, run: oldRun })
+  await assert.rejects(runQualityFirstActionRepair({ dataDir, runId: created.runId, actionId: 'waving', profile: { hash: 'profile' },
+    plan: { hash: 'plan' }, runtime: {
+      runAction: async ({ forceNewVideoBatch }) => {
+        assert.equal(forceNewVideoBatch, true)
+        return { ok: true, selectedCandidateId: 'replacement-waving', candidates: [] }
+      },
+      persistActionResult: async () => {},
+      finalizePackage: async () => { throw new Error('package serialization failed') }
+    } }), /package serialization failed/)
+  const after = readRun({ dataDir, runId: created.runId })
+  assert.equal(after.status, 'imported')
+  assert.deepEqual(after.qualityFirst.actionResults.waving, accepted)
+  assert.deepEqual(after.qualityFirst.package, oldRun.qualityFirst.package)
+  assert.equal(fs.readFileSync(checkpointFile).equals(checkpointBytes), true)
+})
+
+for (const retainedCandidateId of [undefined, 'video-01234567-1234-4567-89ab-0123456789ab-1']) test(`quality-first ${retainedCandidateId ? 'local video review' : 'action repair'} reruns only the requested action and preserves accepted identity`, async () => {
   const dataDir = createDataDir()
   const created = createRun({
     dataDir,
@@ -665,7 +787,9 @@ test('quality-first action repair reruns only the requested action and preserves
     qualityFirst: {
       phase: 'ready_for_review',
       acceptedCanonical: canonical,
-      actionResults: { idle: { ok: true }, waving: { ok: false, failureCode: 'old-failure' } }
+      actionResults: { idle: { ok: true }, waving: { ok: false, failureCode: 'old-failure', failureCodes: ['visual-score-overall-below-minimum'], candidates: [
+        { failureCodes: ['visual-defect-identity-drift'], qualityWarningCodes: ['visual-defect-cross-frame-inconsistent', 'style drift with unsafe spaces'] }
+      ] } }
     }
   } })
   const profile = createHashBoundValue({ version: 1 })
@@ -678,8 +802,8 @@ test('quality-first action repair reruns only the requested action and preserves
   fs.writeFileSync(paidPromptPath, 'provider-neutral prompt')
   const calls = []
   const runtime = {
-    runAction: async ({ actionId, canonical: actualCanonical, profile: actualProfile }) => {
-      calls.push({ actionId, canonical: actualCanonical.candidateId, profile: actualProfile.hash })
+    runAction: async ({ actionId, canonical: actualCanonical, profile: actualProfile, retainedCandidateId: actualCandidateId, failureCodes, reasonDirectedRepair }) => {
+      calls.push({ actionId, canonical: actualCanonical.candidateId, profile: actualProfile.hash, retainedCandidateId: actualCandidateId, failureCodes, reasonDirectedRepair })
       return { ok: true, actionId, selectedCandidateId: 'waving-new', candidates: [] }
     },
     persistActionResult: async () => {},
@@ -697,11 +821,14 @@ test('quality-first action repair reruns only the requested action and preserves
     dataDir,
     runId: created.runId,
     actionId: 'waving',
+    retainedCandidateId,
     runtime,
     plan: { hash: 'plan' },
     profile
   })
-  assert.deepEqual(calls, [{ actionId: 'waving', canonical: 'canonical-1', profile: profile.hash }])
+  assert.deepEqual(calls, [{ actionId: 'waving', canonical: 'canonical-1', profile: profile.hash, retainedCandidateId, reasonDirectedRepair: retainedCandidateId === undefined, failureCodes: [
+    'visual-score-overall-below-minimum', 'visual-defect-identity-drift', 'visual-defect-cross-frame-inconsistent'
+  ] }])
   assert.equal(result.run.status, 'ready_for_review')
   assert.equal(result.run.error, '')
   assert.equal(result.run.qualityFirst.actionResults.waving.ok, true)
@@ -710,8 +837,9 @@ test('quality-first action repair reruns only the requested action and preserves
   assert.equal(result.run.qualityFirst.package.spritesheetRelativePath.endsWith('spritesheet.webp'), true)
   assert.equal(result.run.artifacts.spritesheet.endsWith('spritesheet.webp'), true)
   assert.equal(Object.hasOwn(result.run.qualityFirst.package, 'artifacts'), false)
-  assert.equal(fs.existsSync(path.join(dataDir, result.repair.evidenceArchive, 'candidates', 'waving', 'candidate-old', 'raw', 'sheet.png')), true)
-  assert.equal(fs.existsSync(path.join(dataDir, result.repair.evidenceArchive, 'prompts', 'quality-first', 'waving-candidate-old.txt')), true)
+  assert.equal(fs.existsSync(path.join(dataDir, result.repair.evidenceArchive, 'candidates', 'waving', 'candidate-old', 'raw', 'sheet.png')), !retainedCandidateId)
+  assert.equal(fs.existsSync(path.join(dataDir, result.repair.evidenceArchive, 'prompts', 'quality-first', 'waving-candidate-old.txt')), !retainedCandidateId)
+  assert.equal(fs.existsSync(paidCandidatePath), true, 'local reviews keep the original source without recopying it')
   assert.deepEqual(readRunLogs({ dataDir, runId: created.runId }).map((entry) => entry.event), [
     'quality-first.action.repair-started',
     'quality-first.action.repaired'
@@ -1376,6 +1504,71 @@ test('manual action selection preserves the exact human choice when checkpoint r
   assert.equal(failed.qualityFirst.actionResults.waving.candidates[0].selection.sha256, sha256)
 })
 
+for (const [actionId, failureStage] of [['waving', 'package'], ['idle', 'package'], ['running-right', 'mirror'], ['running-right', 'package']]) {
+  test(`manual ${actionId} selection retains published progress after ${failureStage} fails`, async () => {
+    const { writeActionCheckpoint, readActionCheckpoints } = require('../../examples/plugins/creator-studio/lib/full-pet-action-checkpoints')
+    const dataDir = createDataDir()
+    const actions = [...new Set(['idle', actionId])].map(actionId => ({ actionId }))
+    const created = createRun({ dataDir, input: { petName: 'Published Choice', backend: 'provider',
+      generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1', actions, questions: [] } } })
+    const candidateId = 'chosen-candidate'
+    const rawPath = path.join(dataDir, 'runs', created.runId, 'candidates', actionId, candidateId, 'raw.png')
+    const sha256 = writePngFixture(rawPath)
+    const canonical = { candidateId: 'canonical', sha256: 'a'.repeat(64) }
+    const profile = createHashBoundValue({ version: 1 })
+    const rebuiltProfile = createHashBoundValue({ version: 2 })
+    const plan = createHashBoundValue({ version: 1, actions })
+    const record = writeCandidateRecord({ dataDir, runId: created.runId, scope: `action-${actionId}`, candidate: {
+      candidateId, sha256, technicalEligible: true, recommended: true,
+      bindings: createCandidateBindings({ planHash: plan.hash, canonicalHash: canonical.sha256, profileHash: actionId === 'idle' ? '' : profile.hash }),
+      artifacts: [{ role: 'raw-sheet', path: rawPath, sha256 }]
+    } })
+    writeRun({ dataDir, run: { ...created, status: 'ready_for_review',
+      artifacts: { bundle: '/old/package.zip', spritesheet: '/old/sheet.webp', generatedImage: { keep: true } },
+      qualityFirst: { phase: 'ready_for_review', planHash: plan.hash, acceptedCanonical: canonical, scaleProfileHash: profile.hash,
+        package: { bundleRelativePath: 'old.zip' }, actionResults: {
+          idle: { ok: true }, 'running-left': { ok: true, selectedCandidateId: 'old-mirror' },
+          [actionId]: { ok: false, candidates: [{ candidateId, sha256, technicalEligible: true, recommended: true, candidateRecordRelativePath: record.relativePath }] }
+        } }
+    } })
+    const failure = Object.assign(new Error(`${failureStage} unavailable`), { code: 'local_dependency_failure' })
+    const assertPublished = (mirrorPublished = false) => {
+      const stored = readRun({ dataDir, runId: created.runId })
+      assert.equal(stored.qualityFirst.actionResults[actionId].ok, true)
+      assert.equal(stored.qualityFirst.actionResults[actionId].selectedCandidateId, candidateId)
+      assert.equal(stored.qualityFirst.actionResults[actionId].selection.selectionAuthority, 'human-override')
+      assert.equal(stored.qualityFirst.scaleProfileHash, actionId === 'idle' ? rebuiltProfile.hash : profile.hash)
+      assert.equal(readActionCheckpoints({ dataDir, runId: created.runId }).actions[actionId].ok, true)
+      assert.equal(stored.qualityFirst.package, undefined)
+      assert.equal(stored.artifacts.bundle, undefined)
+      assert.equal(stored.artifacts.spritesheet, undefined)
+      assert.deepEqual(stored.artifacts.generatedImage, { keep: true })
+      assert.equal(stored.qualityFirst.omittedActionIds.includes(actionId), false)
+      if (actionId === 'running-right') assert.equal(stored.qualityFirst.actionResults['running-left']?.ok === true, mirrorPublished)
+      return stored
+    }
+    await assert.rejects(acceptQualityFirstActionCandidate({ dataDir, runId: created.runId, actionId, candidateId, expectedHash: sha256, plan, profile,
+      runtime: {
+        materializeActionCandidate: async ({ candidate }) => ({ ok: true, actionId, selectedCandidateId: candidateId, selectedCandidate: candidate, candidates: [candidate] }),
+        createCharacterScaleProfile: async () => rebuiltProfile,
+        persistScaleProfile: async () => {},
+        persistActionResult: async ({ actionId: publishedAction, result }) => writeActionCheckpoint({ dataDir, runId: created.runId,
+          result: { actionId: publishedAction, ok: result.ok, row: { frames: [{ path: rawPath, frameIndex: 0 }] } } }),
+        mirrorRunningLeft: async () => {
+          assertPublished()
+          if (failureStage === 'mirror') throw failure
+          return { ok: true, actionId: 'running-left', selectedCandidateId: 'new-mirror', candidates: [] }
+        },
+        finalizePackage: async () => { assertPublished(actionId === 'running-right'); throw failure }
+      }
+    }), actual => actual === failure)
+    const stored = assertPublished(actionId === 'running-right' && failureStage === 'package')
+    assert.equal(stored.status, 'recovery-required')
+    assert.equal(stored.qualityFirst.failureCode, failure.code)
+    assert.equal(Object.hasOwn(stored, 'generationLease'), false)
+  })
+}
+
 for (const scenario of [
   { actionId: 'idle', expectedActionIds: ['idle', 'running-left', 'running-right', 'waving'], expectedCheckpointActionIds: [] },
   { actionId: 'running-right', expectedActionIds: ['idle', 'running-right', 'waving'], expectedCheckpointActionIds: ['idle', 'waving'] }
@@ -1681,25 +1874,10 @@ test('quality-first idle recovery can rebuild the missing scale profile from a r
     },
     persistScaleProfile: async ({ profile }) => calls.push(['persist-profile', profile.hash]),
     persistActionResult: async ({ profile }) => calls.push(['persist-action', profile.hash]),
-    orchestrator: {
-      continueWithCanonicalIdentity: async ({ candidate, actions }) => {
-        calls.push(['resume-actions', candidate.candidateId, actions.join(',')])
-        return {
-          ...readRun({ dataDir, runId: created.runId }),
-          status: 'ready_for_review',
-          currentStep: 'review',
-          qualityFirst: {
-            ...readRun({ dataDir, runId: created.runId }).qualityFirst,
-            phase: 'ready_for_review',
-            actionResults: { idle: { ok: true }, waving: { ok: true } },
-            nextAction: 'human-review'
-          },
-          artifacts: { outputDir: path.join(dataDir, 'runs', created.runId, 'quality-first', 'package') }
-        }
-      }
-    },
-    finalizePackage: async () => {
-      throw new Error('idle recovery should resume the remaining planned actions through the orchestrator')
+    orchestrator: { continueWithCanonicalIdentity: async () => assert.fail('idle recovery must not schedule a second generation') },
+    finalizePackage: async ({ actionResults, profile }) => {
+      calls.push(['publish-default', Object.keys(actionResults).join(','), profile.hash])
+      return { basicActions: { availableActionIds: ['idle'], omittedActionIds: ['waving'] }, artifacts: { outputDir: 'default-idle' } }
     }
   }
 
@@ -1718,9 +1896,9 @@ test('quality-first idle recovery can rebuild the missing scale profile from a r
     ['create-profile', 'canonical-1', 'candidate-1'],
     ['persist-profile', rebuiltProfile.hash],
     ['persist-action', rebuiltProfile.hash],
-    ['resume-actions', 'canonical-1', 'idle,waving']
+    ['publish-default', 'idle', rebuiltProfile.hash]
   ])
-  assert.equal(result.run.qualityFirst.actionResults.waving.ok, true)
+  assert.equal(result.run.qualityFirst.actionResults.waving, undefined)
 })
 
 test('quality-first idle retry uses its evaluator allowance for final package QA after resuming generation', async () => {
@@ -1763,7 +1941,7 @@ test('quality-first idle retry uses its evaluator allowance for final package QA
     runtime: { runAction: runQualityFirstAction, persistActionResult: async () => {}, finalizePackage, orchestrator }
   })
   assert.equal(result.run.status, 'ready_for_review')
-  assert.equal(result.run.qualityFirst.actionResults.waving.failureCode, 'hatch_pet_evaluator_call_budget_exhausted')
+  assert.equal(result.run.qualityFirst.actionResults.waving, undefined, 'idle recovery publishes only the default action; optional actions are scheduled separately')
   assert.equal(result.run.qualityFirst.package.visualEvaluation.gate.ok, true)
   assert.equal(ledger.actionEvaluatorRetries[retry.retryId].usedCalls, 2)
 })
@@ -1777,16 +1955,18 @@ test('quality-first identity retry archives paid candidates and the published pa
   const candidateDir = path.join(dataDir, 'runs', created.runId, 'candidates', 'canonical', 'old')
   fs.mkdirSync(candidateDir, { recursive: true })
   fs.writeFileSync(path.join(candidateDir, 'raw.png'), 'paid')
-  const revision = 'package-revisions/attempt-accepted'
-  const unpublished = 'package-revisions/attempt-rejected'
-  const revisionFiles = ['package/pet.codex-pet.zip', 'package/spritesheet.webp', 'qa/atlas-validation.json', 'qa/idle.gif']
-  for (const directory of [revision, unpublished]) {
-    for (const name of revisionFiles) {
-      const filePath = path.join(dataDir, 'runs', created.runId, directory, name)
-      fs.mkdirSync(path.dirname(filePath), { recursive: true })
-      fs.writeFileSync(filePath, name)
-    }
+  const videoDir = path.join(candidateDir, 'video')
+  for (const relative of ['raw/jumping.mp4', 'raw/jumping.mp4.task.json', 'decoded/jumping/0001.png', 'jumping/alpha/0001.png', 'jumping/stable/0001.png']) {
+    const target = path.join(videoDir, relative)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, relative)
   }
+  const poseRepairDir = path.join(dataDir, 'runs', created.runId, 'prepared-pose-repairs', 'jumping-reservation')
+  fs.mkdirSync(poseRepairDir, { recursive: true })
+  fs.writeFileSync(path.join(poseRepairDir, 'reservation.json'), 'consumed reservation')
+  const duplicateArchive = path.join(dataDir, 'runs', created.runId, 'candidate-archives', 'action-jumping', 'prior', 'candidate.json')
+  fs.mkdirSync(path.dirname(duplicateArchive), { recursive: true })
+  fs.writeFileSync(duplicateArchive, 'retained historical candidate record')
   writeRun({ dataDir, run: {
     ...created,
     status: 'ready_for_review',
@@ -1796,7 +1976,7 @@ test('quality-first identity retry archives paid candidates and the published pa
       phase: 'ready_for_review',
       acceptedCanonical: { candidateId: 'old', sha256: 'a'.repeat(64) },
       actionResults: { idle: { ok: true } },
-      package: { atlasQaRelativePath: `runs/${created.runId}/${revision}/qa/atlas-validation.json` }
+      package: { atlasQaRelativePath: `runs/${created.runId}/quality-first/qa/atlas-validation.json` }
     }
   } })
   const orchestrator = {
@@ -1807,66 +1987,17 @@ test('quality-first identity retry archives paid candidates and the published pa
   assert.equal(result.run.qualityFirst.phase, 'awaiting_identity_review')
   assert.match(result.repair.evidenceArchive, /repairs/)
   assert.equal(fs.existsSync(path.join(dataDir, result.repair.evidenceArchive, 'candidates', 'canonical', 'old', 'raw.png')), true)
-  for (const name of revisionFiles) {
-    assert.equal(fs.readFileSync(path.join(dataDir, result.repair.evidenceArchive, revision, name), 'utf8'), name)
-  }
-  assert.equal(fs.existsSync(path.join(dataDir, result.repair.evidenceArchive, unpublished)), false)
-})
-
-test('full-pet planning runs under a persisted lease and records planner dependency failures', async (t) => {
-  const dataDir = createDataDir()
-  const created = createRun({
-    dataDir,
-    input: { petName: 'Planning Pet', backend: 'provider', generationTask: { mode: 'full-pet', actions: [{ actionId: 'idle' }], questions: [] } }
-  })
-  const reference = `runs/${created.runId}/inputs/reference.png`
-  writePngFixture(path.join(dataDir, reference))
-  writeRun({ dataDir, run: {
-    ...created,
-    status: 'confirmed',
-    taskStatus: 'confirmed',
-    input: { ...created.input, referenceImage: { relativePath: reference } },
-    generationTask: { ...created.generationTask, pipeline: 'quality-first-v1' }
-  } })
-  const oldUrl = process.env.OPENPET_BRIDGE_URL
-  const oldToken = process.env.OPENPET_BRIDGE_TOKEN
-  process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
-  process.env.OPENPET_BRIDGE_TOKEN = 'test-only'
-  t.after(() => {
-    if (oldUrl == null) delete process.env.OPENPET_BRIDGE_URL
-    else process.env.OPENPET_BRIDGE_URL = oldUrl
-    if (oldToken == null) delete process.env.OPENPET_BRIDGE_TOKEN
-    else process.env.OPENPET_BRIDGE_TOKEN = oldToken
-  })
-  let planningAttempts = 0
-  t.mock.method(global, 'fetch', async url => {
-    if (String(url).endsWith('/creator/model-settings')) return Response.json({ config: {} })
-    assert.match(String(url), /\/creator\/hatch-pet\/plan$/)
-    const active = readRun({ dataDir, runId: created.runId })
-    assert.equal(active.status, 'generating')
-    assert.equal(active.currentStep, 'sprite-plan')
-    assert.equal(active.qualityFirst.phase, 'planning')
-    assert.ok(active.generationLease.leaseId)
-    planningAttempts++
-    await assert.rejects(runGenerationStep({ dataDir, runId: created.runId }), { statusCode: 409 })
-    return Response.json({ ok: false, error: 'Planner unavailable', errorCode: 'planner_unavailable' }, { status: 503 })
-  })
-  await assert.rejects(runGenerationStep({ dataDir, runId: created.runId }), {
-    code: 'planner_unavailable', message: 'Planner unavailable'
-  })
-  const failed = readRun({ dataDir, runId: created.runId })
-  assert.equal(failed.status, 'failed')
-  assert.equal(failed.currentStep, 'sprite-plan')
-  assert.equal(failed.backendStatus.state, 'failed')
-  assert.equal(failed.generationLease, undefined)
-  assert.equal(failed.qualityFirst.phase, 'planning-failed')
-  assert.equal(failed.qualityFirst.failureCode, 'planner_unavailable')
-  assert.equal(failed.qualityFirst.nextAction, 'retry-generation')
-  assert.deepEqual(readRunLogs({ dataDir, runId: created.runId }).map(entry => entry.event), [
-    'quality-first.planning.started', 'quality-first.planning.failed'
-  ])
-  await assert.rejects(runGenerationStep({ dataDir, runId: created.runId }), { code: 'planner_unavailable' })
-  assert.equal(planningAttempts, 2)
+  const archivedVideo = path.join(dataDir, result.repair.evidenceArchive, 'candidates', 'canonical', 'old', 'video')
+  assert.equal(fs.readFileSync(path.join(archivedVideo, 'raw/jumping.mp4'), 'utf8'), 'raw/jumping.mp4')
+  assert.equal(fs.existsSync(path.join(archivedVideo, 'raw/jumping.mp4.task.json')), true)
+  assert.equal(fs.existsSync(path.join(archivedVideo, 'jumping/stable/0001.png')), true)
+  assert.equal(fs.existsSync(path.join(archivedVideo, 'decoded')), false, 'repair archives must not recopy regenerable decoded frames')
+  assert.equal(fs.existsSync(path.join(archivedVideo, 'jumping/alpha')), false, 'repair archives must not recopy matte working frames')
+  assert.equal(fs.existsSync(path.join(dataDir, result.repair.evidenceArchive, 'candidate-archives')), false, 'repair archives must not duplicate retained historical candidate archives')
+  assert.equal(fs.existsSync(duplicateArchive), true, 'the source historical archive remains in its original location')
+  fs.writeFileSync(path.join(videoDir, 'raw/jumping.mp4'), 'updated source')
+  assert.equal(fs.readFileSync(path.join(archivedVideo, 'raw/jumping.mp4'), 'utf8'), 'raw/jumping.mp4', 'archive bytes must remain independent of later source writes')
+  assert.equal(fs.readFileSync(path.join(dataDir, result.repair.evidenceArchive, 'prepared-pose-repairs', 'jumping-reservation', 'reservation.json'), 'utf8'), 'consumed reservation')
 })
 
 test('provider full-pet execution rejects the removed legacy keyframe pipeline', async () => {
@@ -2262,4 +2393,214 @@ test('quality-first action repair fails closed when final package artifacts cann
     'quality-first.action.repair-started',
     'quality-first.action.repair-failed'
   ])
+})
+
+for (const failureCode of ['video_provider_unavailable', 'video_provider_http_error', 'video_generation_outcome_unknown', 'video_recovery_required']) test(`${failureCode} records the current action failure instead of leaving stale candidates visible`, async () => {
+  const dataDir = createDataDir()
+  const created = createRun({
+    dataDir,
+    input: { petName: 'Provider Outage Pet', backend: 'provider', generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1', actions: [{ actionId: 'waving' }], questions: [] } }
+  })
+  const canonical = { candidateId: 'canonical-1', sha256: 'a'.repeat(64) }
+  writeRun({ dataDir, run: {
+    ...created,
+    status: 'ready_for_review',
+    generationTask: { ...created.generationTask, pipeline: 'quality-first-v1' },
+    qualityFirst: { acceptedCanonical: canonical, actionResults: { idle: { ok: true }, waving: { ok: false, failureCode: 'old-failure', candidates: [{ candidateId: 'stale' }] } } }
+  } })
+  const profile = createHashBoundValue({ version: 1 })
+  const outage = Object.assign(new Error('Video action stopped before returning its result'), { code: failureCode, retryable: false })
+  await assert.rejects(runQualityFirstActionRepair({
+    dataDir,
+    runId: created.runId,
+    actionId: 'waving',
+    runtime: {
+      runAction: async () => { throw outage },
+      persistActionResult: async () => { assert.fail('failed dispatch must not publish an accepted checkpoint') },
+      finalizePackage: async () => { assert.fail('failed dispatch must not finalize a package') }
+    },
+    plan: { hash: 'plan' },
+    profile
+  }), actual => actual === outage)
+  const stored = readRun({ dataDir, runId: created.runId })
+  assert.equal(stored.status, 'failed')
+  assert.equal(stored.qualityFirst.actionResults.waving.ok, false)
+  assert.equal(stored.qualityFirst.actionResults.waving.failureCode, failureCode)
+  assert.deepEqual(stored.qualityFirst.actionResults.waving.candidates, [])
+  assert.equal(stored.qualityFirst.actionResults.idle.ok, true)
+  assert.deepEqual(stored.qualityFirst.acceptedCanonical, canonical)
+  const repairsDir = path.join(dataDir, 'runs', created.runId, 'repairs')
+  const repairArchives = fs.readdirSync(repairsDir)
+  assert.equal(repairArchives.length, 1)
+  const archived = JSON.parse(fs.readFileSync(path.join(repairsDir, repairArchives[0], 'run.json'), 'utf8'))
+  assert.equal(archived.qualityFirst.actionResults.waving.failureCode, 'old-failure')
+  assert.equal(archived.qualityFirst.actionResults.waving.candidates[0].candidateId, 'stale')
+})
+
+test('a package provider error preserves an action result already returned by the current attempt', async () => {
+  const dataDir = createDataDir()
+  const created = createRun({ dataDir, input: {
+    petName: 'Package Provider Failure Pet', backend: 'provider',
+    generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1', actions: [{ actionId: 'waving' }], questions: [] }
+  } })
+  const canonical = { candidateId: 'canonical-1', sha256: 'a'.repeat(64) }
+  writeRun({ dataDir, run: {
+    ...created, status: 'ready_for_review',
+    qualityFirst: { acceptedCanonical: canonical, actionResults: { idle: { ok: true }, waving: { ok: false, failureCode: 'old-failure' } } }
+  } })
+  const failure = Object.assign(new Error('Package dependency failed'), { code: 'video_provider_http_error' })
+  await assert.rejects(runQualityFirstActionRepair({
+    dataDir, runId: created.runId, actionId: 'waving', plan: { hash: 'plan' }, profile: createHashBoundValue({ version: 1 }),
+    runtime: {
+      runAction: async () => ({ ok: true, actionId: 'waving', selectedCandidateId: 'current-passed', candidates: [] }),
+      persistActionResult: async () => {},
+      finalizePackage: async () => { throw failure }
+    }
+  }), actual => actual === failure)
+  const stored = readRun({ dataDir, runId: created.runId })
+  assert.equal(stored.status, 'failed')
+  assert.equal(stored.qualityFirst.actionResults.waving.ok, true)
+  assert.equal(stored.qualityFirst.actionResults.waving.selectedCandidateId, 'current-passed')
+})
+
+test('per-action retries run one bounded final-package repair round for localized major defects', async () => {
+  const dataDir = createDataDir()
+  const created = createRun({ dataDir, input: {
+    petName: 'Targeted Package Repair Pet', backend: 'provider',
+    generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1', actions: [{ actionId: 'jumping' }], questions: [] }
+  } })
+  const canonical = { candidateId: 'canonical-1', sha256: 'a'.repeat(64) }
+  writeRun({ dataDir, run: { ...created, status: 'ready_for_review', qualityFirst: {
+    phase: 'ready_for_review', acceptedCanonical: canonical, scaleProfileHash: 'profile',
+    actionResults: { idle: { ok: true }, jumping: { ok: false, failureCode: 'previous-rejection' }, waving: { ok: true } }
+  } } })
+  const calls = []
+  let finalizations = 0
+  const result = await runQualityFirstActionRepair({
+    dataDir, runId: created.runId, actionId: 'jumping', plan: { hash: 'plan' }, profile: { hash: 'profile' },
+    runtime: {
+      runAction: async ({ actionId, reasonDirectedRepair, forceNewVideoBatch, failureCodes }) => {
+        calls.push({ actionId, reasonDirectedRepair, forceNewVideoBatch, failureCodes })
+        return { ok: true, actionId, selectedCandidateId: `${actionId}-accepted`, candidates: [] }
+      },
+      persistActionResult: async () => {},
+      finalizePackage: async ({ actionResults }) => {
+        finalizations += 1
+        if (finalizations === 1) throw Object.assign(new Error('localized action defects'), {
+          code: 'final_package_visual_gate_failed', boardSha256: 'b'.repeat(64),
+          evidenceRelativePath: 'runs/package-review.json',
+          gate: { ok: false, outcome: 'repair' },
+          repairTargets: [
+            { actionId: 'jumping', failureCodes: ['visual-defect-action-unreadable'] },
+            { actionId: 'waving', failureCodes: ['visual-defect-action-unreadable'] }
+          ]
+        })
+        assert.equal(actionResults.jumping.ok, true)
+        assert.equal(actionResults.waving.ok, true)
+        return { basicActions: { omittedActionIds: [] }, visualEvaluation: { gate: { ok: true } }, artifacts: { outputDir: 'complete-package' } }
+      }
+    }
+  })
+  assert.deepEqual(calls, [
+    { actionId: 'jumping', reasonDirectedRepair: false, forceNewVideoBatch: undefined, failureCodes: [] },
+    { actionId: 'jumping', reasonDirectedRepair: true, forceNewVideoBatch: true, failureCodes: ['visual-defect-action-unreadable'] },
+    { actionId: 'waving', reasonDirectedRepair: true, forceNewVideoBatch: true, failureCodes: ['visual-defect-action-unreadable'] }
+  ])
+  assert.equal(finalizations, 2)
+  assert.equal(result.run.status, 'ready_for_review')
+  assert.equal(result.run.qualityFirst.finalPackageRepair.attempted, true)
+  assert.deepEqual(result.run.qualityFirst.finalPackageRepair.targets.map(target => target.actionId), ['jumping', 'waving'])
+  assert.deepEqual(result.run.qualityFirst.omittedActionIds, [])
+})
+
+const incrementalPackageRepairFixture = (t) => {
+  const dataDir = createDataDir()
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+  const created = createRun({ dataDir, input: {
+    petName: 'Incremental Repair', backend: 'provider',
+    generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1', actions: [{ actionId: 'jumping' }], questions: [] }
+  } })
+  writeRun({ dataDir, run: { ...created, status: 'ready_for_review', qualityFirst: {
+    phase: 'ready_for_review', acceptedCanonical: { candidateId: 'canonical', sha256: 'a'.repeat(64) },
+    actionResults: { idle: { ok: true }, 'running-right': { ok: true, selectedCandidateId: 'right-old' },
+      'running-left': { ok: true, selectedCandidateId: 'left-old' } }
+  } } })
+  const failure = Object.assign(new Error('localized gait defect'), {
+    code: 'final_package_visual_gate_failed', boardSha256: 'b'.repeat(64),
+    gate: { ok: false, outcome: 'repair' },
+    repairTargets: [{ actionId: 'running-right', failureCodes: ['visual-defect-style-drift'] }]
+  })
+  return { dataDir, runId: created.runId, actionId: 'jumping', plan: { hash: 'plan' }, profile: { hash: 'profile' }, failure }
+}
+
+test('incremental package repair preserves the active lease and latest action progress', async t => {
+  const fixture = incrementalPackageRepairFixture(t)
+  let leaseId, packages = 0
+  await runQualityFirstActionRepair({ ...fixture, runtime: {
+    runAction: async ({ actionId, reasonDirectedRepair }) => {
+      const current = readRun(fixture)
+      if (!reasonDirectedRepair) leaseId = current.generationLease.leaseId
+      else {
+        assert.equal(current.status, 'generating')
+        assert.equal(current.generationLease?.leaseId, leaseId)
+        assert.equal(current.currentStep, 'running-right')
+        assert.equal(current.qualityFirst.actionResults.jumping.selectedCandidateId, 'jumping-new')
+        assert.equal(current.qualityFirst.finalPackageRepair.attempted, true)
+      }
+      return { ok: true, actionId, selectedCandidateId: `${actionId}-new` }
+    },
+    persistActionResult: async () => {},
+    persistActionResults: async () => {},
+    mirrorRunningLeft: async () => ({ ok: true, actionId: 'running-left', selectedCandidateId: 'left-new' }),
+    finalizePackage: async () => {
+      if (++packages === 1) throw fixture.failure
+      return { artifacts: { outputDir: 'repaired-package' } }
+    }
+  } })
+  assert.equal(packages, 2)
+})
+
+test('incremental package repair publishes the regenerated directional pair as one batch', async t => {
+  const fixture = incrementalPackageRepairFixture(t)
+  const singles = [], batches = []
+  let packages = 0
+  const output = await runQualityFirstActionRepair({ ...fixture, runtime: {
+    runAction: async ({ actionId }) => ({ ok: true, actionId, selectedCandidateId: `${actionId}-new` }),
+    persistActionResult: async ({ actionId }) => singles.push(actionId),
+    persistActionResults: async ({ results }) => batches.push(results.map(entry => entry.actionId)),
+    mirrorRunningLeft: async () => ({ ok: true, actionId: 'running-left', selectedCandidateId: 'left-new' }),
+    finalizePackage: async ({ actionResults }) => {
+      if (++packages === 1) throw fixture.failure
+      assert.equal(actionResults['running-right'].selectedCandidateId, 'running-right-new')
+      assert.equal(actionResults['running-left'].selectedCandidateId, 'left-new')
+      return { artifacts: { outputDir: 'repaired-package' } }
+    }
+  } })
+  assert.deepEqual(singles, ['jumping'])
+  assert.deepEqual(batches, [['running-right', 'running-left']])
+  assert.equal(output.run.qualityFirst.actionResults.jumping.ok, true)
+  assert.equal(output.run.qualityFirst.finalPackageRepair.attempted, true)
+})
+
+for (const throws of [true, false]) test(`incremental package repair retains accepted pair when mirror ${throws ? 'throws' : 'rejects'}`, async t => {
+  const fixture = incrementalPackageRepairFixture(t)
+  const persisted = []
+  const mirrorError = new Error('mirror failed')
+  let packages = 0
+  await assert.rejects(runQualityFirstActionRepair({ ...fixture, runtime: {
+    runAction: async ({ actionId }) => ({ ok: true, actionId, selectedCandidateId: `${actionId}-new` }),
+    persistActionResult: async ({ actionId }) => persisted.push(actionId),
+    persistActionResults: async ({ results }) => persisted.push(...results.map(entry => entry.actionId)),
+    mirrorRunningLeft: async () => {
+      if (throws) throw mirrorError
+      return { ok: false, actionId: 'running-left' }
+    },
+    finalizePackage: async () => { packages++; throw fixture.failure }
+  } }), error => error === (throws ? mirrorError : fixture.failure))
+  assert.equal(packages, 1)
+  assert.deepEqual(persisted, ['jumping'])
+  const stored = readRun(fixture)
+  assert.equal(stored.qualityFirst.actionResults['running-right'].selectedCandidateId, 'right-old')
+  assert.equal(stored.qualityFirst.actionResults['running-left'].selectedCandidateId, 'left-old')
+  assert.equal(stored.qualityFirst.actionResults.jumping.ok, true)
 })

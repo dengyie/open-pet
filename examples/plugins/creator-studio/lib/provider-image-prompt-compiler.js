@@ -66,6 +66,7 @@ const normalizeCompilerTask = (task = {}) => createProviderImageTask({
   stylePreferences: task.stylePreferences,
   strategyId: task.strategyId,
   requestedChanges: task.requestedChanges,
+  ...(task.backgroundColor ? { backgroundColor: task.backgroundColor } : {}),
   ...(task.actionClass ? { actionClass: task.actionClass } : {}),
   ...(task.anchorPolicy ? { anchorPolicy: task.anchorPolicy } : {}),
   ...(task.componentPolicy ? { componentPolicy: task.componentPolicy } : {}),

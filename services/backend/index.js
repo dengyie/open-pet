@@ -71,7 +71,7 @@ import { createCreatorJobHandlers } from "./jobs/handlers/creator.js"
 import { registerCreatorRoutes } from "./routes/creator.js"
 import { createResidentAiContext } from "./resident-context.js"
 import { omitImageProviderOwnerFields } from "./bridge/creator-image-request.js"
-import { runCreatorProviderCall } from "./bridge/creator-provider-call.js"
+import { runCreatorProviderCall, runCreatorVideoCall } from "./bridge/creator-provider-call.js"
 const require = createRequire(import.meta.url)
 const { normalizeNetworkRequest, requestPluginNetwork } = require("../../apps/desktop/src/services/plugin-network-client.js")
 const { createHatchPetAgentService } = require("../../apps/desktop/src/services/hatch-pet-agent-service.js")
@@ -587,7 +587,7 @@ await initializeBackendRuntime({
 						...reference,
 						path: containedFile(dataDir, reference?.path || resolve(dataDir, String(reference?.relativePath || "")), "Creator video reference image"),
 					})) : []
-					return runCreatorProviderCall({
+					return runCreatorVideoCall({
 						pluginId,
 						payload,
 						signal,

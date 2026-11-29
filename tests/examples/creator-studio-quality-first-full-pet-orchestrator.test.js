@@ -13,7 +13,15 @@ const recommendedCanonical = ({ candidateId, sha256, score = 0, ...rest }) => ({
   ...rest
 })
 
-const createHarness = ({ idleOk = true, actionError, persistActionResult, finalizePackage = async () => ({ spritesheetRelativePath: 'runs/run-1/quality-first/package/spritesheet.webp', artifacts: { outputDir: '/data/runs/run-1/quality-first/package' } }) } = {}) => {
+const packageRepairError = (repairTargets = [{ actionId: 'waving', failureCodes: ['visual-defect-style-drift'] }]) => Object.assign(new Error('final package needs repair'), {
+  code: 'final_package_visual_gate_failed',
+  gate: { ok: false, outcome: 'repair', failures: ['visual-defect-style-drift'] },
+  boardSha256: 'd'.repeat(64),
+  evidenceRelativePath: 'runs/run-1/evaluations/final-package/previous.json',
+  repairTargets
+})
+
+const createHarness = ({ idleOk = true, actionError = null, finalizePackage = async () => ({ spritesheetRelativePath: 'runs/run-1/quality-first/package/spritesheet.webp', artifacts: { outputDir: '/data/runs/run-1/quality-first/package' } }) } = {}) => {
   const calls = { canonical: 0, actions: [], actionCanonicals: [], mirrors: 0, recovery: 0, events: [] }
   const orchestrator = createQualityFirstFullPetOrchestrator({
     generateCanonicalCandidatePool: async () => {
@@ -42,7 +50,7 @@ const createHarness = ({ idleOk = true, actionError, persistActionResult, finali
       calls.recovery += 1
       return { relativePath: 'runs/run-1/recovery/recovery.json' }
     },
-    persistActionResult,
+    persistActionResult: async () => {},
     finalizePackage,
     recordEvent: (event) => calls.events.push(event),
     now: () => '2026-07-20T12:00:00.000Z'
@@ -50,36 +58,167 @@ const createHarness = ({ idleOk = true, actionError, persistActionResult, finali
   return { orchestrator, calls }
 }
 
-test('optional budget exhaustion stops dispatch and packages only completed actions', async () => {
-  const code = 'hatch_pet_evaluator_call_budget_exhausted'
-  const h = createHarness({
-    actionError: Object.assign(new Error('budget refused'), { code }),
-    finalizePackage: async ({ actionResults }) => {
-      assert.deepEqual(Object.keys(actionResults).filter(id => actionResults[id].ok), ['idle', 'running-right', 'running-left'])
-      return { artifacts: { outputDir: '/data/package' } }
-    }
-  })
-  const result = await h.orchestrator.start({ run: { runId: 'run-1' }, plan: { hash: 'plan-hash' }, actions: ['idle', 'running-right', 'waving', 'jumping'] })
+test('default character creation publishes idle without dispatching the optional action catalog', async () => {
+  const { orchestrator, calls } = createHarness()
+  const plan = { hash: 'stable-catalog', actions: ['idle', 'waving', 'jumping', 'running-right'].map(actionId => ({ actionId })) }
+  const result = await orchestrator.start({ run: { runId: 'run-1' }, plan })
   assert.equal(result.status, 'ready_for_review')
-  assert.deepEqual(h.calls.actions, ['idle', 'running-right', 'waving'])
-  assert.deepEqual(result.qualityFirst.omittedActionIds, ['waving', 'jumping'])
-  assert.equal(result.qualityFirst.failureCode, code)
-  assert.equal(result.qualityFirst.actionResults.jumping.failureCode, code)
+  assert.deepEqual(calls.actions, ['idle'])
+  assert.equal(calls.mirrors, 0)
+  assert.deepEqual(Object.keys(result.qualityFirst.actionResults), ['idle'])
+  assert.equal(result.qualityFirst.planHash, plan.hash, 'keep the catalog binding for later single-action generation')
 })
 
-test('an optional checkpoint write failure keeps prior actions but blocks packaging', async () => {
-  const h = createHarness({
-    persistActionResult: async ({ actionId }) => {
-      if (actionId === 'waving') throw new Error('checkpoint write failed')
+test('ordinary directional generation publishes right progress before a failing mirror', async () => {
+  const snapshots = [], published = [], dispatched = []
+  const failure = new Error('mirror unavailable')
+  const orchestrator = createQualityFirstFullPetOrchestrator({
+    generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+    runQualityFirstAction: async ({ actionId }) => { dispatched.push(actionId); return { ok: true, actionId, selectedCandidateId: `${actionId}-new` } },
+    createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) }),
+    persistActionResult: async ({ actionId }) => published.push(actionId),
+    mirrorRunningLeft: async () => {
+      assert.equal(snapshots.at(-1).qualityFirst.actionResults['running-right']?.selectedCandidateId, 'running-right-new')
+      throw failure
     },
-    finalizePackage: async () => assert.fail('cannot package after a checkpoint write failure')
+    finalizePackage: async () => { throw new Error('must not package after mirror failure') }
   })
-  const result = await h.orchestrator.start({ run: { runId: 'run-1' }, plan: { hash: 'plan-hash' }, actions: ['idle', 'running-right', 'waving'] })
-  assert.equal(result.status, 'recovery-required')
-  assert.equal(result.qualityFirst.failureCode, 'action_checkpoint_write_failed')
-  assert.equal(result.qualityFirst.actionResults.idle.ok, true)
-  assert.equal(result.qualityFirst.actionResults['running-right'].ok, true)
-  assert.equal(h.calls.recovery, 1)
+  await assert.rejects(orchestrator.start({ run: { runId: 'run-1' }, plan: { hash: 'plan' }, actions: ['idle', 'running-right', 'waving'],
+    persistRunState: async value => snapshots.push(structuredClone(value)) }), actual => actual === failure)
+  assert.deepEqual(dispatched, ['idle', 'running-right'])
+  assert.deepEqual(published, ['idle', 'idle', 'running-right'])
+  assert.equal(snapshots.at(-1).qualityFirst.actionResults['running-right'].ok, true)
+})
+
+test('ordinary directional generation stops before mirroring if publishing run progress fails', async () => {
+  const failure = new Error('run store unavailable')
+  let mirrored = false
+  const orchestrator = createQualityFirstFullPetOrchestrator({
+    generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+    runQualityFirstAction: async ({ actionId }) => ({ ok: true, actionId }),
+    createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) }),
+    mirrorRunningLeft: async () => { mirrored = true; return { ok: true, actionId: 'running-left' } },
+    finalizePackage: async () => ({ artifacts: {} })
+  })
+  await assert.rejects(orchestrator.start({ run: { runId: 'run-1' }, plan: { hash: 'plan' }, actions: ['idle', 'running-right'],
+    persistRunState: async value => {
+      if (value.qualityFirst.actionResults?.['running-right']?.ok && !value.qualityFirst.actionResults?.['running-left']) throw failure
+    } }), actual => actual === failure)
+  assert.equal(mirrored, false)
+})
+
+test('optional prepared-pose rejection is persisted and later independent actions still run', async () => {
+  const dispatched = [], persisted = [], events = [], snapshots = []
+  const evidenceRelativePath = 'runs/run-1/references/jumping/rejected-verdict.json'
+  const orchestrator = createQualityFirstFullPetOrchestrator({
+    generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+    runQualityFirstAction: async ({ actionId }) => {
+      dispatched.push(actionId)
+      if (actionId === 'jumping') throw Object.assign(new Error('Prepared pose failed the canonical visual quality gate'), {
+        code: 'action_pose_visual_gate_failed', evidenceRelativePath
+      })
+      return { ok: true, actionId, selectedCandidateId: `${actionId}-1` }
+    },
+    createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) }),
+    persistActionResult: async ({ actionId, result }) => persisted.push({ actionId, result }),
+    recordEvent: event => events.push(event),
+    finalizePackage: async ({ actionResults }) => {
+      assert.equal(actionResults.jumping.ok, false)
+      assert.equal(actionResults.review.ok, true)
+      return { artifacts: { outputDir: '/data/partial' } }
+    }
+  })
+  const result = await orchestrator.start({ run: { runId: 'run-1' }, plan: { hash: 'plan-hash' },
+    actions: ['idle', 'jumping', 'failed', 'review'], persistRunState: async run => snapshots.push(structuredClone(run)) })
+  assert.deepEqual(dispatched, ['idle', 'jumping', 'failed', 'review'])
+  assert.equal(result.status, 'ready_for_review')
+  assert.deepEqual(result.qualityFirst.omittedActionIds, ['jumping'])
+  assert.equal(result.qualityFirst.actionResults.jumping.failureCode, 'action_pose_visual_gate_failed')
+  assert.equal(result.qualityFirst.actionResults.jumping.failureEvidenceRelativePath, evidenceRelativePath)
+  assert.equal(persisted.find(entry => entry.actionId === 'jumping').result.ok, false)
+  assert.ok(snapshots.some(run => run.qualityFirst.actionResults?.jumping?.failureCode === 'action_pose_visual_gate_failed'))
+  assert.equal(events.filter(event => event.actionId === 'jumping' && event.status === 'failed').length, 1)
+})
+
+for (const [actionId, code] of [
+  ['idle', 'action_pose_visual_gate_failed'],
+  ['jumping', 'budget_exceeded'],
+  ['jumping', 'action_pose_source_changed'],
+  ['jumping', 'unknown_provider_error']
+]) {
+  test(`${actionId} ${code} remains fatal and cannot trigger later paid actions`, async () => {
+    const calls = []
+    const failure = Object.assign(new Error(code), { code })
+    const orchestrator = createQualityFirstFullPetOrchestrator({
+      generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+      runQualityFirstAction: async ({ actionId: current }) => {
+        calls.push(current)
+        if (current === actionId) throw failure
+        return { ok: true, actionId: current }
+      },
+      createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) })
+    })
+    await assert.rejects(orchestrator.start({ run: { runId: 'run-1' }, plan: {}, actions: ['idle', 'jumping', 'review'] }), error => error === failure)
+    assert.deepEqual(calls, actionId === 'idle' ? ['idle'] : ['idle', 'jumping'])
+  })
+}
+
+for (const evidenceRelativePath of ['', '/private/rejected-verdict.json', 'runs/run-1/references/jumping/../../secret-verdict.json', 'runs/another-run/references/jumping/rejected-verdict.json']) {
+  test(`pose refusal without in-run evidence remains fatal: ${evidenceRelativePath || 'missing'}`, async () => {
+    const calls = []
+    const failure = Object.assign(new Error('pose rejected'), { code: 'action_pose_visual_gate_failed', evidenceRelativePath })
+    const orchestrator = createQualityFirstFullPetOrchestrator({
+      generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+      runQualityFirstAction: async ({ actionId }) => {
+        calls.push(actionId)
+        if (actionId === 'jumping') throw failure
+        return { ok: true, actionId }
+      },
+      createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) })
+    })
+    await assert.rejects(orchestrator.start({ run: { runId: 'run-1' }, plan: {}, actions: ['idle', 'jumping', 'review'] }), error => error === failure)
+    assert.deepEqual(calls, ['idle', 'jumping'])
+  })
+}
+
+test('failure checkpoint persistence errors stop generation instead of spending on later actions', async () => {
+  const calls = []
+  const storageError = new Error('disk unavailable')
+  const orchestrator = createQualityFirstFullPetOrchestrator({
+    generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+    runQualityFirstAction: async ({ actionId }) => {
+      calls.push(actionId)
+      if (actionId === 'running') throw Object.assign(new Error('pose rejected'), { code: 'action_pose_visual_gate_failed', evidenceRelativePath: 'runs/run-1/references/running/rejected-verdict.json' })
+      return { ok: true, actionId }
+    },
+    persistActionResult: async ({ actionId, result }) => {
+      if (actionId === 'running') { assert.equal(result.ok, false); throw storageError }
+    },
+    createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) })
+  })
+  await assert.rejects(orchestrator.start({ run: { runId: 'run-1' }, plan: {}, actions: ['idle', 'running', 'review'] }), error => error === storageError)
+  assert.deepEqual(calls, ['idle', 'running'])
+})
+
+test('prepared-pose refusal during final-package repair preserves the accepted action and stops the round', async () => {
+  const calls = [], stored = []
+  const failure = Object.assign(new Error('pose rejected'), { code: 'action_pose_visual_gate_failed', evidenceRelativePath: 'runs/run-1/references/jumping/rejected-verdict.json' })
+  let packages = 0
+  const orchestrator = createQualityFirstFullPetOrchestrator({
+    generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+    runQualityFirstAction: async ({ actionId, reasonDirectedRepair }) => {
+      calls.push([actionId, reasonDirectedRepair])
+      if (reasonDirectedRepair) throw failure
+      return { ok: true, actionId }
+    },
+    createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) }),
+    persistActionResult: async ({ actionId, result }) => stored.push([actionId, result.ok]),
+    finalizePackage: async () => { packages++; throw packageRepairError([{ actionId: 'jumping', failureCodes: ['visual-defect-style-drift'] }]) }
+  })
+  await assert.rejects(orchestrator.start({ run: { runId: 'run-1' }, plan: {}, actions: ['idle', 'jumping'] }), error => error === failure)
+  assert.equal(packages, 1)
+  assert.deepEqual(calls, [['idle', false], ['jumping', false], ['jumping', true]])
+  assert.deepEqual(stored, [['idle', true], ['idle', true], ['jumping', true]])
 })
 
 test('default start deterministically selects the best passing canonical and continues to final human review', async () => {
@@ -100,6 +239,163 @@ test('default start deterministically selects the best passing canonical and con
   assert.deepEqual(h.calls.actionCanonicals, ['canonical-2'])
 })
 
+test('final package defects trigger one bounded repair for the mapped action and a fresh package review', async () => {
+  const calls = { actions: [], packages: 0 }
+  const events = []
+  const orchestrator = createQualityFirstFullPetOrchestrator({
+    generateCanonicalCandidatePool: async () => ({
+      dispatchCount: 1,
+      candidates: [recommendedCanonical({ candidateId: 'canonical-1', sha256: 'a'.repeat(64), score: 95 })]
+    }),
+    runQualityFirstAction: async ({ actionId, reasonDirectedRepair, failureCodes }) => {
+      calls.actions.push({ actionId, reasonDirectedRepair, failureCodes })
+      return { ok: true, actionId, selectedCandidateId: `${actionId}-${calls.actions.length}` }
+    },
+    createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) }),
+    finalizePackage: async () => {
+      calls.packages += 1
+      if (calls.packages === 1) throw packageRepairError()
+      return {
+        visualEvaluation: { recommended: true },
+        artifacts: { outputDir: `/data/package-${calls.packages}` }
+      }
+    },
+    recordEvent: event => events.push(event)
+  })
+
+  const run = await orchestrator.start({
+    run: { runId: 'run-1' },
+    plan: { hash: 'plan-hash' },
+    actions: ['idle', 'waving']
+  })
+
+  assert.equal(run.status, 'ready_for_review')
+  assert.equal(calls.packages, 2)
+  assert.deepEqual(calls.actions.map(({ actionId, reasonDirectedRepair }) => [actionId, reasonDirectedRepair]), [
+    ['idle', false], ['waving', false], ['waving', true]
+  ])
+  assert.deepEqual(calls.actions.at(-1).failureCodes, ['visual-defect-style-drift'])
+  assert.equal(run.qualityFirst.actionResults.waving.selectedCandidateId, 'waving-3')
+  assert.equal(run.qualityFirst.package.visualEvaluation.recommended, true)
+  assert.equal(events.filter(event => event.scope === 'action' && event.actionId === 'waving' && event.status === 'started').length, 2)
+})
+
+test('final package rejection cannot cause an unbounded second action repair round', async () => {
+  const calls = { actions: [], packages: 0 }
+  const orchestrator = createQualityFirstFullPetOrchestrator({
+    generateCanonicalCandidatePool: async () => ({
+      dispatchCount: 1,
+      candidates: [recommendedCanonical({ candidateId: 'canonical-1', sha256: 'a'.repeat(64), score: 95 })]
+    }),
+    runQualityFirstAction: async ({ actionId, reasonDirectedRepair }) => {
+      calls.actions.push({ actionId, reasonDirectedRepair })
+      return { ok: true, actionId, selectedCandidateId: `${actionId}-${calls.actions.length}` }
+    },
+    createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) }),
+    finalizePackage: async () => {
+      calls.packages += 1
+      throw packageRepairError()
+    }
+  })
+
+  await assert.rejects(orchestrator.start({ run: { runId: 'run-1' }, plan: { hash: 'plan-hash' }, actions: ['idle', 'waving'] }), error => error.code === 'final_package_visual_gate_failed')
+  assert.equal(calls.packages, 2)
+  assert.equal(calls.actions.filter(action => action.actionId === 'waving' && action.reasonDirectedRepair).length, 1)
+})
+
+test('directional package repair preserves idle and remakes the mirror, reserving the round before dispatch', async () => {
+  const snapshots = [], calls = [], stored = [], batches = []
+  let packages = 0, mirrors = 0
+  const orchestrator = createQualityFirstFullPetOrchestrator({
+    generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+    runQualityFirstAction: async ({ actionId, reasonDirectedRepair }) => {
+      if (reasonDirectedRepair) {
+        assert.equal(snapshots.at(-1).qualityFirst.finalPackageRepair.attempted, true)
+        assert.equal(snapshots.at(-1).currentStep, 'running-right')
+      }
+      calls.push([actionId, reasonDirectedRepair])
+      return { ok: true, actionId, selectedCandidateId: `${actionId}-${calls.length}` }
+    },
+    persistActionResult: async ({ actionId }) => stored.push(actionId),
+    persistActionResults: async ({ results }) => {
+      batches.push(results.map(entry => entry.actionId))
+      stored.push(...results.map(entry => entry.actionId))
+    },
+    mirrorRunningLeft: async () => ({ ok: true, actionId: 'running-left', selectedCandidateId: `mirror-${++mirrors}` }),
+    createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) }),
+    finalizePackage: async () => {
+      if (++packages === 1) throw packageRepairError([{ actionId: 'running-right', failureCodes: ['visual-defect-style-drift'] }])
+      return { artifacts: { outputDir: '/data/repaired' } }
+    }
+  })
+  const run = await orchestrator.start({ run: { runId: 'run-1' }, plan: { hash: 'plan-hash' }, actions: ['idle', 'running-right', 'review'],
+    persistRunState: async value => snapshots.push(structuredClone(value)) })
+  assert.deepEqual(calls, [['idle', false], ['running-right', false], ['review', false], ['running-right', true]])
+  assert.equal(mirrors, 2)
+  assert.equal(run.qualityFirst.actionResults['running-left'].selectedCandidateId, 'mirror-2')
+  assert.equal(run.qualityFirst.finalPackageRepair.boardSha256, 'd'.repeat(64))
+  assert.deepEqual(stored.slice(-2), ['running-right', 'running-left'])
+  assert.deepEqual(batches, [['running-right', 'running-left']], 'directional repair must publish one complete checkpoint batch')
+})
+
+for (const throws of [false, true]) {
+  test(`directional package repair preserves accepted checkpoints when mirror ${throws ? 'throws' : 'rejects'}`, async () => {
+    const stored = []
+    let mirrors = 0, packages = 0
+    const failure = packageRepairError([{ actionId: 'running-right', failureCodes: ['visual-defect-style-drift'] }])
+    const mirrorError = new Error('mirror failed')
+    const orchestrator = createQualityFirstFullPetOrchestrator({
+      generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+      runQualityFirstAction: async ({ actionId }) => ({ ok: true, actionId }),
+      createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) }),
+      persistActionResult: async ({ actionId }) => stored.push(actionId),
+      mirrorRunningLeft: async () => {
+        if (++mirrors === 2) {
+          if (throws) throw mirrorError
+          return { ok: false, actionId: 'running-left' }
+        }
+        return { ok: true, actionId: 'running-left' }
+      },
+      finalizePackage: async () => { packages++; throw failure }
+    })
+    await assert.rejects(orchestrator.start({ run: { runId: 'run-1' }, plan: { hash: 'plan-hash' }, actions: ['idle', 'running-right'] }),
+      error => error === (throws ? mirrorError : failure))
+    assert.equal(packages, 1)
+    assert.deepEqual(stored, ['idle', 'idle', 'running-right', 'running-left'], 'a failed mirror must not replace either accepted checkpoint')
+  })
+}
+
+for (const scenario of ['consumed-round', 'unmapped', 'hard-reject', 'idle', 'failed-repair', 'budget-refusal', 'persist-refusal']) {
+  test(`package repair stops safely for ${scenario}`, async () => {
+    const calls = [], stored = []
+    let packages = 0
+    const failure = packageRepairError(scenario === 'unmapped' ? [] : scenario === 'idle'
+      ? [{ actionId: 'idle', failureCodes: ['visual-defect-style-drift'] }]
+      : undefined)
+    if (scenario === 'hard-reject') failure.gate.outcome = 'reject'
+    const budgetError = Object.assign(new Error('budget exhausted'), { code: 'hatch_pet_provider_call_budget_exhausted' })
+    const orchestrator = createQualityFirstFullPetOrchestrator({
+      generateCanonicalCandidatePool: async () => ({ dispatchCount: 1, candidates: [recommendedCanonical({ candidateId: 'c1', sha256: 'a'.repeat(64) })] }),
+      runQualityFirstAction: async ({ actionId, reasonDirectedRepair }) => {
+        calls.push([actionId, reasonDirectedRepair])
+        if (reasonDirectedRepair && scenario === 'budget-refusal') throw budgetError
+        return { ok: !(reasonDirectedRepair && scenario === 'failed-repair'), actionId }
+      },
+      persistActionResult: async ({ actionId }) => stored.push(actionId),
+      createCharacterScaleProfile: async () => ({ hash: 'p'.repeat(64) }),
+      finalizePackage: async () => { packages++; throw failure }
+    })
+    await assert.rejects(orchestrator.start({
+      run: { runId: 'run-1', qualityFirst: scenario === 'consumed-round' ? { finalPackageRepair: { attempted: true } } : {} },
+      plan: { hash: 'plan-hash' }, actions: ['idle', 'waving'],
+      persistRunState: async value => { if (scenario === 'persist-refusal' && value.qualityFirst.finalPackageRepair?.attempted) throw new Error('disk unavailable') }
+    }), error => scenario === 'budget-refusal' ? error === budgetError : scenario === 'persist-refusal' ? error.message === 'disk unavailable' : error === failure)
+    assert.equal(packages, 1)
+    assert.equal(calls.filter(([, repair]) => repair).length, ['failed-repair', 'budget-refusal'].includes(scenario) ? 1 : 0)
+    assert.deepEqual(stored, ['idle', 'idle', 'waving'], 'no rejected repair replaces the accepted checkpoint')
+  })
+}
+
 test('start generates canonical candidates and blocks all action generation until identity acceptance', async () => {
   const h = createHarness()
   const run = await h.orchestrator.start({ run: { runId: 'run-1', status: 'generating' }, plan: { hash: 'plan-hash' }, sourceReference: { relativePath: 'inputs/ref.png' }, requireIdentityReviewBeforeActions: true })
@@ -109,7 +405,7 @@ test('start generates canonical candidates and blocks all action generation unti
   assert.deepEqual(h.calls.actions, [])
 })
 
-test('canonical quality failures pause for human choice and allow an explicit warned override', async () => {
+test('canonical quality failures pause rather than being auto-accepted', async () => {
   const actionCanonicals = []
   const orchestrator = createQualityFirstFullPetOrchestrator({
     generateCanonicalCandidatePool: async () => ({
@@ -149,23 +445,7 @@ test('canonical quality failures pause for human choice and allow an explicit wa
   assert.equal(pending.qualityFirst.canonicalCandidates[0].disposition, 'selectable-with-warning')
   assert.deepEqual(actionCanonicals, [])
 
-  const accepted = await orchestrator.acceptCanonicalIdentity({
-    run: pending,
-    candidateId: 'canonical-4',
-    sha256: 'f'.repeat(64),
-    qualityOverride: true,
-    acknowledgedWarningCodes: ['visual-score-overall-below-minimum', 'visual-defect-identity-drift'],
-    plan: { hash: 'plan-hash' },
-    actions: ['idle']
-  })
-
-  assert.equal(accepted.status, 'ready_for_review')
-  assert.equal(accepted.qualityFirst.acceptedCanonical.recommended, false)
-  assert.equal(accepted.qualityFirst.acceptedCanonical.selection.selectionAuthority, 'human-override')
-  assert.equal(accepted.qualityFirst.acceptedCanonical.selection.qualityOverride, true)
-  assert.equal(accepted.qualityFirst.acceptedCanonical.selection.actionId, 'canonical')
-  assert.match(accepted.qualityFirst.acceptedCanonical.selection.evidenceSha256, /^[a-f0-9]{64}$/)
-  assert.deepEqual(actionCanonicals, ['canonical-4'])
+  assert.deepEqual(actionCanonicals, [])
 })
 
 test('canonical acceptance runs idle first, locks scale profile, continues optional actions, and mirrors running-left', async () => {

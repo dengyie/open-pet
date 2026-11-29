@@ -9,6 +9,21 @@ const {
 } = require('../../examples/plugins/creator-studio/lib/anchor-prompt-builder')
 const { createProviderImageTask } = require('../../examples/plugins/creator-studio/lib/provider-image-task')
 
+test('work lift requirements survive the bounded directive in the final provider prompt', () => {
+  for (const leadSide of ['viewer-left', 'viewer-right']) for (const model of ['gpt-image-2', 'gpt-image-2.5']) {
+    const { prompt } = buildActionKeyframePrompt({ model, keyframeRole: 'peak', action: { actionId: 'running', motionParameters: { leadSide } } })
+    const change = prompt.split('\nCHANGE\n')[1].split('\nPRESERVE\n')[0]
+    assert.match(change, new RegExp(leadSide))
+    assert.match(change, /one paw-height.*screen interior/i)
+    assert.match(change, /below.*chin/i)
+    assert.match(change, /clear air gap/i)
+    assert.match(change, /pads.*down.*screen/i)
+    assert.match(change, /grips.*rigid tablet/i)
+    assert.match(change, /gaze down at screen/i)
+    assert.match(change, /feet planted/i)
+  }
+})
+
 const assertProviderNeutral = (prompt) => {
   assert.doesNotMatch(prompt, /\bOpenPet\b/i)
   assert.doesNotMatch(prompt, /\bProvider\b/i)
@@ -186,8 +201,11 @@ test('running keyframes make the contact feet visible enough to condition the vi
     action: { actionId: 'running-right', animationType: 'locomotion_loop', viewDirection: 'strict right-facing side view' },
     keyframeRole: 'start'
   })
-  assert.match(prompt, /both locomotion legs and feet clearly visible and separated/i)
+  assert.match(prompt, /source limb count and anatomy/i)
+  assert.match(prompt, /locomotion limbs and feet readable and separated/i)
   assert.match(prompt, /one foot planted under the body/i)
+  assert.match(prompt, /near\/far limbs staggered/i)
+  assert.doesNotMatch(prompt, /both locomotion legs/i)
 })
 
 test('sparse wave metadata still produces a complete moving-part contract', () => {

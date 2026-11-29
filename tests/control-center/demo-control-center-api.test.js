@@ -1578,7 +1578,7 @@ test('demo hatch-pet config, capability, and run status stay deterministic and r
   assert.equal(defaults.apiKeyRef, 'ai.hatch-pet')
   const saved = await demoControlCenterAPI.saveHatchPetAgentConfig({ enabled: true, configMode: 'override', provider: 'openai-compatible', baseUrl: 'https://u:p@example.test/v1?token=x#frag', model: 'demo-model', budgets: { maxProviderCalls: 999 } })
   assert.equal(saved.baseUrl, 'https://example.test/v1')
-  assert.equal(saved.budgets.maxProviderCalls, 200)
+  assert.equal(saved.budgets.maxProviderCalls, 400)
   const unsupported = await demoControlCenterAPI.checkHatchPetAgentCapability()
   assert.equal(unsupported.ok, false)
   await demoControlCenterAPI.saveHatchPetAgentApiKey('demo-host-only-key')

@@ -5,6 +5,7 @@ const os = require('os')
 const path = require('path')
 const sharp = require('sharp')
 
+const { createAiService } = require('../../apps/desktop/src/services/ai-service')
 const { createHatchPetAgentService } = require('../../apps/desktop/src/services/hatch-pet-agent-service')
 const { createBudgetLedger } = require('../../apps/desktop/src/services/hatch-pet-agent-budget-ledger')
 const { getQualityFirstQualityProfile } = require('../../examples/plugins/creator-studio/lib/pet-generation-quality-profile')
@@ -241,6 +242,9 @@ test('sprite evaluation uses one local review board and records a code-owned gat
   assert.equal(h.calls[0].timeoutMs, 120000)
   assert.equal(JSON.stringify(h.calls[0]).includes(boardPath), false)
   assert.equal(fs.existsSync(path.join(h.dataDir, result.evidenceRelativePath)), true)
+  const evidence = JSON.parse(fs.readFileSync(path.join(h.dataDir, result.evidenceRelativePath), 'utf8'))
+  const expectedIntent = require('node:crypto').createHash('sha256').update(JSON.stringify({ evaluationContractVersion: 3, actionIntent: null, actionIntents: [], poseIntent: '' })).digest('hex')
+  assert.equal(evidence.evaluation.reviewIntentSha256, expectedIntent)
 })
 
 test('sprite evaluation prefers the dedicated visual structured completion route', async () => {
@@ -783,6 +787,27 @@ test('sprite planning returns only registered morphology, presets, and bounded e
   assert.match(h.calls[0].messages[0].content, /viewer-left is 屏幕左侧 and viewer-right is 屏幕右侧/)
 })
 
+test('sprite planning retries one transient provider failure within the planner budget', async () => {
+  const transient = Object.assign(new Error('AI provider is temporarily unavailable'), { providerStatus: 503, providerCode: 'upstream_overloaded' })
+  const h = createHarness({ completions: [transient, { arguments: validSpritePlanProposal(), provider: 'p', model: 'm', elapsedMs: 1 }] })
+
+  const result = await h.service.planSprite({ runId: 'run-plan-provider-retry', userIntent: 'pet' })
+
+  assert.equal(result.proposal.assetClass, 'grounded-compact-character')
+  assert.equal(h.calls.length, 2)
+  assert.equal(result.budgetLedger.usage.plannerCalls, 2)
+  assert.equal(h.logs.some((entry) => entry.event === 'hatch-pet.planner.retrying' && entry.details?.runId === 'run-plan-provider-retry'), true)
+})
+
+test('sprite planning does not retry permanent provider errors', async () => {
+  const permanent = Object.assign(new Error('AI provider authentication failed'), { providerStatus: 401, providerCode: 'auth_failed' })
+  const h = createHarness({ completions: [permanent, { arguments: validSpritePlanProposal(), provider: 'p', model: 'm', elapsedMs: 1 }] })
+
+  await assert.rejects(h.service.planSprite({ runId: 'run-plan-provider-auth-failure' }), /authentication failed/)
+
+  assert.equal(h.calls.length, 1)
+})
+
 test('sprite planning propagates cancellation to the provider without repair', async () => {
   let providerSignal
   const controller = new AbortController()
@@ -840,6 +865,64 @@ test('sprite planning repairs one invalid proposal and rejects free-form or mism
   assert.equal(h.calls.length, 2)
   assert.equal(result.budgetLedger.usage.plannerCalls, 2)
   assert.match(h.calls[1].messages[0].content, /previous sprite plan was invalid/i)
+})
+
+test('sprite planning gives a type-specific correction before accepting a numeric schema version', async () => {
+  const invalid = { ...validSpritePlanProposal(), schemaVersion: '1' }
+  const requests = []
+  const provider = createAiService({
+    settingsService: { get: () => ({}) },
+    secretService: { getSecretValue: () => 'test-secret' },
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body)
+      requests.push(request)
+      const corrected = requests.length === 2 && /schemaVersion must be 1 \(received string\)/.test(request.messages[0].content)
+      return Response.json({ choices: [{ message: { tool_calls: [{ function: {
+        name: request.tools[0].function.name,
+        arguments: JSON.stringify(corrected ? validSpritePlanProposal() : invalid)
+      } }] } }] })
+    }
+  })
+  const h = createHarness({ completeStructuredTool: (request) => provider.completeStructuredTool(request) })
+
+  const result = await h.service.planSprite({ runId: 'run-plan-version-repair', userIntent: 'full pet' })
+
+  assert.equal(h.calls.length, 2)
+  assert.equal(result.proposal.schemaVersion, 1)
+  assert.equal(invalid.schemaVersion, '1')
+  assert.equal(result.budgetLedger.usage.plannerCalls, 2)
+  assert.equal(result.budgetLedger.usage.providerCalls, 0)
+  assert.equal(result.budgetLedger.usage.evaluatorCalls, 0)
+  assert.deepEqual(requests[0].tool_choice, { type: 'function', function: { name: 'hatch_pet_sprite_plan' } })
+  assert.deepEqual(requests[0].tools[0].function.parameters.properties.schemaVersion, { type: 'integer', enum: [1] })
+})
+
+test('sprite planning rejects invalid schema versions after one repair without echoing their contents', async (t) => {
+  const privateValue = 'untrusted-version-payload-do-not-echo'
+  for (const [value, type] of [
+    ['1', 'string'], [0, 'number'], [true, 'boolean'], [null, 'null'],
+    [[privateValue], 'array'], [{ privateValue }, 'object'], [privateValue, 'string']
+  ]) {
+    await t.test(`${type}: ${JSON.stringify(value)}`, async () => {
+      const invalid = { ...validSpritePlanProposal(), schemaVersion: value }
+      const h = createHarness({ completions: [
+        { arguments: invalid, provider: 'p', model: 'm', elapsedMs: 1 },
+        { arguments: invalid, provider: 'p', model: 'm', elapsedMs: 1 }
+      ] })
+
+      await assert.rejects(h.service.planSprite({ runId: 'run-plan-version-rejected' }), (error) => {
+        assert.equal(error.code, 'invalid_sprite_plan')
+        assert.equal(error.message, `Invalid sprite plan: schemaVersion must be 1 (received ${type})`)
+        assert.equal(error.budgetLedger.usage.plannerCalls, 2)
+        assert.equal(error.budgetLedger.usage.providerCalls, 0)
+        assert.equal(error.budgetLedger.usage.evaluatorCalls, 0)
+        return true
+      })
+      assert.equal(h.calls.length, 2)
+      assert.equal(JSON.stringify(h.calls).includes(privateValue), false)
+      assert.match(h.calls[1].messages[0].content, new RegExp(`received ${type}`))
+    })
+  }
 })
 
 test('sprite planning gives the provider the exact action-to-preset mapping and repairs a cross-wired running preset', async () => {
@@ -939,6 +1022,24 @@ test('saving an evaluator top-up preserves cumulative usage and only admits the 
   assert.equal(result.budgetLedger.limits.maxProviderCalls, 144)
   assert.deepEqual(result.budgetLedger.usage, usage)
   assert.equal(result.budget.remaining.evaluatorCalls, 32)
+  assert.equal(h.calls.length, 0)
+})
+
+test('operator can double exhausted call budgets while preserving settled usage and defaults', () => {
+  const h = createHarness({ budgets: { maxProviderCalls: 200, maxEvaluatorCalls: 200 } })
+  const runId = 'run-operator-budget-400'
+  const ledgerPath = path.join(h.dataDir, 'runs', runId, 'budgets', 'ledger.json')
+  fs.mkdirSync(path.dirname(ledgerPath), { recursive: true })
+  const ledger = createBudgetLedger({ limits: { maxProviderCalls: 200, maxEvaluatorCalls: 200 } })
+  const usage = { ...ledger.usage, evaluatorCalls: 200, providerCalls: 200, providerFailures: 27, lastProviderCode: '' }
+  fs.writeFileSync(ledgerPath, JSON.stringify({ ...ledger, usage }))
+  assert.throws(() => h.service.reserveProviderCall({ runId, timeoutMs: 300000 }), /budget/i)
+  h.service.saveConfig({ budgets: { maxProviderCalls: 400, maxEvaluatorCalls: 400 } })
+  const result = h.service.reserveProviderCall({ runId, timeoutMs: 300000 })
+  assert.equal(result.budgetLedger.limits.maxProviderCalls, 400)
+  assert.equal(result.budgetLedger.limits.maxEvaluatorCalls, 400)
+  assert.deepEqual(result.budgetLedger.usage, usage)
+  assert.equal(result.budget.remaining.evaluatorCalls, 200)
   assert.equal(h.calls.length, 0)
 })
 

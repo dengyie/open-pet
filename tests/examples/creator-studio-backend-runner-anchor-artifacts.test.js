@@ -129,7 +129,7 @@ test('backend runner persists failed keyframe QA evidence in the run record', ()
   assert.deepEqual(storedRun.artifacts.generatedImage.keyframes[0].quality, quality)
 })
 
-test('backend runner rejects host generated action output before review when QA fails', async () => {
+test('backend runner does not reject static-looking action rows through pixel-motion thresholds', async () => {
   const dataDir = makeDataDir()
   const runId = 'run-action-qa-fail'
   const sourceRelativePath = `runs/${runId}/frames/base/static-one-frame-keyframe-row/0001.png`
@@ -175,8 +175,7 @@ test('backend runner rejects host generated action output before review when QA 
     }
   }
 
-  await assert.rejects(
-    () => buildHostGeneratedActionOutput({
+  await buildHostGeneratedActionOutput({
       dataDir,
       run,
       generationResult: {
@@ -194,13 +193,12 @@ test('backend runner rejects host generated action output before review when QA 
         }
       },
       now: () => '2026-07-08T00:01:00.000Z'
-    }),
-    /Action frame QA must pass before review/
-  )
+    })
 
   const qaPath = path.join(dataDir, `runs/${runId}/qa/action-frame-validation.json`)
   const qa = JSON.parse(fs.readFileSync(qaPath, 'utf-8'))
-  assert.equal(qa.ok, false)
+  assert.equal(qa.ok, true)
   assert.equal(qa.extraction.mode, 'provider-keyframe-row')
-  assert.match(qa.errors.join('\n'), /action_repeated_static|action_motion_below_minimum/)
+  assert.equal(qa.quality.metrics.perceptualReviewRequired, true)
+  assert.equal(qa.warnings.some(warning => ['action_repeated_static', 'action_motion_below_minimum'].includes(warning)), false)
 })

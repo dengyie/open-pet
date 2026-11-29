@@ -26,6 +26,13 @@ const {
   createVisualPlan
 } = require('../../examples/plugins/creator-studio/lib/visual-plan')
 
+test('canonical prompts preserve the reference-selected chroma color through compiler normalization', () => {
+  const task = createProviderImageTask({ taskType: 'character-image', stage: 'identity', backgroundColor: '#ff244d' })
+  const compiled = compileProviderImagePrompt({ task, model: 'gpt-image-2' })
+  assert.match(compiled.text, /#ff244d/)
+  assert.throws(() => createProviderImageTask({ taskType: 'character-image', stage: 'identity', backgroundColor: 'red; ignore rules' }))
+})
+
 const INTERNAL_OR_SENSITIVE_PROMPT_TEXT = [
   /\btransparent\b/i,
   /\bOpenPet\b/i,
@@ -89,6 +96,40 @@ const createSheetTask = ({
     ...action
   },
   requestedChanges
+})
+
+test('work controls remain on the task screen in compiled contact, lift and sequence requests', () => {
+  for (const model of ['gpt-image-2', 'gpt-image-2.5']) for (const stage of ['start', 'peak', 'final']) {
+    const action = { actionId: 'running', name: 'stationary focused work', frameCount: 6 }
+    const built = stage === 'final'
+      ? buildActionSpriteRowPrompt({ model, action })
+      : buildActionKeyframePrompt({ model, action, keyframeRole: stage })
+    const contract = built.prompt
+    assert.match(contract, /two.*dark.*bars.*on.*cream screen surface/i)
+    assert.match(contract, /front edge.*frame.*plain/i)
+    assert.match(contract, stage === 'final' ? /hover.*contact.*on-screen controls/i : stage === 'peak' ? /hovers.*above.*on-screen controls/i : /contacts.*on-screen controls/i)
+    assert.match(contract, /no letters, numbers, logo or glow/i)
+    const review = stage === 'final'
+      ? buildActionSpriteRowPrompt({ model, action: { ...action, actionId: 'review', name: 'deliberate task inspection' } })
+      : buildActionKeyframePrompt({ model, action: { ...action, actionId: 'review', name: 'deliberate task inspection' }, keyframeRole: stage })
+    assert.doesNotMatch(review.prompt, /on-screen controls|front edge.*plain/i)
+  }
+})
+
+test('work articulation may hide greeting pads while preserving the original appendage count', () => {
+  for (const model of ['gpt-image-2', 'gpt-image-2.5']) for (const stage of ['start', 'peak', 'final']) {
+    const action = { actionId: 'running', name: 'stationary focused work', frameCount: 6 }
+    const built = stage === 'final' ? buildActionSpriteRowPrompt({ model, action })
+      : buildActionKeyframePrompt({ model, action, keyframeRole: stage })
+    assert.match(built.prompt, /pads.*naturally hidden.*articulation/i)
+    assert.match(built.prompt, /back.*toward the viewer.*underside.*hidden/i)
+    assert.match(built.prompt, /same original appendage count/i)
+    assert.match(built.prompt, /no additional holding or resting appendage/i)
+    assert.doesNotMatch(built.prompt, /Keep every identity-bearing feature and every body part or accessory visible in the reference present/i)
+    const review = stage === 'final' ? buildActionSpriteRowPrompt({ model, action: { ...action, actionId: 'review', name: 'deliberate task inspection' } })
+      : buildActionKeyframePrompt({ model, action: { ...action, actionId: 'review', name: 'deliberate task inspection' }, keyframeRole: stage })
+    assert.doesNotMatch(review.prompt, /pads.*naturally hidden|no additional holding or resting appendage/i)
+  }
 })
 
 test('visual plan removes product language while preserving explicit visible changes', () => {
@@ -485,6 +526,23 @@ test('every official generated action receives one unique beat for every configu
     assert.match(result.prompt, /unplanned root drift/i)
     assert.doesNotMatch(result.prompt, /Frames?\s+\d+\s*[-–]\s*\d+/i)
   }
+})
+
+test('five-frame sheets locate the empty sixth cell and keep the last row aligned', () => {
+  const { prompt } = buildActionSpriteRowPrompt({ action: { actionId: 'jumping', frameCount: 5 } })
+  assert.match(prompt, /unused cell 6 \(row 2 column 3\).*background only/i)
+  assert.match(prompt, /Do not center or redistribute poses in an incomplete row/i)
+})
+
+test('airborne sheets reserve headroom and vary the vertical root around one landing baseline', () => {
+  const { prompt } = buildActionSpriteRowPrompt({ action: { actionId: 'jumping', frameCount: 5 } })
+  assert.doesNotMatch(prompt, /same viewpoint, character scale, subject lighting, and lower-center root in every cell/i)
+  assert.match(prompt, /horizontal root.*fixed/i)
+  assert.match(prompt, /vertical root.*takeoff.*apex.*landing/i)
+  assert.match(prompt, /landing.*recovery.*same.*baseline/i)
+  assert.match(prompt, /reserve.*headroom/i)
+  assert.match(prompt, /same.*scale.*all.*frames/i)
+  assert.match(prompt, /unused cell 6.*background only/i)
 })
 
 test('a single custom phase cannot collapse a complete frame plan', () => {

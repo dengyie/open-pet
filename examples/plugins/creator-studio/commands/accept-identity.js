@@ -25,7 +25,7 @@ runCommand(async (context) => {
       : [],
     orchestrator: runtime.orchestrator,
     plan,
-    actions: plan.actions.map((action) => action.actionId)
+    actions: ['idle']
   })
   return { message: `Accepted canonical identity for ${runId}`, run: output.run, outputDir: output.outputDir }
 })

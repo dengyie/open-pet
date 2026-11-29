@@ -1818,8 +1818,8 @@ const cloneDemoHatchPetAgentConfig = (
       maxIdentityRegenerations: clampDemoHatchPetInteger(sourceBudgets.maxIdentityRegenerations, 1, 0, 3),
       maxActionAttemptsPerAction: clampDemoHatchPetInteger(sourceBudgets.maxActionAttemptsPerAction, 3, 1, 6),
       maxEvaluationAttemptsPerArtifact: clampDemoHatchPetInteger(sourceBudgets.maxEvaluationAttemptsPerArtifact, 3, 1, 3),
-      maxEvaluatorCalls: clampDemoHatchPetInteger(sourceBudgets.maxEvaluatorCalls, 68, 1, 200),
-      maxProviderCalls: clampDemoHatchPetInteger(sourceBudgets.maxProviderCalls, 64, 1, 200),
+      maxEvaluatorCalls: clampDemoHatchPetInteger(sourceBudgets.maxEvaluatorCalls, 68, 1, 400),
+      maxProviderCalls: clampDemoHatchPetInteger(sourceBudgets.maxProviderCalls, 64, 1, 400),
       maxElapsedMs: clampDemoHatchPetInteger(sourceBudgets.maxElapsedMs, 3600000, 60000, 14400000),
       maxEstimatedCost: estimatedCost
     },
@@ -3739,7 +3739,7 @@ export const demoControlCenterAPI: DemoControlCenterApi = {
   },
   discoverVideoGenerationModels: async () => {
     if (!demoState.videoGenerationConfig.hasApiKey) return { ok: false, provider: demoState.videoGenerationConfig.provider, baseUrl: demoState.videoGenerationConfig.baseUrl, model: demoState.videoGenerationConfig.model, hasApiKey: false, models: [], code: 'missing_api_key', message: 'Video generation API key is missing' }
-    const models = ['grok-imagine-video-1.5', 'grok-imagine-video']
+    const models = ['grok-imagine-video-1.5', 'grok-imagine-video', 'muse-video']
     persistDemoVideoModelCatalog(models)
     return { ok: true, provider: demoState.videoGenerationConfig.provider, baseUrl: demoState.videoGenerationConfig.baseUrl, model: demoState.videoGenerationConfig.model, hasApiKey: true, models, code: 'ok', message: 'ok' }
   },

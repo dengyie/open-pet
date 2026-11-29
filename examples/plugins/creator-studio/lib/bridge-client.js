@@ -22,23 +22,40 @@ const callBridge = async (route, payload = {}, { signal, repairToken } = {}) => 
   if (!baseUrl || !token) throw new Error('OpenPet bridge is not available')
   const isRepair = route === '/creator/repair'
   const post = isRepair ? postRepair : fetch
-  const response = await post(`${baseUrl}${route}`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      ...(isRepair && repairToken ? { 'X-OpenPet-Creator-Studio-Repair-Token': repairToken } : {})
-    },
-    signal,
-    body: JSON.stringify(payload)
-  })
-  const body = await response.json()
+  let response
+  let body
+  try {
+    response = await post(`${baseUrl}${route}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(isRepair && repairToken ? { 'X-OpenPet-Creator-Studio-Repair-Token': repairToken } : {})
+      },
+      signal,
+      body: JSON.stringify(payload)
+    })
+    body = await response.json()
+  } catch (error) {
+    // Losing this RPC does not establish that its paid POST was rejected.
+    // Keep outer creative-candidate retries from submitting another video.
+    if (route !== '/creator/model-video-generate' || signal?.aborted) throw error
+    throw Object.assign(new Error('Video generation outcome is unknown after bridge transport loss'), {
+      code: 'video_generation_outcome_unknown', retryable: false, cause: error
+    })
+  }
   if (!response.ok || body.ok === false) {
     const error = new Error(body.error || `OpenPet bridge request failed: ${response.status}`)
     if (isRepair && (response.status === 401 || response.status === 403)) error.statusCode = response.status
     const errorCode = String(body.errorCode || body.code || '').trim()
     if (/^[a-z0-9][a-z0-9_]{0,79}$/.test(errorCode)) error.code = errorCode
     if (typeof body.retryable === 'boolean') error.retryable = body.retryable
+    if (/^[a-zA-Z0-9_-]{1,256}$/.test(String(body.errorDetails?.taskId || ''))) error.taskId = body.errorDetails.taskId
+    if (['submit', 'poll', 'content'].includes(body.errorDetails?.stage)) error.stage = body.errorDetails.stage
+    if (error.stage === 'submit' && Number.isInteger(body.errorDetails?.httpStatus) && body.errorDetails.httpStatus >= 400 && body.errorDetails.httpStatus <= 599) error.status = body.errorDetails.httpStatus
+    if (error.stage === 'submit' && typeof body.errorDetails?.upstreamCode === 'string' && /^[A-Za-z0-9_.:-]{1,120}$/.test(body.errorDetails.upstreamCode)) error.upstreamCode = body.errorDetails.upstreamCode
+    if (error.stage === 'submit' && typeof body.errorDetails?.providerRequestId === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(body.errorDetails.providerRequestId)) error.providerRequestId = body.errorDetails.providerRequestId
+    if (error.stage === 'poll' && ['failed', 'failure', 'canceled', 'cancelled', 'error'].includes(body.errorDetails?.providerTaskStatus)) error.providerTaskStatus = body.errorDetails.providerTaskStatus
     if (Array.isArray(body?.errorDetails?.modelAttempts)) {
       error.modelAttempts = body.errorDetails.modelAttempts
     }

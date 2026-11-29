@@ -209,7 +209,11 @@ const resolveGuidanceReasonCodes = ({ qualityGuidance, actionId = '', animationT
 
 const createQualityGuidanceLines = ({ qualityGuidance, actionId = '', animationType = '' } = {}) => (
   resolveGuidanceReasonCodes({ qualityGuidance, actionId, animationType })
-    .map((reasonCode) => reasonCode === 'identity-drift' && animationType === 'locomotion_loop'
+    .map((reasonCode) => reasonCode === 'identity-drift' && actionId === 'running'
+      ? 'Preserve the exact species, anatomical proportions, markings, palette, material treatment, and accessories while allowing existing appendages to reach the held tablet.'
+      : reasonCode === 'identity-drift' && actionId === 'jumping'
+        ? 'Preserve the exact species, anatomical proportions, markings, palette, material treatment, and accessories while articulating the existing support limbs for a grounded jump.'
+      : reasonCode === 'identity-drift' && animationType === 'locomotion_loop'
       ? 'Preserve the exact species, anatomical proportions, markings, palette, material treatment, and accessories as viewed from the requested direction.'
       : QUALITY_GUIDANCE_PHRASES[reasonCode])
     .filter(Boolean)

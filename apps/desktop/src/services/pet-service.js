@@ -145,7 +145,7 @@ const createPetService = ({
     const payload = requestedAction
       ? { actionId, source }
       : { actionId: 'idle', requestedActionId: actionId, fallback: true, source }
-    const actionType = ['manual', 'click', 'user'].includes(normalizeText(source).toLowerCase())
+    const actionType = normalizeText(source).toLowerCase() === 'control-center:create-preview' ? 'manual' : ['manual', 'click', 'user'].includes(normalizeText(source).toLowerCase())
       ? normalizeText(source).toLowerCase()
       : 'autonomous'
     companionIntentBroker.submit({
