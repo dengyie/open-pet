@@ -2,6 +2,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { spawn } = require('child_process')
+const { usesCreatorVideoActionPipeline } = require('../../../../examples/plugins/creator-studio/lib/video-provider-capabilities')
 const { createServiceProcessTree } = require('./service-process-tree')
 const { normalizePluginManifest } = require('./plugins/manifest')
 const { coerceConfigValue, normalizeConfigSchema } = require('./plugins/config-schema')
@@ -1027,7 +1028,8 @@ const createPluginService = ({ settingsService, petService, actionService, actio
             runId,
             timeoutMs: Math.max(0, Number(payload.timeoutMs) || 0),
             ...(bridgeState.actionImageRetry?.runId === runId &&
-                bridgeState.actionImageRetry.actionId === providerPayload.traceContext.actionId
+                bridgeState.actionImageRetry.actionId === providerPayload.traceContext.actionId &&
+                !usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())
               ? { actionImageRetry: bridgeState.actionImageRetry }
               : {})
           })

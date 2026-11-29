@@ -4946,6 +4946,61 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   assert.deepEqual(identityBody.repair, identityRepair)
 })
 
+test('exhausted video-mode running-right retry cannot spend a paid image call on its start frame', async (t) => {
+  const pluginId = 'openpet.creator-studio'
+  const payload = { runId: 'exhausted-run', actionId: 'running-right' }
+  const child = createFakeServiceProcess()
+  const spawned = Promise.withResolvers()
+  const budgetError = Object.assign(new Error('Hatch-pet Provider-call budget is exhausted'), { code: 'hatch_pet_provider_call_budget_exhausted' })
+  let imageCalls = 0
+  let videoCalls = 0
+  const service = createPluginService({
+    settingsService: createSettingsService({ plugins: { enabled: { [pluginId]: true } } }),
+    petService: createBridgeAwarePetService(),
+    officialPlugins: [],
+    pluginDirs: [path.resolve(__dirname, '../../examples/plugins')],
+    imageGenerationModelService: { generateImage: async () => { imageCalls++; return { ok: true } } },
+    videoGenerationModelService: {
+      getConfig: () => ({ model: 'grok-imagine-video-1.5', hasApiKey: true }),
+      generateVideo: async () => { videoCalls++; return { ok: true } }
+    },
+    hatchPetAgentService: {
+      openActionImageRetry: (scope) => scope,
+      reserveProviderCall: ({ actionImageRetry }) => {
+        if (!actionImageRetry) throw budgetError
+        return { reservationId: 'provider-73', budgetLedger: {} }
+      },
+      recordProviderCall: () => {}
+    },
+    spawnCommandProcess: (_file, _args, { env }) => { spawned.resolve(env); return child }
+  })
+  const command = service.runCommand(pluginId, 'retry-action', payload)
+  const env = await spawned.promise
+  const fixtureDir = fs.mkdtempSync(path.join(env.OPENPET_DATA_DIR, 'test-video-retry-'))
+  t.after(() => fs.rmSync(fixtureDir, { recursive: true, force: true }))
+  const referencePath = path.join(fixtureDir, 'reference.png')
+  fs.writeFileSync(referencePath, 'reference-image')
+  let response
+  try {
+    response = await requestBridge(`${env.OPENPET_BRIDGE_URL}/creator/model-image-generate`, {
+      method: 'POST',
+      token: env.OPENPET_BRIDGE_TOKEN,
+      body: {
+        runId: payload.runId,
+        traceContext: { actionId: payload.actionId, stage: 'action-start-keyframe' },
+        referenceImages: [{ relativePath: path.relative(env.OPENPET_DATA_DIR, referencePath) }]
+      }
+    })
+  } finally {
+    child.stdout.write('{"ok":true}\n')
+    child.emit('exit', 0, null)
+    await command
+  }
+  assert.equal(imageCalls, 0)
+  assert.equal(videoCalls, 0)
+  assert.equal(response.body.errorCode, budgetError.code)
+})
+
 test('plugin service bridge pet routes enforce manifest permissions', async () => {
   const spawned = []
   const service = createPluginService({
