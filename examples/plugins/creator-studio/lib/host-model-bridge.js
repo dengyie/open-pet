@@ -7,7 +7,7 @@ const { archiveCandidateRevision, writeCandidateRecord } = require('./sprite-can
 const { createQualityFirstFullPetOrchestrator } = require('./quality-first-full-pet-orchestrator')
 const { createProviderImageTask } = require('./provider-image-task')
 const { createVideoCandidateArtifacts, isVideoTechnicalFailure, runVideoAction } = require('./video-action-runner')
-const { isGrokVideoModel } = require('./video-provider-capabilities')
+const { usesCreatorVideoActionPipeline } = require('./video-provider-capabilities')
 const { renderCanonicalSupportRig, validateCanonicalRigRow, restoreCanonicalRigCandidate, exportCanonicalRigEvidence } = require('./canonical-support-rig')
 const { createActionCandidateRenderer, shouldUseCanonicalRig } = require('./action-candidate-renderer')
 const { compileProviderImagePrompt } = require('./provider-image-prompt-compiler')
@@ -3234,7 +3234,7 @@ const createQualityFirstHostRuntime = async ({ dataDir, run, planOverride = null
     ? settings.videoGeneration
     : null
   const videoModel = String(videoSettings?.model || '').trim()
-  const useVideoActionPipeline = Boolean(videoSettings?.hasApiKey === true && isGrokVideoModel(videoModel))
+  const useVideoActionPipeline = usesCreatorVideoActionPipeline(videoSettings)
   // Processing bindings also cover evaluator semantics. Older checkpoints
   // were scored without action intent or generated from conflicting motion text.
   const actionProcessorVersion = useVideoActionPipeline ? 12 : 4

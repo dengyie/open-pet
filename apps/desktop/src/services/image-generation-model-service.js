@@ -1965,7 +1965,7 @@ const createImageGenerationModelService = ({
     }
   }
 
-  const generateImage = async (request = {}) => {
+  const generateImage = async (request = {}, { runProviderAttempt = (operation) => operation() } = {}) => {
     const config = getStoredConfig()
     const requestId = idFactory()
     const ownerFieldOverrides = findOwnerFieldOverrides(request, {
@@ -2107,7 +2107,8 @@ const createImageGenerationModelService = ({
           : Math.max(1, deadlineMs - Date.now())
         const attemptStartedMs = Date.now()
         try {
-          result = await generateProviderImage({
+          if (signal?.aborted) throw createAbortError(signal.reason)
+          result = await runProviderAttempt(() => generateProviderImage({
             config: { ...config, model: variant.model },
             prompt: variant.prompt,
             promptCompiler: variant.promptCompiler,
@@ -2121,7 +2122,7 @@ const createImageGenerationModelService = ({
             outputCount: requestedOutputCount,
             traceContext: normalizedTraceContext,
             signal
-          })
+          }), { timeoutMs: remainingTimeoutMs })
           modelAttempts.push(createProviderModelAttempt({
             model: variant.model,
             ok: true,

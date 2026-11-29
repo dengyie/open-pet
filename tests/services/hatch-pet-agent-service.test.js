@@ -1003,6 +1003,51 @@ test('lowering configured budgets preserves historical consumption and blocks fu
   assert.equal(stored.usage.providerCalls, 80)
 })
 
+test('an exhausted run admits only eight image reservations for each explicitly opened action retry', () => {
+  const h = createHarness()
+  const runId = 'run-action-repair'
+  const ledgerPath = path.join(h.dataDir, 'runs', runId, 'budgets', 'ledger.json')
+  const ledger = createBudgetLedger()
+  const baseCap = ledger.limits.maxProviderCalls
+  const first = { runId, retryId: 'retry-first', actionId: 'jumping' }
+  const second = { ...first, retryId: 'retry-second' }
+  const createLedgerAt = (providerCalls) => {
+    fs.mkdirSync(path.dirname(ledgerPath), { recursive: true })
+    fs.writeFileSync(ledgerPath, JSON.stringify({ ...ledger, usage: { ...ledger.usage, providerCalls } }))
+  }
+  const reserve = (actionImageRetry) => h.service.reserveProviderCall({ runId, timeoutMs: 1000, actionImageRetry })
+  const assertExhausted = (scope) => assert.throws(() => reserve(scope), { code: 'hatch_pet_provider_call_budget_exhausted' })
+  const settle = ({ reservationId, budgetLedger }, ok) => h.service.recordProviderCall({ runId, reservationId, budgetLedger, ok })
+
+  createLedgerAt(baseCap - 1)
+  assert.equal(h.service.openActionImageRetry(first), null)
+  settle(reserve(), true)
+  assertExhausted()
+  assertExhausted(first)
+
+  h.service.renewBudgetWindow({ runId, reason: 'retry-action', force: true })
+  assert.deepEqual(h.service.openActionImageRetry(first), first)
+  assertExhausted()
+  assertExhausted({ ...first, actionId: 'waiting' })
+  assertExhausted(second)
+  const reservations = Array.from({ length: 8 }, () => reserve(first))
+  assertExhausted(first)
+  reservations.forEach((reservation, index) => settle(reservation, index % 2 === 0))
+  assertExhausted(first)
+  assert.equal(h.service.openActionImageRetry(first), null)
+  assert.deepEqual(h.service.openActionImageRetry(second), second)
+  settle(reserve(second), true)
+  assertExhausted(first)
+  assertExhausted()
+  const persisted = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))
+  assert.equal(persisted.limits.maxProviderCalls, baseCap)
+  assert.equal(persisted.usage.providerCalls, baseCap + 9)
+  assert.deepEqual(persisted.actionImageRetries, {
+    'retry-first': { actionId: 'jumping', usedCalls: 8 },
+    'retry-second': { actionId: 'jumping', usedCalls: 1 }
+  })
+})
+
 test('restoring a legacy ledger keeps an explicit null renewal timestamp null', () => {
   const h = createHarness()
   const runId = 'run-legacy-null-renewal'

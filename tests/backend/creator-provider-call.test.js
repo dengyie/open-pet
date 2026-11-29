@@ -69,6 +69,38 @@ test("non-Creator Provider calls do not acquire Hatch reservations", async () =>
 	assert.equal(factoryCalls, 0)
 })
 
+test("resident Creator image reservations use only the matching host retry scope", async () => {
+	const actionImageRetry = { runId: "retained-run", retryId: "retry-first", actionId: "jumping" }
+	const reservations = []
+	for (const [runId, actionId, scope] of [
+		["retained-run", "jumping", actionImageRetry],
+		["retained-run", "waiting", actionImageRetry],
+		["other-run", "jumping", actionImageRetry],
+		["retained-run", "jumping", undefined],
+	]) {
+		await runCreatorProviderCall({
+			pluginId: "openpet.creator-studio",
+			payload: { runId, traceContext: { actionId }, actionImageRetry },
+			actionImageRetry: scope,
+			hatchAgentFactory: () => ({
+				reserveProviderCall: (input) => { reservations.push(input); return null },
+			}),
+			operation: async ({ runProviderAttempt }) => {
+				if (!runProviderAttempt) return { ok: true }
+				await runProviderAttempt(() => ({ ok: true }), { timeoutMs: 100 })
+				return runProviderAttempt(() => ({ ok: true }), { timeoutMs: 50 })
+			},
+		})
+	}
+	assert.deepEqual(reservations, [
+		{ runId: "retained-run", timeoutMs: 100, actionImageRetry },
+		{ runId: "retained-run", timeoutMs: 50, actionImageRetry },
+		{ runId: "retained-run", timeoutMs: 0 },
+		{ runId: "other-run", timeoutMs: 0 },
+		{ runId: "retained-run", timeoutMs: 0 },
+	])
+})
+
 test("resident Creator refuses an exhausted downstream evaluator before contacting a paid Provider", async () => {
 	const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-creator-budget-admission-"))
 	const ledgerPath = path.join(dataDir, "runs/run-exhausted/budgets/ledger.json")

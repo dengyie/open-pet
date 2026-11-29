@@ -76,6 +76,7 @@ const require = createRequire(import.meta.url)
 const { normalizeNetworkRequest, requestPluginNetwork } = require("../../apps/desktop/src/services/plugin-network-client.js")
 const { createHatchPetAgentService } = require("../../apps/desktop/src/services/hatch-pet-agent-service.js")
 const { deriveCreatorStudioRepairToken } = require("../../apps/desktop/src/services/creator-studio-repair-auth.js")
+const { usesCreatorVideoActionPipeline } = require("../../examples/plugins/creator-studio/lib/video-provider-capabilities.js")
 const fs = require("node:fs")
 
 const packageJson = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../package.json"), "utf8"))
@@ -551,7 +552,7 @@ await initializeBackendRuntime({
 					return { ok: true, config: { provider: config.provider, baseUrl: config.baseUrl, model: config.model, organization: config.organization, project: config.project, timeoutMs: config.timeoutMs, maxConcurrentJobs: config.maxConcurrentJobs, hasApiKey: config.hasApiKey, modelCatalog: config.modelCatalog, creatorWorkflowModelPolicy: config.creatorWorkflowModelPolicy, ...(videoConfig ? { videoGeneration: { provider: videoConfig.provider, baseUrl: videoConfig.baseUrl, model: videoConfig.model, timeoutMs: videoConfig.timeoutMs, maxConcurrentJobs: videoConfig.maxConcurrentJobs, hasApiKey: videoConfig.hasApiKey, modelCatalog: videoConfig.modelCatalog } } : {}) } }
 				},
 				modelHealthCheck: (_pluginId, { signal } = {}) => runtime.ai.checkHealth({ signal }),
-				modelImageGenerate: async (pluginId, payload = {}, { signal } = {}) => {
+				modelImageGenerate: async (pluginId, payload = {}, { signal, actionImageRetry } = {}) => {
 					if (!runtime.ai?.generateImage) throw new ApiError("BACKEND_UNAVAILABLE", "Image model generation is unavailable")
 					const dataDir = creatorDataDir(pluginId)
 					const output = payload.output && typeof payload.output === "object" ? payload.output : {}
@@ -564,14 +565,15 @@ await initializeBackendRuntime({
 						pluginId,
 						payload,
 						signal,
-					hatchAgentFactory: getHatchAgent,
-						operation: ({ signal: operationSignal }) => runtime.ai.generateImage({
+						actionImageRetry: actionImageRetry && !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.()) ? actionImageRetry : undefined,
+						hatchAgentFactory: getHatchAgent,
+						operation: ({ signal: operationSignal, runProviderAttempt }) => runtime.ai.generateImage({
 							...omitImageProviderOwnerFields(payload),
 							referenceImages,
 							referenceDataDir: dataDir,
 							output: { dataDir, dataRelativeDir },
 							signal: operationSignal,
-						}),
+						}, { runProviderAttempt }),
 					})
 				},
 				modelVideoGenerate: async (pluginId, payload = {}, { signal } = {}) => {
@@ -637,6 +639,7 @@ await initializeBackendRuntime({
 			const commandServer = createPluginCommandServer({
 				plugins: pluginFacade,
 				jobs: { insert: (input) => runtime.enqueueJob(input) },
+				openActionImageRetry: (scope) => getHatchAgent().openActionImageRetry(scope),
 				processLedger,
 				logger,
 			})

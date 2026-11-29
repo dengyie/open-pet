@@ -6,6 +6,10 @@ const DEFAULT_LIMITS = Object.freeze({
   maxEstimatedCost: null
 })
 
+const ACTION_IMAGE_RETRY_MAX_CALLS = 8
+const isActionImageRetryId = (value) => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value)
+const isActionImageRetryAction = (value) => typeof value === 'string' && /^[a-z][a-z-]{0,79}$/.test(value)
+
 const createBudgetError = (code, message) => {
   const error = new Error(String(message || code))
   error.code = code
@@ -90,6 +94,7 @@ const createBudgetLedger = ({ limits = DEFAULT_LIMITS, startedAtMs, now = Date.n
       costKnown: true
     }),
     reservations: Object.freeze({}),
+    actionImageRetries: Object.freeze({}),
     // 单调递增的预约序号，随账本持久化；避免用 usage+reservations 位置推导
     // 预约 ID 在 reconcile/重启后发生复用。
     reservationSequence: 0
@@ -128,10 +133,34 @@ const renewBudgetWindow = (ledger, { now = Date.now, reason = '', force = false 
   })
 }
 
-const reserveProviderCall = (ledger, { timeoutMs, now = Date.now } = {}) => {
+const readActionImageRetries = (stored) => Object.freeze(Object.fromEntries(
+  Object.entries(stored || {})
+    .filter(([id, retry]) => isActionImageRetryId(id) && isActionImageRetryAction(retry?.actionId))
+    .map(([id, retry]) => [id, Object.freeze({
+      actionId: retry.actionId,
+      usedCalls: Math.min(ACTION_IMAGE_RETRY_MAX_CALLS, toBoundedInteger(retry.usedCalls, ACTION_IMAGE_RETRY_MAX_CALLS))
+    })])
+))
+
+const openActionImageRetry = (ledger, { retryId, actionId } = {}) => {
+  if (!isActionImageRetryId(retryId) || !isActionImageRetryAction(actionId) ||
+    ledger.usage.providerCalls < ledger.limits.maxProviderCalls ||
+    Object.hasOwn(ledger.actionImageRetries, retryId)) return ledger
+  return updateLedger(ledger, {
+    actionImageRetries: Object.freeze({
+      ...ledger.actionImageRetries,
+      [retryId]: Object.freeze({ actionId, usedCalls: 0 })
+    })
+  })
+}
+
+const reserveProviderCall = (ledger, { timeoutMs, actionImageRetry, now = Date.now } = {}) => {
   assertElapsedBudget(ledger, now)
   const reservations = Object.values(ledger.reservations).filter((entry) => entry.type === 'provider')
-  if (ledger.usage.providerCalls + reservations.length >= ledger.limits.maxProviderCalls) {
+  const { retryId, actionId } = actionImageRetry || {}
+  const recordedRetry = Object.hasOwn(ledger.actionImageRetries || {}, retryId) ? ledger.actionImageRetries[retryId] : null
+  const retry = recordedRetry?.actionId === actionId ? recordedRetry : null
+  if (retry ? retry.usedCalls >= ACTION_IMAGE_RETRY_MAX_CALLS : ledger.usage.providerCalls + reservations.length >= ledger.limits.maxProviderCalls) {
     throw createBudgetError('hatch_pet_provider_call_budget_exhausted', 'Hatch-pet Provider-call budget is exhausted')
   }
   if (ledger.limits.maxEstimatedCost != null && ledger.usage.estimatedCost >= ledger.limits.maxEstimatedCost) {
@@ -147,6 +176,12 @@ const reserveProviderCall = (ledger, { timeoutMs, now = Date.now } = {}) => {
     reservationId,
     ledger: updateLedger(ledger, {
       reservationSequence: sequence,
+      ...(retry ? {
+        actionImageRetries: Object.freeze({
+          ...ledger.actionImageRetries,
+          [retryId]: Object.freeze({ ...retry, usedCalls: retry.usedCalls + 1 })
+        })
+      } : {}),
       reservations: {
         ...ledger.reservations,
         [reservationId]: Object.freeze({
@@ -259,6 +294,8 @@ module.exports = {
   createBudgetLedger,
   createBudgetPublicView,
   renewBudgetWindow,
+  openActionImageRetry,
+  readActionImageRetries,
   recordProviderCall,
   reconcileAbandonedProviderReservations,
   reserveEvaluatorCall,

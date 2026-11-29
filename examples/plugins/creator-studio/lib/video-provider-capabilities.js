@@ -183,6 +183,7 @@ const normalizeModelList = (payload) => {
 }
 
 const isGrokVideoModel = (value) => /^grok-imagine-video(?:[-.]|$)/i.test(String(value || '').trim())
+const usesCreatorVideoActionPipeline = (config) => config?.hasApiKey === true && isGrokVideoModel(config.model)
 
 
 const discoverVideoModels = async ({ baseUrl, apiKey, fetchImpl = globalThis.fetch, signal, timeoutMs } = {}) => {
@@ -213,5 +214,6 @@ module.exports = {
   normalizeApiKey,
   normalizeBaseUrl,
   normalizeModelList,
-  providerCapabilityError
+  providerCapabilityError,
+  usesCreatorVideoActionPipeline
 }
