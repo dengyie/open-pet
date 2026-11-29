@@ -4831,7 +4831,10 @@ test('Creator Studio dashboard retries through its service bridge and the host c
     pluginDirs: [path.resolve(__dirname, '../../examples/plugins')],
     getCreatorStudioRepairToken: () => repairToken,
     openExternal: async (url) => { openedUrl = new URL(url) },
-    imageGenerationModelService: { generateImage: async () => ({ ok: true }) },
+    imageGenerationModelService: {
+      generateImage: async (_input, { runProviderAttempt = (operation) => operation() } = {}) =>
+        runProviderAttempt(() => ({ ok: true }), { timeoutMs: 0 })
+    },
     hatchPetAgentService: {
       renewBudgetWindow: (input) => renewals.push(input),
       openActionImageRetry: (scope) => { imageRetries.push(scope); return scope },

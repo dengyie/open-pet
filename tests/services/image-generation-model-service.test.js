@@ -1724,7 +1724,7 @@ test('image generation model service rejects transparent constraints for an opaq
   assert.equal(requested, false)
 })
 
-test('image generation model service uses the Host fallback model after an explicit unsupported-model rejection', async () => {
+test('image generation model service uses the Host fallback model after an explicit unsupported-model rejection, subject to per-attempt admission', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-image-generation-'))
   const requests = []
   const baseUrl = 'http://127.0.0.1:8317/v1'
@@ -1758,7 +1758,7 @@ test('image generation model service uses the Host fallback model after an expli
     }
   })
 
-  const result = await service.generateImage({
+  const request = {
     expectedModel: 'gpt-image-2',
     prompt: 'opaque primary prompt',
     promptCompiler: {
@@ -1791,7 +1791,8 @@ test('image generation model service uses the Host fallback model after an expli
       dataRelativeDir: 'runs/model-fallback/frames/base'
     },
     constraints: { width: 1024, height: 1024, transparent: false }
-  })
+  }
+  const result = await service.generateImage(request)
 
   assert.equal(requests.length >= 2, true)
   assert.match(requests[0].body, /name="model"\r\n\r\ngpt-image-2\r\n/)
@@ -1801,6 +1802,25 @@ test('image generation model service uses the Host fallback model after an expli
   assert.equal(result.model, 'gpt-image-1.5')
   assert.equal(result.conditioning.promptCompiler.modelCapabilityProfile, 'gpt-image-edit-transparent-v1')
   assert.deepEqual(result.modelAttempts.map((attempt) => attempt.model), ['gpt-image-2', 'gpt-image-1.5'])
+
+  requests.length = 0
+  const exhausted = Object.assign(new Error('Hatch-pet Provider-call budget is exhausted'), { code: 'hatch_pet_provider_call_budget_exhausted' })
+  let remaining = 1
+  let admissions = 0
+  await assert.rejects(service.generateImage({
+    ...request,
+    output: { ...request.output, dataRelativeDir: 'runs/bounded-retry/frames/base' }
+  }, {
+    runProviderAttempt: (operation) => {
+      admissions += 1
+      if (remaining <= 0) throw exhausted
+      remaining -= 1
+      return operation()
+    }
+  }), (error) => error === exhausted)
+  assert.equal(admissions, 2)
+  assert.equal(requests.length, 1)
+  assert.match(requests[0].body, /name="model"\r\n\r\ngpt-image-2\r\n/)
 })
 
 test('image generation model service uses image edits when reference conditioning inputs are provided', async () => {

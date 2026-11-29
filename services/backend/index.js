@@ -567,13 +567,13 @@ await initializeBackendRuntime({
 						signal,
 						actionImageRetry: actionImageRetry && !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.()) ? actionImageRetry : undefined,
 						hatchAgentFactory: getHatchAgent,
-						operation: ({ signal: operationSignal }) => runtime.ai.generateImage({
+						operation: ({ signal: operationSignal, runProviderAttempt }) => runtime.ai.generateImage({
 							...omitImageProviderOwnerFields(payload),
 							referenceImages,
 							referenceDataDir: dataDir,
 							output: { dataDir, dataRelativeDir },
 							signal: operationSignal,
-						}),
+						}, { runProviderAttempt }),
 					})
 				},
 				modelVideoGenerate: async (pluginId, payload = {}, { signal } = {}) => {

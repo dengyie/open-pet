@@ -85,11 +85,16 @@ test("resident Creator image reservations use only the matching host retry scope
 			hatchAgentFactory: () => ({
 				reserveProviderCall: (input) => { reservations.push(input); return null },
 			}),
-			operation: async () => ({ ok: true }),
+			operation: async ({ runProviderAttempt }) => {
+				if (!runProviderAttempt) return { ok: true }
+				await runProviderAttempt(() => ({ ok: true }), { timeoutMs: 100 })
+				return runProviderAttempt(() => ({ ok: true }), { timeoutMs: 50 })
+			},
 		})
 	}
 	assert.deepEqual(reservations, [
-		{ runId: "retained-run", timeoutMs: 0, actionImageRetry },
+		{ runId: "retained-run", timeoutMs: 100, actionImageRetry },
+		{ runId: "retained-run", timeoutMs: 50, actionImageRetry },
 		{ runId: "retained-run", timeoutMs: 0 },
 		{ runId: "other-run", timeoutMs: 0 },
 		{ runId: "retained-run", timeoutMs: 0 },
