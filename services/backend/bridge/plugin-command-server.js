@@ -142,7 +142,7 @@ async function waitForProcessBoundary(child, maxMs = 2_000) {
 	while (processGroupExists(child?.pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
 }
 
-export function createPluginCommandServer({ plugins, jobs, logger, processLedger, now = Date.now } = {}) {
+export function createPluginCommandServer({ plugins, jobs, logger, processLedger, openActionImageRetry, now = Date.now } = {}) {
 	if (!plugins || typeof plugins !== "object") throw new TypeError("plugin command server requires plugins")
 	if (typeof jobs?.insert !== "function") throw new TypeError("plugin command server requires jobs.insert")
 	const resolveCwd = createPluginEntryCwdResolver()
@@ -195,6 +195,7 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 			}
 			const result = await plugins.handleCommandCapability(pluginId, capability, await readJson(request), {
 				signal: controller.signal,
+				...(runtime.actionImageRetry && capability === "creator:model-image-generate" ? { actionImageRetry: runtime.actionImageRetry } : {}),
 			})
 			sendJson(response, 200, result)
 		} catch (error) {
@@ -331,6 +332,11 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 		}
 		const runId = token()
 		const bridgeToken = token()
+		const creatorRunId = commandContext.payload.runId
+		const actionImageRetry = normalizedPluginId === "openpet.creator-studio" && normalizedCommand === "retry-action" &&
+			typeof creatorRunId === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(creatorRunId)
+			? openActionImageRetry?.({ runId: creatorRunId, actionId: commandContext.payload.actionId, retryId: `retry-${runId}` })
+			: null
 		const child = spawn(launch.file, launch.args, {
 			cwd,
 			detached: process.platform !== "win32",
@@ -367,7 +373,7 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 			killProcessTree(child)
 			throw error
 		}
-		runtimes.set(runId, { pluginId: normalizedPluginId, command: normalizedCommand, token: bridgeToken })
+		runtimes.set(runId, { pluginId: normalizedPluginId, command: normalizedCommand, token: bridgeToken, actionImageRetry })
 		appendLog({ pluginId: normalizedPluginId, level: "info", message: `Command ${normalizedCommand} started` })
 		const timeoutMs = Number.isFinite(Number(commandEntry.timeoutMs))
 			? Math.max(0, Number(commandEntry.timeoutMs))

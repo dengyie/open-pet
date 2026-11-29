@@ -4817,6 +4817,8 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-studio-repair-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const renewals = []
+  const imageRetries = []
+  const imageReservations = []
   let serviceEnv
   let openedUrl
   let repairToken = ''
@@ -4829,14 +4831,23 @@ test('Creator Studio dashboard retries through its service bridge and the host c
     pluginDirs: [path.resolve(__dirname, '../../examples/plugins')],
     getCreatorStudioRepairToken: () => repairToken,
     openExternal: async (url) => { openedUrl = new URL(url) },
-    hatchPetAgentService: { renewBudgetWindow: (input) => renewals.push(input) },
+    imageGenerationModelService: { generateImage: async () => ({ ok: true }) },
+    hatchPetAgentService: {
+      renewBudgetWindow: (input) => renewals.push(input),
+      openActionImageRetry: (scope) => { imageRetries.push(scope); return scope },
+      reserveProviderCall: (input) => {
+        imageReservations.push(input)
+        return { reservationId: 'provider-1', budgetLedger: {} }
+      },
+      recordProviderCall: () => {}
+    },
     spawnServiceProcess: (_file, _args, { env }) => { serviceEnv = env; return serviceChild },
-    spawnCommandProcess: (file, args) => {
+    spawnCommandProcess: (file, args, { env }) => {
       if (args.some((arg) => arg.endsWith('commands/retry-identity.js'))) {
         identityCommand.resolve()
         return identityChild
       }
-      command.resolve({ file, args })
+      command.resolve({ file, args, env })
       return commandChild
     }
   })
@@ -4875,6 +4886,29 @@ test('Creator Studio dashboard retries through its service bridge and the host c
     throw new Error(`Dashboard ended before starting the repair command: ${response.status} ${await response.clone().text()}`)
   })])
   const context = JSON.parse(commandChild.stdin.read())
+  assert.equal(imageRetries.length, 1)
+  const [imageRetry] = imageRetries
+  assert.equal(imageRetry.runId, run.runId)
+  assert.equal(imageRetry.actionId, 'jumping')
+  assert.match(imageRetry.retryId, /^retry-/)
+  const dataDir = dispatch.env.OPENPET_DATA_DIR
+  const imageFixtureDir = fs.mkdtempSync(path.join(dataDir, 'test-repair-'))
+  t.after(() => fs.rmSync(imageFixtureDir, { recursive: true, force: true }))
+  const referencePath = path.join(imageFixtureDir, 'reference.png')
+  fs.writeFileSync(referencePath, 'reference-image')
+  for (const [requestRunId, actionId] of [[run.runId, 'jumping'], [run.runId, 'waiting'], ['other-run', 'jumping']]) {
+    const image = await requestBridge(`${dispatch.env.OPENPET_BRIDGE_URL}/creator/model-image-generate`, {
+      method: 'POST',
+      token: dispatch.env.OPENPET_BRIDGE_TOKEN,
+      body: { runId: requestRunId, traceContext: { actionId }, referenceImages: [{ relativePath: path.relative(dataDir, referencePath) }] }
+    })
+    assert.equal(image.status, 200, image.body.error)
+  }
+  assert.deepEqual(imageReservations, [
+    { runId: run.runId, timeoutMs: 0, actionImageRetry: imageRetry },
+    { runId: run.runId, timeoutMs: 0 },
+    { runId: 'other-run', timeoutMs: 0 }
+  ])
   const repair = { scope: 'action', actionId: 'jumping' }
   commandChild.stdout.write(`${JSON.stringify({ ok: true, run, repair })}\n`)
   commandChild.emit('exit', 0, null)
@@ -4907,6 +4941,7 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   assert.equal(identityContext.commandId, 'retry-identity')
   assert.deepEqual(identityContext.payload, { runId: run.runId })
   assert.deepEqual(renewals[1], { runId: run.runId, reason: 'retry-identity', force: true })
+  assert.equal(imageRetries.length, 1)
   assert.equal(identityResponse.status, 200, identityBody.error)
   assert.deepEqual(identityBody.repair, identityRepair)
 })

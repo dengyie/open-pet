@@ -1025,7 +1025,11 @@ const createPluginService = ({ settingsService, petService, actionService, actio
       const reservation = canAccountProviderCall
         ? effectiveHatchPetAgentService.reserveProviderCall({
             runId,
-            timeoutMs: Math.max(0, Number(payload.timeoutMs) || 0)
+            timeoutMs: Math.max(0, Number(payload.timeoutMs) || 0),
+            ...(bridgeState.actionImageRetry?.runId === runId &&
+                bridgeState.actionImageRetry.actionId === providerPayload.traceContext.actionId
+              ? { actionImageRetry: bridgeState.actionImageRetry }
+              : {})
           })
         : null
       let result
@@ -2072,6 +2076,14 @@ const createPluginService = ({ settingsService, petService, actionService, actio
       beforeSpawn: () => {
         beforeSpawn?.()
         commandRuntimeRegistry.assertNotActive(pluginId, commandId)
+        if (pluginId === CREATOR_STUDIO_PLUGIN_ID && commandId === 'retry-action' &&
+          typeof payload?.runId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(payload.runId)) {
+          bridgeState.actionImageRetry = effectiveHatchPetAgentService?.openActionImageRetry?.({
+            runId: payload.runId,
+            actionId: payload.actionId,
+            retryId: `retry-${createPluginBridgeRunId()}`
+          })
+        }
       },
       signal,
       spawnCommandProcess,

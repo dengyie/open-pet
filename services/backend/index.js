@@ -551,7 +551,7 @@ await initializeBackendRuntime({
 					return { ok: true, config: { provider: config.provider, baseUrl: config.baseUrl, model: config.model, organization: config.organization, project: config.project, timeoutMs: config.timeoutMs, maxConcurrentJobs: config.maxConcurrentJobs, hasApiKey: config.hasApiKey, modelCatalog: config.modelCatalog, creatorWorkflowModelPolicy: config.creatorWorkflowModelPolicy, ...(videoConfig ? { videoGeneration: { provider: videoConfig.provider, baseUrl: videoConfig.baseUrl, model: videoConfig.model, timeoutMs: videoConfig.timeoutMs, maxConcurrentJobs: videoConfig.maxConcurrentJobs, hasApiKey: videoConfig.hasApiKey, modelCatalog: videoConfig.modelCatalog } } : {}) } }
 				},
 				modelHealthCheck: (_pluginId, { signal } = {}) => runtime.ai.checkHealth({ signal }),
-				modelImageGenerate: async (pluginId, payload = {}, { signal } = {}) => {
+				modelImageGenerate: async (pluginId, payload = {}, { signal, actionImageRetry } = {}) => {
 					if (!runtime.ai?.generateImage) throw new ApiError("BACKEND_UNAVAILABLE", "Image model generation is unavailable")
 					const dataDir = creatorDataDir(pluginId)
 					const output = payload.output && typeof payload.output === "object" ? payload.output : {}
@@ -564,7 +564,8 @@ await initializeBackendRuntime({
 						pluginId,
 						payload,
 						signal,
-					hatchAgentFactory: getHatchAgent,
+						actionImageRetry,
+						hatchAgentFactory: getHatchAgent,
 						operation: ({ signal: operationSignal }) => runtime.ai.generateImage({
 							...omitImageProviderOwnerFields(payload),
 							referenceImages,
@@ -637,6 +638,7 @@ await initializeBackendRuntime({
 			const commandServer = createPluginCommandServer({
 				plugins: pluginFacade,
 				jobs: { insert: (input) => runtime.enqueueJob(input) },
+				openActionImageRetry: (scope) => getHatchAgent().openActionImageRetry(scope),
 				processLedger,
 				logger,
 			})

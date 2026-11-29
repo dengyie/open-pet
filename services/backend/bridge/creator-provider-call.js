@@ -1,10 +1,14 @@
-export async function runCreatorProviderCall({ pluginId, payload = {}, signal = null, hatchAgentFactory, operation } = {}) {
+export async function runCreatorProviderCall({ pluginId, payload = {}, signal = null, actionImageRetry, hatchAgentFactory, operation } = {}) {
 	if (typeof operation !== "function") throw new TypeError("Creator Provider operation is required")
 	const runId = String(payload?.runId || "").trim()
 	const shouldAccount = pluginId === "openpet.creator-studio" && runId
 	const agent = shouldAccount && typeof hatchAgentFactory === "function" ? hatchAgentFactory() : null
 	const reservation = agent?.reserveProviderCall
-		? agent.reserveProviderCall({ runId, timeoutMs: Math.max(0, Number(payload?.timeoutMs) || 0) })
+		? agent.reserveProviderCall({
+			runId,
+			timeoutMs: Math.max(0, Number(payload?.timeoutMs) || 0),
+			...(actionImageRetry?.runId === runId && actionImageRetry.actionId === payload?.traceContext?.actionId ? { actionImageRetry } : {}),
+		})
 		: null
 	let result
 	try {

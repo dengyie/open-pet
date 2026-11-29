@@ -14,6 +14,8 @@ const {
   assertEvaluatorBudget,
   createBudgetLedger,
   createBudgetPublicView,
+  openActionImageRetry: openActionImageRetryLedger,
+  readActionImageRetries,
   reconcileAbandonedProviderReservations,
   recordProviderCall: recordBudgetProviderCall,
   renewBudgetWindow: renewBudgetWindowLedger,
@@ -636,6 +638,7 @@ const createHatchPetAgentService = ({
         : (Number.isFinite(Number(stored.lastRenewedAtMs)) ? Math.max(baseline.startedAtMs, Number(stored.lastRenewedAtMs)) : null),
       lastRenewalReason: normalizeText(stored.lastRenewalReason, 80),
       reservationSequence: restoredSequence,
+      actionImageRetries: readActionImageRetries(stored.actionImageRetries),
       usage: Object.freeze({
         ...baseline.usage,
         providerCalls: restoredUsageProviderCalls,
@@ -670,10 +673,18 @@ const createHatchPetAgentService = ({
     }
   }
 
-  const reserveProviderCall = ({ runId, timeoutMs } = {}) => {
+  const openActionImageRetry = ({ runId, retryId, actionId } = {}) => {
+    const ledger = resolveBudgetLedger({ runId, limits: getStoredConfig().budgets })
+    const opened = openActionImageRetryLedger(ledger, { retryId, actionId })
+    if (opened === ledger) return null
+    persistBudgetLedger({ runId, ledger: opened })
+    return { runId, retryId, actionId }
+  }
+
+  const reserveProviderCall = ({ runId, timeoutMs, actionImageRetry } = {}) => {
     const config = getStoredConfig()
     const ledger = resolveBudgetLedger({ runId, limits: config.budgets })
-    const reservation = reserveBudgetProviderCall(ledger, { timeoutMs })
+    const reservation = reserveBudgetProviderCall(ledger, { timeoutMs, actionImageRetry })
     // Generated Creator assets require a downstream visual evaluation. Refuse
     // paid generation when that stage is already unable to admit any call.
     assertEvaluatorBudget(ledger)
@@ -1192,6 +1203,7 @@ const createHatchPetAgentService = ({
     cancelRun,
     evaluateSprite,
     planSprite,
+    openActionImageRetry,
     recordProviderCall,
     renewBudgetWindow,
     reserveProviderCall,

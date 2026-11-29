@@ -146,6 +146,62 @@ test("T27 command bridge serves frozen backend capabilities to the command child
 	}
 })
 
+test("only the authenticated Creator action retry command carries an image allowance", async (t) => {
+	const { createPluginCommandServer } = await import("../../services/backend/bridge/plugin-command-server.js")
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-creator-retry-scope-"))
+	fs.writeFileSync(path.join(root, "bridge.js"), [
+		";(async () => {",
+		"  for (const route of ['model-image-generate', 'model-video-generate']) {",
+		"    const response = await fetch(process.env.OPENPET_BRIDGE_URL + '/creator/' + route, {",
+		"      method: 'POST',",
+		"      headers: { authorization: 'Bearer ' + process.env.OPENPET_BRIDGE_TOKEN, 'content-type': 'application/json' },",
+		"      body: JSON.stringify({ actionImageRetry: { retryId: 'body-scope' } })",
+		"    })",
+		"    if (!response.ok) throw new Error('Bridge command failed: ' + response.status)",
+		"  }",
+		"  console.log(JSON.stringify({ ok: true }))",
+		"})().catch((error) => { console.error(error); process.exitCode = 1 })",
+	].join("\n"))
+	const id = "openpet.creator-studio"
+	const opened = []
+	const received = []
+	const server = createPluginCommandServer({
+		plugins: {
+			definition: () => ({
+				manifest: {
+					id,
+					basePath: root,
+					entries: { commands: ["retry-action", "retry-identity", "run-step"].map((commandId) => ({ id: commandId, command: "node bridge.js" })) },
+				},
+			}),
+			runtimeDirs: () => ({ dataDir: root, cacheDir: root, logDir: root }),
+			handleCommandCapability: async (_id, capability, payload, { actionImageRetry }) => {
+				assert.equal(payload.actionImageRetry.retryId, "body-scope")
+				received.push([capability, actionImageRetry])
+				return { ok: true }
+			},
+		},
+		jobs: { insert: (input) => input },
+		openActionImageRetry: (scope) => { opened.push(scope); return scope },
+	})
+	t.after(async () => {
+		await server.close()
+		fs.rmSync(root, { recursive: true, force: true })
+	})
+	for (const command of ["run-step", "retry-action", "retry-action", "retry-identity"]) {
+		const result = await server.execute(id, command, { runId: "retained-run", actionId: "jumping" })
+		assert.deepEqual(result.result, { ok: true })
+	}
+	assert.deepEqual(opened.map(({ runId, actionId }) => ({ runId, actionId })), [
+		{ runId: "retained-run", actionId: "jumping" },
+		{ runId: "retained-run", actionId: "jumping" },
+	])
+	assert.notEqual(opened[0].retryId, opened[1].retryId)
+	assert.deepEqual(received.filter(([capability]) => capability === "creator:model-image-generate").map(([, scope]) => scope),
+		[undefined, opened[0], opened[1], undefined])
+	assert.ok(received.filter(([capability]) => capability === "creator:model-video-generate").every(([, scope]) => scope === undefined))
+})
+
 test("T27 preserves timeoutMs zero as an unlimited command timeout", async () => {
 	const { createPluginCommandServer } = await import("../../services/backend/bridge/plugin-command-server.js")
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-t27-no-timeout-"))
