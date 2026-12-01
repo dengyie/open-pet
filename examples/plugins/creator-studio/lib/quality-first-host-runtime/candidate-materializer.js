@@ -1,7 +1,7 @@
 // Runtime operation with an explicit dependency context.
 const createMaterializeActionCandidate = dependencies => {
   const { analyzeSpriteCandidate, createSafeRelativePath, dataDir, fs, isHashBoundScaleProfile, path, plan, processSpriteSheet, processorVersionForAction, restoreCanonicalRigCandidate, run, sha256File, sourceReference } = dependencies
-  return async ({ actionId, candidate, profile, canonical }) => {
+  return async ({ actionId, candidate, profile, canonical, outputDir: stagingDir }) => {
     const action = plan.actions.find((entry) => entry.actionId === actionId)
     if (!action) {
       const error = new Error(`Unknown retained action candidate scope: ${actionId}`)
@@ -37,7 +37,7 @@ const createMaterializeActionCandidate = dependencies => {
       error.code = 'candidate_hash_mismatch'
       throw error
     }
-    const outputDir = path.join(dataDir, `runs/${run.runId}/candidates/${actionId}/${candidate.candidateId}/manual-processed`)
+    const outputDir = stagingDir || path.join(dataDir, `runs/${run.runId}/candidates/${actionId}/${candidate.candidateId}/manual-processed`)
     const processingProfile = actionId === 'idle' ? {} : profile
     const retainedRig = candidate.provenance ? await restoreCanonicalRigCandidate({ dataDir, provenance: candidate.provenance, actionId, canonicalSha256: canonical?.sha256 }) : null
     const processed = retainedRig?.processed || await processSpriteSheet({

@@ -193,7 +193,7 @@ const collectQualityFirstCandidateArtifacts = ({ dataDir, candidate = {} } = {})
   return artifacts
 }
 
-const loadRetainedQualityFirstActionCandidates = ({ dataDir, runId, actionId } = {}) => {
+const loadRetainedQualityFirstActionCandidates = ({ dataDir, runId, actionId, selectedCandidateId, matchBindings } = {}) => {
   const normalizedRunId = String(runId || '').trim()
   const normalizedActionId = String(actionId || '').trim()
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(normalizedRunId) || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(normalizedActionId)) return []
@@ -220,7 +220,8 @@ const loadRetainedQualityFirstActionCandidates = ({ dataDir, runId, actionId } =
       : null
   }
   return fs.readdirSync(scopePath, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(entry.name))
+    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(entry.name) &&
+      (!selectedCandidateId || entry.name === selectedCandidateId))
     .sort((left, right) => left.name.localeCompare(right.name))
     .map((entry, index) => {
       try {
@@ -228,7 +229,7 @@ const loadRetainedQualityFirstActionCandidates = ({ dataDir, runId, actionId } =
         const record = JSON.parse(fs.readFileSync(path.join(root, recordRelativePath), 'utf8'))
         const source = record?.candidate && typeof record.candidate === 'object' ? record.candidate : {}
         const candidateId = String(source.candidateId || entry.name)
-        if (candidateId !== entry.name) return null
+        if (candidateId !== entry.name || (matchBindings && !matchBindings(source.bindings))) return null
         const artifacts = Array.isArray(source.artifacts) ? source.artifacts : []
         const raw = resolveArtifact(artifacts.find((artifact) => artifact?.role === 'raw-sheet'))
         const prompt = resolveArtifact(artifacts.find((artifact) => artifact?.role === 'prompt'))

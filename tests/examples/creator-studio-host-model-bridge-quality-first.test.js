@@ -97,6 +97,90 @@ test('Host finalization refuses a mutated accepted checkpoint before atlas const
   assert.equal(fs.existsSync(path.join(fixture.dataDir, 'runs', fixture.runId, 'quality-first', 'package')), false)
 })
 
+test('image package reprocesses an older accepted checkpoint only from verified source and publishes it after QA', async t => {
+  for (const scenario of ['pass', 'missing', 'tampered', 'technical QA', 'final QA']) {
+    await t.test(scenario, async t => {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-checkpoint-reprocess-'))
+      const runId = 'checkpoint-migration'
+      const runDir = path.join(dataDir, 'runs', runId)
+      const previous = { fetch: global.fetch, url: process.env.OPENPET_BRIDGE_URL, token: process.env.OPENPET_BRIDGE_TOKEN }
+      t.after(() => {
+        global.fetch = previous.fetch
+        for (const [key, value] of [['OPENPET_BRIDGE_URL', previous.url], ['OPENPET_BRIDGE_TOKEN', previous.token]]) {
+          if (value == null) delete process.env[key]
+          else process.env[key] = value
+        }
+        fs.rmSync(dataDir, { recursive: true, force: true })
+      })
+      process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
+      process.env.OPENPET_BRIDGE_TOKEN = 'fixture-token'
+      const evaluations = []
+      let before
+      global.fetch = async (url, options) => {
+        if (String(url).endsWith('/creator/model-settings')) {
+          return new Response(JSON.stringify({ config: { model: 'gpt-image-2' } }))
+        }
+        assert.match(String(url), /creator\/hatch-pet\/evaluate$/)
+        assert.deepEqual(readActionCheckpoints({ dataDir, runId }), before, 'do not publish rows before final QA')
+        evaluations.push(JSON.parse(options.body))
+        const ok = scenario !== 'final QA'
+        return new Response(JSON.stringify({ result: {
+          gate: { ok, outcome: ok ? 'pass' : 'reject', failures: ok ? [] : ['visual-score-overall-below-minimum'] }
+        } }))
+      }
+      const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+      fs.mkdirSync(runDir, { recursive: true })
+      const canonicalPath = path.join(runDir, 'canonical.png')
+      await sharp(Buffer.from('<svg width="192" height="208"><ellipse cx="96" cy="106" rx="47" ry="65" fill="#df974c"/></svg>')).png().toFile(canonicalPath)
+      const canonical = { relativePath: `runs/${runId}/canonical.png`, sha256: sha(canonicalPath) }
+      const rawPath = path.join(runDir, 'retained.png')
+      const cells = Array.from({ length: scenario === 'technical QA' ? 5 : 6 }, (_, index) =>
+        `<ellipse cx="${128 + 256 * (index % 3)}" cy="${192 + 384 * Math.floor(index / 3)}" rx="${55 + index}" ry="77" fill="#df974c"/>`)
+      await sharp(Buffer.from(`<svg width="768" height="768">${cells.join('')}</svg>`)).png().toFile(rawPath)
+      const plan = createSpriteAssetPlan({ character: { assetClass: 'grounded-compact-character' }, actions: [{ actionId: 'idle' }] })
+      const profile = { hash: 'c'.repeat(64) }
+      const bindings = { planHash: plan.hash, canonicalHash: canonical.sha256, profileHash: profile.hash,
+        processorVersion: 4, qualityProfileHash: getQualityFirstQualityProfile().hash }
+      const candidateId = 'paid-idle'
+      writeCandidateRecord({ dataDir, runId, scope: 'action-idle', candidate: {
+        candidateId, sha256: sha(rawPath), bindings: { ...bindings, profileHash: '' },
+        artifacts: [{ role: 'raw-sheet', path: rawPath, sha256: sha(rawPath) }]
+      } })
+      writeActionCheckpoint({ dataDir, runId, result: {
+        actionId: 'idle', ok: true, bindings,
+        row: { actionId: 'idle', quality: 'row-real', frames: Array.from({ length: 6 }, (_, frameIndex) => ({ path: canonicalPath, frameIndex })) }
+      } })
+      before = readActionCheckpoints({ dataDir, runId })
+      const actionResults = { idle: { ok: true, selectedCandidateId: candidateId, candidates: [{ candidateId, sha256: sha(rawPath) }] } }
+      const runtime = await createQualityFirstHostRuntime({
+        dataDir, run: { runId, petId: runId, input: { referenceImage: canonical }, qualityFirst: { actionResults } }, planOverride: plan
+      })
+      assert.equal(runtime.processorVersionForAction('idle'), 5)
+      if (scenario === 'missing') fs.unlinkSync(rawPath)
+      if (scenario === 'tampered') fs.appendFileSync(rawPath, 'changed')
+      const packagePet = () => runtime.finalizePackage({ canonical, profile, actionResults, finalPackageActionId: 'review' })
+      if (scenario === 'pass') {
+        const packaged = await packagePet()
+        assert.equal(packaged.visualEvaluation.gate.ok, true)
+        assert.ok(fs.existsSync(packaged.artifacts.bundle))
+        const checkpoint = resolveReusableActionResult({ dataDir, runId, actionId: 'idle', ...bindings, processorVersion: 5 })
+        assert.equal(checkpoint.selectedCandidateId, candidateId)
+        assert.equal(checkpoint.row.frames.length, 6)
+        assert.notEqual(checkpoint.row.frames[0].sha256, before.actions.idle.row.frames[0].sha256)
+      } else {
+        const error = scenario === 'final QA' ? { code: 'final_package_visual_gate_failed', reprocessedActionIds: ['idle'] } : {
+          code: 'action_checkpoint_reprocess_failed', actionId: 'idle',
+          message: scenario === 'technical QA' ? /candidate technical QA/ : /candidate is missing or its hash/
+        }
+        await assert.rejects(packagePet(), error)
+        assert.deepEqual(readActionCheckpoints({ dataDir, runId }), before)
+      }
+      assert.deepEqual(evaluations.map(request => [request.scope, request.finalPackageActionId]),
+        ['pass', 'final QA'].includes(scenario) ? [['final-package', 'review']] : [])
+    })
+  }
+})
+
 test('jump preparation repairs a retained refusal through real review boards and restores its complete audit without paid work', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-directed-pose-integration-'))
   const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')

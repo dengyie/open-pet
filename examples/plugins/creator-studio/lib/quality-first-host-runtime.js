@@ -48,6 +48,7 @@ const { createFinalizePackage } = require('./quality-first-host-runtime/package-
 const { createRunAction } = require('./quality-first-host-runtime/action-execution')
 const { createMaterializeActionCandidate } = require('./quality-first-host-runtime/candidate-materializer')
 const { createPrepareActionCheckpoint } = require('./quality-first-host-runtime/checkpoint-builder')
+const { createReprocessActionCheckpoint } = require('./quality-first-host-runtime/checkpoint-reprocessor')
 
 const createQualityFirstHostRuntime = async ({ dataDir, run, planOverride = null } = {}) => {
   const settings = await readHostModelSettings()
@@ -353,6 +354,7 @@ const finalizePackage = createFinalizePackage({
   plan,
   processorVersionForAction,
   qualityProfile,
+  reprocessCheckpoint: args => reprocessCheckpoint(args),
   resolvePackageActionRows,
   run,
   settings,
@@ -360,6 +362,7 @@ const finalizePackage = createFinalizePackage({
   sha256File,
   sourceReference,
   useVideoActionPipeline,
+  writeActionCheckpoints,
   writeZip
 })
   const persistScaleProfile = async ({ profile }) => {
@@ -393,6 +396,9 @@ const finalizePackage = createFinalizePackage({
       candidates: []
     }
   }
+  const reprocessCheckpoint = createReprocessActionCheckpoint({
+    crypto, dataDir, path, run, materializeActionCandidate, mirrorRunningLeft, prepareActionCheckpoint
+  })
   const createRecoveryBundle = ({ run: recoveryRun, actionResults, reason }) => createQualityFirstRecoveryBundle({
     dataDir,
     run: recoveryRun,
