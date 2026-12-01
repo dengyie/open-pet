@@ -13,7 +13,7 @@ const validateCanonicalRigRow = options => rigModule().validateCanonicalRigRow(o
 const { analyzeSpriteCandidate } = require('../../examples/plugins/creator-studio/lib/sprite-candidate-qa')
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 const fixture = async () => {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-support-rig-'))
+  const dataDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'openpet-support-rig-'))
   const canonicalPath = path.join(dataDir, 'canonical.png')
   const image = Buffer.from('<svg width="300" height="320"><defs><linearGradient id="g"><stop stop-color="#12ff4d"/><stop offset="1" stop-color="#ffe44d"/></linearGradient></defs><ellipse cx="150" cy="150" rx="90" ry="115" fill="url(#g)" stroke="#392310" stroke-width="5"/><path d="M105 245 L95 275 L122 275 L132 246 M165 246 L175 275 L200 275 L193 245" fill="#f78528" stroke="#392310" stroke-width="4"/><circle cx="119" cy="110" r="9" fill="#392310"/><circle cx="175" cy="110" r="9" fill="#392310"/></svg>')
   await sharp(image).png().toFile(canonicalPath)
