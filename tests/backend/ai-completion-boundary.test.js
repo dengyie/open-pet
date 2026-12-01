@@ -215,3 +215,126 @@ test('resident Hatch evaluation still falls back on upstream 503 and repairs bad
     })
   }
 })
+
+test('Desktop Hatch evaluation preserves resident retry decisions through the sidecar proxy', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openpet-desktop-evaluator-'))
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+  const boardPath = path.join(dataDir, 'board.png')
+  await sharp({ create: { width: 8, height: 8, channels: 4, background: '#fff' } }).png().toFile(boardPath)
+
+  const repairModels = ['vision-model', 'vision-model', 'vision-model']
+  const fallbackModels = ['vision-model', 'chat-model']
+  for (const [label, providerResponse, category, models, providerStatus] of [
+    ['bad-tool-arguments', () => Response.json({ choices: [{ message: { tool_calls: [{
+      function: { name: 'hatch_pet_sprite_evaluation', arguments: '{' },
+    }] } }] }), 'tool_arguments', repairModels],
+    ['invalid-response', () => new Response('<html>not JSON</html>'), 'provider_invalid_response', repairModels],
+    ['upstream-503', () => new Response(null, { status: 503 }), 'provider_http', fallbackModels, 503],
+    ['upstream-timeout', () => { throw Object.assign(new Error('private provider detail'), { name: 'TimeoutError' }) }, 'provider_timeout', fallbackModels, 0],
+    ['upstream-429', () => new Response(null, { status: 429 }), 'provider_http', ['vision-model']],
+    ['internal', () => { throw new Error('private provider detail') }, 'internal', ['vision-model']],
+  ]) {
+    await t.test(label, async (t) => {
+      const { domain, calls, baseUrl } = await setup(t, { hatchEnabled: true, providerResponse })
+      const { hatchAiService } = createAiSidecarProxy({ getBackend: () => ({ baseUrl, sessionToken: 'session' }) })
+      const retryLogs = []
+      const service = createHatchPetAgentService({
+        aiService: hatchAiService,
+        configuration: {
+          getAiConfig: () => domain.provider.getConfig(),
+          getConfig: () => domain.getHatchConfig(),
+        },
+        pluginService: { getPluginCreatorDataDir: () => dataDir },
+        appLogService: { record: ({ event, details }) => {
+          if (event === 'hatch-pet.evaluation.retrying') retryLogs.push([details.providerStatus, details.providerCode])
+        } },
+      })
+      await assert.rejects(service.evaluateSprite({
+        runId: label, scope: 'canonical',
+        board: { path: boardPath, sha256: 'a'.repeat(64), regions: [{ regionId: 'source' }, { regionId: 'candidate-1' }] },
+        qa: { ok: true },
+      }), (error) => {
+        assert.equal(error.message, '后端内部错误')
+        assert.equal(error.completionError?.category, category)
+        return true
+      })
+      assert.deepEqual(calls.map(({ options }) => JSON.parse(options.body).model), models)
+      assert.deepEqual(retryLogs, models === fallbackModels ? [[providerStatus, category]] : [])
+      const ledger = JSON.parse(await fs.readFile(path.join(dataDir, 'runs', label, 'budgets', 'ledger.json'), 'utf8'))
+      assert.equal(ledger.usage.evaluatorCalls, models.length)
+      if (models === repairModels) assert.match(calls[1].options.body, /previous evaluation was invalid/i)
+    })
+  }
+})
+
+test('Desktop Hatch planner allows one transient retry and one tool repair through the sidecar proxy', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openpet-desktop-planner-'))
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+  let attempt = 0
+  const { domain, calls, baseUrl } = await setup(t, {
+    hatchEnabled: true,
+    providerResponse: () => ++attempt === 1
+      ? new Response(null, { status: 503 })
+      : Response.json({ choices: [{ message: { tool_calls: [{
+        function: { name: 'hatch_pet_sprite_plan', arguments: '{' },
+      }] } }] }),
+  })
+  const { hatchAiService } = createAiSidecarProxy({ getBackend: () => ({ baseUrl, sessionToken: 'session' }) })
+  const retryLogs = []
+  const service = createHatchPetAgentService({
+    aiService: hatchAiService,
+    configuration: {
+      getAiConfig: () => domain.provider.getConfig(),
+      getConfig: () => domain.getHatchConfig(),
+    },
+    pluginService: { getPluginCreatorDataDir: () => dataDir },
+    appLogService: { record: ({ event, details }) => {
+      if (event === 'hatch-pet.planner.retrying') retryLogs.push([details.providerStatus, details.providerCode])
+    } },
+  })
+
+  await assert.rejects(service.planSprite({ runId: 'planner-repair' }), (error) => {
+    assert.equal(error.message, '后端内部错误')
+    assert.equal(error.completionError?.category, 'tool_arguments')
+    assert.equal(error.budgetLedger.usage.plannerCalls, 3)
+    return true
+  })
+  assert.equal(calls.length, 3)
+  assert.deepEqual(retryLogs, [[503, 'provider_http']])
+  assert.doesNotMatch(calls[1].options.body, /previous sprite plan was invalid/i)
+  assert.match(calls[2].options.body, /previous sprite plan was invalid: Provider did not return valid tool arguments/i)
+})
+
+test('Desktop Hatch shadow decision prompts for one repair for sanitized sidecar errors', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openpet-desktop-shadow-'))
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+  for (const [category, providerResponse, reason] of [
+    ['tool_arguments', () => Response.json({ choices: [{ message: { tool_calls: [{
+      function: { name: 'hatch_pet_decision', arguments: '{' },
+    }] } }] }), 'Provider did not return valid tool arguments'],
+    ['provider_invalid_response', () => new Response('<html>not JSON</html>'), 'Provider returned an invalid response'],
+  ]) {
+    await t.test(category, async (t) => {
+      const { domain, calls, baseUrl } = await setup(t, { hatchEnabled: true, providerResponse })
+      const { hatchAiService } = createAiSidecarProxy({ getBackend: () => ({ baseUrl, sessionToken: 'session' }) })
+      const service = createHatchPetAgentService({
+        aiService: hatchAiService,
+        configuration: {
+          getAiConfig: () => domain.provider.getConfig(),
+          getConfig: () => domain.getHatchConfig(),
+        },
+        pluginService: { getPluginCreatorDataDir: () => dataDir },
+      })
+      const result = await service.createShadowDecision({ runId: category, mode: 'full-pet', stage: 'planning' })
+      assert.equal(result.status, 'shadow-failed')
+      assert.equal(service.getRunStatus(category).state.failureCode, 'invalid_model_decision')
+      assert.equal(calls.length, 2)
+      assert.doesNotMatch(calls[0].options.body, /previous tool arguments were invalid/i)
+      const { messages } = JSON.parse(calls[1].options.body)
+      assert(messages.some(({ role, content }) => role === 'system' &&
+        content === `The previous tool arguments were invalid: ${reason}. Return a corrected tool call.`))
+      const ledger = JSON.parse(await fs.readFile(path.join(dataDir, 'runs', category, 'budgets', 'ledger.json'), 'utf8'))
+      assert.equal(ledger.usage.plannerCalls, 2)
+    })
+  }
+})
