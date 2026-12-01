@@ -111,10 +111,17 @@ const TRANSIENT_STRUCTURED_PROVIDER_CODES = new Set([
   'UND_ERR_SOCKET'
 ])
 
+const getStructuredProviderStatus = (error) => Number(error?.providerStatus ??
+  (error?.completionError?.category === 'provider_http' ? error.completionError.upstreamStatus : undefined))
+const getStructuredRetryLogDetails = (cause) => ({
+  errorName: normalizeText(cause?.name, 80),
+  providerStatus: Math.max(0, getStructuredProviderStatus(cause) || 0),
+  providerCode: normalizeText(cause?.providerCode || cause?.completionError?.category || cause?.cause?.code || cause?.code, 80)
+})
+
 const isTransientStructuredProviderError = (error) => {
-  const completionError = error?.completionError
-  if (error?.name === 'TimeoutError' || completionError?.category === 'provider_timeout') return true
-  const providerStatus = Number(error?.providerStatus ?? (completionError?.category === 'provider_http' ? completionError.upstreamStatus : undefined))
+  if (error?.name === 'TimeoutError' || error?.completionError?.category === 'provider_timeout') return true
+  const providerStatus = getStructuredProviderStatus(error)
   if (Number.isFinite(providerStatus) && providerStatus > 0) {
     return providerStatus === 408 || (providerStatus >= 500 && providerStatus <= 599)
   }
@@ -874,9 +881,7 @@ const createHatchPetAgentService = ({
               maxAttempts: attemptLimit,
               provider: normalizeText(completionConfig.provider, 160),
               model: normalizeText(completionConfig.model, 160),
-              errorName: normalizeText(error?.name, 80),
-              providerStatus: Math.max(0, Number(error?.providerStatus) || 0),
-              providerCode: normalizeText(error?.providerCode || error?.cause?.code || error?.code, 80)
+              ...getStructuredRetryLogDetails(cause)
             }
           })
           continue
@@ -949,9 +954,7 @@ const createHatchPetAgentService = ({
               maxAttempts: 3,
               provider: normalizeText(completionConfig.provider, 160),
               model: normalizeText(completionConfig.model, 160),
-              errorName: normalizeText(error?.name, 80),
-              providerStatus: Math.max(0, Number(error?.providerStatus) || 0),
-              providerCode: normalizeText(error?.providerCode || error?.cause?.code || error?.code, 80)
+              ...getStructuredRetryLogDetails(cause)
             }
           })
           continue
