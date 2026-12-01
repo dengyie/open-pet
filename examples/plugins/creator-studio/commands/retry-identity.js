@@ -1,5 +1,5 @@
 const { runCommand } = require('../lib/command-io')
-const { runQualityFirstIdentityRetry } = require('../lib/backend-runner')
+const { runGenerationStep, runQualityFirstIdentityRetry, shouldRestartIdentityPlanning } = require('../lib/backend-runner')
 const { createQualityFirstHostRuntime } = require('../lib/host-model-bridge')
 const { recoverStaleGeneratingRuns, readRun, resolveRunId } = require('../lib/run-store')
 const fs = require('node:fs')
@@ -16,7 +16,11 @@ runCommand(async (context) => {
   const run = readRun({ dataDir: process.env.OPENPET_DATA_DIR, runId })
   if (run.generationTask?.pipeline !== 'quality-first-v1') throw new Error('Legacy full-pet identity repair has been removed')
   const planPath = path.join(process.env.OPENPET_DATA_DIR, 'runs', runId, 'sprite-plan.json')
-  if (!fs.existsSync(planPath)) throw new Error('Quality-first sprite plan is missing')
+  if (!fs.existsSync(planPath)) {
+    if (!shouldRestartIdentityPlanning({ run, hasPlan: false })) throw new Error('Quality-first sprite plan is missing')
+    const output = await runGenerationStep({ dataDir: process.env.OPENPET_DATA_DIR, runId })
+    return { message: `Resumed hatch-pet planning for ${runId}`, run: output.run, outputDir: output.outputDir }
+  }
   const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'))
   const runtime = await createQualityFirstHostRuntime({ dataDir: process.env.OPENPET_DATA_DIR, run, planOverride: plan })
   const output = await runQualityFirstIdentityRetry({

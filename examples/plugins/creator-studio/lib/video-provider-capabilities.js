@@ -6,6 +6,8 @@ const providerCapabilityError = (message, code = 'video_provider_capability_inva
   const error = Object.assign(new Error(message), { code })
   if (details.status !== undefined) error.status = details.status
   if (details.retryable !== undefined) error.retryable = details.retryable
+  if (typeof details.upstreamCode === 'string' && /^[A-Za-z0-9_.:-]{1,120}$/.test(details.upstreamCode)) error.upstreamCode = details.upstreamCode
+  if (typeof details.providerRequestId === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(details.providerRequestId)) error.providerRequestId = details.providerRequestId
   return error
 }
 
@@ -63,7 +65,12 @@ const requestError = (message, response, payload, apiKey) => {
         ? 'video_provider_retryable_http'
         : 'video_provider_http_error'
   const detail = providerErrorDetail(payload, apiKey)
-  return providerCapabilityError(detail ? `${message}: ${detail}` : message, code, { status, retryable })
+  const nested = payload?.error && typeof payload.error === 'object' ? payload.error : payload
+  const upstreamCode = [nested?.code, payload?.code].find(value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,120}$/.test(value))
+  const requestId = ['x-request-id', 'request-id', 'openai-request-id']
+    .map(name => response?.headers?.get?.(name))
+    .find(value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value))
+  return providerCapabilityError(detail ? `${message}: ${detail}` : message, code, { status, retryable, upstreamCode, providerRequestId: requestId })
 }
 
 const combineAbortSignals = (signal, timeoutMs) => {
@@ -88,8 +95,11 @@ const combineAbortSignals = (signal, timeoutMs) => {
   }
 }
 
-const fetchJson = async ({ fetchImpl, url, apiKey, method = 'GET', body, signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = {}) => {
+const fetchJson = async ({ fetchImpl, url, apiKey, method = 'GET', body, idempotencyKey, signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, retainResponseOnAbort = false } = {}) => {
   if (typeof fetchImpl !== 'function') throw providerCapabilityError('video provider fetch implementation is required')
+  if (idempotencyKey !== undefined && (method !== 'POST' || typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(idempotencyKey))) {
+    throw providerCapabilityError('video submission identity is invalid')
+  }
   const normalizedTimeout = Number(timeoutMs)
   if (!Number.isInteger(normalizedTimeout) || normalizedTimeout < 100 || normalizedTimeout > 600_000) {
     throw providerCapabilityError('video provider timeout is invalid')
@@ -104,6 +114,7 @@ const fetchJson = async ({ fetchImpl, url, apiKey, method = 'GET', body, signal,
           Accept: 'application/json',
           Authorization: `Bearer ${apiKey}`,
           'User-Agent': PROVIDER_USER_AGENT,
+          ...(idempotencyKey === undefined ? {} : { 'Idempotency-Key': idempotencyKey }),
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -114,7 +125,10 @@ const fetchJson = async ({ fetchImpl, url, apiKey, method = 'GET', body, signal,
       if (signal?.aborted) throw signal.reason || providerCapabilityError('video provider request canceled', 'video_provider_canceled')
       throw providerCapabilityError('video provider request failed', 'video_provider_network_error', { retryable: true })
     }
-    if (signal?.aborted) throw signal.reason || providerCapabilityError('video provider request canceled', 'video_provider_canceled')
+    // A completed submission response may contain the only paid task ID.
+    // Its caller persists that ID before honoring cancellation. Read-only
+    // requests keep the ordinary immediate-cancellation behavior.
+    if (signal?.aborted && !retainResponseOnAbort) throw signal.reason || providerCapabilityError('video provider request canceled', 'video_provider_canceled')
     let parsed
     try {
       parsed = await response.json()
@@ -183,7 +197,9 @@ const normalizeModelList = (payload) => {
 }
 
 const isGrokVideoModel = (value) => /^grok-imagine-video(?:[-.]|$)/i.test(String(value || '').trim())
-
+const isMuseVideoModel = (value) => /^muse-video$/i.test(String(value || '').trim())
+const isSupportedVideoModel = (value) => isGrokVideoModel(value) || isMuseVideoModel(value)
+const usesCreatorVideoActionPipeline = (config) => config?.hasApiKey === true && isSupportedVideoModel(config.model)
 
 const discoverVideoModels = async ({ baseUrl, apiKey, fetchImpl = globalThis.fetch, signal, timeoutMs } = {}) => {
   const normalizedBaseUrl = normalizeBaseUrl(baseUrl)
@@ -200,7 +216,7 @@ const discoverVideoModels = async ({ baseUrl, apiKey, fetchImpl = globalThis.fet
     provider: 'mango-api',
     baseUrl: normalizedBaseUrl,
     models,
-    videoModels: Object.freeze(models.filter(isGrokVideoModel))
+    videoModels: Object.freeze(models.filter(isSupportedVideoModel))
   })
 }
 
@@ -210,8 +226,11 @@ module.exports = {
   fetchBytes,
   fetchJson,
   isGrokVideoModel,
+  isMuseVideoModel,
+  isSupportedVideoModel,
   normalizeApiKey,
   normalizeBaseUrl,
   normalizeModelList,
-  providerCapabilityError
+  providerCapabilityError,
+  usesCreatorVideoActionPipeline
 }

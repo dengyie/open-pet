@@ -1724,7 +1724,7 @@ test('image generation model service rejects transparent constraints for an opaq
   assert.equal(requested, false)
 })
 
-test('image generation model service uses the Host fallback model after an explicit unsupported-model rejection', async () => {
+test('image generation model service uses the Host fallback model after an explicit unsupported-model rejection, subject to per-attempt admission', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-image-generation-'))
   const requests = []
   const baseUrl = 'http://127.0.0.1:8317/v1'
@@ -1758,7 +1758,7 @@ test('image generation model service uses the Host fallback model after an expli
     }
   })
 
-  const result = await service.generateImage({
+  const request = {
     expectedModel: 'gpt-image-2',
     prompt: 'opaque primary prompt',
     promptCompiler: {
@@ -1791,7 +1791,8 @@ test('image generation model service uses the Host fallback model after an expli
       dataRelativeDir: 'runs/model-fallback/frames/base'
     },
     constraints: { width: 1024, height: 1024, transparent: false }
-  })
+  }
+  const result = await service.generateImage(request)
 
   assert.equal(requests.length >= 2, true)
   assert.match(requests[0].body, /name="model"\r\n\r\ngpt-image-2\r\n/)
@@ -1801,6 +1802,25 @@ test('image generation model service uses the Host fallback model after an expli
   assert.equal(result.model, 'gpt-image-1.5')
   assert.equal(result.conditioning.promptCompiler.modelCapabilityProfile, 'gpt-image-edit-transparent-v1')
   assert.deepEqual(result.modelAttempts.map((attempt) => attempt.model), ['gpt-image-2', 'gpt-image-1.5'])
+
+  requests.length = 0
+  const exhausted = Object.assign(new Error('Hatch-pet Provider-call budget is exhausted'), { code: 'hatch_pet_provider_call_budget_exhausted' })
+  let remaining = 1
+  let admissions = 0
+  await assert.rejects(service.generateImage({
+    ...request,
+    output: { ...request.output, dataRelativeDir: 'runs/bounded-retry/frames/base' }
+  }, {
+    runProviderAttempt: (operation) => {
+      admissions += 1
+      if (remaining <= 0) throw exhausted
+      remaining -= 1
+      return operation()
+    }
+  }), (error) => error === exhausted)
+  assert.equal(admissions, 2)
+  assert.equal(requests.length, 1)
+  assert.match(requests[0].body, /name="model"\r\n\r\ngpt-image-2\r\n/)
 })
 
 test('image generation model service uses image edits when reference conditioning inputs are provided', async () => {
@@ -1871,6 +1891,67 @@ test('image generation model service uses image edits when reference conditionin
   assert.equal(result.conditioning.references[0].role, 'canonical-reference')
 })
 
+const multipartReferenceBytes = request => {
+  const boundary = request.options.headers['Content-Type'].split('boundary=')[1]
+  const body = request.options.body
+  const header = body.indexOf(Buffer.from('name="image";'))
+  assert.ok(header >= 0)
+  const start = body.indexOf(Buffer.from('\r\n\r\n'), header) + 4
+  const end = body.indexOf(Buffer.from(`\r\n--${boundary}`), start)
+  assert.ok(end > start)
+  return body.subarray(start, end)
+}
+
+test('reference upload preserves exact visible pixels when full-size lossless encoding fits the existing byte budget', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-reference-lossless-'))
+  const referencePath = path.join(dataDir, 'canonical-board.png')
+  const width = 1536, height = 1024
+  const pixels = Buffer.alloc(width * height * 4)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = (y * width + x) * 4
+    pixels[i] = x % 2 ? 210 : 15
+    pixels[i + 1] = y % 2 ? 180 : 30
+    pixels[i + 2] = (x + y) % 4 * 60
+    pixels[i + 3] = x % 3 ? 255 : 128
+  }
+  await sharp(pixels, { raw: { width, height, channels: 4 } }).png({ compressionLevel: 0 }).toFile(referencePath)
+  const source = fs.readFileSync(referencePath)
+  assert.ok(source.length > 512 * 1024)
+  const requests = []
+  const service = createImageGenerationModelService({
+    settingsService: createSettingsService(providerSettings({ model: 'gpt-image-2' })),
+    secretService: createSecretService({ 'secret:model.image.openai.apiKey': { value: 'sk-test-1234' } }),
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options })
+      return { ok: true, status: 200, json: async () => ({ data: [{ b64_json: Buffer.from('result').toString('base64') }] }) }
+    }
+  })
+  const result = await service.generateImage({ prompt: 'preserve source pixels',
+    constraints: { width: 1024, height: 1024, transparent: true },
+    output: { dataDir, dataRelativeDir: 'outputs' }, referenceImages: [{ path: referencePath, role: 'canonical-reference' }] })
+  assert.equal(requests.length, 1)
+  const uploaded = multipartReferenceBytes(requests[0])
+  const actual = await sharp(uploaded).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  assert.equal(actual.info.width, width)
+  assert.equal(actual.info.height, height)
+  assert.ok(actual.data.equals(pixels), 'visible RGBA pixels must survive reference transport unchanged')
+  assert.ok(uploaded.length <= 512 * 1024)
+  assert.equal(result.conditioning.references[0].sha256, crypto.createHash('sha256').update(uploaded).digest('hex'))
+  assert.equal(result.conditioning.references[0].byteLength, uploaded.length)
+  assert.equal(result.conditioning.references[0].mimeType, 'image/webp')
+  assert.equal(result.conditioning.references[0].fileName, 'canonical-board.webp')
+  assert.ok(fs.readFileSync(referencePath).equals(source), 'transport preparation must leave source evidence intact')
+  // A highly compressible but oversized canvas must still take the bounded
+  // fallback rather than preserving arbitrary input dimensions.
+  const largePath = path.join(dataDir, 'large.png')
+  await sharp({ create: { width: 2048, height: 2048, channels: 4, background: '#cc8822' } }).png({ compressionLevel: 0 }).toFile(largePath)
+  await service.generateImage({ prompt: 'preserve source identity', constraints: { width: 1024, height: 1024, transparent: true },
+    output: { dataDir, dataRelativeDir: 'large-output' }, referenceImages: [{ path: largePath }] })
+  const bounded = await sharp(multipartReferenceBytes(requests[1])).metadata()
+  assert.equal(bounded.width, 768)
+  assert.equal(bounded.height, 768)
+})
+
 test('image generation model service bounds oversized reference images before provider upload', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-image-generation-reference-normalize-'))
   const referencePath = path.join(dataDir, 'canonical-reference.png')
@@ -1919,6 +2000,10 @@ test('image generation model service bounds oversized reference images before pr
   assert.equal(result.conditioning.references[0].fileName, 'canonical-reference.webp')
   assert.equal(result.conditioning.references[0].mimeType, 'image/webp')
   assert.ok(result.conditioning.references[0].byteLength < sourceByteLength)
+  const fallback = await sharp(multipartReferenceBytes(requests[0])).metadata()
+  assert.equal(fallback.width, 768)
+  assert.equal(fallback.height, 768)
+  assert.ok(result.conditioning.references[0].byteLength <= 512 * 1024)
 })
 
 for (const ambiguousFailure of ['http-524', 'fetch-failed']) {

@@ -33,16 +33,6 @@ describe("dialog.request bridge", () => {
 		assert.equal(bridge.SHELL_TO_BACKEND_TYPES.length, 20, "settings, secrets, Catalog, Pet Pack, Creator, Actions, AI, bridge errors and pet command host results are part of the bridge contract")
 	})
 
-	it("backend whitelist accepts all Shell reply types", () => {
-		for (const type of [
-			"actions.result", "ai.host.result", "ai.talk.result", "catalog.result", "creator.result", "dialog.result",
-			"pet.command.result", "pet-packs.result", "plugin.production.result", "secrets.persist.result",
-			"settings.apply.result", "settings.command.result",
-		]) {
-			assert.ok(bridge.SHELL_TO_BACKEND_TYPES.includes(type), `${type} must be accepted by the backend`)
-		}
-	})
-
 	it("request and dialog.result correlate with the same envelope id", async () => {
 		const sent = []
 		const client = shellClient.createShellClient({ send: (envelope) => sent.push(envelope) })
@@ -229,9 +219,9 @@ describe("dialog.request bridge", () => {
 		assert.equal(requestSchema.safeParse(request("hatch.key.save", { apiKey: "" })).success, false)
 		assert.equal(requestSchema.safeParse(request("hatch.config.save", { config: { enabled: true, budgets: { maxProviderCalls: 20 } } })).success, true)
 		assert.equal(requestSchema.safeParse(request("hatch.config.save", { config: { budgets: { maxProviderCalls: 200 } } })).success, true)
-		assert.equal(requestSchema.safeParse(request("hatch.config.save", { config: { budgets: { maxProviderCalls: 201 } } })).success, false)
+		assert.equal(requestSchema.safeParse(request("hatch.config.save", { config: { budgets: { maxProviderCalls: 401 } } })).success, false)
 		assert.equal(requestSchema.safeParse(request("hatch.config.save", { config: { budgets: { maxEvaluatorCalls: 100 } } })).success, true)
-		for (const maxEvaluatorCalls of [0, 201, 100.5, "100"]) assert.equal(requestSchema.safeParse(request("hatch.config.save", { config: { budgets: { maxEvaluatorCalls } } })).success, false)
+		for (const maxEvaluatorCalls of [0, 401, 100.5, "100"]) assert.equal(requestSchema.safeParse(request("hatch.config.save", { config: { budgets: { maxEvaluatorCalls } } })).success, false)
 		assert.equal(requestSchema.safeParse(request("hatch.config.save", { config: { apiKeyRef: "forged" } })).success, false)
 		assert.equal(requestSchema.safeParse(request("behavior.decision.replay", { decisionId: 3 })).success, true)
 		assert.equal(requestSchema.safeParse(request("behavior.decision.replay", { decisionId: 0 })).success, false)

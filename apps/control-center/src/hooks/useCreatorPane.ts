@@ -115,6 +115,14 @@ export function useCreatorPane(active: boolean) {
   const refreshCreatorState = async () => {
     const nextState = cloneCreatorState(await creatorApi.getState())
     setCreatorState(nextState)
+    const restored = nextState.lastRun
+    if (restored?.runId && restored.mode === 'full-pet' && typeof restored.state === 'string') {
+      setResult(current => current || {
+        ...createInFlightResult('new-character'), state: restored.state, code: 'restored_character',
+        message: restored.message || '可以继续添加或替换单个动作', run: restored,
+        diagnostics: restored.diagnostics || null
+      })
+    }
     return nextState
   }
 
@@ -414,14 +422,14 @@ export function useCreatorPane(active: boolean) {
     }
   }
 
-  const onRetryFullPetAction = async (actionId: string) => {
+  const onRetryFullPetAction = async (actionId: string, retainedCandidateId?: string) => {
     const runId = String(result?.run?.runId || creatorState.lastRun?.runId || '').trim()
     if (!runId || !actionId || running) return
     setRunning(true)
     setStatus('')
     try {
-      const nextResult = await creatorApi.retryAction({ runId, actionId })
-      await submitCreatorJob(nextResult, 'workflow', runId)
+      const nextResult = await creatorApi.retryAction({ runId, actionId, ...(retainedCandidateId ? { retainedCandidateId } : {}) })
+      await submitCreatorJob(nextResult, 'workflow')
     } catch (error) {
       setStatus(messageFromError(error, `动作 ${actionId} 修复失败`))
       setRunning(false)

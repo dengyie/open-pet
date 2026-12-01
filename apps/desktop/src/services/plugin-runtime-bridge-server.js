@@ -198,7 +198,22 @@ const createPluginRuntimeBridgeServer = ({
       const statusCode = /does not have/.test(String(error.message || '')) ? 403 : 400
       const errorCode = String(error?.code || '').trim()
       const modelAttempts = sanitizeBridgeModelAttempts(error?.modelAttempts)
+      const taskId = String(error?.taskId || '')
       const errorDetails = {
+        ...(/^[a-zA-Z0-9_-]{1,256}$/.test(taskId) ? { taskId } : {}),
+        ...(['submit', 'poll', 'content'].includes(error?.stage) ? { stage: error.stage } : {}),
+        ...(error?.stage === 'poll' && ['failed', 'failure', 'canceled', 'cancelled', 'error'].includes(error?.providerTaskStatus)
+          ? { providerTaskStatus: error.providerTaskStatus }
+          : {}),
+        ...(error?.stage === 'submit' && Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
+          ? { httpStatus: error.status }
+          : {}),
+        ...(error?.stage === 'submit' && typeof error?.upstreamCode === 'string' && /^[A-Za-z0-9_.:-]{1,120}$/.test(error.upstreamCode)
+          ? { upstreamCode: error.upstreamCode }
+          : {}),
+        ...(error?.stage === 'submit' && typeof error?.providerRequestId === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(error.providerRequestId)
+          ? { providerRequestId: error.providerRequestId }
+          : {}),
         ...(modelAttempts.length ? { modelAttempts } : {}),
         ...(error?.completionError ? { completionError: error.completionError } : {})
       }

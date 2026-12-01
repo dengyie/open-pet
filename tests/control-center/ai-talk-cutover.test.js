@@ -43,9 +43,9 @@ test("Hatch HTTP facade accepts bounded evaluator totals without exposing hidden
 	const v = await import("valibot")
 	const calls = []
 	const api = createAiTalkHttpApi({ request: async (input) => { calls.push(input); return {} } })
-	await api.saveHatchConfig({ budgets: { maxEvaluatorCalls: 100 } })
+	await api.saveHatchConfig({ budgets: { maxEvaluatorCalls: 400 } })
 	assert.equal(v.safeParse(calls[0].requestSchema, calls[0].body).success, true)
-	for (const maxEvaluatorCalls of [0, 201, 100.5, "100"]) {
+	for (const maxEvaluatorCalls of [0, 401, 100.5, "100"]) {
 		assert.equal(v.safeParse(calls[0].requestSchema, { config: { budgets: { maxEvaluatorCalls } } }).success, false)
 	}
 })

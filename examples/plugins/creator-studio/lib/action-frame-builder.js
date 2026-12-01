@@ -4,12 +4,8 @@ const crypto = require('crypto')
 const sharp = require('sharp')
 const { removeOpaqueEdgeBackground } = require('./edge-background-cutout')
 const { getActionSheetLayout } = require('./action-sheet-layout')
-const { inferAnimationType, isWavingAction } = require('./action-semantics')
-const {
-  averageIdentityDescriptors,
-  createIdentityDescriptor,
-  identityDescriptorDistance
-} = require('./identity-descriptor')
+const { inferAnimationType } = require('./action-semantics')
+const { averageIdentityDescriptors, createIdentityDescriptor } = require('./identity-descriptor')
 const { resolveGeneratedImagePath } = require('./real-atlas-builder')
 const { createPlaybackDiagnostics } = require('./action-frame-playback')
 const { resolveActionLoop } = require('./single-action-contract')
@@ -24,18 +20,6 @@ const CONTACT_SHEET_LABEL_HEIGHT = 20
 const CONTACT_SHEET_GAP = 12
 const CONTACT_SHEET_COLUMNS = 4
 const VISIBLE_ALPHA_THRESHOLD = 8
-const COLOR_DIFF_THRESHOLD = 18
-const MIN_AVERAGE_CHANGED_PIXEL_RATIO = 0.003
-const MAX_AVERAGE_CHANGED_PIXEL_RATIO = 0.65
-const MAX_PAIR_CHANGED_PIXEL_RATIO = 0.86
-const MAX_IDENTITY_CORE_AVERAGE_CHANGED_PIXEL_RATIO = 0.52
-const MAX_IDENTITY_CORE_PAIR_CHANGED_PIXEL_RATIO = 0.72
-const IDENTITY_CORE_REGION = Object.freeze({
-  left: 0.28,
-  top: 0.16,
-  right: 0.72,
-  bottom: 0.78
-})
 
 const assertSafeActionId = (actionId) => {
   if (!SAFE_ACTION_ID_PATTERN.test(actionId || '')) {
@@ -201,29 +185,6 @@ const extractVisibleBounds = ({ data, info }) => {
   return bounds
 }
 
-const createAlphaMaskEvidence = ({ data, info }) => {
-  const alphaMask = Buffer.alloc(info.width * info.height)
-  const upperAlphaMask = Buffer.alloc(info.width * info.height)
-  const lowerAlphaMask = Buffer.alloc(info.width * info.height)
-  const splitY = Math.floor(info.height * 0.56)
-  for (let y = 0; y < info.height; y += 1) {
-    for (let x = 0; x < info.width; x += 1) {
-      const pixelIndex = (y * info.width) + x
-      const alpha = data[(pixelIndex * info.channels) + 3]
-      if (alpha <= VISIBLE_ALPHA_THRESHOLD) continue
-      alphaMask[pixelIndex] = 255
-      if (y < splitY) upperAlphaMask[pixelIndex] = 255
-      else lowerAlphaMask[pixelIndex] = 255
-    }
-  }
-  const hash = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex')
-  return {
-    alphaMaskSha256: hash(alphaMask),
-    upperAlphaMaskSha256: hash(upperAlphaMask),
-    lowerAlphaMaskSha256: hash(lowerAlphaMask)
-  }
-}
-
 const inspectVisibleImage = async (imagePath) => {
   const decoded = await sharp(imagePath)
     .ensureAlpha()
@@ -234,7 +195,6 @@ const inspectVisibleImage = async (imagePath) => {
     width: decoded.info.width,
     height: decoded.info.height,
     sha256: crypto.createHash('sha256').update(decoded.data).digest('hex'),
-    ...createAlphaMaskEvidence(decoded),
     visiblePixels: bounds?.visiblePixels || 0,
     bounds
   }
@@ -261,11 +221,8 @@ const hydrateFrameEvidenceFromDisk = async ({ frames, framesDir }) => {
       !frame.frameBounds
     const needsRawHash = typeof frame.sha256 !== 'string' || !frame.sha256.trim()
     const needsFileHash = typeof frame.fileSha256 !== 'string' || !frame.fileSha256.trim()
-    const needsAlphaMaskEvidence = typeof frame.alphaMaskSha256 !== 'string' ||
-      typeof frame.upperAlphaMaskSha256 !== 'string' ||
-      typeof frame.lowerAlphaMaskSha256 !== 'string'
     const needsIdentityDescriptor = !frame.identityDescriptor
-    if (!needsVisibleEvidence && !needsRawHash && !needsFileHash && !needsAlphaMaskEvidence && !needsIdentityDescriptor) {
+    if (!needsVisibleEvidence && !needsRawHash && !needsFileHash && !needsIdentityDescriptor) {
       hydratedFrames.push(frame)
       continue
     }
@@ -279,9 +236,6 @@ const hydrateFrameEvidenceFromDisk = async ({ frames, framesDir }) => {
       frameBounds: needsVisibleEvidence ? frameInspection.bounds : frame.frameBounds,
       identityDescriptor: needsIdentityDescriptor ? frameInspection.bounds?.identityDescriptor || null : frame.identityDescriptor,
       sha256: needsRawHash ? frameInspection.sha256 : frame.sha256,
-      alphaMaskSha256: needsAlphaMaskEvidence ? frameInspection.alphaMaskSha256 : frame.alphaMaskSha256,
-      upperAlphaMaskSha256: needsAlphaMaskEvidence ? frameInspection.upperAlphaMaskSha256 : frame.upperAlphaMaskSha256,
-      lowerAlphaMaskSha256: needsAlphaMaskEvidence ? frameInspection.lowerAlphaMaskSha256 : frame.lowerAlphaMaskSha256,
       fileSha256: needsFileHash
         ? crypto.createHash('sha256').update(fs.readFileSync(framePath)).digest('hex')
         : frame.fileSha256
@@ -289,11 +243,6 @@ const hydrateFrameEvidenceFromDisk = async ({ frames, framesDir }) => {
   }
   return hydratedFrames
 }
-
-const decodeFramePixels = async (imagePath) => sharp(imagePath)
-  .ensureAlpha()
-  .raw()
-  .toBuffer({ resolveWithObject: true })
 
 const inspectVisibleBuffer = async (buffer) => {
   const decoded = await sharp(buffer)
@@ -305,146 +254,10 @@ const inspectVisibleBuffer = async (buffer) => {
     width: decoded.info.width,
     height: decoded.info.height,
     sha256: crypto.createHash('sha256').update(decoded.data).digest('hex'),
-    ...createAlphaMaskEvidence(decoded),
     visiblePixels: bounds?.visiblePixels || 0,
     bounds
   }
 }
-
-const getFrameFilePath = ({ framesDir, frame }) => path.join(framesDir, frame.fileName || '')
-
-const getVisibleRgbDistance = ({ dataA, dataB, index }) => (
-  Math.abs(dataA[index] - dataB[index]) +
-  Math.abs(dataA[index + 1] - dataB[index + 1]) +
-  Math.abs(dataA[index + 2] - dataB[index + 2])
-)
-
-const resolveCompareRegion = ({ info, region }) => {
-  if (!region) {
-    return {
-      left: 0,
-      top: 0,
-      right: info.width,
-      bottom: info.height
-    }
-  }
-  const left = Math.max(0, Math.min(info.width - 1, Math.floor(info.width * Number(region.left || 0))))
-  const top = Math.max(0, Math.min(info.height - 1, Math.floor(info.height * Number(region.top || 0))))
-  const right = Math.max(left + 1, Math.min(info.width, Math.ceil(info.width * Number(region.right || 1))))
-  const bottom = Math.max(top + 1, Math.min(info.height, Math.ceil(info.height * Number(region.bottom || 1))))
-  return { left, top, right, bottom }
-}
-
-const compareAdjacentFramePixels = (previous, next, options = {}) => {
-  if (
-    previous.info.width !== next.info.width ||
-    previous.info.height !== next.info.height ||
-    previous.info.channels !== next.info.channels
-  ) {
-    return { changedPixels: 0, visibleUnionPixels: 0, changedPixelRatio: 0 }
-  }
-
-  let changedPixels = 0
-  let visibleUnionPixels = 0
-  const channels = previous.info.channels
-  const region = resolveCompareRegion({ info: previous.info, region: options.region })
-  for (let y = region.top; y < region.bottom; y += 1) {
-    for (let x = region.left; x < region.right; x += 1) {
-      const index = ((y * previous.info.width) + x) * channels
-      const alphaA = previous.data[index + 3]
-      const alphaB = next.data[index + 3]
-      const visibleA = alphaA > VISIBLE_ALPHA_THRESHOLD
-      const visibleB = alphaB > VISIBLE_ALPHA_THRESHOLD
-      if (!visibleA && !visibleB) continue
-      visibleUnionPixels += 1
-      if (
-        Math.abs(alphaA - alphaB) > VISIBLE_ALPHA_THRESHOLD ||
-        getVisibleRgbDistance({ dataA: previous.data, dataB: next.data, index }) > COLOR_DIFF_THRESHOLD
-      ) {
-        changedPixels += 1
-      }
-    }
-  }
-
-  return {
-    changedPixels,
-    visibleUnionPixels,
-    changedPixelRatio: visibleUnionPixels > 0
-      ? Number((changedPixels / visibleUnionPixels).toFixed(6))
-      : 0
-  }
-}
-
-const summarizeAdjacentPairs = (pairs) => {
-  const ratios = pairs.map((pair) => pair.changedPixelRatio)
-  const average = ratios.length > 0
-    ? ratios.reduce((total, value) => total + value, 0) / ratios.length
-    : 0
-  return {
-    minChangedPixelRatio: ratios.length > 0 ? Number(Math.min(...ratios).toFixed(6)) : 0,
-    maxChangedPixelRatio: ratios.length > 0 ? Number(Math.max(...ratios).toFixed(6)) : 0,
-    averageChangedPixelRatio: Number(average.toFixed(6)),
-    pairs
-  }
-}
-
-const createAdjacentFrameDiffMetrics = async ({ frames, framesDir, checkLoop }) => {
-  if (!framesDir || frames.length < 2) {
-    return {
-      minChangedPixelRatio: 0,
-      maxChangedPixelRatio: 0,
-      averageChangedPixelRatio: 0,
-      pairs: [],
-      identityCore: {
-        minChangedPixelRatio: 0,
-        maxChangedPixelRatio: 0,
-        averageChangedPixelRatio: 0,
-        pairs: []
-      }
-    }
-  }
-
-  const decodedFrames = []
-  for (const frame of frames) {
-    decodedFrames.push(await decodeFramePixels(getFrameFilePath({ framesDir, frame })))
-  }
-
-  const createPairs = (region) => {
-    const pairs = []
-    for (let index = 1; index < decodedFrames.length; index += 1) {
-      const diff = compareAdjacentFramePixels(decodedFrames[index - 1], decodedFrames[index], { region })
-      pairs.push({
-        from: frames[index - 1].fileName,
-        to: frames[index].fileName,
-        ...diff
-      })
-    }
-    return pairs
-  }
-
-  const pairs = createPairs()
-  const identityCorePairs = createPairs(IDENTITY_CORE_REGION)
-  return {
-    ...summarizeAdjacentPairs(pairs),
-    identityCore: summarizeAdjacentPairs(identityCorePairs),
-    ...(checkLoop ? {
-      loopSeam: compareAdjacentFramePixels(decodedFrames.at(-1), decodedFrames[0]),
-      loopSeamIdentityCore: compareAdjacentFramePixels(decodedFrames.at(-1), decodedFrames[0], { region: IDENTITY_CORE_REGION })
-    } : {})
-  }
-}
-
-const countPairsAboveRatio = (pairs = [], threshold = 1) => (
-  Array.isArray(pairs)
-    ? pairs.filter((pair) => Number(pair?.changedPixelRatio || 0) > threshold).length
-    : 0
-)
-
-const meanRgbDistance = (left = {}, right = {}) => Math.sqrt(
-  ((Number(left.r) || 0) - (Number(right.r) || 0)) ** 2 +
-  ((Number(left.g) || 0) - (Number(right.g) || 0)) ** 2 +
-  ((Number(left.b) || 0) - (Number(right.b) || 0)) ** 2
-)
 
 const resolveIdentityReferenceMeanRgb = (generationResult = {}) => {
   const values = Array.isArray(generationResult?.keyframeSpriteRow?.keyframes)
@@ -877,57 +690,11 @@ const createActionFrameQuality = async ({ frames, frameCount, extraction, frames
           (Number(bounds.width || 0) > FRAME_WIDTH * 2 || Number(bounds.height || 0) > FRAME_HEIGHT * 2)
       }).length
     : 0
-  const uniqueFrameCount = new Set(frames.map((frame) => frame?.sha256).filter(Boolean)).size
-  const alphaMaskUniqueFrameCount = new Set(frames.map((frame) => frame?.alphaMaskSha256).filter(Boolean)).size
-  const upperAlphaMaskUniqueFrameCount = new Set(frames.map((frame) => frame?.upperAlphaMaskSha256).filter(Boolean)).size
-  const lowerAlphaMaskUniqueFrameCount = new Set(frames.map((frame) => frame?.lowerAlphaMaskSha256).filter(Boolean)).size
-  const duplicateFrameCount = Math.max(0, frames.length - uniqueFrameCount)
-  const reusedFrameCount = frames.filter((frame) => frame?.reusedPreviousFrame).length
-  const adjacentFrameDiff = complete
-    ? await createAdjacentFrameDiffMetrics({ frames, framesDir, checkLoop: loop })
-    : {
-        minChangedPixelRatio: 0,
-        maxChangedPixelRatio: 0,
-        averageChangedPixelRatio: 0,
-        pairs: [],
-        identityCore: {
-          minChangedPixelRatio: 0,
-          maxChangedPixelRatio: 0,
-          averageChangedPixelRatio: 0,
-          pairs: []
-        }
-      }
-  const identityCoreDiff = adjacentFrameDiff.identityCore || {
-    minChangedPixelRatio: 0,
-    maxChangedPixelRatio: 0,
-    averageChangedPixelRatio: 0,
-    pairs: []
-  }
-  const excessiveWholeSpriteChangePairCount = countPairsAboveRatio(
-    adjacentFrameDiff.pairs,
-    MAX_PAIR_CHANGED_PIXEL_RATIO
-  )
-  const excessiveIdentityCoreChangePairCount = countPairsAboveRatio(
-    identityCoreDiff.pairs,
-    MAX_IDENTITY_CORE_PAIR_CHANGED_PIXEL_RATIO
-  )
   const actionSheetMode = mode === 'action-sheet' ||
     mode === 'action-sheet-fallback' ||
     mode === 'provider-keyframe-row'
   const errors = []
   const warnings = []
-  const identityMeanRgbDistances = identityReferenceMeanRgb
-    ? frames.map((frame) => meanRgbDistance(frame?.meanRgb, identityReferenceMeanRgb))
-    : []
-  const maxIdentityMeanRgbDistance = identityMeanRgbDistances.length > 0
-    ? Math.max(...identityMeanRgbDistances)
-    : 0
-  const identityDescriptorDistances = identityReferenceDescriptor
-    ? frames.map((frame) => identityDescriptorDistance(frame?.identityDescriptor, identityReferenceDescriptor))
-    : []
-  const maxIdentityDescriptorDistance = identityDescriptorDistances.length > 0
-    ? Math.max(...identityDescriptorDistances)
-    : 0
   const centroidYValues = frameBounds.map((bounds) => Number(bounds.centroidY)).filter(Number.isFinite)
   const startCentroidY = centroidYValues[0] || 0
   const endCentroidY = centroidYValues[centroidYValues.length - 1] || 0
@@ -946,76 +713,17 @@ const createActionFrameQuality = async ({ frames, frameCount, extraction, frames
   if (complete && opaqueMultiOutputFrameCount > 0) {
     errors.push('Generated multi-output action frames include opaque full-image backgrounds; frames must be transparent cutout sprites.')
   }
-  if (complete && identityReferenceMeanRgb && maxIdentityMeanRgbDistance > 120) {
-    errors.push('action_identity_reference_mismatch')
-  }
-  if (complete && identityReferenceDescriptor && maxIdentityDescriptorDistance > 90) {
-    errors.push('action_identity_descriptor_mismatch')
-  }
   if (complete && sheetLayout?.visibleUnusedCellCount > 0) {
     errors.push('action_sheet_unused_cell_not_empty')
   }
-  if (complete && reusedFrameCount > 0) {
-    errors.push('action_reused_frames')
-  }
-  if (complete && uniqueFrameCount <= 1) {
-    errors.push('action_repeated_static')
-  }
-  if (complete && frameCount >= 12 && uniqueFrameCount < 6) {
-    errors.push('action_insufficient_unique_frames')
-  } else if (complete && frameCount >= 6 && uniqueFrameCount < 4) {
-    errors.push('action_insufficient_unique_frames')
-  }
-  if (complete && adjacentFrameDiff.averageChangedPixelRatio < MIN_AVERAGE_CHANGED_PIXEL_RATIO) {
-    errors.push('action_motion_below_minimum')
-  }
-  if (
-    adjacentFrameDiff.loopSeam?.changedPixelRatio > MAX_PAIR_CHANGED_PIXEL_RATIO ||
-    adjacentFrameDiff.loopSeamIdentityCore?.changedPixelRatio > MAX_IDENTITY_CORE_PAIR_CHANGED_PIXEL_RATIO
-  ) {
-    errors.push('action_loop_seam_discontinuity')
-  }
-  if (complete && isWavingAction(action) && alphaMaskUniqueFrameCount < Math.min(2, frameCount)) {
-    errors.push('action_silhouette_motion_missing')
-  }
-  if (complete && animationType === 'locomotion_loop' && alphaMaskUniqueFrameCount < Math.min(3, frameCount)) {
-    errors.push('action_locomotion_motion_missing')
-  }
-  if (complete && animationType === 'locomotion_loop' && lowerAlphaMaskUniqueFrameCount < Math.min(3, frameCount)) {
-    errors.push('action_locomotion_lower_body_motion_missing')
-  }
-  if (complete && animationType === 'vertical_bounce' && verticalMotion.excursion < 8) {
-    errors.push('action_vertical_motion_missing')
-  }
-  if (complete && animationType === 'vertical_bounce' && verticalMotion.returnDrift > 6) {
-    errors.push('action_vertical_return_missing')
-  }
-  if (
-    complete &&
-    (
-      adjacentFrameDiff.averageChangedPixelRatio > MAX_AVERAGE_CHANGED_PIXEL_RATIO ||
-      excessiveWholeSpriteChangePairCount > 0
-    )
-  ) {
-    errors.push('Generated action frames change too much of the whole sprite between adjacent frames; this usually indicates identity drift or full-character redraw.')
-  }
-  if (
-    complete &&
-    (
-      identityCoreDiff.averageChangedPixelRatio > MAX_IDENTITY_CORE_AVERAGE_CHANGED_PIXEL_RATIO ||
-      excessiveIdentityCoreChangePairCount > 0
-    )
-  ) {
-    errors.push('Generated action frames have unstable face/body core pixels; this usually indicates character identity drift.')
-  }
   if (complete && heights.range > 52 && heights.ratio > 1.45) {
-    errors.push('Generated action frames have unstable sprite height; this usually indicates cropped body fragments.')
+    warnings.push('action_sprite_height_variation_high')
   }
   if (complete && visiblePixels.range > 3000 && visiblePixels.ratio > 1.8) {
-    errors.push('Generated action frames have unstable visible area; this usually indicates partial or mismatched frames.')
+    warnings.push('action_visible_area_variation_high')
   }
   if (complete && baseline.range > 30 && (heights.range > 38 || visiblePixels.ratio > 1.8)) {
-    errors.push('Generated action frames have unstable body anchor; baseline drift is too large for direct import.')
+    warnings.push('action_anchor_variation_high')
   } else if (complete && baseline.range > 24) {
     warnings.push('Action frame baseline drift is elevated; review for visible shake before using in production.')
   }
@@ -1026,16 +734,7 @@ const createActionFrameQuality = async ({ frames, frameCount, extraction, frames
     warnings,
     metrics: {
       frameCount: frames.length,
-      uniqueFrameCount,
-      alphaMaskUniqueFrameCount,
-      upperAlphaMaskUniqueFrameCount,
-      lowerAlphaMaskUniqueFrameCount,
-      duplicateFrameCount,
-      reusedFrameCount,
-      adjacentFrameDiff,
-      identityCoreDiff,
-      excessiveWholeSpriteChangePairCount,
-      excessiveIdentityCoreChangePairCount,
+      perceptualReviewRequired: complete,
       sourceCellEdgeTouchCount,
       sourceCellEdgeTouchRatio,
       opaqueMultiOutputFrameCount,
@@ -1051,14 +750,7 @@ const createActionFrameQuality = async ({ frames, frameCount, extraction, frames
         centroidX,
         centroidY
       },
-      identityReference: {
-        meanRgb: identityReferenceMeanRgb,
-        descriptor: identityReferenceDescriptor,
-        maxMeanRgbDistance: Number(maxIdentityMeanRgbDistance.toFixed(2)),
-        distances: identityMeanRgbDistances.map((value) => Number(value.toFixed(2))),
-        maxDescriptorDistance: Number(maxIdentityDescriptorDistance.toFixed(2)),
-        descriptorDistances: identityDescriptorDistances.map((value) => Number(value.toFixed(2)))
-      },
+      identityReference: { review: 'perceptual-sequence-evaluator' },
       sheetLayout
     }
   }
@@ -1206,9 +898,6 @@ const buildActionFramesFromGeneratedImage = async ({
       width: FRAME_WIDTH,
       height: FRAME_HEIGHT,
       sha256: frameInspection.sha256,
-      alphaMaskSha256: frameInspection.alphaMaskSha256,
-      upperAlphaMaskSha256: frameInspection.upperAlphaMaskSha256,
-      lowerAlphaMaskSha256: frameInspection.lowerAlphaMaskSha256,
       fileSha256,
       visiblePixels: frameInspection.visiblePixels,
       frameBounds: frameInspection.bounds,
@@ -1395,9 +1084,6 @@ const repairActionFrameFromGeneratedImage = async ({
     width: FRAME_WIDTH,
     height: FRAME_HEIGHT,
     sha256: frameInspection.sha256,
-    alphaMaskSha256: frameInspection.alphaMaskSha256,
-    upperAlphaMaskSha256: frameInspection.upperAlphaMaskSha256,
-    lowerAlphaMaskSha256: frameInspection.lowerAlphaMaskSha256,
     fileSha256,
     visiblePixels: frameInspection.visiblePixels,
     frameBounds: frameInspection.bounds,

@@ -88,6 +88,53 @@ test("T27 command child is registered in and removed from the process ledger", a
 	}
 })
 
+test("Creator command results above the log cap retain the complete bounded run and redaction", async () => {
+	const { createPluginCommandServer } = await import("../../services/backend/bridge/plugin-command-server.js")
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-creator-result-size-"))
+	fs.writeFileSync(path.join(root, "result.js"), [
+		"const metrics = Array.from({ length: 9000 }, (_, index) => ({ index, value: 0.25 }))",
+		"console.log(JSON.stringify({ ok: true, run: { runId: 'large-creator-run', metrics, status: 'ready_for_review' }, apiKey: 'private-test-value', complete: true }))",
+	].join("\n"))
+	const server = createPluginCommandServer({
+		plugins: {
+			definition: () => ({ manifest: { id: "openpet.creator-studio", basePath: root, entries: { commands: [{ id: "retry-action", command: "node result.js", cwd: "." }] } } }),
+			runtimeDirs: () => ({ dataDir: root, cacheDir: root, logDir: root }),
+		},
+		jobs: { insert: (input) => input },
+	})
+	try {
+		const output = await server.execute("openpet.creator-studio", "retry-action")
+		assert.equal(output.result?.run?.runId, "large-creator-run")
+		assert.equal(output.result.run.metrics.length, 9000)
+		assert.equal(output.result.run.metrics.at(-1).index, 8999)
+		assert.equal(output.result.run.status, "ready_for_review")
+		assert.equal(output.result.complete, true)
+		assert.doesNotMatch(JSON.stringify(output), /private-test-value/)
+	} finally {
+		await server.close()
+		fs.rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test("oversized command results fail explicitly without partial JSON or automatic replay", async () => {
+	const { createPluginCommandServer } = await import("../../services/backend/bridge/plugin-command-server.js")
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-command-result-limit-"))
+	try {
+		for (const [pluginId, bytes] of [["demo", 70 * 1024], ["openpet.creator-studio", 1024 * 1024 + 1]]) {
+			fs.writeFileSync(path.join(root, "result.js"), `console.log(JSON.stringify({ ok: true, run: { payload: 'x'.repeat(${bytes}) } }))\n`)
+			const server = createPluginCommandServer({
+				plugins: {
+					definition: () => ({ manifest: { id: pluginId, basePath: root, entries: { commands: [{ id: "run", command: "node result.js", cwd: "." }] } } }),
+					runtimeDirs: () => ({ dataDir: root, cacheDir: root, logDir: root }),
+				}, jobs: { insert: (input) => input },
+			})
+			try {
+				await assert.rejects(server.execute(pluginId, "run"), (error) => error.code === "PROVIDER_ERROR" && error.retryable === false && /output limit/i.test(error.message))
+			} finally { await server.close() }
+		}
+	} finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
 test("T27 command bridge serves frozen backend capabilities to the command child", async () => {
 	const { createPluginCommandServer } = await import("../../services/backend/bridge/plugin-command-server.js")
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-t27-bridge-"))
@@ -140,6 +187,85 @@ test("T27 command bridge serves frozen backend capabilities to the command child
 			payload: { text: "hello from command" },
 		}])
 		assert.deepEqual(result.result, { ok: true, spoken: "hello from command" })
+	} finally {
+		await server.close()
+		fs.rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test("video command bridge keeps a pending response alive and retains paid-task failure metadata", async () => {
+	const { createPluginCommandServer } = await import("../../services/backend/bridge/plugin-command-server.js")
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-video-bridge-heartbeat-"))
+	const observed = path.join(root, "heartbeats.json")
+	fs.writeFileSync(path.join(root, "video.js"), [
+		"const fs = require('node:fs')",
+		";(async () => {",
+		" const response = await fetch(process.env.OPENPET_BRIDGE_URL + '/creator/model-video-generate', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.OPENPET_BRIDGE_TOKEN }, body: '{}' })",
+		" let text = ''; let beats = 0",
+		" for await (const chunk of response.body) {",
+		"  const part = Buffer.from(chunk).toString(); text += part",
+		`  if (/^\\s+$/.test(part)) fs.writeFileSync(${JSON.stringify(observed)}, JSON.stringify(++beats))`,
+		" }",
+		" console.log(JSON.stringify({ ok: true, observed: JSON.parse(text), beats }))",
+		"})().catch(error => { console.error(error.message); process.exitCode = 1 })",
+	].join("\n") + "\n")
+	const server = createPluginCommandServer({
+		bridgeHeartbeatMs: 20,
+		plugins: {
+			definition: () => ({ manifest: { id: "video-heartbeat", basePath: root, entries: { commands: [{ id: "video", command: "node video.js", cwd: "." }] } } }),
+			config: () => ({}),
+			runtimeDirs: () => ({ dataDir: root, cacheDir: root, logDir: root }),
+			handleCommandCapability: async () => {
+				await eventually(() => fs.existsSync(observed) && JSON.parse(fs.readFileSync(observed, "utf8")) >= 2, { timeoutMs: 1_000 })
+				throw Object.assign(new Error("Accepted video cannot be read"), {
+					code: "video_provider_unavailable", retryable: false, taskId: "paid-task-1", stage: "poll", providerTaskStatus: "failed", status: 409, upstreamCode: "safe-code", providerRequestId: "req_123",
+					apiKey: "must-not-cross-the-bridge", arbitrary: { secret: "must-not-cross-the-bridge" },
+				})
+			},
+		},
+		jobs: { insert: input => input },
+	})
+	try {
+		const result = await server.execute("video-heartbeat", "video", {})
+		assert.ok(result.result.beats >= 2)
+		assert.deepEqual(result.result.observed, {
+			ok: false, code: "video_provider_unavailable", error: "Accepted video cannot be read", retryable: false,
+			errorDetails: { taskId: "paid-task-1", stage: "poll", providerTaskStatus: "failed" },
+		})
+	} finally {
+		await server.close()
+		fs.rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test("video command bridge forwards only safe submit correlation metadata", async () => {
+	const { createPluginCommandServer } = await import("../../services/backend/bridge/plugin-command-server.js")
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-video-bridge-submit-diagnostics-"))
+	fs.writeFileSync(path.join(root, "video.js"), [
+		";(async () => {",
+		" const response = await fetch(process.env.OPENPET_BRIDGE_URL + '/creator/model-video-generate', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.OPENPET_BRIDGE_TOKEN }, body: '{}' })",
+		" console.log(JSON.stringify(await response.json()))",
+		"})().catch(error => { console.error(error.message); process.exitCode = 1 })",
+	].join("\n") + "\n")
+	const server = createPluginCommandServer({
+		plugins: {
+			definition: () => ({ manifest: { id: "video-submit-diagnostics", basePath: root, entries: { commands: [{ id: "video", command: "node video.js", cwd: "." }] } } }),
+			config: () => ({}),
+			runtimeDirs: () => ({ dataDir: root, cacheDir: root, logDir: root }),
+			handleCommandCapability: async () => { throw Object.assign(new Error("upstream rejected submit"), {
+				code: "video_provider_http_error", retryable: false, stage: "submit", status: 409,
+				upstreamCode: "fail_to_fetch_task", providerRequestId: "req_abc-123:west",
+				apiKey: "must-not-cross-the-bridge", arbitrary: { secret: "must-not-cross-the-bridge" },
+			}) },
+		},
+		jobs: { insert: input => input },
+	})
+	try {
+		const result = await server.execute("video-submit-diagnostics", "video", {})
+		assert.deepEqual(result.result, {
+			ok: false, code: "video_provider_http_error", error: "upstream rejected submit", retryable: false,
+			errorDetails: { stage: "submit", httpStatus: 409, upstreamCode: "fail_to_fetch_task", providerRequestId: "req_abc-123:west" },
+		})
 	} finally {
 		await server.close()
 		fs.rmSync(root, { recursive: true, force: true })

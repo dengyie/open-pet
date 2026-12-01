@@ -6,6 +6,11 @@ const DEFAULT_LIMITS = Object.freeze({
   maxEstimatedCost: null
 })
 
+const ACTION_IMAGE_RETRY_MAX_CALLS = 8
+const ACTION_EVALUATOR_RETRY_MAX_CALLS = 15
+const isActionRetryId = (value) => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value)
+const isActionRetryAction = (value) => typeof value === 'string' && /^[a-z][a-z-]{0,79}$/.test(value)
+
 const createBudgetError = (code, message) => {
   const error = new Error(String(message || code))
   error.code = code
@@ -90,6 +95,8 @@ const createBudgetLedger = ({ limits = DEFAULT_LIMITS, startedAtMs, now = Date.n
       costKnown: true
     }),
     reservations: Object.freeze({}),
+    actionImageRetries: Object.freeze({}),
+    actionEvaluatorRetries: Object.freeze({}),
     // 单调递增的预约序号，随账本持久化；避免用 usage+reservations 位置推导
     // 预约 ID 在 reconcile/重启后发生复用。
     reservationSequence: 0
@@ -128,10 +135,52 @@ const renewBudgetWindow = (ledger, { now = Date.now, reason = '', force = false 
   })
 }
 
-const reserveProviderCall = (ledger, { timeoutMs, now = Date.now } = {}) => {
+const readActionRetries = (stored, maxCalls) => Object.freeze(Object.fromEntries(
+  Object.entries(stored || {})
+    .filter(([id, retry]) => isActionRetryId(id) && isActionRetryAction(retry?.actionId))
+    .map(([id, retry]) => [id, Object.freeze({
+      actionId: retry.actionId,
+      usedCalls: Math.min(maxCalls, toBoundedInteger(retry.usedCalls, maxCalls))
+    })])
+))
+const readActionImageRetries = (stored) => readActionRetries(stored, ACTION_IMAGE_RETRY_MAX_CALLS)
+const readActionEvaluatorRetries = (stored) => readActionRetries(stored, ACTION_EVALUATOR_RETRY_MAX_CALLS)
+
+const findActionRetry = (retries = {}, { retryId, actionId } = {}) => {
+  const retry = Object.hasOwn(retries, retryId) ? retries[retryId] : null
+  return retry?.actionId === actionId ? retry : null
+}
+
+const openActionImageRetry = (ledger, { retryId, actionId } = {}) => {
+  if (!isActionRetryId(retryId) || !isActionRetryAction(actionId) ||
+    ledger.usage.providerCalls < ledger.limits.maxProviderCalls ||
+    Object.hasOwn(ledger.actionImageRetries, retryId)) return ledger
+  return updateLedger(ledger, {
+    actionImageRetries: Object.freeze({
+      ...ledger.actionImageRetries,
+      [retryId]: Object.freeze({ actionId, usedCalls: 0 })
+    })
+  })
+}
+
+const openActionEvaluatorRetry = (ledger, { retryId, actionId } = {}) => {
+  if (!isActionRetryId(retryId) || !isActionRetryAction(actionId) ||
+    ledger.usage.evaluatorCalls < ledger.limits.maxEvaluatorCalls ||
+    Object.hasOwn(ledger.actionEvaluatorRetries, retryId)) return ledger
+  return updateLedger(ledger, {
+    actionEvaluatorRetries: Object.freeze({
+      ...ledger.actionEvaluatorRetries,
+      [retryId]: Object.freeze({ actionId, usedCalls: 0 })
+    })
+  })
+}
+
+const reserveProviderCall = (ledger, { timeoutMs, actionImageRetry, now = Date.now } = {}) => {
   assertElapsedBudget(ledger, now)
   const reservations = Object.values(ledger.reservations).filter((entry) => entry.type === 'provider')
-  if (ledger.usage.providerCalls + reservations.length >= ledger.limits.maxProviderCalls) {
+  const { retryId } = actionImageRetry || {}
+  const retry = findActionRetry(ledger.actionImageRetries, actionImageRetry || undefined)
+  if (retry ? retry.usedCalls >= ACTION_IMAGE_RETRY_MAX_CALLS : ledger.usage.providerCalls + reservations.length >= ledger.limits.maxProviderCalls) {
     throw createBudgetError('hatch_pet_provider_call_budget_exhausted', 'Hatch-pet Provider-call budget is exhausted')
   }
   if (ledger.limits.maxEstimatedCost != null && ledger.usage.estimatedCost >= ledger.limits.maxEstimatedCost) {
@@ -147,6 +196,12 @@ const reserveProviderCall = (ledger, { timeoutMs, now = Date.now } = {}) => {
     reservationId,
     ledger: updateLedger(ledger, {
       reservationSequence: sequence,
+      ...(retry ? {
+        actionImageRetries: Object.freeze({
+          ...ledger.actionImageRetries,
+          [retryId]: Object.freeze({ ...retry, usedCalls: retry.usedCalls + 1 })
+        })
+      } : {}),
       reservations: {
         ...ledger.reservations,
         [reservationId]: Object.freeze({
@@ -210,11 +265,11 @@ const reconcileAbandonedProviderReservations = (ledger, { preserveReservationIds
   })
 }
 
-const assertStructuredCallBudget = (ledger, type, now) => {
+const assertStructuredCallBudget = (ledger, type, now, retry) => {
   assertElapsedBudget(ledger, now)
   const usageKey = type === 'planner' ? 'plannerCalls' : 'evaluatorCalls'
   const limitKey = type === 'planner' ? 'maxPlannerCalls' : 'maxEvaluatorCalls'
-  if (ledger.usage[usageKey] >= ledger.limits[limitKey]) {
+  if (retry ? retry.usedCalls >= ACTION_EVALUATOR_RETRY_MAX_CALLS : ledger.usage[usageKey] >= ledger.limits[limitKey]) {
     throw createBudgetError(
       type === 'planner' ? 'hatch_pet_planner_call_budget_exhausted' : 'hatch_pet_evaluator_call_budget_exhausted',
       `Hatch-pet ${type} call budget is exhausted`
@@ -222,7 +277,8 @@ const assertStructuredCallBudget = (ledger, type, now) => {
   }
 }
 
-const assertEvaluatorBudget = (ledger, { now = Date.now } = {}) => assertStructuredCallBudget(ledger, 'evaluator', now)
+const assertEvaluatorBudget = (ledger, { now = Date.now, actionEvaluatorRetry } = {}) =>
+  assertStructuredCallBudget(ledger, 'evaluator', now, findActionRetry(ledger.actionEvaluatorRetries, actionEvaluatorRetry || undefined))
 
 const reserveStructuredCall = (ledger, type, now) => {
   assertStructuredCallBudget(ledger, type, now)
@@ -233,7 +289,19 @@ const reserveStructuredCall = (ledger, type, now) => {
 }
 
 const reservePlannerCall = (ledger, { now = Date.now } = {}) => reserveStructuredCall(ledger, 'planner', now)
-const reserveEvaluatorCall = (ledger, { now = Date.now } = {}) => reserveStructuredCall(ledger, 'evaluator', now)
+const reserveEvaluatorCall = (ledger, { now = Date.now, actionEvaluatorRetry } = {}) => {
+  const retry = findActionRetry(ledger.actionEvaluatorRetries, actionEvaluatorRetry || undefined)
+  assertStructuredCallBudget(ledger, 'evaluator', now, retry)
+  return updateLedger(ledger, {
+    usage: { evaluatorCalls: ledger.usage.evaluatorCalls + 1 },
+    ...(retry ? {
+      actionEvaluatorRetries: Object.freeze({
+        ...ledger.actionEvaluatorRetries,
+        [actionEvaluatorRetry.retryId]: Object.freeze({ ...retry, usedCalls: retry.usedCalls + 1 })
+      })
+    } : {})
+  })
+}
 
 const createBudgetPublicView = (ledger, { now = Date.now } = {}) => {
   const windowStartedAtMs = toBoundedInteger(ledger.activeWindowStartedAtMs, ledger.startedAtMs)
@@ -259,6 +327,10 @@ module.exports = {
   createBudgetLedger,
   createBudgetPublicView,
   renewBudgetWindow,
+  openActionEvaluatorRetry,
+  openActionImageRetry,
+  readActionEvaluatorRetries,
+  readActionImageRetries,
   recordProviderCall,
   reconcileAbandonedProviderReservations,
   reserveEvaluatorCall,

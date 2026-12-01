@@ -235,6 +235,44 @@ test('plugin command bridge server returns bounded structured provider attempt d
   server.close()
 })
 
+test('plugin command bridge server preserves accepted video task terminal metadata', async () => {
+  const runtimes = new Map()
+  const server = createPluginCommandBridgeServer({ commandBridgeRuntimes: runtimes })
+  await server.ensureStarted()
+  const baseUrl = server.createBridgeBaseUrl({
+    pluginId: 'weather-declaration',
+    commandId: 'announce',
+    runId: 'run-video-recovery'
+  })
+  runtimes.set(createPluginBridgeKey('weather-declaration', 'announce', 'run-video-recovery'), {
+    status: 'running',
+    token: 'secret-token',
+    handlers: {
+      creatorModelVideoGenerate: async () => {
+        const error = new Error('Video generation failed')
+        error.code = 'video_provider_unavailable'
+        error.taskId = 'task_accepted_123'
+        error.stage = 'poll'
+        error.providerTaskStatus = 'failed'
+        error.status = 503
+        error.upstreamCode = 'must_not_cross'
+        throw error
+      }
+    }
+  })
+
+  const response = await requestJson(`${baseUrl}/creator/model-video-generate`, { token: 'secret-token', body: {} })
+
+  assert.equal(response.statusCode, 400)
+  assert.deepEqual(response.body.errorDetails, {
+    taskId: 'task_accepted_123',
+    stage: 'poll',
+    providerTaskStatus: 'failed'
+  })
+  assert.equal(JSON.stringify(response.body).includes('must_not_cross'), false)
+  server.close()
+})
+
 test('plugin command bridge server preserves UTF-8 characters split across HTTP chunks', async () => {
   const runtimes = new Map()
   const receivedPayloads = []

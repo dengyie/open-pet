@@ -329,13 +329,13 @@ test.describe('Control Center smoke', () => {
     await expect(page.locator('.readonly-row', { hasText: '更新状态' })).toContainText('Update feed is not configured.')
   })
 
-  test('explains internal anchor preparation in the Create pane', async ({ page }) => {
+  test('explains default-first progressive creation in the Create pane', async ({ page }) => {
     await page.goto('/')
     await page.getByRole('button', { name: 'Create' }).click()
 
     await expect(page.getByRole('heading', { name: 'Create' })).toBeVisible()
-    await expect(page.locator('.creator-pane')).toContainText('OpenPet 会在内部准备角色锚定视图和动作锚定视图')
-    await expect(page.locator('.creator-pane')).toContainText('上传的图片仍是身份最高优先级')
+    await expect(page.locator('.creator-pane')).toContainText('先生成 idle 即可启用桌宠')
+    await expect(page.locator('.creator-pane')).toContainText('其他动作之后随时单独添加或替换')
   })
 
   test('saves an evaluator budget independently and retains it after reload', async ({ page }) => {

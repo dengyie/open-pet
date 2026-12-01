@@ -21,6 +21,7 @@ const {
 const HOST = "127.0.0.1"
 const MAX_BODY_BYTES = 1024 * 1024
 const MAX_OUTPUT_BYTES = 64 * 1024
+const MAX_CREATOR_RESULT_BYTES = 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 420_000
 const AGENT_AWARENESS_PLUGIN_ID = "openpet.agent-awareness"
 
@@ -60,11 +61,11 @@ function token() {
 	return randomBytes(24).toString("base64url")
 }
 
-function appendOutput(current, chunk) {
+function appendOutput(current, chunk, limit = MAX_OUTPUT_BYTES) {
 	const next = current + String(chunk ?? "")
-	return Buffer.byteLength(next) <= MAX_OUTPUT_BYTES
+	return Buffer.byteLength(next) <= limit
 		? next
-		: Buffer.from(next).subarray(0, MAX_OUTPUT_BYTES).toString("utf8")
+		: Buffer.from(next).subarray(0, limit).toString("utf8")
 }
 
 function parseResult(stdout) {
@@ -111,10 +112,12 @@ function readJson(request) {
 
 function sendJson(response, status, body) {
 	if (response.writableEnded || response.destroyed) return
-	response.writeHead(status, {
-		"content-type": "application/json; charset=utf-8",
-		"cache-control": "no-store",
-	})
+	if (!response.headersSent) {
+		response.writeHead(status, {
+			"content-type": "application/json; charset=utf-8",
+			"cache-control": "no-store",
+		})
+	}
 	response.end(JSON.stringify(body))
 }
 
@@ -142,9 +145,10 @@ async function waitForProcessBoundary(child, maxMs = 2_000) {
 	while (processGroupExists(child?.pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
 }
 
-export function createPluginCommandServer({ plugins, jobs, logger, processLedger, now = Date.now } = {}) {
+export function createPluginCommandServer({ plugins, jobs, logger, processLedger, openActionImageRetry, openActionEvaluatorRetry, now = Date.now, bridgeHeartbeatMs = 30_000 } = {}) {
 	if (!plugins || typeof plugins !== "object") throw new TypeError("plugin command server requires plugins")
 	if (typeof jobs?.insert !== "function") throw new TypeError("plugin command server requires jobs.insert")
+	if (!Number.isInteger(bridgeHeartbeatMs) || bridgeHeartbeatMs < 1) throw new TypeError("bridge heartbeat interval must be positive")
 	const resolveCwd = createPluginEntryCwdResolver()
 	const runtimes = new Map()
 	const runsByPlugin = new Map()
@@ -164,7 +168,10 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 
 	const handleRequest = async (request, response) => {
 		const controller = new AbortController()
+		let heartbeat = null
+		const stopHeartbeat = () => { clearInterval(heartbeat); heartbeat = null }
 		const abort = () => {
+			stopHeartbeat()
 			if (!controller.signal.aborted) controller.abort(new Error("Plugin command bridge client disconnected"))
 		}
 		const closed = () => { if (!response.writableEnded) abort() }
@@ -193,14 +200,43 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 				sendJson(response, 404, { ok: false, error: "Not found" })
 				return
 			}
-			const result = await plugins.handleCommandCapability(pluginId, capability, await readJson(request), {
+			const payload = await readJson(request)
+			if (pathname === "/creator/model-video-generate") {
+				// One video RPC spans submission, polling and content download.
+				// JSON whitespace keeps Node fetch's headers/body idle timers from
+				// disconnecting an accepted task; the final envelope carries errors.
+				response.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" })
+				response.write("\n")
+				heartbeat = setInterval(() => {
+					if (!response.destroyed && !response.writableEnded) response.write("\n")
+				}, bridgeHeartbeatMs)
+				heartbeat.unref?.()
+			}
+			const result = await plugins.handleCommandCapability(pluginId, capability, payload, {
 				signal: controller.signal,
+				...(runtime.actionImageRetry && capability === "creator:model-image-generate" ? { actionImageRetry: runtime.actionImageRetry } : {}),
+				...(runtime.actionEvaluatorRetry && ["creator:model-image-generate", "creator:hatch-pet-evaluate"].includes(capability)
+					? { actionEvaluatorRetry: runtime.actionEvaluatorRetry } : {}),
 			})
 			sendJson(response, 200, result)
 		} catch (error) {
 			logger?.warn?.("Plugin command bridge request failed", { error: String(error) })
-			sendJson(response, errorStatus(error), { ok: false, code: error?.code ?? "VALIDATION_FAILED", error: error?.message ?? "Plugin command bridge request failed" })
+			const taskId = String(error?.taskId || "")
+			const errorDetails = {
+				...(/^[a-zA-Z0-9_-]{1,256}$/.test(taskId) ? { taskId } : {}),
+				...(["submit", "poll", "content"].includes(error?.stage) ? { stage: error.stage } : {}),
+				...(error?.stage === "poll" && ["failed", "failure", "canceled", "cancelled", "error"].includes(error?.providerTaskStatus) ? { providerTaskStatus: error.providerTaskStatus } : {}),
+				...(error?.stage === "submit" && Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? { httpStatus: error.status } : {}),
+				...(error?.stage === "submit" && typeof error?.upstreamCode === "string" && /^[A-Za-z0-9_.:-]{1,120}$/.test(error.upstreamCode) ? { upstreamCode: error.upstreamCode } : {}),
+				...(error?.stage === "submit" && typeof error?.providerRequestId === "string" && /^[A-Za-z0-9_.:-]{1,160}$/.test(error.providerRequestId) ? { providerRequestId: error.providerRequestId } : {}),
+			}
+			sendJson(response, errorStatus(error), {
+				ok: false, code: error?.code ?? "VALIDATION_FAILED", error: error?.message ?? "Plugin command bridge request failed",
+				...(typeof error?.retryable === "boolean" ? { retryable: error.retryable } : {}),
+				...(Object.keys(errorDetails).length ? { errorDetails } : {}),
+			})
 		} finally {
+			stopHeartbeat()
 			request.off("aborted", abort)
 			response.off("close", closed)
 		}
@@ -331,6 +367,13 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 		}
 		const runId = token()
 		const bridgeToken = token()
+		const creatorRunId = commandContext.payload.runId
+		const retryScope = normalizedPluginId === "openpet.creator-studio" && normalizedCommand === "retry-action" &&
+			typeof creatorRunId === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(creatorRunId)
+			? { runId: creatorRunId, actionId: commandContext.payload.actionId, retryId: `retry-${runId}` }
+			: null
+		const actionImageRetry = retryScope && openActionImageRetry?.(retryScope)
+		const actionEvaluatorRetry = retryScope && openActionEvaluatorRetry?.(retryScope)
 		const child = spawn(launch.file, launch.args, {
 			cwd,
 			detached: process.platform !== "win32",
@@ -367,7 +410,7 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 			killProcessTree(child)
 			throw error
 		}
-		runtimes.set(runId, { pluginId: normalizedPluginId, command: normalizedCommand, token: bridgeToken })
+		runtimes.set(runId, { pluginId: normalizedPluginId, command: normalizedCommand, token: bridgeToken, actionImageRetry, actionEvaluatorRetry })
 		appendLog({ pluginId: normalizedPluginId, level: "info", message: `Command ${normalizedCommand} started` })
 		const timeoutMs = Number.isFinite(Number(commandEntry.timeoutMs))
 			? Math.max(0, Number(commandEntry.timeoutMs))
@@ -379,6 +422,10 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 		const execution = new Promise((resolve, reject) => {
 			let settled = false
 			let stdout = ""
+			let stdoutBytes = 0
+			// Creator returns a complete structured run, including bounded candidate
+			// evidence. Keep ordinary command/log limits separate from that envelope.
+			const stdoutLimit = normalizedPluginId === "openpet.creator-studio" ? MAX_CREATOR_RESULT_BYTES : MAX_OUTPUT_BYTES
 			let stderr = ""
 			let timeout = null
 			const settle = (callback) => {
@@ -413,14 +460,22 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 				}, timeoutMs)
 				timeout.unref?.()
 			}
-			child.stdout.on("data", (chunk) => { stdout = appendOutput(stdout, chunk) })
+			child.stdout.setEncoding("utf8")
+			child.stdout.on("data", (chunk) => {
+				stdoutBytes = Math.min(stdoutLimit + 1, stdoutBytes + Buffer.byteLength(chunk))
+				stdout = appendOutput(stdout, chunk, stdoutLimit)
+			})
 			child.stderr.on("data", (chunk) => { stderr = appendOutput(stderr, chunk) })
 			child.stdin.on("error", (error) => {
 				killProcessTree(child)
 				settle(() => reject(error))
 			})
 			child.once("error", (error) => settle(() => reject(error)))
-			child.once("exit", (code, signal) => settle(() => {
+			child.once("close", (code, signal) => settle(() => {
+				if (stdoutBytes > stdoutLimit) {
+					reject(new ApiError("PROVIDER_ERROR", "Plugin command result exceeded its output limit", { status: 502, retryable: false }))
+					return
+				}
 				if (code !== 0 || signal) {
 					const parsed = parseResult(stdout)
 					const structuredError = parsed?.ok === false ? parsed : null

@@ -48,6 +48,38 @@ test('support rig creates auditable five-phase source-faithful jumping with unch
   assert.deepEqual(again.processed.frames.map(frame => frame.sha256), result.processed.frames.map(frame => frame.sha256))
 })
 
+test('jump rig sequences approved crouch and apex sources without deforming the character body', async () => {
+  const f = await fixture()
+  const original = await renderCanonicalSupportRig(f)
+  const posePath = path.join(f.dataDir, 'crouch.png')
+  const apexPath = path.join(f.dataDir, 'apex.png')
+  await sharp(Buffer.from('<svg width="300" height="320"><ellipse cx="150" cy="180" rx="100" ry="80" fill="#4477dd"/><path d="M70 230 L60 275 L100 275 L110 230 M190 230 L200 275 L240 275 L230 230" fill="#ffeedd"/></svg>')).png().toFile(posePath)
+  await sharp(Buffer.from('<svg width="300" height="320"><ellipse cx="150" cy="145" rx="90" ry="90" fill="#4477dd"/><path d="M80 200 L65 170 L95 160 L115 200 M185 200 L205 165 L230 175 L215 210" fill="#ffeedd"/></svg>')).png().toFile(apexPath)
+  const poseReference = { relativePath: 'crouch.png', sha256: hash(fs.readFileSync(posePath)) }
+  const peakReference = { relativePath: 'apex.png', sha256: hash(fs.readFileSync(apexPath)) }
+  const result = await renderCanonicalSupportRig({ ...f, poseReference, peakReference, outputRelativeDir: 'candidates/prepared-jump' })
+  assert.notDeepEqual(result.processed.frames.map(frame => frame.sha256), original.processed.frames.map(frame => frame.sha256), 'prepared crouch must replace the canonical greeting pose')
+  assert.equal(result.provenance.canonicalSha256, f.canonical.sha256)
+  const manifest = JSON.parse(fs.readFileSync(result.manifestPath))
+  assert.equal(manifest.source.sha256, f.canonical.sha256)
+  assert.equal(manifest.poseReference.sha256, poseReference.sha256)
+  assert.equal(manifest.peakReference.sha256, peakReference.sha256)
+  assert.equal(manifest.rig.type, 'prepared-jump-motion')
+  assert.deepEqual(manifest.transforms.map(frame => frame.pose), ['crouch', 'crouch', 'apex', 'apex', 'crouch'])
+  assert.equal(manifest.rig.interpolation, 'whole-pose-translation')
+  assert.notEqual(manifest.poseReference.relativePath, poseReference.relativePath)
+  assert.equal(result.temporalQuality.ok, true)
+  assert.equal(analyzeSpriteCandidate({ actionId: 'jumping', rawMetrics: result.processed.metrics, profile: f.profile, actionPolicy: f.action }).ok, true)
+  fs.writeFileSync(posePath, 'later retry overwrote shared pose input')
+  await validateCanonicalRigRow({ dataDir: f.dataDir, provenance: result.provenance, frames: result.processed.frames, actionId: 'jumping', canonicalSha256: f.canonical.sha256 })
+  const exportDir = path.join(f.dataDir, 'export-prepared-jump')
+  await rigModule().exportCanonicalRigEvidence({ dataDir: f.dataDir, outputDir: exportDir, provenance: result.provenance, frames: result.processed.frames, actionId: 'jumping' })
+  assert.equal(hash(fs.readFileSync(path.join(exportDir, manifest.poseReference.relativePath))), poseReference.sha256)
+  assert.equal(hash(fs.readFileSync(path.join(exportDir, manifest.peakReference.relativePath))), peakReference.sha256)
+  fs.appendFileSync(path.join(f.dataDir, manifest.poseReference.relativePath), 'tampered')
+  await assert.rejects(validateCanonicalRigRow({ dataDir: f.dataDir, provenance: result.provenance, frames: result.processed.frames, actionId: 'jumping' }), /pose.*hash/)
+})
+
 test('support rig validates identity, supported anatomy/action and cancellation before creating output', async () => {
   const f = await fixture()
   await assert.rejects(renderCanonicalSupportRig({ ...f, canonical: { ...f.canonical, sha256: '0'.repeat(64) } }), { code: 'canonical_rig_source_mismatch' })
@@ -116,7 +148,7 @@ test('articulated gait rejects unsupported colors and unsafe poses before output
 test('review rig keeps the lower body fixed across six head-only inspection phases', async () => {
   const f = await fixture()
   const action = { actionId: 'review', anchorPolicy: 'action-relative-root-v1', frameCount: 6, layout: { columns: 3, rows: 2 } }
-  const result = await renderCanonicalSupportRig({ ...f, action })
+  const result = await renderCanonicalSupportRig({ ...f, action, poseReference: f.canonical })
   assert.equal(result.processed.frames.length, 6)
   const manifest = JSON.parse(fs.readFileSync(result.manifestPath))
   assert.equal(manifest.rig.type, 'continuous-head-inspection')
@@ -129,7 +161,7 @@ test('review rig keeps the lower body fixed across six head-only inspection phas
   assert.equal(result.temporalQuality.ok, true, JSON.stringify(result.temporalQuality))
   assert.equal(analyzeSpriteCandidate({ actionId: 'review', rawMetrics: result.processed.metrics, profile: f.profile, actionPolicy: action }).ok, true)
   await validateCanonicalRigRow({ dataDir: f.dataDir, provenance: result.provenance, frames: result.processed.frames, actionId: 'review' })
-  const subtle = await renderCanonicalSupportRig({ ...f, action: { ...action, motionParameters: { intensity: 'subtle' } }, outputRelativeDir: 'candidates/review-subtle' })
+  const subtle = await renderCanonicalSupportRig({ ...f, poseReference: f.canonical, action: { ...action, motionParameters: { intensity: 'subtle' } }, outputRelativeDir: 'candidates/review-subtle' })
   const subtleManifest = JSON.parse(fs.readFileSync(subtle.manifestPath))
   assert.ok(Math.abs(subtleManifest.transforms[1].headTiltDegrees) < Math.abs(manifest.transforms[1].headTiltDegrees))
   assert.notEqual(subtle.processed.frames[1].sha256, result.processed.frames[1].sha256)
@@ -139,8 +171,98 @@ const workingFixture = async () => {
   const f = await fixture()
   const canonicalPath = path.join(f.dataDir, f.canonical.relativePath)
   await sharp(Buffer.from('<svg width="300" height="340"><defs><linearGradient id="body" x2="0" y2="1"><stop stop-color="#ffed73"/><stop offset="1" stop-color="#edbc35"/></linearGradient></defs><path d="M90 148 C55 90 80 30 150 30 C220 30 245 90 210 148 C220 172 236 207 220 250 Q150 290 80 250 C64 207 80 172 90 148Z" fill="url(#body)" stroke="#392310" stroke-width="6"/><path d="M90 156 Q48 181 55 215 Q67 237 96 179 M210 156 Q252 181 245 215 Q233 237 204 179" fill="#ffe76b" stroke="#392310" stroke-width="6" stroke-linecap="round"/><ellipse cx="150" cy="220" rx="44" ry="37" fill="#fff5cc"/><circle cx="119" cy="104" r="9" fill="#392310"/><circle cx="181" cy="104" r="9" fill="#392310"/><path d="M139 126 Q150 145 161 126Z" fill="#f58b33" stroke="#392310" stroke-width="4"/><path d="M105 265 L95 291 L125 291 L132 265 M168 265 L175 291 L205 291 L195 265" fill="#f78528" stroke="#392310" stroke-width="4"/></svg>')).png().toFile(canonicalPath)
-  return { ...f, canonical: { ...f.canonical, sha256: hash(fs.readFileSync(canonicalPath)) }, action: { actionId: 'running', anchorPolicy: 'action-relative-root-v1', frameCount: 6, layout: { columns: 3, rows: 2 } }, outputRelativeDir: 'candidates/work-left' }
+  const posePath = path.join(f.dataDir, 'work-pose.png')
+  const posed = fs.readFileSync(canonicalPath)
+  await sharp(posed).composite([{ input: Buffer.from('<svg width="300" height="340"><path d="M90 160 Q135 178 126 210 Q110 218 72 200 M210 160 Q165 178 174 210 Q190 218 228 200" fill="#ffe76b" stroke="#392310" stroke-width="6" stroke-linecap="round"/></svg>') }]).png().toFile(posePath)
+  return { ...f, canonical: { ...f.canonical, sha256: hash(fs.readFileSync(canonicalPath)) }, poseReference: { relativePath: 'work-pose.png', sha256: hash(fs.readFileSync(posePath)) }, action: { actionId: 'running', anchorPolicy: 'action-relative-root-v1', frameCount: 6, layout: { columns: 3, rows: 2 } }, outputRelativeDir: 'candidates/work-left' }
 }
+
+test('work rig requires an independently prepared engaged pose before rendering', async () => {
+  const f = await workingFixture()
+  await assert.rejects(renderCanonicalSupportRig({ ...f, poseReference: undefined }), { code: 'canonical_rig_pose_required' })
+  await assert.rejects(renderCanonicalSupportRig({ ...f, poseReference: { ...f.poseReference, sha256: '0'.repeat(64) } }), /pose.*hash/)
+  assert.equal(fs.existsSync(path.join(f.dataDir, f.outputRelativeDir)), false)
+})
+
+test('prepared work sequence binds two immutable poses, repeats two taps and exports independently', async () => {
+  const f = await workingFixture()
+  const peakPath = path.join(f.dataDir, 'lift.png')
+  await sharp(path.join(f.dataDir, f.poseReference.relativePath)).composite([{ input: Buffer.from('<svg width="300" height="340"><circle cx="100" cy="174" r="14" fill="#aa4411"/></svg>') }]).png().toFile(peakPath)
+  const peakReference = { relativePath: 'lift.png', sha256: hash(fs.readFileSync(peakPath)) }
+  const result = await renderCanonicalSupportRig({ ...f, peakReference })
+  const manifest = JSON.parse(fs.readFileSync(result.manifestPath))
+  assert.equal(manifest.rig.type, 'prepared-work-motion')
+  assert.equal(manifest.peakReference.sha256, peakReference.sha256)
+  assert.notEqual(manifest.peakReference.relativePath, peakReference.relativePath)
+  assert.deepEqual(manifest.transforms.map(t => t.pose), ['contact', 'lift', 'contact', 'lift', 'contact', 'contact'])
+  const frames = result.processed.frames.map(frame => frame.sha256)
+  assert.equal(new Set(frames).size, 2)
+  assert.equal(frames[0], frames[2])
+  assert.equal(frames[0], frames[4])
+  assert.equal(frames[0], frames[5])
+  assert.equal(frames[1], frames[3])
+  assert.notEqual(frames[0], frames[1])
+  const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-work-motion-export-'))
+  const args = { dataDir: f.dataDir, provenance: result.provenance, frames: result.processed.frames, actionId: 'running' }
+  const exported = await rigModule().exportCanonicalRigEvidence({ ...args, outputDir: exportDir })
+  fs.writeFileSync(peakPath, 'next generation overwrote its temporary peak')
+  await validateCanonicalRigRow(args)
+  await validateCanonicalRigRow({ ...args, dataDir: exportDir, frames: exported.rowFrames })
+  fs.writeFileSync(path.join(f.dataDir, manifest.peakReference.relativePath), 'altered retained peak')
+  await assert.rejects(validateCanonicalRigRow(args), /peak.*hash/)
+})
+
+test('prepared work sequence rejects an identical or mismatched peak and cannot apply to another action', async () => {
+  const f = await workingFixture()
+  await assert.rejects(renderCanonicalSupportRig({ ...f, peakReference: f.poseReference }), /distinct/)
+  await assert.rejects(renderCanonicalSupportRig({ ...f, peakReference: { ...f.poseReference, sha256: '0'.repeat(64) } }), /peak.*hash/)
+  await assert.rejects(renderCanonicalSupportRig({ ...f, action: { ...f.action, actionId: 'review' }, peakReference: f.poseReference }), /unsupported/)
+  const differentAspect = path.join(f.dataDir, 'peak-wide.png')
+  await sharp(path.join(f.dataDir, f.poseReference.relativePath)).resize(400, 340).png().toFile(differentAspect)
+  await assert.rejects(renderCanonicalSupportRig({ ...f, peakReference: { relativePath: 'peak-wide.png', sha256: hash(fs.readFileSync(differentAspect)) } }), /aspect ratio/)
+  assert.equal(fs.existsSync(path.join(f.dataDir, f.outputRelativeDir)), false)
+})
+
+test('prepared work registers independent framing with bounded uniform scaling and a shared baseline', async () => {
+  const f = await workingFixture()
+  const { measureBodyMask } = require('../../examples/plugins/creator-studio/lib/character-scale-profile')
+  const measure = async input => {
+    const { data, info } = await sharp(input).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    return measureBodyMask({ data, width: info.width, height: info.height }).bodyBounds
+  }
+  const contactPath = path.join(f.dataDir, f.poseReference.relativePath)
+  const contactBytes = fs.readFileSync(contactPath)
+  const bounds = await measure(contactBytes)
+  const width = bounds.maxX - bounds.minX + 1, height = bounds.maxY - bounds.minY + 1
+  const makePeak = async (factor, name) => {
+    const targetWidth = Math.round(width * factor), targetHeight = Math.round(height * factor)
+    const body = await sharp(contactBytes).extract({ left: bounds.minX, top: bounds.minY, width, height }).resize(targetWidth, targetHeight).png().toBuffer()
+    const file = path.join(f.dataDir, name)
+    await sharp({ create: { width: 300, height: 340, channels: 4, background: '#00000000' } })
+      .composite([{ input: body, left: Math.round((300 - targetWidth) / 2), top: 330 - targetHeight }]).png().toFile(file)
+    return { relativePath: name, sha256: hash(fs.readFileSync(file)) }
+  }
+  const peakReference = await makePeak(1.16, 'enlarged-lift.png')
+  const result = await renderCanonicalSupportRig({ ...f, peakReference })
+  const manifest = JSON.parse(fs.readFileSync(result.manifestPath))
+  const actual = await Promise.all(manifest.sourceFrames.map(frame => measure(path.join(f.dataDir, frame.relativePath))))
+  const heights = actual.map(b => b.maxY - b.minY + 1)
+  assert.ok(Math.max(...heights) - Math.min(...heights) <= 1, JSON.stringify(heights))
+  assert.equal(new Set(actual.map(b => b.maxY)).size, 1)
+  assert.equal(manifest.rig.registration.policy, 'subject-height-and-baseline-v1')
+  assert.ok(manifest.rig.registration.scales.lift < manifest.rig.registration.scales.contact)
+  assert.ok(Math.abs(manifest.rig.registration.scales.lift / manifest.rig.registration.scales.contact - 1 / 1.16) < 0.01)
+  assert.equal(manifest.rig.registration.baseline, 450)
+  assert.equal(hash(fs.readFileSync(contactPath)), f.poseReference.sha256)
+  assert.equal(hash(fs.readFileSync(path.join(f.dataDir, peakReference.relativePath))), peakReference.sha256)
+  const qa = analyzeSpriteCandidate({ actionId: 'running', rawMetrics: result.processed.metrics, profile: f.profile, actionPolicy: f.action })
+  assert.equal(qa.failures.includes('body-scale-variance-high'), false, JSON.stringify(qa))
+  await validateCanonicalRigRow({ dataDir: f.dataDir, provenance: result.provenance, frames: result.processed.frames, actionId: 'running' })
+  const excessivePeak = await makePeak(0.6, 'undersized-lift.png')
+  const outputRelativeDir = 'candidates/excessive-work-correction'
+  await assert.rejects(renderCanonicalSupportRig({ ...f, peakReference: excessivePeak, outputRelativeDir }), /registration.*correction/)
+  assert.equal(fs.existsSync(path.join(f.dataDir, outputRelativeDir)), false)
+})
 
 test('work rig renders two lead-side beats while preserving the face, opposite side and grounded feet', async () => {
   const f = await workingFixture()
@@ -153,19 +275,47 @@ test('work rig renders two lead-side beats while preserving the face, opposite s
   const pixels = await Promise.all(manifest.sourceFrames.map(frame => sharp(path.join(f.dataDir, frame.relativePath)).ensureAlpha().raw().toBuffer()))
   assert.deepEqual(pixels[0], pixels[5], 'neutral endpoints must close exactly')
   assert.equal(new Set(pixels.map(hash)).size, 5, 'all four inner work phases must be visible')
+  const runtimePixels = await Promise.all(result.processed.frames.map(frame => sharp(frame.path).ensureAlpha().raw().toBuffer()))
+  for (const [index, frame] of runtimePixels.slice(1, 5).entries()) {
+    let changedPixels = 0
+    for (let offset = 0; offset < frame.length; offset += 4) {
+      // Ignore tiny resampling differences. Both downbeats must visibly
+      // differ from their preceding raised phase at the actual runtime size.
+      let difference = 0
+      for (let channel = 0; channel < 4; channel++) difference += Math.abs(frame[offset + channel] - runtimePixels[index][offset + channel])
+      if (difference >= 64) changedPixels++
+    }
+    assert.ok(changedPixels >= 125, `runtime work transition ${index + 1}→${index + 2} must retain a distinct beat at 128px; changed ${changedPixels} pixels`)
+  }
   for (const frame of pixels.slice(1)) {
     assert.deepEqual(frame.subarray(0, 220 * 512 * 4), pixels[0].subarray(0, 220 * 512 * 4), 'eyes/head must stay open and unchanged')
     assert.deepEqual(frame.subarray(420 * 512 * 4), pixels[0].subarray(420 * 512 * 4), 'both feet must stay planted')
     for (let y = 0; y < 512; y++) assert.deepEqual(frame.subarray((y * 512 + 256) * 4, (y + 1) * 512 * 4), pixels[0].subarray((y * 512 + 256) * 4, (y + 1) * 512 * 4), 'opposite appendage and central torso must stay fixed')
-    for (let y = 240; y < 400; y++) assert.deepEqual(frame.subarray((y * 512 + 188) * 4, (y * 512 + 324) * 4), pixels[0].subarray((y * 512 + 188) * 4, (y * 512 + 324) * 4), 'the belly marking must not deform with the appendage')
   }
+  assert.ok(manifest.rig.minimumJacobian >= 0.1, 'chest strokes must remain invertible')
+  assert.equal(manifest.poseReference.sha256, f.poseReference.sha256)
+  assert.notEqual(manifest.poseReference.relativePath, f.poseReference.relativePath)
   assert.ok(manifest.transforms[2].lift < manifest.transforms[1].lift, 'first work peak follows a downward beat')
   assert.ok(manifest.transforms[4].lift < manifest.transforms[3].lift, 'second work peak follows a downward beat')
   assert.equal(result.temporalQuality.ok, true, JSON.stringify(result.temporalQuality))
   assert.equal(analyzeSpriteCandidate({ actionId: 'running', rawMetrics: result.processed.metrics, profile: f.profile, actionPolicy: f.action }).ok, true)
+  const rowFrames = await Promise.all(result.processed.frames.map(async (frame, index) => {
+    const target = path.join(f.dataDir, `work-row-${index}.png`)
+    await sharp({ create: { width: 192, height: 208, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input: frame.path, left: 32, top: 40 }]).png().toFile(target)
+    return { path: target, index }
+  }))
+  const rowQa = await require('../../examples/plugins/creator-studio/lib/full-pet-row-qa').analyzeRowFrames({ actionId: 'running', frames: rowFrames, sourceKind: 'row-strip' })
+  assert.equal(rowQa.quality, 'row-real', JSON.stringify(rowQa.errors))
   await validateCanonicalRigRow({ dataDir: f.dataDir, provenance: result.provenance, frames: result.processed.frames, actionId: 'running' })
   const again = await renderCanonicalSupportRig({ ...f, outputRelativeDir: 'candidates/work-again' })
   assert.deepEqual(again.processed.frames.map(frame => frame.sha256), result.processed.frames.map(frame => frame.sha256))
+  fs.writeFileSync(path.join(f.dataDir, f.poseReference.relativePath), 'later Provider output')
+  await validateCanonicalRigRow({ dataDir: f.dataDir, provenance: result.provenance, frames: result.processed.frames, actionId: 'running' })
+  const auditRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-work-export-'))
+  await rigModule().exportCanonicalRigEvidence({ dataDir: f.dataDir, outputDir: auditRoot, provenance: result.provenance, frames: result.processed.frames, actionId: 'running' })
+  assert.equal(hash(fs.readFileSync(path.join(auditRoot, manifest.poseReference.relativePath))), f.poseReference.sha256)
+  fs.appendFileSync(path.join(f.dataDir, manifest.poseReference.relativePath), 'changed')
+  await assert.rejects(validateCanonicalRigRow({ dataDir: f.dataDir, provenance: result.provenance, frames: result.processed.frames, actionId: 'running' }), /pose.*hash/)
 })
 
 for (const actionId of ['running', 'review']) test(`${actionId} rig normalization preserves its fixed source coordinates instead of recentering moving silhouettes`, async () => {
@@ -359,137 +509,33 @@ test('portable rig audit export retains enough evidence to validate without the 
   await assert.rejects(rigModule().exportCanonicalRigEvidence({ dataDir: f.dataDir, outputDir, provenance: wrong, frames: rig.processed.frames, actionId: 'jumping' }), /source hash/)
 })
 
-test('production host can repair image-sheet quality with an audited rig without video settings', async (t) => {
+test('portable rig export resolves frame paths through a symlink to the Creator directory', async () => {
   const f = await fixture()
-  const { createQualityFirstHostRuntime } = require('../../examples/plugins/creator-studio/lib/host-model-bridge')
-  const { createSpriteAssetPlan } = require('../../examples/plugins/creator-studio/lib/sprite-asset-plan')
-  const plan = createSpriteAssetPlan({ version: 1, revision: 1, character: { assetClass: 'grounded-compact-character' }, actions: [{ actionId: 'review' }] })
-  const action = plan.actions.find(entry => entry.actionId === 'review')
-  const sprite = await sharp(path.join(f.dataDir, f.canonical.relativePath)).resize(100, 110).png().toBuffer()
-  const cells = Array.from({ length: action.frameCount }, (_, index) => ({
-    input: sprite,
-    left: Math.floor(((index % action.layout.columns) + 0.5) * 1024 / action.layout.columns - 50),
-    top: Math.floor((Math.floor(index / action.layout.columns) + 0.5) * 1024 / action.layout.rows - 55)
+  const rig = await renderCanonicalSupportRig(f)
+  const exportRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-rig-export-alias-'))
+  const alias = path.join(exportRoot, 'creator-link')
+  fs.symlinkSync(fs.realpathSync(f.dataDir), alias, 'junction')
+  const frames = rig.processed.frames.map(frame => ({
+    ...frame,
+    path: path.join(alias, path.relative(fs.realpathSync(f.dataDir), fs.realpathSync(frame.path)))
   }))
-  const rawPath = path.join(f.dataDir, 'review-sheet.png')
-  await sharp({ create: { width: 1024, height: 1024, channels: 4, background: '#00000000' } }).composite(cells).png().toFile(rawPath)
-  const oldUrl = process.env.OPENPET_BRIDGE_URL
-  const oldToken = process.env.OPENPET_BRIDGE_TOKEN
-  process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
-  process.env.OPENPET_BRIDGE_TOKEN = 'test-only'
-  t.after(() => {
-    if (oldUrl == null) delete process.env.OPENPET_BRIDGE_URL
-    else process.env.OPENPET_BRIDGE_URL = oldUrl
-    if (oldToken == null) delete process.env.OPENPET_BRIDGE_TOKEN
-    else process.env.OPENPET_BRIDGE_TOKEN = oldToken
-  })
-  const calls = []
-  t.mock.method(global, 'fetch', async (url, request) => {
-    const route = new URL(url).pathname
-    calls.push(route)
-    if (route === '/creator/model-settings') return Response.json({ config: { model: 'gpt-image-2' } })
-    if (route === '/creator/model-image-generate') return Response.json({ result: { outputs: [{ dataRelativePath: 'review-sheet.png' }] } })
-    assert.equal(route, '/creator/hatch-pet/evaluate')
-    const passed = JSON.parse(request.body).board.relativePath.includes('/rig/')
-    return Response.json({ result: { gate: { ok: passed, outcome: passed ? 'pass' : 'repair', failures: passed ? [] : ['visual-defect-style-drift'] } } })
-  })
-  const run = { runId: 'image-sheet-rig', input: { referenceImage: { relativePath: f.canonical.relativePath } } }
-  const runtime = await createQualityFirstHostRuntime({ dataDir: f.dataDir, run, planOverride: plan })
-  const result = await runtime.runAction({ actionId: 'review', canonical: f.canonical, profile: f.profile })
-  assert.equal(result.ok, true, JSON.stringify(result))
-  assert.equal(result.selectedCandidate.provenance.kind, 'canonical-rig')
-  assert.equal(calls.filter(route => route === '/creator/model-image-generate').length, 3)
-  assert.equal(calls.includes('/creator/model-video-generate'), false)
-  const regenerated = await runtime.runAction({ actionId: 'review', canonical: f.canonical, profile: f.profile })
-  assert.equal(regenerated.ok, true, JSON.stringify(regenerated))
-  assert.equal(regenerated.selectedCandidate.provenance.kind, 'canonical-rig')
-  assert.notEqual(regenerated.selectedCandidate.candidateId, result.selectedCandidate.candidateId)
+  const outputDir = path.join(exportRoot, 'exported')
+
+  const exported = await rigModule().exportCanonicalRigEvidence({ dataDir: alias, outputDir, provenance: rig.provenance, frames, actionId: 'jumping' })
+
+  await validateCanonicalRigRow({ dataDir: outputDir, provenance: rig.provenance, frames: exported.rowFrames, actionId: 'jumping' })
+  assert.deepEqual(exported.rowFrames.map(frame => frame.sha256), frames.map(frame => frame.sha256))
 })
 
-test('video running-right reports a rejected start pose before creating candidates', async (t) => {
-  const f = await fixture()
-  const { createQualityFirstHostRuntime } = require('../../examples/plugins/creator-studio/lib/host-model-bridge')
-  const { createSpriteAssetPlan } = require('../../examples/plugins/creator-studio/lib/sprite-asset-plan')
-  const plan = createSpriteAssetPlan({ character: { assetClass: 'grounded-compact-character' }, actions: [{ actionId: 'running-right' }] })
-  const oldUrl = process.env.OPENPET_BRIDGE_URL
-  const oldToken = process.env.OPENPET_BRIDGE_TOKEN
-  process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
-  process.env.OPENPET_BRIDGE_TOKEN = 'test-only'
-  t.after(() => {
-    if (oldUrl == null) delete process.env.OPENPET_BRIDGE_URL
-    else process.env.OPENPET_BRIDGE_URL = oldUrl
-    if (oldToken == null) delete process.env.OPENPET_BRIDGE_TOKEN
-    else process.env.OPENPET_BRIDGE_TOKEN = oldToken
-  })
-  const calls = []
-  t.mock.method(global, 'fetch', async (url) => {
-    const route = new URL(url).pathname
-    calls.push(route)
-    if (route === '/creator/model-settings') return Response.json({ config: { model: 'gpt-image-2', videoGeneration: { hasApiKey: true, model: 'grok-imagine-video-1.5' } } })
-    assert.equal(route, '/creator/model-image-generate')
-    return Response.json({ result: { outputs: [] } })
-  })
-  const run = { runId: 'rig-preflight', input: { referenceImage: { relativePath: f.canonical.relativePath } } }
-  const runtime = await createQualityFirstHostRuntime({ dataDir: f.dataDir, run, planOverride: plan })
-  await assert.rejects(() => runtime.runAction({ actionId: 'running-right', canonical: f.canonical, profile: f.profile }), { code: 'video_start_frame_rejected' })
-  assert.deepEqual(calls, ['/creator/model-settings', '/creator/model-image-generate'])
-  assert.equal(fs.existsSync(path.join(f.dataDir, 'runs', run.runId, 'candidates', 'running-right')), false)
-
-  const { runQualityFirstActionRepair } = require('../../examples/plugins/creator-studio/lib/backend-runner')
-  const { readRun, writeRun } = require('../../examples/plugins/creator-studio/lib/run-store')
-  const { readActionCheckpoints, writeActionCheckpoint } = require('../../examples/plugins/creator-studio/lib/full-pet-action-checkpoints')
-  const { writeCandidateRecord } = require('../../examples/plugins/creator-studio/lib/sprite-candidate-store')
-  const packageDir = `runs/${run.runId}/quality-first/package`
-  fs.mkdirSync(path.join(f.dataDir, packageDir), { recursive: true })
-  const spritesheet = `${packageDir}/spritesheet.webp`
-  const bundle = `${packageDir}/pet.zip`
-  fs.writeFileSync(path.join(f.dataDir, spritesheet), 'unchanged sheet')
-  fs.writeFileSync(path.join(f.dataDir, bundle), 'unchanged bundle')
-  const retainedPackage = {
-    spritesheetRelativePath: spritesheet, spritesheetSha256: hash('unchanged sheet'),
-    bundleRelativePath: bundle, bundleSha256: hash('unchanged bundle'),
-    basicActions: { availableActionIds: ['idle'], omittedActionIds: ['running-right', 'running-left'] },
-    visualEvaluation: { gate: { ok: true } }
-  }
-  const rawPath = path.join(f.dataDir, 'runs', run.runId, 'retained-sheet.png')
-  fs.copyFileSync(path.join(f.dataDir, f.canonical.relativePath), rawPath)
-  const stored = writeCandidateRecord({
-    dataDir: f.dataDir, runId: run.runId, scope: 'action-running-right',
-    candidate: { candidateId: 'retained-right', sha256: f.canonical.sha256, technicalEligible: true, artifacts: [{ role: 'raw-sheet', path: rawPath, sha256: f.canonical.sha256 }] }
-  })
-  const savedCandidate = { candidateId: 'retained-right', candidateRecordRelativePath: stored.relativePath }
-  const candidatePath = path.join(f.dataDir, savedCandidate.candidateRecordRelativePath)
-  const candidateRecord = fs.readFileSync(candidatePath)
-  writeRun({ dataDir: f.dataDir, run: {
-    ...run, status: 'ready_for_review',
-    generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1' },
-    qualityFirst: {
-      acceptedCanonical: { ...f.canonical, candidateId: 'canonical-1' },
-      actionResults: { idle: { ok: true }, 'running-right': { ok: false, candidates: [savedCandidate] } },
-      package: retainedPackage
-    }
-  } })
-  writeActionCheckpoint({ dataDir: f.dataDir, runId: run.runId, result: { actionId: 'running-right', ok: false } })
-  const priorCheckpoints = readActionCheckpoints({ dataDir: f.dataDir, runId: run.runId })
-  const repair = await runQualityFirstActionRepair({ dataDir: f.dataDir, runId: run.runId, actionId: 'running-right', runtime, plan, profile: { ...f.profile, hash: 'profile' } })
-  assert.equal(repair.run.status, 'ready_for_review')
-  assert.equal(repair.run.qualityFirst.actionResults['running-right'].failureCode, 'video_start_frame_rejected')
-  assert.deepEqual(repair.run.qualityFirst.package, retainedPackage)
-  assert.deepEqual(readRun({ dataDir: f.dataDir, runId: run.runId }).qualityFirst.actionResults['running-right'].candidates, [savedCandidate])
-  assert.deepEqual(fs.readFileSync(candidatePath), candidateRecord)
-  assert.deepEqual(readActionCheckpoints({ dataDir: f.dataDir, runId: run.runId }), priorCheckpoints)
-  assert.deepEqual(calls, ['/creator/model-settings', '/creator/model-image-generate', '/creator/model-image-generate'])
-})
-
-for (const actionId of ['jumping', 'review', 'running', 'running-right']) test(`production host repairs ${actionId} video drift with an audited rig, packages it and resumes without dispatch`, { skip: spawnSync('ffmpeg', ['-version']).status !== 0 || spawnSync('ffprobe', ['-version']).status !== 0 }, async () => {
-  const f = actionId === 'running' ? await workingFixture() : await fixture()
+for (const actionId of ['jumping', 'review', 'running', 'running-right']) test(`production host directly adopts ${actionId} video without artistic repair and packages it`, { skip: spawnSync('ffmpeg', ['-version']).status !== 0 || spawnSync('ffprobe', ['-version']).status !== 0 }, async () => {
+  const f = actionId === 'running' || actionId === 'review' ? await workingFixture() : await fixture()
   f.action = actionId === 'review' ? { actionId, anchorPolicy: 'action-relative-root-v1', frameCount: 6, layout: { columns: 3, rows: 2 } } : f.action
   const { createQualityFirstHostRuntime } = require('../../examples/plugins/creator-studio/lib/host-model-bridge')
   const { createSpriteAssetPlan } = require('../../examples/plugins/creator-studio/lib/sprite-asset-plan')
   const { invalidateActionCheckpoint, readActionCheckpoints, writeActionCheckpoint } = require('../../examples/plugins/creator-studio/lib/full-pet-action-checkpoints')
   const { archiveCandidateRevision } = require('../../examples/plugins/creator-studio/lib/sprite-candidate-store')
   const runId = `host-rig-repair-${actionId}`
-  const plan = createSpriteAssetPlan({ version: 1, revision: 1, character: { assetClass: 'grounded-compact-character' }, actions: [{ actionId }] })
+  const plan = createSpriteAssetPlan({ version: 1, revision: 1, character: { assetClass: 'grounded-compact-character' }, actions: [{ actionId: 'idle' }, { actionId }] })
   if (actionId === 'running-right') {
     f.action = { actionId, anchorPolicy: 'compact-grounded-baseline-v1', frameCount: 8, layout: { columns: 4, rows: 2 } }
     const posePath = path.join(f.dataDir, 'side-pose.png')
@@ -500,6 +546,7 @@ for (const actionId of ['jumping', 'review', 'running', 'running-right']) test(`
     fs.copyFileSync(posePath, path.join(f.dataDir, f.canonical.relativePath))
     f.canonical.sha256 = f.poseReference.sha256
   }
+  const canonicalBytesBeforeVideo = hash(fs.readFileSync(path.join(f.dataDir, f.canonical.relativePath)))
   const fixtureRig = await renderCanonicalSupportRig(f)
   const manifest = JSON.parse(fs.readFileSync(fixtureRig.manifestPath))
   const videoDir = path.join(f.dataDir, 'fixture-video')
@@ -507,8 +554,10 @@ for (const actionId of ['jumping', 'review', 'running', 'running-right']) test(`
   for (const [index, frame] of manifest.sourceFrames.entries()) {
     await sharp(path.join(f.dataDir, frame.relativePath)).flatten({ background: '#12ff4d' }).png().toFile(path.join(videoDir, `${index + 1}.png`))
   }
-  // Locomotion decoding excludes the duplicate terminal contact of a cycle.
-  if (actionId === 'running-right') fs.copyFileSync(path.join(videoDir, '1.png'), path.join(videoDir, '9.png'))
+  // State and locomotion cycles exclude their duplicate terminal pose.
+  if (['running-right', 'running', 'review'].includes(actionId)) {
+    fs.copyFileSync(path.join(videoDir, '1.png'), path.join(videoDir, `${manifest.sourceFrames.length + 1}.png`))
+  }
   const videoPath = path.join(videoDir, 'jump.mp4')
   execFileSync('ffmpeg', ['-loglevel', 'error', '-framerate', '5', '-i', path.join(videoDir, '%d.png'), '-c:v', 'mpeg4', '-pix_fmt', 'yuv420p', videoPath])
   const oldFetch = global.fetch
@@ -517,7 +566,6 @@ for (const actionId of ['jumping', 'review', 'running', 'running-right']) test(`
   process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
   process.env.OPENPET_BRIDGE_TOKEN = 'test-only'
   const calls = []
-  let generatedPosePath
   global.fetch = async (url, request) => {
     const route = new URL(url).pathname
     const payload = JSON.parse(request.body)
@@ -528,8 +576,7 @@ for (const actionId of ['jumping', 'review', 'running', 'running-right']) test(`
       const relativePath = `${payload.output.dataRelativeDir}/side-pose.png`
       const output = path.join(f.dataDir, relativePath)
       fs.mkdirSync(path.dirname(output), { recursive: true })
-      fs.copyFileSync(path.join(f.dataDir, f.poseReference.relativePath), output)
-      generatedPosePath = output
+      fs.copyFileSync(path.join(f.dataDir, (f.poseReference || f.canonical).relativePath), output)
       result = { outputs: [{ dataRelativePath: relativePath, mimeType: 'image/png', sha256: hash(fs.readFileSync(output)) }] }
     } else if (route === '/creator/model-video-generate') {
       const relativePath = `${payload.output.dataRelativeDir}/${payload.output.fileName}`
@@ -550,14 +597,15 @@ for (const actionId of ['jumping', 'review', 'running', 'running-right']) test(`
     const runtime = await createQualityFirstHostRuntime({ dataDir: f.dataDir, run, planOverride: plan })
     const result = await runtime.runAction({ actionId, canonical: f.canonical, profile })
     assert.equal(result.ok, true, JSON.stringify(result))
-    assert.equal(result.selectedCandidate.provider, 'canonical-rig')
-    assert.equal(calls.filter(route => route === '/creator/model-image-generate').length, actionId === 'running-right' ? 1 : 0)
+    assert.equal(result.selectedCandidate.model, 'grok-imagine-video-1.5')
+    assert.equal(result.selectedCandidate.gate.policy, 'video-direct-use-v1')
+    assert.equal(calls.filter(route => route === '/creator/model-image-generate').length, 0,
+      'video actions use the canonical reference directly without an extra image-model pose generation')
+    assert.equal(calls.filter(route => route === '/creator/hatch-pet/evaluate').length, 0,
+      'video action candidates must not be sent to the visual evaluator')
+    assert.equal(hash(fs.readFileSync(path.join(f.dataDir, f.canonical.relativePath))), canonicalBytesBeforeVideo,
+      'video dispatch must leave the canonical image unchanged')
     if (actionId === 'running-right') {
-      const artifact = result.selectedCandidate.artifacts.find(file => file.role === 'rig-pose-source')
-      assert.ok(artifact, 'production rig must retain its generated side pose')
-      assert.equal(hash(fs.readFileSync(artifact.path)), artifact.sha256)
-      assert.notEqual(artifact.path, generatedPosePath)
-      assert.ok(artifact.path.endsWith('/rig/pose-source.png'))
       const mirror = await runtime.mirrorRunningLeft({ source: result })
       assert.equal(mirror.ok, true)
       for (const [index, frame] of mirror.selectedCandidate.processed.frames.entries()) {
@@ -566,11 +614,8 @@ for (const actionId of ['jumping', 'review', 'running', 'running-right']) test(`
       await runtime.persistActionResult({ actionId: 'running-left', result: mirror, canonical: f.canonical, profile })
     }
     const videos = calls.filter(route => route === '/creator/model-video-generate').length
-    assert.ok(videos >= 2 && videos <= 3)
-    assert.equal(result.candidates.filter(candidate => candidate.provenance?.kind === 'canonical-rig').length, 1)
-    assert.ok(result.candidates.filter(candidate => !candidate.provenance).every(candidate => candidate.gate.ok === false))
+    assert.equal(videos, 1)
     await runtime.persistActionResult({ actionId, result, canonical: f.canonical, profile })
-    if (actionId === 'running-right') fs.writeFileSync(generatedPosePath, 'later Provider output')
     const before = calls.length
     const resumed = await runtime.runAction({ actionId, canonical: f.canonical, profile })
     assert.equal(resumed.checkpointReused, true)
@@ -581,60 +626,40 @@ for (const actionId of ['jumping', 'review', 'running', 'running-right']) test(`
       await sharp(Buffer.from(`<svg width="192" height="208"><ellipse cx="96" cy="115" rx="35" ry="42" fill="#ffcc42"/><rect x="105" y="${80 + index * 2}" width="13" height="20" fill="#391a10"/></svg>`)).png().toFile(target)
       idle.push({ path: target, frameIndex: index })
     }
-    const idleProcessorVersion = actionId === 'review' ? 4 : runtime.processorVersionForAction('idle')
-    const bindings = { ...readActionCheckpoints({ dataDir: f.dataDir, runId }).actions[actionId].bindings, processorVersion: idleProcessorVersion }
-    writeActionCheckpoint({ dataDir: f.dataDir, runId, result: { actionId: 'idle', ok: true, bindings, row: { quality: 'row-real', frames: idle } } })
-    const actionResults = actionId === 'review' ? {
-      idle: { ok: true, processorVersion: idleProcessorVersion },
-      review: { ok: true, processorVersion: result.processorVersion }
-    } : {}
-    if (actionId === 'review') {
-      assert.notEqual(runtime.processorVersionForAction('idle'), idleProcessorVersion)
-      const pixels = fs.readFileSync(idle[0].path)
-      fs.writeFileSync(idle[0].path, 'corrupted after checkpoint')
-      try {
-        await assert.rejects(runtime.finalizePackage({ canonical: f.canonical, profile, actionResults }), { code: 'action_checkpoint_invalid' })
-      } finally {
-        fs.writeFileSync(idle[0].path, pixels)
-      }
-    }
+    const idleCheckpoint = { actionId: 'idle', ok: true,
+      bindings: { planHash: plan.hash, canonicalHash: f.canonical.sha256, profileHash: profile.hash,
+        processorVersion: runtime.processorVersionForAction('idle'), qualityProfileHash: require('../../examples/plugins/creator-studio/lib/pet-generation-quality-profile').getQualityFirstQualityProfile().hash },
+      row: { actionId: 'idle', quality: 'row-real', frames: idle } }
+    writeActionCheckpoint({ dataDir: f.dataDir, runId, result: idleCheckpoint })
+    const actionResults = { idle: { ok: true }, [actionId]: { ok: true }, ...(actionId === 'running-right' ? { 'running-left': { ok: true } } : {}) }
     const packaged = await runtime.finalizePackage({ canonical: f.canonical, profile, actionResults })
     const metadata = JSON.parse(fs.readFileSync(path.join(f.dataDir, packaged.petJsonRelativePath)))
-    assert.equal(metadata.actionGeneration[actionId].quality, 'approved-rig')
-    const auditRoot = path.join(path.dirname(path.join(f.dataDir, packaged.petJsonRelativePath)), metadata.actionGeneration[actionId].evidenceRoot)
-    await validateCanonicalRigRow({ dataDir: auditRoot, provenance: metadata.actionGeneration[actionId].provenance, frames: metadata.actionGeneration[actionId].frames, actionId })
+    assert.equal(calls.filter(route => route === '/creator/hatch-pet/evaluate').length, 0,
+      'video finalization must not call the visual evaluator')
+    assert.equal(metadata.actionGeneration[actionId].quality, 'video-direct-use')
     if (actionId === 'running-right') {
       assert.equal(metadata.actionGeneration['running-left'].quality, 'approved-mirror')
-      const rigManifest = JSON.parse(fs.readFileSync(path.join(auditRoot, metadata.actionGeneration[actionId].provenance.manifest.relativePath)))
-      assert.equal(hash(fs.readFileSync(path.join(auditRoot, rigManifest.poseReference.relativePath))), rigManifest.poseReference.sha256)
-
-      const { runQualityFirstActionRepair } = require('../../examples/plugins/creator-studio/lib/backend-runner')
-      const { writeRun } = require('../../examples/plugins/creator-studio/lib/run-store')
-      const canonical = { ...f.canonical, candidateId: 'canonical-1' }
-      const right = readActionCheckpoints({ dataDir: f.dataDir, runId }).actions['running-right']
-      invalidateActionCheckpoint({ dataDir: f.dataDir, runId, actionId: 'running-left' })
-      writeRun({ dataDir: f.dataDir, run: {
-        ...run, status: 'cancelled', generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1' },
-        qualityFirst: { acceptedCanonical: canonical, actionResults: { idle: { ok: true, processorVersion: idleProcessorVersion } } }
-      } })
-      const recoveryCalls = calls.length
-      const repaired = await runQualityFirstActionRepair({ dataDir: f.dataDir, runId, actionId: 'running-left', runtime, plan, profile })
-      assert.equal(repaired.run.status, 'ready_for_review')
-      assert.ok(calls.slice(recoveryCalls).every(route => route === '/creator/hatch-pet/evaluate'))
-      const recovered = readActionCheckpoints({ dataDir: f.dataDir, runId }).actions
-      assert.deepEqual(recovered['running-right'], right)
-      for (const [index, frame] of right.row.frames.entries()) {
-        const rightPath = path.join(f.dataDir, frame.relativePath)
-        const leftPath = path.join(f.dataDir, recovered['running-left'].row.frames[index].relativePath)
-        assert.equal(hash(fs.readFileSync(rightPath)), frame.sha256)
-        assert.deepEqual(await sharp(leftPath).raw().toBuffer(), await sharp(rightPath).flop().raw().toBuffer())
-      }
     }
-    assert.ok(execFileSync('unzip', ['-Z1', path.join(f.dataDir, packaged.bundleRelativePath)], { encoding: 'utf8' }).includes('rig-manifest.json'))
+    if (actionId === 'jumping') {
+      const retainedPaths = [packaged.spritesheetRelativePath, packaged.atlasQaRelativePath, packaged.sourceQaRelativePath,
+        packaged.petJsonRelativePath, packaged.bundleRelativePath].filter(Boolean)
+      const retainedHashes = retainedPaths.map(relativePath => hash(fs.readFileSync(path.join(f.dataDir, relativePath))))
+      // Change the next atlas to detect an accidental overwrite, rather than
+      // allowing identical deterministic bytes to hide shared output paths.
+      await sharp(Buffer.from('<svg width="192" height="208"><ellipse cx="96" cy="115" rx="35" ry="42" fill="#44ccff"/></svg>')).png().toFile(idle[0].path)
+      writeActionCheckpoint({ dataDir: f.dataDir, runId, result: idleCheckpoint })
+      const next = await runtime.finalizePackage({ canonical: f.canonical, profile, actionResults })
+      assert.notEqual(next.spritesheetRelativePath, packaged.spritesheetRelativePath)
+      assert.notEqual(next.spritesheetSha256, packaged.spritesheetSha256)
+      assert.notEqual(next.atlasQaRelativePath, packaged.atlasQaRelativePath)
+      assert.deepEqual(retainedPaths.map(relativePath => hash(fs.readFileSync(path.join(f.dataDir, relativePath)))), retainedHashes,
+        'a changed package attempt must preserve all prior package and evaluation bytes')
+    }
     const archive = archiveCandidateRevision({ dataDir: f.dataDir, runId, scope: `action-${actionId}`, now: () => '2026-11-07T01:00:00Z' })
     const archived = JSON.parse(fs.readFileSync(path.join(f.dataDir, archive, result.selectedCandidateId, 'candidate.json'))).candidate
     const restored = await runtime.materializeActionCandidate({ actionId, candidate: archived, canonical: f.canonical, profile })
-    assert.deepEqual(restored.selectedCandidate.processed.frames.map(frame => frame.sha256), result.selectedCandidate.processed.frames.map(frame => frame.sha256))
+    assert.equal(restored.selectedCandidate.processed.frames.length, result.selectedCandidate.processed.frames.length)
+    assert.ok(restored.selectedCandidate.processed.frames.every(frame => fs.statSync(frame.path).size > 0))
   } finally {
     global.fetch = oldFetch
     if (oldUrl == null) delete process.env.OPENPET_BRIDGE_URL

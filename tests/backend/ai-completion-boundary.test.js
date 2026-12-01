@@ -261,3 +261,36 @@ test('Desktop Hatch evaluation preserves resident retry decisions through the si
     })
   }
 })
+
+test('Desktop Hatch planner allows one transient retry and one tool repair through the sidecar proxy', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openpet-desktop-planner-'))
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+  let attempt = 0
+  const { domain, calls, baseUrl } = await setup(t, {
+    hatchEnabled: true,
+    providerResponse: () => ++attempt === 1
+      ? new Response(null, { status: 503 })
+      : Response.json({ choices: [{ message: { tool_calls: [{
+        function: { name: 'hatch_pet_sprite_plan', arguments: '{' },
+      }] } }] }),
+  })
+  const { hatchAiService } = createAiSidecarProxy({ getBackend: () => ({ baseUrl, sessionToken: 'session' }) })
+  const service = createHatchPetAgentService({
+    aiService: hatchAiService,
+    configuration: {
+      getAiConfig: () => domain.provider.getConfig(),
+      getConfig: () => domain.getHatchConfig(),
+    },
+    pluginService: { getPluginCreatorDataDir: () => dataDir },
+  })
+
+  await assert.rejects(service.planSprite({ runId: 'planner-repair' }), (error) => {
+    assert.equal(error.message, '后端内部错误')
+    assert.equal(error.completionError?.category, 'tool_arguments')
+    assert.equal(error.budgetLedger.usage.plannerCalls, 3)
+    return true
+  })
+  assert.equal(calls.length, 3)
+  assert.doesNotMatch(calls[1].options.body, /previous sprite plan was invalid/i)
+  assert.match(calls[2].options.body, /previous sprite plan was invalid: Provider did not return valid tool arguments/i)
+})

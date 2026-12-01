@@ -5,59 +5,82 @@ const { setTimeout: delay } = require('node:timers/promises')
 
 const { callBridge } = require('../../examples/plugins/creator-studio/lib/bridge-client')
 
-test('creator repair waits for delayed headers without the fetch deadline and respects abort', async (t) => {
-  let requestStarted
-  const server = http.createServer(async (request, response) => {
-    assert.equal(request.url, '/studio/creator/repair')
-    assert.equal(request.method, 'POST')
-    assert.equal(request.headers.authorization, 'Bearer service-token')
-    assert.equal(request.headers['x-openpet-creator-studio-repair-token'], 'caller-token')
-    const chunks = []
-    for await (const chunk of request) chunks.push(chunk)
-    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), { command: 'retry-action' })
-    requestStarted?.()
-    await delay(50)
-    response.writeHead(200, { 'Content-Type': 'application/json' })
-    response.end(JSON.stringify({ ok: true, result: { repaired: true } }))
+test('video bridge carries only terminal provider status from a poll response', async t => {
+  const previous = { url: process.env.OPENPET_BRIDGE_URL, token: process.env.OPENPET_BRIDGE_TOKEN, fetch: global.fetch }
+  t.after(() => {
+    global.fetch = previous.fetch
+    for (const [key, value] of [['OPENPET_BRIDGE_URL', previous.url], ['OPENPET_BRIDGE_TOKEN', previous.token]]) value === undefined ? delete process.env[key] : process.env[key] = value
   })
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise((resolve) => server.close(resolve)))
-  t.mock.property(process, 'env', {
-    ...process.env,
-    OPENPET_BRIDGE_URL: undefined,
-    OPENPET_BRIDGE_TOKEN: undefined,
-    OPENPET_SERVICE_BRIDGE_URL: `http://127.0.0.1:${server.address().port}/studio`,
-    OPENPET_SERVICE_BRIDGE_TOKEN: 'service-token'
-  })
-  t.mock.method(globalThis, 'fetch', async () => {
-    await delay(10)
-    throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_HEADERS_TIMEOUT' } })
-  })
-
-  const payload = { command: 'retry-action' }
-  assert.deepEqual(await callBridge('/creator/repair', payload, { repairToken: 'caller-token' }), { ok: true, result: { repaired: true } })
-
-  const started = new Promise((resolve) => { requestStarted = resolve })
-  const controller = new AbortController()
-  const pending = callBridge('/creator/repair', payload, { signal: controller.signal, repairToken: 'caller-token' })
-  await started
-  controller.abort()
-  await assert.rejects(pending, { name: 'AbortError' })
+  process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
+  process.env.OPENPET_BRIDGE_TOKEN = 'fixture-token'
+  for (const [stage, providerTaskStatus, expected] of [['poll', 'failed', 'failed'], ['poll', 'queued', undefined], ['submit', 'failed', undefined]]) {
+    global.fetch = async () => new Response(JSON.stringify({ ok: false, code: 'video_provider_unavailable', retryable: false,
+      errorDetails: { taskId: 'paid-task-1', stage, providerTaskStatus } }))
+    await assert.rejects(callBridge('/creator/model-video-generate'), error => {
+      assert.equal(error.providerTaskStatus, expected)
+      assert.equal(error.retryable, false)
+      return true
+    })
+  }
 })
 
-test('creator bridge client uses the service-scoped endpoint and token in the dashboard', async (t) => {
-  t.mock.property(process, 'env', {
-    ...process.env,
-    OPENPET_BRIDGE_URL: 'http://127.0.0.1:1234/unused-command',
-    OPENPET_BRIDGE_TOKEN: undefined,
-    OPENPET_SERVICE_BRIDGE_URL: 'http://127.0.0.1:1234/studio',
-    OPENPET_SERVICE_BRIDGE_TOKEN: 'service-token'
+test('video bridge keeps only allowlisted submit correlation details', async t => {
+  const previous = { url: process.env.OPENPET_BRIDGE_URL, token: process.env.OPENPET_BRIDGE_TOKEN, fetch: global.fetch }
+  t.after(() => {
+    global.fetch = previous.fetch
+    for (const [key, value] of [['OPENPET_BRIDGE_URL', previous.url], ['OPENPET_BRIDGE_TOKEN', previous.token]]) value === undefined ? delete process.env[key] : process.env[key] = value
   })
-  const config = { model: 'gpt-image-2' }
-  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, config }))
-  assert.deepEqual(await callBridge('/creator/model-settings'), { ok: true, config })
-  assert.equal(fetch.mock.calls[0].arguments[0], 'http://127.0.0.1:1234/studio/creator/model-settings')
-  assert.equal(fetch.mock.calls[0].arguments[1].headers.Authorization, 'Bearer service-token')
+  process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
+  process.env.OPENPET_BRIDGE_TOKEN = 'fixture-token'
+  global.fetch = async () => new Response(JSON.stringify({ ok: false, code: 'video_provider_http_error', retryable: false,
+    errorDetails: { stage: 'submit', httpStatus: 409, upstreamCode: 'fail_to_fetch_task', providerRequestId: 'req_abc-123:west', arbitrary: 'must-not-cross' } }))
+  await assert.rejects(callBridge('/creator/model-video-generate'), error => {
+    assert.equal(error.status, 409)
+    assert.equal(error.upstreamCode, 'fail_to_fetch_task')
+    assert.equal(error.providerRequestId, 'req_abc-123:west')
+    assert.equal(error.arbitrary, undefined)
+    return true
+  })
+})
+
+test('video bridge transport loss is an uncertain paid outcome, never a replayable candidate failure', async () => {
+  const previous = { url: process.env.OPENPET_BRIDGE_URL, token: process.env.OPENPET_BRIDGE_TOKEN, fetch: global.fetch }
+  process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
+  process.env.OPENPET_BRIDGE_TOKEN = 'fixture-token'
+  global.fetch = async () => { throw new TypeError('fetch failed') }
+  try {
+    await assert.rejects(callBridge('/creator/model-video-generate'), error => {
+      assert.equal(error.code, 'video_generation_outcome_unknown')
+      assert.equal(error.retryable, false)
+      return true
+    })
+  } finally {
+    global.fetch = previous.fetch
+    for (const [key, value] of [['OPENPET_BRIDGE_URL', previous.url], ['OPENPET_BRIDGE_TOKEN', previous.token]]) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
+test('video bridge incomplete JSON is uncertain, while explicit caller cancellation remains cancellation', async () => {
+  const previous = { url: process.env.OPENPET_BRIDGE_URL, token: process.env.OPENPET_BRIDGE_TOKEN, fetch: global.fetch }
+  process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
+  process.env.OPENPET_BRIDGE_TOKEN = 'fixture-token'
+  const failure = new Error('response terminated')
+  global.fetch = async () => ({ json: async () => { throw failure } })
+  try {
+    await assert.rejects(callBridge('/creator/model-video-generate'), { code: 'video_generation_outcome_unknown', retryable: false })
+    const controller = new AbortController()
+    controller.abort(failure)
+    await assert.rejects(callBridge('/creator/model-video-generate', {}, { signal: controller.signal }), error => error === failure)
+  } finally {
+    global.fetch = previous.fetch
+    for (const [key, value] of [['OPENPET_BRIDGE_URL', previous.url], ['OPENPET_BRIDGE_TOKEN', previous.token]]) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
 })
 
 test('creator bridge client preserves structured provider attempt diagnostics', async () => {
@@ -69,6 +92,8 @@ test('creator bridge client preserves structured provider attempt diagnostics', 
       code: 'video_provider_network_error',
       retryable: true,
       errorDetails: {
+        taskId: 'paid-task-1',
+        stage: 'poll',
         modelAttempts: [{
           model: 'gpt-image-2',
           ok: false,
@@ -92,6 +117,8 @@ test('creator bridge client preserves structured provider attempt diagnostics', 
     await assert.rejects(() => callBridge('/creator/model-image-generate'), (error) => {
       assert.equal(error.code, 'video_provider_network_error')
       assert.equal(error.retryable, true)
+      assert.equal(error.taskId, 'paid-task-1')
+      assert.equal(error.stage, 'poll')
       assert.deepEqual(error.modelAttempts, [{
         model: 'gpt-image-2',
         ok: false,

@@ -7,7 +7,8 @@ const path = require('node:path')
 const {
   readActionCheckpoints,
   resolveReusableActionResult,
-  writeActionCheckpoint
+  writeActionCheckpoint,
+  writeActionCheckpoints
 } = require('../../examples/plugins/creator-studio/lib/full-pet-action-checkpoints')
 
 const makeDataDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-action-checkpoints-'))
@@ -45,6 +46,39 @@ const HASH_BINDINGS = Object.freeze({
   profileHash: '3'.repeat(64),
   processorVersion: 1,
   qualityProfileHash: '4'.repeat(64)
+})
+
+test('checkpoint reuse rejects a frame symlink outside the data directory even with matching bytes', () => {
+  const dataDir = makeDataDir(), runId = 'symlink-frame'
+  const result = createSuccessfulResult({ dataDir, runId })
+  result.bindings = HASH_BINDINGS
+  writeActionCheckpoint({ dataDir, runId, result })
+  const frame = result.row.frames[0].path
+  const outside = path.join(makeDataDir(), 'outside.png')
+  fs.copyFileSync(frame, outside)
+  fs.renameSync(frame, `${frame}.original`)
+  fs.symlinkSync(outside, frame)
+  assert.equal(resolveReusableActionResult({ dataDir, runId, actionId: 'idle', ...HASH_BINDINGS, requireBindings: true }), null)
+})
+
+test('checkpoint batch publishes paired actions together and leaves the old file intact on a later failure', () => {
+  const dataDir = makeDataDir()
+  const runId = 'paired-publication'
+  const right = createSuccessfulResult({ dataDir, runId, actionId: 'running-right' })
+  const left = createSuccessfulResult({ dataDir, runId, actionId: 'running-left' })
+  writeActionCheckpoint({ dataDir, runId, result: right })
+  writeActionCheckpoint({ dataDir, runId, result: left })
+  const file = path.join(dataDir, 'runs', runId, 'full-pet-action-checkpoints.json')
+  const before = fs.readFileSync(file)
+  const missing = { ...left, row: { ...left.row, frames: [{ path: path.join(dataDir, 'missing.png') }] } }
+  assert.throws(() => writeActionCheckpoints({ dataDir, runId, results: [{ ...right, model: 'replacement' }, missing] }), /ENOENT/)
+  assert.deepEqual(fs.readFileSync(file), before)
+  assert.throws(() => writeActionCheckpoints({ dataDir, runId, results: [right, right] }), /duplicate/i)
+  assert.deepEqual(fs.readFileSync(file), before)
+  writeActionCheckpoints({ dataDir, runId, results: [right, left], now: () => '2026-11-13T01:00:00Z' })
+  const after = readActionCheckpoints({ dataDir, runId })
+  assert.equal(after.actions['running-right'].updatedAt, '2026-11-13T01:00:00Z')
+  assert.equal(after.actions['running-left'].updatedAt, '2026-11-13T01:00:00Z')
 })
 
 test('action checkpoint round-trips a successful row using data-relative hashed frames', () => {

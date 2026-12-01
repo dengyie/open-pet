@@ -1,11 +1,60 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 
 const {
   __testInternals,
   generateViaHostModelBridge
 } = require('../../examples/plugins/creator-studio/lib/host-model-bridge')
 const { buildCharacterAnchorPrompt } = require('../../examples/plugins/creator-studio/lib/anchor-prompt-builder')
+const providerImageGeneration = require('../../examples/plugins/creator-studio/lib/provider-image-generation')
+
+test('Provider image boundary admits only verified fallback models and filters outputs through the caller path policy', () => {
+  assert.deepEqual(providerImageGeneration.buildHostPromptCandidateModels({
+    preferredModel: 'image-primary',
+    settings: { creatorWorkflowModelPolicy: {
+      verifiedModels: ['image-fallback'], fallbackModels: ['image-fallback', 'unverified', 'IMAGE-FALLBACK']
+    } }
+  }), ['image-primary', 'image-fallback'])
+  assert.deepEqual(providerImageGeneration.getSuccessfulGenerationModels({ primaryModel: ' image-primary ', stages: [
+    { model: 'image-fallback', ok: true }, { model: 'failed-model', ok: false }
+  ] }), ['image-primary', 'image-fallback'])
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-provider-image-output-'))
+  try {
+    fs.mkdirSync(path.join(dataDir, 'runs'), { recursive: true })
+    fs.writeFileSync(path.join(dataDir, 'runs', 'valid.png'), 'image')
+    assert.deepEqual(providerImageGeneration.filterExistingGeneratedOutputs({
+      dataDir,
+      outputs: [{ dataRelativePath: 'runs/valid.png' }, { dataRelativePath: '../escape.png' }, { dataRelativePath: '/tmp/escape.png' }]
+    }), [{ dataRelativePath: 'runs/valid.png' }])
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Provider image boundary records a sanitized failed attempt without retrying the Host request', async () => {
+  const error = Object.assign(new Error('Provider unavailable'), { requestId: '../secret-id' })
+  let calls = 0
+  await assert.rejects(providerImageGeneration.generateWithModelFallback({
+    prompt: 'identity image', preferredModel: 'image-primary', requestedTimeoutMs: 5000,
+    referenceImages: [{ role: 'canonical-reference' }],
+    callHostImageGenerateImpl: async request => {
+      calls += 1
+      assert.equal(request.expectedModel, 'image-primary')
+      assert.equal(request.promptVariants.length, 1)
+      throw error
+    }
+  }), caught => {
+    assert.equal(caught.modelAttempts[0].model, 'image-primary')
+    assert.equal(caught.modelAttempts[0].requestId, '..-secret-id')
+    assert.equal(caught.modelAttempts[0].referenceImageCount, 1)
+    assert.equal(caught.modelAttempts[0].referenceRoles[0], 'canonical-reference')
+    return true
+  })
+  assert.equal(calls, 1)
+})
 
 test('host model bridge clamps provider stages to the remaining workflow budget', () => {
   assert.equal(__testInternals.resolveGenerationStageTimeout({

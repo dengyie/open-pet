@@ -9,9 +9,20 @@ const { createHatchPetAgentService } = require("../../apps/desktop/src/services/
 const { createBudgetLedger } = require("../../apps/desktop/src/services/hatch-pet-agent-budget-ledger")
 
 let runCreatorProviderCall
+let runCreatorVideoCall
 
 test.before(async () => {
-	({ runCreatorProviderCall } = await import("../../services/backend/bridge/creator-provider-call.js"))
+	({ runCreatorProviderCall, runCreatorVideoCall } = await import("../../services/backend/bridge/creator-provider-call.js"))
+})
+
+test("resident video recovery forwards cancellation without reserving another creative dispatch", async () => {
+	const signal = new AbortController().signal
+	const result = await runCreatorVideoCall({
+		pluginId: "openpet.creator-studio", payload: { runId: "run-video", resumeTask: { taskId: "accepted-task" } }, signal,
+		hatchAgentFactory: () => assert.fail("read-only recovery must not reserve generation budget"),
+		operation: async input => { assert.equal(input.signal, signal); return { recovered: true } },
+	})
+	assert.equal(result.recovered, true)
 })
 
 test("resident Creator Provider calls settle successful usage with the operation result", async () => {
@@ -67,6 +78,40 @@ test("non-Creator Provider calls do not acquire Hatch reservations", async () =>
 	})
 	assert.deepEqual(result, { ok: true })
 	assert.equal(factoryCalls, 0)
+})
+
+test("resident Creator image reservations use only the matching host retry scope", async () => {
+	const actionImageRetry = { runId: "retained-run", retryId: "retry-first", actionId: "jumping" }
+	const actionEvaluatorRetry = { ...actionImageRetry }
+	const reservations = []
+	for (const [runId, actionId, scope] of [
+		["retained-run", "jumping", actionImageRetry],
+		["retained-run", "waiting", actionImageRetry],
+		["other-run", "jumping", actionImageRetry],
+		["retained-run", "jumping", undefined],
+	]) {
+		await runCreatorProviderCall({
+			pluginId: "openpet.creator-studio",
+			payload: { runId, traceContext: { actionId }, actionImageRetry, actionEvaluatorRetry },
+			actionImageRetry: scope,
+			actionEvaluatorRetry: scope && actionEvaluatorRetry,
+			hatchAgentFactory: () => ({
+				reserveProviderCall: (input) => { reservations.push(input); return null },
+			}),
+			operation: async ({ runProviderAttempt }) => {
+				if (!runProviderAttempt) return { ok: true }
+				await runProviderAttempt(() => ({ ok: true }), { timeoutMs: 100 })
+				return runProviderAttempt(() => ({ ok: true }), { timeoutMs: 50 })
+			},
+		})
+	}
+	assert.deepEqual(reservations, [
+		{ runId: "retained-run", timeoutMs: 100, actionImageRetry, actionEvaluatorRetry },
+		{ runId: "retained-run", timeoutMs: 50, actionImageRetry, actionEvaluatorRetry },
+		{ runId: "retained-run", timeoutMs: 0 },
+		{ runId: "other-run", timeoutMs: 0 },
+		{ runId: "retained-run", timeoutMs: 0 },
+	])
 })
 
 test("resident Creator refuses an exhausted downstream evaluator before contacting a paid Provider", async () => {

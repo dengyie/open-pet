@@ -6,7 +6,7 @@ const {
 } = require('./action-semantics')
 
 const DRIVER_FPS = 12
-const LOOP_ACTIONS = new Set(['idle', 'running-right', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review'])
+const LOOP_ACTIONS = new Set(['idle', 'running-right', 'running-left', 'running', 'waiting', 'review'])
 
 const createMotionDriver = ({ actionId, motionPresetId = '', motionParameters = {}, fps = DRIVER_FPS } = {}) => {
   const normalizedActionId = String(actionId || '').trim()

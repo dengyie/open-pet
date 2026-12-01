@@ -257,7 +257,91 @@ const createMultiOutputKeyframeGenerate = ({ dataDir, kinds }) => async (request
   }
 }
 
-test('action keyframes select the highest-scoring passing output from one provider response', async () => {
+test('action keyframes compile capability evidence for the selected model and each fallback', async () => {
+  for (const model of ['gpt-image-1.5', 'gpt-image-2.5']) {
+    const dataDir = makeDataDir()
+    const referencePath = path.join(dataDir, 'reference.png')
+    await writeCandidateAnchorImage({ filePath: referencePath, kind: 'good' })
+    let request
+    await __testInternals.generateActionKeyframe({
+      dataDir, run: { runId: 'model-contract' }, settings: { model }, selectedModel: model,
+      action: { actionId: 'waving', name: 'Waving' }, referenceImages: [{ path: referencePath }],
+      generateWithFallbackImpl: async value => { request = value; throw new Error('captured before dispatch') }
+    })
+    const expected = model === 'gpt-image-1.5' ? 'gpt-image-edit-transparent-v1' : 'generic-image-edit-v1:gpt-image-2.5'
+    assert.equal(request.promptCompiler.modelCapabilityProfile, expected)
+    assert.equal(request.constraints.transparent, model === 'gpt-image-1.5')
+    assert.equal(typeof request.buildPromptForModel, 'function')
+    assert.equal(request.buildPromptForModel('gpt-image-2').promptCompiler.modelCapabilityProfile, 'gpt-image-2-v1')
+  }
+})
+
+test('work lift local contact edit survives model fallback and soft identity retry', async () => {
+  const dataDir = makeDataDir()
+  const referencePath = path.join(dataDir, 'conditioning.png')
+  await writeCandidateAnchorImage({ filePath: referencePath, kind: 'good' })
+  const generate = createMultiOutputKeyframeGenerate({ dataDir, kinds: ['good'] })
+  let evaluations = 0, dispatches = 0
+  const result = await __testInternals.generateActionKeyframe({
+    dataDir, run: { runId: 'work-peak-authority' }, settings: { model: 'gpt-image-2' }, selectedModel: 'gpt-image-2',
+    action: { actionId: 'running', name: 'articulated focused work lift', motionParameters: { leadSide: 'viewer-right' } }, keyframeRole: 'peak',
+    referenceImages: [{ path: referencePath, role: 'work-contact-conditioning' }],
+    referenceInterpretation: { type: 'single-character', primaryRegion: 'complete approved work contact', secondaryRegion: '', ignorePresentationLayout: false },
+    evaluateActionKeyframeQualityImpl: () => ++evaluations === 1
+      ? { ok: false, score: 0, rawScore: 90, safeComposition: true, identityDescriptorDistance: 77, failureConditions: ['identity-descriptor-distance-high'] }
+      : { ok: true, score: 94, rawScore: 94, safeComposition: true, failureConditions: [] },
+    generateWithFallbackImpl: async request => {
+      dispatches++
+      for (const prompt of [request.prompt, request.buildPromptForModel('gpt-image-2.5').prompt]) {
+        assert.match(prompt, /exact approved working-contact character/i)
+        assert.match(prompt, /preserve its pixels, identity, face, gaze, tablet/i)
+        assert.match(prompt, /exact white paw silhouette and pixel texture/i)
+        assert.match(prompt, /no toe beads, toe grooves or pad dots/i)
+        assert.match(prompt, /wrist, forearm and upper arm completely still/i)
+        assert.match(prompt, /leading tip edge upward exactly four source pixels/i)
+        assert.match(prompt, /original dorsal-facing paw silhouette/i)
+        assert.doesNotMatch(prompt, /reference silhouette is not pose authority/i)
+        assert.match(prompt, /the exact white paw silhouette and pixel texture/i)
+        assert.match(prompt, /preserve its pixels, identity, face, gaze, tablet/i)
+        const change = prompt.split('\nCHANGE\n')[1].split('\nPRESERVE\n')[0]
+        assert.match(change, /gaze down/i)
+        assert.match(change, /feet planted/i)
+      }
+      return generate(request)
+    }
+  })
+  assert.equal(result.ok, true, result.error)
+  assert.equal(result.keyframe.softIdentityRetry, true, result.error)
+  assert.equal(dispatches, 2)
+})
+
+test('directed pose repair keeps unique prompts and outputs and cannot trigger a soft identity retry', async () => {
+  const dataDir = makeDataDir()
+  const referencePath = path.join(dataDir, 'conditioning.png')
+  await writeCandidateAnchorImage({ filePath: referencePath, kind: 'good' })
+  const originalPrompt = path.join(dataDir, 'runs/bounded-pose/prompts/keyframes/actions/jumping-start-keyframe.md')
+  fs.mkdirSync(path.dirname(originalPrompt), { recursive: true })
+  fs.writeFileSync(originalPrompt, 'original paid prompt')
+  const generate = createMultiOutputKeyframeGenerate({ dataDir, kinds: ['good'] })
+  const calls = []
+  const result = await __testInternals.generateActionKeyframe({
+    dataDir, run: { runId: 'bounded-pose' }, settings: { model: 'gpt-image-2' }, selectedModel: 'gpt-image-2',
+    action: { actionId: 'jumping', name: 'grounded jump anticipation' }, keyframeRole: 'start',
+    referenceImages: [{ path: referencePath, role: 'canonical-reference' }],
+    repairRevision: 'pose-repair-1234', requestedChanges: ['Match the canonical outline weight and shading without changing the palette.'], allowSoftIdentityRetry: false,
+    evaluateActionKeyframeQualityImpl: () => ({ ok: false, score: 0, rawScore: 90, safeComposition: false, identityDescriptorDistance: 77, failureConditions: ['edge-ratio-high'] }),
+    generateWithFallbackImpl: async request => { calls.push(request); return generate(request) }
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(result.ok, false, 'technical refusal must remain a refusal')
+  assert.match(calls[0].prompt, /canonical outline weight and shading/)
+  assert.match(calls[0].buildPromptForModel('gpt-image-2.5').prompt, /canonical outline weight and shading/)
+  assert.match(calls[0].dataRelativeDir, /jumping-start-keyframe-pose-repair-1234$/)
+  assert.match(result.promptRelativePath, /jumping-start-keyframe-pose-repair-1234\.md$/)
+  assert.equal(fs.readFileSync(originalPrompt, 'utf8'), 'original paid prompt')
+})
+
+test('action keyframes select the highest-scoring composed output and retain appearance diagnostics', async () => {
   const dataDir = makeDataDir()
   const referencePath = path.join(dataDir, 'runs/run-keyframe-candidates/inputs/reference.png')
   await writeCandidateAnchorImage({ filePath: referencePath, kind: 'good' })
@@ -290,12 +374,14 @@ test('action keyframes select the highest-scoring passing output from one provid
   assert.equal(result.stage.outputCount, 2)
   assert.equal(result.keyframe.candidateSelection.candidateCount, 2)
   assert.equal(result.keyframe.candidateSelection.selectedCandidateIndex, 1)
-  assert.equal(result.keyframe.candidateSelection.candidates[0].quality.ok, false)
-  assert.equal(result.keyframe.candidateSelection.candidates[1].quality.ok, true)
-  assert.equal(result.keyframe.candidateSelection.candidates[1].selected, true)
+  assert.equal(result.keyframe.candidateSelection.candidates.every((candidate) => candidate.quality.ok), true)
+  const scores = result.keyframe.candidateSelection.candidates.map(candidate => candidate.quality.score)
+  assert.equal(result.keyframe.candidateSelection.selectedCandidateIndex, scores.indexOf(Math.max(...scores)))
+  assert.equal(result.keyframe.candidateSelection.candidates.some(candidate => candidate.quality.warnings.includes('identity-descriptor-distance-high')), true)
+  assert.equal(result.keyframe.candidateSelection.candidates[result.keyframe.candidateSelection.selectedCandidateIndex].selected, true)
 })
 
-test('action keyframes preserve every candidate quality record when no output passes', async () => {
+test('action keyframes preserve candidate records while rejecting cropped output', async () => {
   const dataDir = makeDataDir()
   const referencePath = path.join(dataDir, 'runs/run-keyframe-rejected/inputs/reference.png')
   await writeCandidateAnchorImage({ filePath: referencePath, kind: 'good' })
@@ -323,12 +409,13 @@ test('action keyframes preserve every candidate quality record when no output pa
     })
   })
 
-  assert.equal(result.ok, false)
+  assert.equal(result.ok, true)
   assert.equal(result.stage.outputCount, 2)
   assert.equal(result.keyframe.candidateSelection.candidateCount, 2)
-  assert.equal(result.keyframe.candidateSelection.selectedCandidateIndex, -1)
-  assert.equal(result.keyframe.candidateSelection.candidates.every((candidate) => candidate.quality.ok === false), true)
-  assert.equal(result.keyframe.candidateSelection.candidates.every((candidate) => candidate.quality.failureConditions.length > 0), true)
+  assert.equal(result.keyframe.candidateSelection.selectedCandidateIndex, 0)
+  assert.equal(result.keyframe.candidateSelection.candidates[0].quality.ok, true)
+  assert.equal(result.keyframe.candidateSelection.candidates[1].quality.ok, false)
+  assert.equal(result.keyframe.candidateSelection.candidates[1].quality.failureConditions.includes('edge-ratio-high'), true)
 })
 
 const createAllBoardCopyCandidateImageGenerate = ({ dataDir, calls }) => async (request) => {
@@ -716,7 +803,7 @@ test('action anchor scoring ranks single-pet action anchors above copied referen
   assert.equal(singlePetScore > boardScore, true)
 })
 
-test('action anchor scoring rejects same-average-color identities with different spatial color layout', () => {
+test('action anchor scoring does not use per-region color pixels to reject dynamic poses', () => {
   const referenceMetrics = {
     visiblePixels: 100,
     coverage: 0.28,
@@ -750,8 +837,7 @@ test('action anchor scoring rejects same-average-color identities with different
   const matchingScore = __testInternals.scoreActionAnchorMetrics({ metrics: matchingMetrics, referenceMetrics })
   const rearrangedScore = __testInternals.scoreActionAnchorMetrics({ metrics: rearrangedMetrics, referenceMetrics })
 
-  assert.equal(matchingScore >= 70, true)
-  assert.equal(rearrangedScore < 30, true)
+  assert.equal(matchingScore, rearrangedScore)
 })
 
 test('canonical direct-source candidate selection rejects all-low-quality candidate sets before import', async () => {
@@ -1456,7 +1542,7 @@ test('canonical identity normalization restores deterministic padding and baseli
   assert.ok(maxX <= 943)
 })
 
-test('keyframe quality rejects descriptor drift even when mean foreground color remains close', () => {
+test('keyframe quality treats color and pose descriptor differences as review diagnostics', () => {
   const metrics = {
     visiblePixels: 12000,
     coverage: 0.28,
@@ -1493,12 +1579,20 @@ test('keyframe quality rejects descriptor drift even when mean foreground color 
   })
 
   assert.equal(quality.identityColorDistance, 0)
-  assert.equal(quality.identityConsistent, false)
-  assert.equal(quality.failureConditions.includes('identity-descriptor-distance-high'), true)
-  assert.equal(quality.ok, false)
+  assert.equal(quality.identityConsistent, true)
+  assert.equal(quality.failureConditions.includes('identity-descriptor-distance-high'), false)
+  assert.equal(quality.warnings.includes('identity-descriptor-distance-high'), true)
+  assert.equal(quality.ok, true)
+  const unsafeBackground = __testInternals.evaluateActionKeyframeQuality({
+    metrics,
+    referenceMetrics,
+    backgroundPreparation: { safe: false, failureCondition: 'background-not-safely-removable' }
+  })
+  assert.equal(unsafeBackground.ok, false)
+  assert.equal(unsafeBackground.failureConditions.includes('background-not-safely-removable'), true)
 })
 
-test('host model bridge rejects keyframes whose foreground palette conflicts with the source identity', async () => {
+test('host model bridge sends appearance changes through keyframe generation instead of pixel rejection', async () => {
   const dataDir = makeDataDir()
   const sourceRelativePath = 'runs/run-wrong-keyframe-identity/inputs/references/cat.png'
   await writeSourceImage(path.join(dataDir, sourceRelativePath))
@@ -1544,8 +1638,7 @@ test('host model bridge rejects keyframes whose foreground palette conflicts wit
   process.env.OPENPET_BRIDGE_TOKEN = 'bridge-token'
 
   try {
-    await assert.rejects(
-      () => generateViaHostModelBridge({
+    const result = await generateViaHostModelBridge({
         backend: 'provider',
         dataDir,
         run: {
@@ -1574,11 +1667,13 @@ test('host model bridge rejects keyframes whose foreground palette conflicts wit
             }]
           }
         }
-      }),
-      /start keyframe quality.*below/i
-    )
+      })
+    assert.equal(result.generationStages[0].ok, true)
+    assert.equal(result.outputs.length, 1)
     assert.deepEqual(requests, [
-      'runs/run-wrong-keyframe-identity/keyframes/actions/waving-start-keyframe'
+      'runs/run-wrong-keyframe-identity/keyframes/actions/waving-start-keyframe',
+      'runs/run-wrong-keyframe-identity/keyframes/actions/waving-peak-keyframe',
+      'runs/run-wrong-keyframe-identity/frames/base/waving-keyframe-row'
     ])
   } finally {
     if (previousBridgeUrl == null) delete process.env.OPENPET_BRIDGE_URL
@@ -1824,8 +1919,8 @@ test('generateActionKeyframe retries once on soft identity-descriptor misses usi
         actions: [{ actionId: 'waving', name: 'Waving', motionPrompt: 'wave' }]
       }
     },
-    settings: { provider: 'openai-compatible', model: 'gpt-image-2', timeoutMs: 300000 },
-    selectedModel: 'gpt-image-2',
+    settings: { provider: 'openai-compatible', model: 'gpt-image-1.5', timeoutMs: 300000 },
+    selectedModel: 'gpt-image-1.5',
     requestedTimeoutMs: 300000,
     action: { actionId: 'waving', name: 'Waving', motionPrompt: 'wave one front paw' },
     keyframeRole: 'peak',
@@ -1875,6 +1970,8 @@ test('generateActionKeyframe retries once on soft identity-descriptor misses usi
         model: request.model,
         preferredModel: request.preferredModel,
         prompt: request.prompt,
+        promptCompiler: request.promptCompiler,
+        fallbackCompiler: request.buildPromptForModel('gpt-image-2').promptCompiler,
         dataRelativeDir: request.dataRelativeDir
       })
       const dataRelativeDir = String(request.dataRelativeDir || '')
@@ -1884,9 +1981,9 @@ test('generateActionKeyframe retries once on soft identity-descriptor misses usi
         kind: 'good'
       })
       return {
-        selectedModel: request.model || 'gpt-image-2',
+        selectedModel: request.model || 'gpt-image-1.5',
         attempts: [{
-          model: request.model || 'gpt-image-2',
+          model: request.model || 'gpt-image-1.5',
           ok: true,
           timeoutMs: 300000,
           durationMs: 11,
@@ -1904,10 +2001,14 @@ test('generateActionKeyframe retries once on soft identity-descriptor misses usi
 
   assert.equal(result.ok, true)
   assert.equal(calls.length, 2)
-  assert.equal(calls[0].model, 'gpt-image-2')
-  assert.equal(calls[1].model, 'gpt-image-2')
-  assert.equal(calls[0].preferredModel, 'gpt-image-2')
-  assert.equal(calls[1].preferredModel, 'gpt-image-2')
+  for (const call of calls) {
+    assert.equal(call.promptCompiler.modelCapabilityProfile, 'gpt-image-edit-transparent-v1')
+    assert.equal(call.fallbackCompiler.modelCapabilityProfile, 'gpt-image-2-v1')
+  }
+  assert.equal(calls[0].model, 'gpt-image-1.5')
+  assert.equal(calls[1].model, 'gpt-image-1.5')
+  assert.equal(calls[0].preferredModel, 'gpt-image-1.5')
+  assert.equal(calls[1].preferredModel, 'gpt-image-1.5')
   assert.match(calls[1].dataRelativeDir, /soft-retry/)
   assert.match(calls[1].prompt, /stronger identity lock|Preserve the exact face/i)
   assert.equal(result.keyframe.softIdentityRetry, true)

@@ -2102,6 +2102,8 @@ export interface CreatorGenerateExistingActionRequest {
 export interface CreatorRetryActionRequest {
   runId: string
   actionId: string
+  /** Reprocess and review these retained video bytes without new generation. */
+  retainedCandidateId?: string
 }
 
 export interface CreatorRetryIdentityRequest {
@@ -2329,6 +2331,16 @@ export interface CreatorQualityFirstProgressViewState {
     qualityWarningCodes: string[]
     evidenceRelativePath: string
     boardRelativePath: string
+  } | null
+  lastActionAttempt?: { actionId: string; ok: boolean; retainedPrevious: boolean; failureCode: string } | null
+  finalPackageRepair: {
+    status: 'in-progress' | 'completed' | 'interrupted'
+    boardSha256: string
+    evidenceRelativePath: string
+    targets: Array<{
+      actionId: string
+      failureCodes: string[]
+    }>
   } | null
   recovery: {
     reason: string

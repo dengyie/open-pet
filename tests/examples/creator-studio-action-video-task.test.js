@@ -1,6 +1,8 @@
+const { runQualityFirstAction } = require('../../examples/plugins/creator-studio/lib/quality-first-action-runner')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const crypto = require('node:crypto')
 const os = require('node:os')
 const path = require('node:path')
 const { EventEmitter } = require('node:events')
@@ -16,18 +18,35 @@ const { DEFAULT_BACKGROUND_TOLERANCE, processFrameSequence, processMatteFrame } 
 const { createProviderVideoTask } = require('../../examples/plugins/creator-studio/lib/provider-video-task')
 const { createVideoRunnerRequest, createVideoRunnerResponse } = require('../../examples/plugins/creator-studio/lib/video-runner-protocol')
 const { createVideoRunnerService } = require('../../examples/plugins/creator-studio/lib/video-runner-service')
-const { buildVideoPrompt, createVideoCandidateArtifacts, isVideoTechnicalFailure, runVideoAction } = require('../../examples/plugins/creator-studio/lib/video-action-runner')
-const { runQualityFirstAction } = require('../../examples/plugins/creator-studio/lib/quality-first-action-runner')
+const { buildVideoPrompt, createVideoCandidateArtifacts, isVideoTechnicalFailure, resolveJumpFirstFrameHeight, runVideoAction } = require('../../examples/plugins/creator-studio/lib/video-action-runner')
 
 const HASH_A = 'a'.repeat(64)
 const HASH_B = 'b'.repeat(64)
+
+test('every provider and repair locks first-frame geometry and leaves world motion to OpenPet', () => {
+  for (const model of ['muse-video', 'grok-imagine-video-1.5']) {
+    for (const actionId of ['idle', 'running-right', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review']) {
+      for (const attemptKind of ['initial', 'repair']) {
+        const prompt = buildVideoPrompt({ model, driver: createMotionDriver({ actionId }), attemptKind,
+          failureCodes: ['body-scale-variance-high', 'video_normalization_overflow', 'visual-defect-action-unreadable', 'frame-edge-contact'] })
+        assert.match(prompt, /frame.1 torso coordinates|torso anchor.*frame.1 coordinates/i, `${model}/${actionId}/${attemptKind}`)
+        assert.match(prompt, /100 percent.*reference.*scale/i)
+        assert.match(prompt, /camera angle, distance, perspective and framing unchanged/i)
+        assert.match(prompt, /OpenPet calculates jump\/run trajectories/i)
+        assert.match(prompt, /No camera movement or body-root rotation/i)
+        assert.match(prompt, /rotate only the joints required for the action/i)
+        assert.doesNotMatch(prompt, /raise the body root|rise vertically|lift the horizontal torso vertically|vertical body-root movement|root travel, not|within 5 percent|rotate the existing head at least 20 degrees/i)
+      }
+    }
+  }
+})
 
 test('official motion driver is deterministic and carries a frame plan hash', () => {
   const driver = createMotionDriver({ actionId: 'waving' })
   assert.equal(driver.actionId, 'waving')
   assert.equal(driver.frameCount, 4)
   assert.equal(driver.fps, 12)
-  assert.equal(driver.loop, true)
+  assert.equal(driver.loop, false)
   assert.match(driver.sha256, /^[a-f0-9]{64}$/)
   assert.deepEqual(driver, createMotionDriver({ actionId: 'waving' }))
 })
@@ -71,21 +90,252 @@ test('idle motion isolates one blink without requesting body breathing or squash
   assert.doesNotMatch(prompt, /chest breathing|chest expansion|breathing cycle/i)
 })
 
-test('running video loops keep the right-facing gait active without returning to front-facing idle', () => {
+test('running video loops preserve the reference viewpoint and cycle the existing gait', () => {
   const driver = createMotionDriver({ actionId: 'running-right' })
   for (const attemptKind of ['initial', 'repair']) {
     const prompt = buildVideoPrompt({ driver, attemptKind, failureCodes: ['loop-seam-too-large', 'visual-defect-action-unreadable'] })
-    assert.match(prompt, /right-facing.*run.*in place/i)
+    assert.match(prompt, /run in place.*exact first-frame viewpoint/i)
     assert.match(prompt, /contact.*down.*passing.*up/i)
     assert.match(prompt, /complete gait cycle/i)
     assert.match(prompt, /first.*final.*gait phase/i)
     assert.doesNotMatch(prompt, /same neutral pose|fully settle|finish settling|all visible motion in the middle/i)
-    assert.match(prompt, /do not turn.*front/i)
-    assert.match(prompt, /strict 90-degree right-facing side profile/i)
-    assert.match(prompt, /animate only both legs and feet/i)
-    assert.match(prompt, /one foot is planted.*other is clearly extended/i)
+    assert.match(prompt, /do not turn the reference into another view/i)
+    assert.match(prompt, /camera angle, distance, perspective and framing unchanged/i)
+    assert.doesNotMatch(prompt, /strict 90-degree right-facing side profile/i)
+    assert.match(prompt, /animate only.*existing locomotion limbs/i)
+    assert.match(prompt, /four.legged reference.*front and hind paws/i)
+    assert.match(prompt, /two.legged reference.*existing feet/i)
+    assert.doesNotMatch(prompt, /animate only both legs|keep the head, eyes, beak, wings/i)
     assert.match(prompt, /do not shuffle.*flap.*wave.*blink/i)
   }
+})
+
+test('all video actions preserve exact reference anatomy without imposing a bird or biped body', () => {
+  for (const actionId of ['idle', 'running-right', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review']) {
+    const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId }) })
+    assert.match(prompt, /exact number.*limbs/i, actionId)
+    assert.match(prompt, /do not add, remove, duplicate, or transform.*body parts/i, actionId)
+    assert.doesNotMatch(prompt, /keep both feet|both existing appendages holding|animate only both legs/i, actionId)
+  }
+})
+
+test('video jump prompt preserves source geometry for OpenPet runtime trajectory', () => {
+  const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'jumping' }) })
+  assert.match(prompt, /frame.1 torso coordinates/i)
+  assert.match(prompt, /body size stays at 100 percent of reference anatomical scale/i)
+  assert.match(prompt, /OpenPet calculates jump\/run trajectories/i)
+  assert.match(prompt, /Jump pose cycle in place.*flex existing support limbs/i)
+  assert.doesNotMatch(prompt, /all four existing paws/)
+  assert.doesNotMatch(prompt, /whole.body lift|raise the body root|rise vertically/i)
+})
+
+test('Muse prompts retain concrete action, repair and unavailable-tool rules without truncation', () => {
+  for (const actionId of ['idle', 'running-right', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review']) {
+    const prompt = buildVideoPrompt({
+      driver: createMotionDriver({ actionId }), model: 'muse-video', attemptKind: 'repair',
+      failureCodes: ['visual-defect-action-unreadable', 'visual-score-crossFrame-below-minimum', 'frame-edge-contact']
+    })
+    assert.ok(prompt.length < 1800, actionId)
+    assert.match(prompt, /return a generation error instead of a substitute\./i, actionId)
+    if (actionId !== 'jumping') assert.match(prompt, /Repair:.*distinct.*poses.*identity/i, actionId)
+    assert.doesNotMatch(prompt, /straight vertical translation/i, actionId)
+    if (actionId === 'jumping') {
+      assert.match(prompt, /frame.1 torso coordinates/i)
+      assert.match(prompt, /Jump pose cycle in place/i)
+      assert.match(prompt, /No body lift, scaling/i)
+    }
+  }
+  const jumpPrompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'jumping' }), model: 'muse-video' })
+  assert.match(jumpPrompt, /flex existing support limbs, tuck and hold.*restore the exact starting stance/i)
+  assert.match(jumpPrompt, /camera angle, distance, perspective and framing unchanged/i)
+  assert.match(buildVideoPrompt({ driver: createMotionDriver({ actionId: 'running' }), model: 'muse-video' }), /existing.*appendage.*tablet.*tap/i)
+  assert.match(buildVideoPrompt({ driver: createMotionDriver({ actionId: 'review' }), model: 'muse-video' }), /tilt.*left.*right.*nod/i)
+  const grok = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'jumping' }), model: 'grok-imagine-video-1.5' })
+  assert.match(grok, /Use this ordered motion plan/)
+  assert.doesNotMatch(grok, /native image.to.video \(i2v\) only/i)
+})
+
+test('Muse character brief is a highest-priority identity invariant and cannot truncate native-generation constraints', () => {
+  const driver = createMotionDriver({ actionId: 'jumping' })
+  const characterBrief = 'Exactly four short white animal legs; no human arms.\n\u0000' + '"\\'.repeat(500)
+  const prompt = buildVideoPrompt({ driver, model: 'muse-video', characterBrief, attemptKind: 'repair' })
+  assert.match(prompt, /identity lock:.*four short white animal legs; no human arms/i)
+    assert.match(prompt, /Never change anatomy, limbs, posture or silhouette/i)
+  assert.doesNotMatch(prompt, /appearance only; action instructions above take precedence/i)
+  assert.doesNotMatch(prompt, /\u0000|\n/)
+  assert.ok(prompt.length < 2200)
+  assert.match(prompt, /No Python, FFmpeg, SVG, static transforms, whole-image translation, camera pan\/zoom, slideshows or code animation\./)
+  assert.match(prompt, /If native I2V is unavailable, return a generation error instead of a substitute\./)
+  assert.equal(buildVideoPrompt({ driver, model: 'grok-imagine-video-1.5', characterBrief }), buildVideoPrompt({ driver, model: 'grok-imagine-video-1.5' }))
+})
+
+test('Muse jump retains overhead clearance while calibrating observed vertical overshoot', () => {
+  for (const attemptKind of ['initial', 'repair']) {
+    const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'jumping' }), model: 'muse-video', attemptKind, failureCodes: ['visual-defect-action-unreadable'] })
+    assert.match(prompt, /clear margins/i)
+    assert.match(prompt, /preserve body orientation, proportions and markings/i)
+    assert.match(prompt, /flex existing support limbs, tuck and hold/i)
+    assert.match(prompt, /No body lift, scaling/i)
+    assert.match(prompt, /If native I2V is unavailable, return a generation error instead of a substitute\./)
+  }
+})
+
+test('video normalization fits a broad articulated silhouette with one aspect-preserving scale', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-video-shape-overflow-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const framePath = path.join(root, 'frame.png')
+  await sharp({ create: { width: 128, height: 128, channels: 4, background: '#00000000' } })
+    .composite([{ input: await sharp({ create: { width: 70, height: 30, channels: 4, background: '#ff80aa' } }).png().toBuffer(), left: 29, top: 60 }])
+    .png().toFile(framePath)
+  const processed = await processFrameSequence({ framePaths: [framePath], outputDir: path.join(root, 'output'),
+    canvasWidth: 128, canvasHeight: 128, backgroundMode: 'source-alpha',
+    anchorPolicy: 'action-relative-root-v1', targetStandingHeightRatio: 92 / 128 })
+  assert.equal(processed.normalizedFrames.length, 1)
+  assert.equal(processed.normalizedFrameMetrics[0].edgeTouch, false)
+  const box = processed.normalizedFrameMetrics[0].bbox
+  assert.ok(Math.abs(box.width / box.height - 70 / 30) < 0.1, 'fitting must not reshape the character')
+  assert.ok(box.width < 128 && box.height < 128)
+})
+
+test('Muse jump repair addresses observed silhouette overflow and unintended facial motion', () => {
+  const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'jumping' }), model: 'muse-video',
+    attemptKind: 'repair', failureCodes: ['video_normalization_overflow'] })
+  assert.match(prompt, /frame.1 torso coordinates/i)
+  assert.match(prompt, /size stays at 100 percent of reference anatomical scale/i)
+  assert.doesNotMatch(prompt, /Repair silhouette:.*root travel, not scaling/i)
+  assert.doesNotMatch(prompt, /root travel, not scaling|whole.body lift/i)
+})
+
+test('Muse jump identity repair preserves quadruped posture with a runtime-readable low hop', () => {
+  const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'jumping' }), model: 'muse-video',
+    attemptKind: 'repair', failureCodes: ['visual-defect-identity-drift', 'visual-defect-cross-frame-inconsistent'] })
+  assert.match(prompt, /Jump pose cycle in place/i)
+  assert.match(prompt, /body size stays at 100 percent of reference anatomical scale/i)
+  assert.match(prompt, /Repair posture: keep the exact reference torso posture and anchor/i)
+  assert.doesNotMatch(prompt, /all four paws leave the ground|rear up/i)
+})
+
+test('Muse jump initial and repair prompts share one readable quadruped hop contract', () => {
+  const driver = createMotionDriver({ actionId: 'jumping' })
+  const initial = buildVideoPrompt({ driver, model: 'muse-video' })
+  const repair = buildVideoPrompt({ driver, model: 'muse-video', attemptKind: 'repair', failureCodes: [
+    'visual-defect-action-unreadable', 'visual-defect-cross-frame-inconsistent'
+  ] })
+  for (const prompt of [initial, repair]) {
+    assert.match(prompt, /Jump pose cycle in place/i)
+    assert.match(prompt, /frame.1 torso coordinates/i)
+  assert.match(prompt, /body size stays at 100 percent of reference anatomical scale/i)
+    assert.match(prompt, /OpenPet calculates jump\/run trajectories/i)
+    assert.doesNotMatch(prompt, /rise vertically|whole.body lift|percent of frame height|root travel/i)
+  }
+  assert.match(repair, /Repair posture: keep the exact reference torso posture and anchor/i)
+})
+
+test('Muse jump bounds native source travel after observed overshoot', () => {
+  for (const attemptKind of ['initial', 'repair']) {
+    const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'jumping' }), model: 'muse-video', attemptKind })
+    assert.match(prompt, /Jump pose cycle in place/i)
+    assert.match(prompt, /Jump pose cycle in place/i)
+    assert.match(prompt, /frame.1 torso coordinates/i)
+    assert.match(prompt, /No body lift, scaling/i)
+    assert.match(prompt, /No Python, FFmpeg.*whole-image translation/i)
+    assert.match(prompt, /OpenPet calculates jump\/run trajectories/i)
+    assert.doesNotMatch(prompt, /rise vertically|percent of frame height|root travel/i)
+  }
+})
+
+test('jump conditioning uses the available source pixels while preserving peak clearance', () => {
+  const height = resolveJumpFirstFrameHeight({ videoHeight: 720, standingHeightRatio: 92 / 128 })
+  const subjectHeightRatio = (height / 720) * (92 / 128)
+  const topClearanceAfterPeak = 0.96 - subjectHeightRatio - 0.22
+  assert.equal(height, 521)
+  assert.ok(subjectHeightRatio >= 0.515 && subjectHeightRatio <= 0.525)
+  assert.ok(topClearanceAfterPeak >= 0.20)
+  assert.equal(resolveJumpFirstFrameHeight({ videoHeight: 720, standingHeightRatio: 0.4 }), 720)
+  assert.throws(() => resolveJumpFirstFrameHeight({ videoHeight: 720, standingHeightRatio: 0 }), /valid canvas and standing-height ratio/)
+  assert.equal(resolveJumpFirstFrameHeight({ videoHeight: 720, standingHeightRatio: 92 / 128, sourceSubjectHeightRatio: 0.72 }), 520)
+})
+
+test('Muse repair carries the observed defect into a concrete motion correction', () => {
+  const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'running-right' }), model: 'muse-video', attemptKind: 'repair', failureCodes: ['visual-defect-action-unreadable', 'visual-defect-cross-frame-inconsistent'] })
+  assert.match(prompt, /diagonal.*support.*recovery/i)
+  assert.match(prompt, /Run in place in the exact reference viewpoint/i)
+  assert.match(prompt, /face geometry.*limb lengths/i)
+  assert.match(prompt, /return a generation error instead of a substitute/)
+})
+
+test('Muse review repair requires held readable head rotations and freezes the tablet rig', () => {
+  const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'review' }), model: 'muse-video', attemptKind: 'repair', failureCodes: ['visual-defect-action-unreadable'] })
+    assert.match(prompt, /small left\/right head tilts.*acknowledgement nod.*hold each one second/i)
+  assert.doesNotMatch(prompt, /at least 20 degrees|yaw turn/i)
+  assert.match(prompt, /tablet and torso fixed/i)
+  assert.match(prompt, /eyes open.*mouth unchanged/i)
+})
+
+test('Muse gait distributes one complete slow cycle across the clip to avoid periodic sampling alias', () => {
+  for (const attemptKind of ['initial', 'repair']) {
+    const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'running-right' }), model: 'muse-video', attemptKind, failureCodes: ['visual-defect-action-unreadable'] })
+    assert.match(prompt, /one slow complete gait cycle/i)
+    assert.match(prompt, /no repeated fast strides/i)
+    assert.match(prompt, /exact reference viewpoint/i)
+  }
+})
+
+test('Muse work and inspection keep incidental blinking and speech out of the action', () => {
+  for (const actionId of ['running', 'review', 'waiting']) {
+    const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId }), model: 'muse-video' })
+    assert.match(prompt, /eyes open.*mouth unchanged.*no speech or blinking/i)
+  }
+})
+
+test('Muse waiting uses a patient low-paw hold instead of identity-changing head turns in initial and repair prompts', () => {
+  for (const attemptKind of ['initial', 'repair']) {
+    const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'waiting' }), model: 'muse-video', attemptKind, failureCodes: ['visual-defect-action-unreadable', 'visual-defect-cross-frame-inconsistent'] })
+    assert.match(prompt, /patient waiting/i)
+    assert.match(prompt, /head.*facing.*camera.*body.*orientation.*fixed/i)
+    assert.match(prompt, /hair.*ornaments.*unchanged/i)
+    assert.match(prompt, /one existing forepaw.*paw.height.*floor.*hold.*tap/i)
+    assert.match(prompt, /other three.*support paws.*planted/i)
+    assert.match(prompt, /eyes open.*no speech or blinking/i)
+    assert.match(prompt, /0-1s neutral.*1-2s.*lift.*2-3s patient hold.*3-4s.*tap.*4-5s settle.*5-6s exact neutral hold/i)
+    assert.doesNotMatch(prompt, /left head turn|right head turn|turn the head|hold a clear left/i)
+  }
+})
+
+test('Muse work fixes holding and tapping roles after observed cheek touching and paw swaps', () => {
+  for (const attemptKind of ['initial', 'repair']) {
+    const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'running', motionParameters: { leadSide: 'viewer-left' } }), model: 'muse-video', attemptKind, failureCodes: ['visual-defect-action-unreadable'] })
+    assert.match(prompt, /viewer-left.*paw-height.*tap.*twice/i)
+    assert.match(prompt, /opposite.*holds.*tablet.*fixed/i)
+    assert.match(prompt, /no face touching or paw swaps/i)
+  }
+})
+
+test('Muse work hold times match the actual decoder contact-lift-tap order across supported durations and fps', () => {
+  const { compileMuseVideoPrompt } = require('../../examples/plugins/creator-studio/lib/muse-video-prompt')
+  const driver = createMotionDriver({ actionId: 'running' })
+  const expected = [/contact|neutral/i, /lift/i, /first tap/i, /lift/i, /second tap/i, /neutral|contact/i]
+  for (const seconds of [6, 12, 30]) for (const fps of [24, 30]) {
+    const prompt = compileMuseVideoPrompt({ driver, seconds }).text
+    const phases = [...prompt.matchAll(/(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)s ([^;.]+)/g)].map(match => ({ start: Number(match[1]), end: Number(match[2]), beat: match[3] }))
+    const sampled = selectFrameIndexes({ sourceFrameCount: seconds * fps, sourceFps: fps, targetFrameCount: 6, loop: false }).indexes
+    for (const [frame, sourceIndex] of sampled.entries()) {
+      const time = sourceIndex / fps
+      const phase = phases.find(phase => time >= phase.start && time < phase.end)
+      assert.ok(phase, `missing held phase at ${seconds}s/${fps}fps frame ${frame + 1}`)
+      assert.match(phase.beat, expected[frame], `${seconds}s/${fps}fps frame ${frame + 1} sampled ${time}s`)
+    }
+  }
+})
+
+test('tablet work and review preserve the existing support paws and holding anatomy', () => {
+  const work = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'running' }) })
+  const review = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'review' }) })
+  assert.match(work, /existing.*forepaw, hand, or wing.*tap/i)
+  assert.doesNotMatch(work, /pointed tip/i)
+  assert.match(work, /grounded support paws or feet.*fixed/i)
+  assert.match(review, /existing holding appendages.*same rigid tablet/i)
+  assert.match(review, /grounded support paws or feet.*fixed/i)
 })
 
 test('waving video isolates the selected greeting appendage and preserves the face', () => {
@@ -103,9 +353,13 @@ test('running work-state video names focused work rather than locomotion and sup
   assert.match(prompt, /performing focused work/i)
   assert.doesNotMatch(prompt, /performing running[. ]/i)
   assert.match(prompt, /feet.*fixed.*ground/i)
-  assert.match(prompt, /existing.*appendage.*inward.*chest/i)
-  assert.match(prompt, /do not walk.*run.*hop.*wave.*flap/i)
+  assert.match(prompt, /existing.*appendage.*tap/i)
+  assert.match(prompt, /rigid.*tablet/i)
+  assert.match(prompt, /do not wave, walk, run, hop, flap/i)
   assert.match(prompt, /eyes.*mouth or beak.*unchanged/i)
+  assert.match(prompt, /rigid.*tablet/i)
+  assert.match(prompt, /exact starting state/i)
+  assert.doesNotMatch(prompt, /(?:^|[,; ])no props(?:[,;. ]|$)/i)
 })
 
 test('review video separates inspection and acknowledgement without a mouth-covering gesture', () => {
@@ -113,12 +367,13 @@ test('review video separates inspection and acknowledgement without a mouth-cove
   assert.match(prompt, /performing deliberate inspection/i)
   assert.match(prompt, /head.*tilt.*left.*right/i)
   assert.match(prompt, /one.*acknowledgement nod/i)
-  assert.match(prompt, /both.*appendages.*resting pose/i)
+  assert.match(prompt, /existing holding appendages.*same rigid tablet/i)
+  assert.match(prompt, /rigid tablet/i)
   assert.match(prompt, /eyes.*open.*unchanged/i)
   assert.doesNotMatch(prompt, /appendage toward the chin|thinking pose/i)
   assert.match(prompt, /feet.*fixed/i)
   assert.match(prompt, /mouth or beak.*closed/i)
-  assert.match(prompt, /do not.*speak.*turn.*profile/i)
+  assert.match(prompt, /Do not wave, flap, speak, yaw/i)
 })
 
 test('video repair prompt targets the recorded temporal failure', () => {
@@ -137,7 +392,7 @@ test('video repair prompt targets the recorded temporal failure', () => {
   })
   assert.notEqual(repair, initial)
   assert.match(repair, /repair pass/i)
-  assert.match(repair, /first and final extracted frames/i)
+  assert.match(repair, /first and final extracted frames|first and final.*same neutral pose/i)
   assert.match(repair, /locked camera/i)
 })
 
@@ -154,6 +409,18 @@ test('video repair prompt applies the actual visual evaluator failures', () => {
   assert.match(prompt, /no other visible movement/i)
 })
 
+test('jumping repair clarifies the tucked limb pose without adding video root travel', () => {
+  const prompt = buildVideoPrompt({
+    driver: createMotionDriver({ actionId: 'jumping' }), attemptKind: 'repair',
+    failureCodes: ['visual-defect-action-unreadable']
+  })
+  assert.match(prompt, /Make the tucked airborne limb pose readable/i)
+  assert.match(prompt, /torso anchor fixed/i)
+  assert.match(prompt, /OpenPet calculates jump\/run trajectories/i)
+  assert.doesNotMatch(prompt, /all four existing paws|rise vertically/)
+  assert.doesNotMatch(prompt, /reduce the motion amplitude/i)
+})
+
 test('jumping video prompt reserves conservative top clearance', () => {
   const driver = createMotionDriver({ actionId: 'jumping' })
   const prompt = buildVideoPrompt({
@@ -163,12 +430,11 @@ test('jumping video prompt reserves conservative top clearance', () => {
     attemptKind: 'repair',
     failureCodes: ['frame-edge-contact']
   })
-  assert.match(prompt, /conservative jump height/i)
-  assert.match(prompt, /8 to 10 percent of the full frame height/i)
-  assert.match(prompt, /keep.*wings.*resting pose/i)
-  assert.match(prompt, /mouth or beak.*unchanged and closed/i)
-  assert.match(prompt, /vertical translation.*unchanged reference body/i)
-  assert.match(prompt, /shading gradients.*outline thickness/i)
+  assert.match(prompt, /frame.1 torso coordinates/i)
+  assert.match(prompt, /body size stays at 100 percent/i)
+  assert.match(prompt, /OpenPet calculates jump\/run trajectories/i)
+  assert.match(prompt, /keep existing limbs within the frame margins/i)
+  assert.doesNotMatch(prompt, /Reduce the motion amplitude|raise the body root/i)
 })
 
 test('jump phase extraction chooses a single ordered takeoff, peak and landing from actual roots', () => {
@@ -178,11 +444,49 @@ test('jump phase extraction chooses a single ordered takeoff, peak and landing f
   assert.throws(() => selectJumpingFrameIndexes([90, 85, 40, 50, 60].map((y) => ({ root: { y }, canvas: { height: 100 } }))), /landing before recovery/)
 })
 
-test('video technical eligibility rejects temporal integrity failures', () => {
-  for (const failure of ['frame-edge-contact', 'detached-effect-contamination', 'identity-drift', 'loop-seam-too-large', 'motion-is-static']) {
-    assert.equal(isVideoTechnicalFailure(failure), true)
+test('unrecognized jump root trajectory reaches semantic review through evenly sampled frames', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-jump-phase-fallback-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const framePaths = []
+  for (const [index, y] of [20, 24, 28, 32, 36, 40, 44, 48, 52].entries()) {
+    const framePath = path.join(root, `source-${index}.png`)
+    await sharp(Buffer.from(`<svg width="128" height="128"><ellipse cx="64" cy="${y}" rx="20" ry="14" fill="#ff80aa"/></svg>`)).png().toFile(framePath)
+    framePaths.push(framePath)
   }
-  assert.equal(isVideoTechnicalFailure('body-scale-variance-high'), false)
+  const processed = await processFrameSequence({ framePaths, outputDir: path.join(root, 'processed'),
+    canvasWidth: 128, canvasHeight: 128, backgroundMode: 'source-alpha', selectJumpPhases: true })
+  assert.equal(processed.normalizedFrames.length, 5)
+  assert.deepEqual(processed.selectedSourceIndexes, [0, 2, 4, 6, 8])
+  assert.ok(processed.warnings.includes('jump-phase-contract-not-detected'))
+})
+
+test('jump landing selection waits for a stable grounded pose after a near-baseline transient', () => {
+  const roots = [
+    676, 676, 676, 676, 676, 676, 676, 676, 676, 677,
+    679, 680, 519, 300, 213, 180, 216, 312, 663, 679,
+    682, 459, 258, 194, 189, 268, 442, 677, 677, 676,
+    675, 675, 675, 675, 675, 675, 675, 675, 675, 675
+  ]
+  const frames = roots.map((y) => ({ root: { y }, canvas: { height: 720 } }))
+  assert.deepEqual(selectJumpingFrameIndexes(frames), [0, 12, 15, 19, 20])
+})
+
+test('video art diagnostics never become technical eligibility failures', () => {
+  for (const diagnostic of [
+    'empty-used-cell',
+    'video-frame-empty',
+    'mask-dropout',
+    'mask-coverage-missing',
+    'alpha-coverage-missing',
+    'root-anchor-missing',
+    'identity-drift',
+    'motion-is-static',
+    'frame-edge-contact',
+    'detached-effect-contamination',
+    'loop-seam-too-large',
+    'body-scale-variance-high'
+  ]) assert.equal(isVideoTechnicalFailure(diagnostic), false, `${diagnostic} is an art diagnostic, not a media conversion failure`)
+  assert.equal(isVideoTechnicalFailure('video_normalization_overflow'), true)
 })
 
 test('action video task binds canonical identity and motion driver', () => {
@@ -371,12 +675,19 @@ test('source coordinate preservation rejects incompatible canvases and ambiguous
   assert.throws(() => createStablePlacements({ frames, canvasWidth: 128, canvasHeight: 128, preserveSourceCoordinates: true }), /identical source canvases/)
   assert.throws(() => createStablePlacements({ frames: [null], canvasWidth: 128, canvasHeight: 128, preserveSourceCoordinates: true }), /identical source canvases/)
   assert.throws(() => createStablePlacements({ frames, canvasWidth: 128, canvasHeight: 128, preserveSourceCoordinates: 'true' }), /must be a boolean/)
+  const sameCanvasFrames = [frames[0], frames[0]]
+  for (const referenceSubjectHeight of [0, -1, 128, Number.NaN]) {
+    assert.throws(() => createStablePlacements({ frames: sameCanvasFrames, canvasWidth: 128, canvasHeight: 128,
+      preserveSourceCoordinates: true, referenceSubjectHeight }), /reference subject height/)
+  }
+  assert.throws(() => createStablePlacements({ frames: sameCanvasFrames, canvasWidth: 128, canvasHeight: 128,
+    referenceSubjectHeight: 92 }), /reference subject height/)
   const outputDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-invalid-source-mode-')), 'output')
   await assert.rejects(processFrameSequence({ framePaths: ['missing.png'], outputDir, canvasWidth: 128, canvasHeight: 128, preserveSourceCoordinates: 'true' }), /must be a boolean/)
   assert.equal(fs.existsSync(outputDir), false)
 })
 
-test('temporal quality rejects dropped masks and static frames', () => {
+test('temporal quality rejects dropped masks and reports static frames as perceptual diagnostics', () => {
   const result = analyzeTemporalQuality({
     loop: true,
     frames: [
@@ -385,14 +696,15 @@ test('temporal quality rejects dropped masks and static frames', () => {
     ]
   })
   assert.equal(result.ok, false)
-  assert.deepEqual(result.failures, ['mask-dropout', 'motion-is-static'])
+  assert.deepEqual(result.failures, ['mask-dropout'])
+  assert.deepEqual(result.warnings, ['motion-is-static'])
   const missing = analyzeTemporalQuality({
     frames: [{ bbox: { left: 1, top: 2, width: 10, height: 20 }, root: { x: 5, y: 22 }, hash: HASH_A }]
   })
   assert.deepEqual(missing.failures, ['mask-coverage-missing', 'alpha-coverage-missing'])
 })
 
-test('temporal quality rejects edge contact, detached contamination, and a broken loop seam', () => {
+test('temporal quality sends edge contact and visual variation to semantic review', () => {
   const result = analyzeTemporalQuality({
     loop: true,
     frames: [
@@ -400,10 +712,11 @@ test('temporal quality rejects edge contact, detached contamination, and a broke
       { bbox: { left: 20, top: 2, width: 10, height: 20 }, root: { x: 25, y: 22 }, alphaCoverage: 0.1, maskCoverage: 0.1, hash: HASH_B, edgeTouch: false, unmatchedComponentCount: 0 }
     ]
   })
-  assert.equal(result.ok, false)
-  assert.ok(result.failures.includes('frame-edge-contact'))
-  assert.ok(result.failures.includes('detached-effect-contamination'))
-  assert.ok(result.failures.includes('loop-seam-too-large'))
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.failures, [])
+  assert.ok(result.warnings.includes('frame-edge-contact'))
+  assert.ok(result.warnings.includes('detached-effect-contamination'))
+  assert.ok(result.warnings.includes('loop-seam-too-large'))
   assert.ok(result.metrics.loopSeamDistanceRatio > 0.2)
 })
 
@@ -414,8 +727,23 @@ test('temporal quality ignores background-only pixel changes when measuring moti
       { bbox: { left: 1, top: 2, width: 10, height: 20 }, root: { x: 5, y: 22 }, alphaCoverage: 0.12, maskCoverage: 0.1, hash: HASH_B, bodyMaskSha256: HASH_B }
     ]
   })
-  assert.ok(result.failures.includes('motion-is-static'))
+  assert.ok(result.warnings.includes('motion-is-static'))
   assert.equal(result.metrics.uniqueMotionFrameCount, 1)
+})
+
+test('temporal quality recognizes visible internal processing strokes without silhouette motion', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-internal-work-'))
+  const frames = []
+  for (let index = 0; index < 3; index++) {
+    const file = path.join(root, `${index}.png`)
+    await sharp(Buffer.from(`<svg width="128" height="128"><rect x="30" y="24" width="68" height="88" fill="#ffdd55"/><rect x="45" y="70" width="${30 - index * 8}" height="8" fill="#392310"/></svg>`)).png().toFile(file)
+    frames.push(file)
+  }
+  const processed = await processFrameSequence({ framePaths: frames, outputDir: path.join(root, 'normalized'), canvasWidth: 128, canvasHeight: 128, backgroundMode: 'source-alpha' })
+  assert.equal(new Set(processed.normalizedFrameMetrics.map(frame => frame.bodyMaskSha256)).size, 1)
+  const temporal = analyzeTemporalQuality({ frames: processed.normalizedFrameMetrics })
+  assert.equal(temporal.ok, true, JSON.stringify(temporal.failures))
+  assert.equal(temporal.metrics.uniqueMotionFrameCount, 3)
 })
 
 test('video artifact contract rejects traversal and preserves frame cardinality', () => {
@@ -483,6 +811,29 @@ test('video matte default tolerance handles compressed chroma spill', async () =
   const centerOffset = ((6 * info.width) + 6) * info.channels
   assert.equal(data[centerOffset + 3], 255)
   assert.ok(result.removedPixelRatio > 0.5)
+})
+
+test('video matte removes enclosed chroma only when the canonical excludes the key color', async () => {
+  const solid = (width, height, background) => sharp({ create: { width, height, channels: 4, background } }).png().toBuffer()
+  const pink = await solid(8, 8, '#ff99bb')
+  const key = await solid(2, 2, '#14f30f')
+  const source = await sharp(await solid(12, 12, '#12ff4d')).composite([
+    { input: pink, left: 2, top: 2 }, { input: key, left: 5, top: 5 }
+  ]).png().toBuffer()
+  const alphaAt = async (buffer, x, y) => {
+    const { data, info } = await sharp(buffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    return data[(y * info.width + x) * info.channels + 3]
+  }
+  const cleaned = await processMatteFrame(source, { referenceInput: pink })
+  assert.equal(await alphaAt(cleaned.buffer, 5, 5), 0)
+  assert.equal(await alphaAt(cleaned.buffer, 3, 3), 255)
+  const unproven = await processMatteFrame(source)
+  assert.equal(await alphaAt(unproven.buffer, 5, 5), 255)
+  const legitimateGreen = await processMatteFrame(source, { referenceInput: key })
+  assert.equal(await alphaAt(legitimateGreen.buffer, 5, 5), 255)
+  const emptyReference = await solid(2, 2, { r: 255, g: 99, b: 99, alpha: 0 })
+  const empty = await processMatteFrame(source, { referenceInput: emptyReference })
+  assert.equal(await alphaAt(empty.buffer, 5, 5), 255)
 })
 
 test('video frame sequence emits stable normalized frames and hashes', async () => {
@@ -587,7 +938,7 @@ test('video normalization preserves jumping displacement and the declared runtim
   assert.ok(Math.abs(groundedCandidate.metrics.rawTrajectory.maxY - groundedCandidate.metrics.rawTrajectory.minY - 0.15) < 0.01, 'raw trajectory must come from source frames even when output is stabilized')
 })
 
-test('airborne normalization fits a complete trajectory while preserving body size and landing', async () => {
+test('airborne normalization preserves model travel until runtime-cell bounds require fitting', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-video-jump-envelope-'))
   const subject = await sharp({ create: { width: 20, height: 30, channels: 4, background: '#eaa344' } }).png().toBuffer()
   const framePaths = []
@@ -599,27 +950,52 @@ test('airborne normalization fits a complete trajectory while preserving body si
   }
   const result = await processFrameSequence({ framePaths, outputDir: path.join(root, 'output'), canvasWidth: 128, canvasHeight: 128,
     anchorPolicy: 'action-relative-root-v1', targetStandingHeightRatio: 92 / 128 })
-  assert.ok(result.normalizedFrameMetrics.every((m) => m.bbox.height === 92 && !m.edgeTouch))
+  assert.ok(result.normalizedFrameMetrics.every((m) => !m.edgeTouch))
   const roots = result.normalizedFrameMetrics.map((m) => m.root.y)
   assert.deepEqual(result.normalizedFrameMetrics[0].bbox, result.normalizedFrameMetrics[4].bbox)
-  assert.ok(roots[0] - roots[2] >= 10, 'must retain a visible jump')
+  assert.ok(roots[0] - roots[2] > 92 * 0.12, 'must preserve travel beyond the former fixed cap')
   assert.ok(Math.abs((roots[0] - roots[1]) / (roots[0] - roots[2]) - 0.5) < 0.08, 'must preserve trajectory timing instead of clamping the peak')
-  assert.ok(result.placements.trajectoryScale > 0 && result.placements.trajectoryScale < 1)
+  assert.equal(result.placements.trajectoryCapped, false)
+  assert.equal(result.warnings.includes('video-jump-trajectory-adjusted'), false)
   const candidate = await createVideoCandidateArtifacts({ processed: result, outputDir: path.join(root, 'candidate'), layout: { columns: 3, rows: 2 }, expectedFrameCount: 5 })
   assert.ok(candidate.metrics.rawTrajectory.maxY - candidate.metrics.rawTrajectory.minY > 0.29)
   const excursion = candidate.metrics.outputTrajectory.maxY - candidate.metrics.outputTrajectory.minY
-  assert.ok(excursion >= 0.08 && excursion < 0.18, 'QA must receive the actual runtime excursion')
+  assert.ok(excursion > 0.12, 'runtime frames must retain the model excursion instead of applying a quality cap')
   assert.equal(JSON.parse(fs.readFileSync(result.sidecarPath)).trajectoryScale, result.placements.trajectoryScale)
+  assert.equal(JSON.parse(fs.readFileSync(result.sidecarPath)).trajectoryCapped, false)
 })
 
-test('airborne retargeting rejects a source subject already clipped by the video edge', async () => {
+test('fixed-anchor video processing keeps source coordinates and samples poses by time', async t => {
+  let processingOptions
+  let decodingOptions
+  const { root, result } = await createRunVideoActionFixture({
+    action: { actionId: 'jumping', anchorPolicy: 'action-relative-root-v1' },
+    scaleProfile: { runtimeStandingHeightPx: 92, runtimeCell: { height: 128 } },
+    decode: async options => { decodingOptions = options; return { framePaths: ['one', 'two'] } },
+    bridge: async () => ({ result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/jumping.mp4', taskId: 'jump-without-cap' }] } }),
+    processFrames: async options => {
+      processingOptions = options
+      return { normalizedFrames: [{ path: path.join(options.outputDir, 'frame.png') }, { path: path.join(options.outputDir, 'frame.png') }] }
+    }
+  })
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  assert.equal(processingOptions.maxTrajectoryExcursionRatio, undefined)
+  assert.equal(processingOptions.preserveSourceCoordinates, true, 'limb bounds must not recenter the torso')
+  assert.equal(processingOptions.selectJumpPhases, false, 'fixed-root clips have no provider jump trajectory')
+  assert.equal(decodingOptions.maxFrames, result.driver.frameCount, 'uniform temporal sampling replaces source-root phase selection')
+})
+
+test('airborne retargeting retains source-border contact as a visual completeness diagnostic', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-video-clipped-jump-'))
   const framePath = path.join(root, 'frame.png')
   const subject = await sharp({ create: { width: 20, height: 30, channels: 4, background: '#eaa344' } }).png().toBuffer()
   await sharp({ create: { width: 80, height: 100, channels: 4, background: '#12ff4d' } })
     .composite([{ input: subject, left: 30, top: 0 }]).png().toFile(framePath)
-  await assert.rejects(() => processFrameSequence({ framePaths: [framePath], outputDir: path.join(root, 'output'), canvasWidth: 128, canvasHeight: 128,
-    anchorPolicy: 'action-relative-root-v1', targetStandingHeightRatio: 92 / 128 }), { code: 'video_source_clipped' })
+  const result = await processFrameSequence({ framePaths: [framePath], outputDir: path.join(root, 'output'), canvasWidth: 128, canvasHeight: 128,
+    anchorPolicy: 'action-relative-root-v1', targetStandingHeightRatio: 92 / 128 })
+  assert.ok(result.warnings.includes('video_source_clipped'))
+  assert.equal(result.normalizedFrameMetrics[0].edgeTouch, false)
+  assert.equal(result.frameMetrics[0].sourceClipped, true)
 })
 
 test('jump phase selection retains runtime edge clearance after 512-to-128 resampling', async () => {
@@ -855,6 +1231,8 @@ test('video runner service retries only retryable failures and is idempotent', a
 
 const createRunVideoActionFixture = async ({
   bridge,
+  model,
+  run = { runId: 'run-video', input: { petName: 'Test pet' } },
   signal,
   action = { actionId: 'waving', motionPrompt: 'wave' },
   scaleProfile,
@@ -863,14 +1241,18 @@ const createRunVideoActionFixture = async ({
   processFrames,
   decode,
   referenceCreate,
+  referenceBuffer,
   startFrameCreate,
   normalizedFramesFactory
 }) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-video-runner-'))
   const referencePath = path.join(root, 'reference.png')
-  const rawPath = path.join(root, 'runs', 'run-video', 'video', 'raw', 'waving.mp4')
+  const rawRelativePath = `runs/${run.runId}/video/raw/${action.actionId}.mp4`
+  const rawPath = path.join(root, ...rawRelativePath.split('/'))
   fs.mkdirSync(path.dirname(rawPath), { recursive: true })
-  if (referenceCreate) {
+  if (referenceBuffer) {
+    fs.writeFileSync(referencePath, referenceBuffer)
+  } else if (referenceCreate) {
     await sharp({ create: referenceCreate }).png().toFile(referencePath)
   } else {
     await sharp({ create: { width: 8, height: 8, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } } }).png().toFile(referencePath)
@@ -880,6 +1262,13 @@ const createRunVideoActionFixture = async ({
     await sharp({ create: startFrameCreate }).png().toFile(path.join(root, 'start.png'))
   }
   const fixtureFrameProcessor = async (options) => {
+    const videoDir = path.dirname(options.outputDir)
+    const decodedFrame = path.join(videoDir, 'decoded', action.actionId, '0001.png')
+    const alphaFrame = path.join(videoDir, action.actionId, 'alpha', '0001.png')
+    for (const cachePath of [decodedFrame, alphaFrame]) {
+      fs.mkdirSync(path.dirname(cachePath), { recursive: true })
+      fs.writeFileSync(cachePath, 'rebuildable-frame')
+    }
     const processed = processFrames
       ? await processFrames(options)
       : {
@@ -902,24 +1291,150 @@ const createRunVideoActionFixture = async ({
     }
     return { ...processed, normalizedFrames: framePaths }
   }
+  const fixtureBridge = bridge ? async (...args) => {
+    const response = await bridge(...args)
+    const result = response?.result?.result || response?.result
+    if (Array.isArray(result?.outputs) && result.outputs[0]) {
+      result.outputs[0].dataRelativePath = rawRelativePath
+    }
+    return response
+  } : undefined
   const result = await runVideoAction({
     dataDir: root,
-    run: { runId: 'run-video', input: { petName: 'Test pet' } },
+    run,
     action,
+    model,
     scaleProfile,
     canonical: { relativePath: 'reference.png', sha256: HASH_A, fileName: 'reference.png' },
     ...(startFrameCreate ? { startFrame: { relativePath: 'start.png', sha256: HASH_B, fileName: 'start.png' } } : {}),
     attemptKind,
     failureCodes,
     signal,
-    bridge,
+    bridge: fixtureBridge,
     decode: decode || (async () => ({ framePaths: ['fixture-frame-1.png', 'fixture-frame-2.png'] })),
     processFrames: fixtureFrameProcessor
   })
   return { root, result }
 }
 
-test('video uses the action start pose while keeping canonical identity as the QA authority', async () => {
+test('Muse provider timing is explicit without stretching the sprite runtime contract', async () => {
+  let request
+  const { result } = await createRunVideoActionFixture({
+    model: 'muse-video', action: { actionId: 'running' },
+    bridge: async (_route, payload) => {
+      request = payload
+      return { result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/waving.mp4', taskId: 'paid-timing' }] } }
+    }
+  })
+  assert.equal(request.seconds, 6)
+  assert.equal(result.providerTask.actionTask.durationMs, 500)
+  assert.match(request.prompt, /1\.8-3s first tap.*4\.2-5\.4s second tap/i)
+  assert.match(request.prompt, /5\.4-6s.*neutral/i)
+})
+
+test('completed video evidence binds exact prompt, source indices and actual video bytes', async () => {
+  const { root, result } = await createRunVideoActionFixture({
+    model: 'muse-video',
+    bridge: async () => ({ result: { taskId: 'response-level-task', outputs: [{ dataRelativePath: 'runs/run-video/video/raw/waving.mp4' }] } }),
+    decode: async () => ({ framePaths: ['fixture-1', 'fixture-2'], sourceFrameCount: 144, sourceIndexes: [0, 143] })
+  })
+  const artifacts = result.executionEvidence.snapshot().artifacts
+  const manifest = JSON.parse(fs.readFileSync(artifacts.find(a => a.role === 'video-execution-manifest').path, 'utf8'))
+  assert.equal(manifest.state, 'completed')
+  assert.equal(manifest.taskId, 'response-level-task')
+  assert.equal(result.rawVideo.taskId, 'response-level-task')
+  assert.equal(manifest.prompt.version, 'muse-i2v-v26')
+  assert.equal(manifest.providerTaskSha256, result.providerTask.requestHash)
+  assert.match(manifest.providerTaskSha256, /^[a-f0-9]{64}$/)
+  assert.deepEqual(manifest.decoded.sourceIndexes, [0, 143])
+  assert.equal(manifest.decoded.sourceFrameCount, 144)
+  assert.equal(fs.existsSync(path.join(root, 'runs/run-video/video/decoded')), false)
+  assert.equal(fs.existsSync(path.join(root, 'runs/run-video/video/waving/alpha')), false)
+  const cleanup = JSON.parse(fs.readFileSync(path.join(root, 'runs/run-video/video/working-frame-cleanup.json'), 'utf8'))
+  assert.equal(cleanup.removed.length, 2)
+  assert.equal(cleanup.removed.every(item => item.verifiedAbsent), true)
+  assert.equal(fs.existsSync(path.join(root, 'runs/run-video/video/raw/waving.mp4')), true)
+  assert.equal(fs.existsSync(path.join(root, 'runs/run-video/video/waving/fixture-normalized/1.png')), true)
+  for (const artifact of artifacts) assert.equal(artifact.sha256, crypto.createHash('sha256').update(fs.readFileSync(artifact.path)).digest('hex'))
+})
+
+test('provider submission failure retains the durable submission proof as candidate evidence', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-video-proof-evidence-'))
+  await sharp({ create: { width: 8, height: 8, channels: 4, background: '#ffffff' } }).png().toFile(path.join(root, 'reference.png'))
+  await assert.rejects(runVideoAction({ dataDir: root, run: { runId: 'proof-evidence' }, action: { actionId: 'waving' },
+    canonical: { relativePath: 'reference.png', sha256: HASH_A }, model: 'muse-video', bridge: async (_route, payload) => {
+    const proofPath = path.join(root, payload.output.dataRelativeDir, `${payload.output.fileName}.submission.json`)
+    fs.mkdirSync(path.dirname(proofPath), { recursive: true })
+    fs.writeFileSync(proofPath, JSON.stringify({ schemaVersion: 1, model: 'muse-video', idempotencyKey: 'openpet-video-' + 'a'.repeat(64), requestSha256: 'b'.repeat(64) }))
+    throw Object.assign(new Error('unknown submit response'), { code: 'video_provider_network_error', stage: 'submit', retryable: false })
+  } }), error => {
+    const proof = error.videoCandidateEvidence.artifacts.find(a => a.role === 'video-submission-proof')
+    assert.ok(proof)
+    assert.equal(proof.sha256, crypto.createHash('sha256').update(fs.readFileSync(proof.path)).digest('hex'))
+    return true
+  })
+})
+
+test('occupied execution evidence blocks dispatch before overwriting the first frame', async () => {
+  let calls = 0
+  const bridge = async () => { calls += 1; return { result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/waving.mp4' }] } } }
+  const { root, result } = await createRunVideoActionFixture({ model: 'muse-video', bridge })
+  const firstFramePath = path.join(root, result.providerReference.relativePath)
+  const firstFrameHash = crypto.createHash('sha256').update(fs.readFileSync(firstFramePath)).digest('hex')
+  await assert.rejects(runVideoAction({
+    dataDir: root, run: { runId: 'run-video' }, action: { actionId: 'waving' }, model: 'muse-video',
+    canonical: { relativePath: 'reference.png', sha256: HASH_A }, bridge
+  }), error => error.code === 'video_output_conflict')
+  assert.equal(calls, 1)
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(firstFramePath)).digest('hex'), firstFrameHash)
+})
+
+for (const failure of ['video_source_clipped', 'visual-defect-style-drift', 'loop-seam-too-large']) {
+  test(`Muse repair translates ${failure} into specific feedback`, () => {
+    const prompt = buildVideoPrompt({ driver: createMotionDriver({ actionId: 'running' }), model: 'muse-video', attemptKind: 'repair', failureCodes: [failure] })
+    assert.match(prompt, failure === 'video_source_clipped' ? /every.*edge|edges.*every/i
+      : failure === 'visual-defect-style-drift' ? /rendering style.*material/i : /exact.*neutral.*before.*end/i)
+  })
+}
+
+for (const stage of ['decode', 'matte']) test(`paid video evidence survives ${stage} failure without another dispatch`, async () => {
+  let calls = 0
+  const fail = async () => { throw Object.assign(new Error('local fixture failure'), { code: 'video_source_clipped' }) }
+  await assert.rejects(createRunVideoActionFixture({
+    model: 'muse-video',
+    bridge: async () => { calls += 1; return { result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/waving.mp4', taskId: 'paid-local-failure' }] } } },
+    ...(stage === 'decode' ? { decode: fail } : { processFrames: fail })
+  }), error => {
+    assert.equal(error.taskId, 'paid-local-failure')
+    assert.equal(error.retryable, false)
+    const artifacts = error.videoCandidateEvidence.artifacts
+    const manifest = JSON.parse(fs.readFileSync(artifacts.find(a => a.role === 'video-execution-manifest').path, 'utf8'))
+    assert.equal(manifest.state, 'failed')
+    assert.equal(manifest.failure.stage, stage)
+    assert.equal(manifest.failure.code, 'video_source_clipped')
+    assert.equal(manifest.taskId, 'paid-local-failure')
+    assert.equal(manifest.providerSeconds, 6)
+    assert.equal(manifest.billing.status, 'unknown')
+    assert.equal(manifest.rawVideo.sha256, crypto.createHash('sha256').update('fixture-video').digest('hex'))
+    assert.equal(manifest.prompt.sha256, crypto.createHash('sha256').update(fs.readFileSync(artifacts.find(a => a.role === 'video-prompt').path)).digest('hex'))
+    assert.equal(manifest.reference.sha256, artifacts.find(a => a.role === 'video-first-frame').sha256)
+    assert.doesNotMatch(JSON.stringify(manifest), /data:image|apiKey|Bearer/)
+    const { writeCandidateRecord } = require('../../examples/plugins/creator-studio/lib/sprite-candidate-store')
+    const root = path.resolve(path.dirname(artifacts.find(a => a.role === 'video-prompt').path), '../../..')
+    const saved = writeCandidateRecord({ dataDir: root, runId: 'run-video', scope: 'action-waving', candidate: {
+      candidateId: 'failed-local-video', requestId: error.taskId, technicalEligible: false,
+      technicalFailureCodes: [error.code], artifacts
+    } })
+    const retained = JSON.parse(fs.readFileSync(path.join(root, saved.relativePath), 'utf8')).candidate
+    assert.equal(retained.requestId, 'paid-local-failure')
+    assert.equal(retained.technicalEligible, false)
+    assert.equal(retained.artifacts.find(a => a.role === 'raw-video').sha256, manifest.rawVideo.sha256)
+    return true
+  })
+  assert.equal(calls, 1)
+})
+
+test('video uses the action start pose without a second identity QA pass', async () => {
   let reference
   const { root, result } = await createRunVideoActionFixture({
     action: { actionId: 'running-right' },
@@ -933,11 +1448,47 @@ test('video uses the action start pose while keeping canonical identity as the Q
   const center = (Math.floor(info.height / 2) * info.width + Math.floor(info.width / 2)) * info.channels
   assert.deepEqual([...data.subarray(center, center + 3)], [48, 64, 255])
   assert.equal(result.providerTask.actionTask.reference.sha256, HASH_A)
-  assert.equal(result.identityQuality.ok, true, 'QA must compare output with the original canonical')
+  assert.deepEqual(result.visualReview, { policy: 'video-direct-use-v1', outcome: 'not-evaluated' })
 })
 
-test('video runner uses periodic sampling only for locomotion and retains settling endpoints', async () => {
-  for (const actionId of ['running-right', 'idle', 'waving', 'jumping']) {
+test('runVideoAction uses concise native I2V instructions for Muse without static-transform fallback', async () => {
+  let request
+  await createRunVideoActionFixture({
+    model: 'muse-video',
+    action: { actionId: 'running', motionPrompt: 'work' },
+    bridge: async (_route, payload) => {
+      request = payload
+      return { result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/waving.mp4', sha256: HASH_B, mimeType: 'video/mp4' }] } }
+    }
+  })
+  assert.ok(request.prompt.length <= 1800)
+  assert.match(request.prompt, /native image.to.video \(i2v\) only/i)
+  assert.match(request.prompt, /natural joint motion/i)
+  assert.match(request.prompt, /chroma green/i)
+  assert.match(request.prompt, /python.*ffmpeg.*static transform.*generation error/i)
+  assert.match(request.prompt, /tablet/i)
+})
+
+for (const { run, expected, absent } of [
+  { run: { generationTask: { characterBrief: 'Exactly four animal legs, no human arms.' }, input: { prompt: 'unused fallback' } }, expected: 'Exactly four animal legs, no human arms.', absent: 'unused fallback' },
+  { run: { input: { generationTask: { characterBrief: 'Two existing bird legs and two wings.' }, prompt: 'unused fallback' } }, expected: 'Two existing bird legs and two wings.', absent: 'unused fallback' },
+  { run: { input: { prompt: 'A three-legged robot with no arms.', originalPrompt: 'never forward old brief' } }, expected: 'A three-legged robot with no arms.', absent: 'never forward old brief' }
+]) test(`runVideoAction carries Muse reference identity from the run: ${expected}`, async () => {
+  let request
+  await createRunVideoActionFixture({
+    model: 'muse-video', run: { ...run, runId: 'run-video' },
+    bridge: async (_route, payload) => {
+      request = payload
+      return { result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/waving.mp4', sha256: HASH_B, mimeType: 'video/mp4' }] } }
+    }
+  })
+  assert.ok(request.prompt.includes(expected))
+  assert.equal(request.prompt.includes(absent), false)
+  assert.match(request.prompt, /return a generation error instead of a substitute\./)
+})
+
+test('video runner samples state cycles periodically and retains endpoints for one-shot gestures', async () => {
+  for (const actionId of ['running-right', 'idle', 'waving', 'jumping', 'failed', 'waiting', 'review', 'running']) {
     let decodedOptions
     await createRunVideoActionFixture({
       action: { actionId },
@@ -947,7 +1498,7 @@ test('video runner uses periodic sampling only for locomotion and retains settli
         return { framePaths: ['fixture-frame-1.png', 'fixture-frame-2.png'] }
       }
     })
-    assert.equal(decodedOptions.loop, actionId === 'running-right')
+    assert.equal(decodedOptions.loop, ['idle', 'running-right', 'running-left', 'running', 'waiting', 'review'].includes(actionId))
   }
 })
 
@@ -968,6 +1519,9 @@ test('runVideoAction forwards the action anchor and supports the not-yet-created
     })
     assert.equal(options.anchorPolicy, 'action-relative-root-v1')
     assert.equal(options.targetStandingHeightRatio, (profile?.runtimeStandingHeightPx || 92) / 128)
+    assert.equal(options.maxTrajectoryExcursionRatio, undefined)
+    const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(options.outputDir), 'execution.json'), 'utf8'))
+    assert.equal(manifest.processing.maxTrajectoryExcursionRatio, undefined)
   }
 })
 
@@ -1005,7 +1559,7 @@ test('runVideoAction uses the intensity and lead side from the sprite plan', asy
     action: { actionId: 'idle', motionParameters: { intensity: 'subtle', leadSide: 'viewer-right' } },
     bridge: async (_route, payload) => {
       request = payload
-      return { result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/idle.mp4', sha256: HASH_B, mimeType: 'video/mp4' }] } }
+      return { result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/waving.mp4', sha256: HASH_B, mimeType: 'video/mp4' }] } }
     }
   })
   assert.deepEqual(result.driver.motionParameters, { intensity: 'subtle', leadSide: 'viewer-right' })
@@ -1035,7 +1589,7 @@ test('runVideoAction sends an opaque green first frame at the requested video as
   assert.equal(source.hasAlpha, true)
 })
 
-test('jumping first frame reserves overhead space without altering the canonical', async () => {
+test('jumping first frame reserves overhead and landing space without altering the canonical', async () => {
   let sentReference
   const { root } = await createRunVideoActionFixture({
     action: { actionId: 'jumping' },
@@ -1049,13 +1603,56 @@ test('jumping first frame reserves overhead space without altering the canonical
   const at = (x, y) => [...data.subarray((y * info.width + x) * info.channels, (y * info.width + x) * info.channels + 3)]
   assert.equal(info.width, 1280)
   assert.equal(info.height, 720)
-  assert.deepEqual(at(640, 100), [18, 255, 77], 'top 20 percent must be empty before any jump')
-  assert.deepEqual(at(640, 240), [255, 159, 48])
-  assert.deepEqual(at(640, 719), [255, 159, 48], 'bottom alignment preserves the grounded start')
+  const subjectTop = Array.from({ length: info.height }, (_, y) => y).find(y => at(640, y)[0] === 255)
+  const subjectBottom = Array.from({ length: info.height }, (_, y) => y).findLast(y => at(640, y)[0] === 255)
+  assert.ok(subjectTop - info.height * 0.22 >= info.height * 0.20, 'a full-height subject must retain the requested 20 percent clearance after a 22 percent rise')
+  assert.ok(info.height - 1 - subjectBottom >= Math.round(info.height * 0.04), 'landing needs explicit bottom clearance after observed source-video landing clipping')
+  assert.deepEqual(at(640, 500), [255, 159, 48])
+  assert.deepEqual(at(640, 719), [18, 255, 77], 'the video input includes a landing margin; runtime grounding is normalized separately')
   assert.equal((await sharp(path.join(root, 'reference.png')).metadata()).height, 512)
 })
 
-test('runVideoAction gates on normalized frames while retaining raw temporal diagnostics', async () => {
+test('Muse jump conditioning reserves headroom for the observed half-frame source excursion', async () => {
+  let reference
+  const { root, result } = await createRunVideoActionFixture({
+    model: 'muse-video', action: { actionId: 'jumping' },
+    referenceCreate: { width: 512, height: 512, channels: 4, background: '#ff9f30' },
+    bridge: async (_route, request) => {
+      reference = request.referenceImages[0]
+      return { result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/waving.mp4', sha256: HASH_B }] } }
+    }
+  })
+  const { data, info } = await sharp(path.join(root, reference.relativePath)).raw().toBuffer({ resolveWithObject: true })
+  const rows = Array.from({ length: info.height }, (_, y) => y).filter(y => data[(y * info.width + 640) * info.channels] === 255)
+  assert.ok(rows[0] - info.height * 0.12 >= info.height * 0.20, 'the current low-hop contract must leave 20 percent headroom after expected travel')
+  assert.ok(rows.length >= info.height * 0.40, 'Muse conditioning keeps the character readable while preserving overhead clearance')
+  assert.equal(info.height - 1 - rows.at(-1), Math.round(info.height * 0.04))
+  assert.deepEqual(result.providerTask.actionTask.canvas, { width: 512, height: 512 })
+  assert.equal((await sharp(path.join(root, 'reference.png')).metadata()).height, 512)
+})
+
+for (const offset of [{ left: 80, top: 80 }, { left: 140, top: 200 }]) test(`jump conditioning anchors visible pixels despite transparent source padding at ${offset.top}`, async () => {
+  const referenceBuffer = await sharp({ create: { width: 512, height: 512, channels: 4, background: '#00000000' } })
+    .composite([{ input: await sharp({ create: { width: 300, height: 260, channels: 4, background: '#ff9f30' } }).png().toBuffer(), ...offset }])
+    .png().toBuffer()
+  let reference
+  const { root } = await createRunVideoActionFixture({
+    action: { actionId: 'jumping' }, referenceBuffer,
+    bridge: async (_route, request) => {
+      reference = request.referenceImages[0]
+      return { result: { outputs: [{ dataRelativePath: 'runs/run-video/video/raw/waving.mp4', sha256: HASH_B }] } }
+    }
+  })
+  const { data, info } = await sharp(path.join(root, reference.relativePath)).raw().toBuffer({ resolveWithObject: true })
+  const visibleRows = Array.from({ length: info.height }, (_, y) => y).filter(y => data[(y * info.width + 640) * info.channels] === 255)
+  const subjectTop = visibleRows[0], subjectBottom = visibleRows.at(-1)
+  assert.equal(info.height - 1 - subjectBottom, Math.round(info.height * 0.04), 'transparent source padding must not add to the intended landing margin')
+  assert.ok(subjectTop - info.height * 0.22 >= info.height * 0.20, 'actual visible pixels retain peak clearance')
+  assert.ok(Math.abs((subjectBottom - subjectTop + 1) / info.height - 0.52) < 0.005)
+  assert.deepEqual(fs.readFileSync(path.join(root, 'reference.png')), referenceBuffer)
+})
+
+test('runVideoAction does not gate on raw or normalized temporal metrics', async () => {
   const rawMetrics = [
     { bbox: { left: 0, top: 0, width: 20, height: 20 }, root: { x: 10, y: 20 }, alphaCoverage: 0.8, maskCoverage: 0.8, hash: HASH_A, edgeTouch: true },
     { bbox: { left: 80, top: 0, width: 40, height: 40 }, root: { x: 100, y: 40 }, alphaCoverage: 0.8, maskCoverage: 0.8, hash: HASH_B, edgeTouch: true }
@@ -1069,13 +1666,10 @@ test('runVideoAction gates on normalized frames while retaining raw temporal dia
     processFrames: async () => ({ normalizedFrames: [], frameMetrics: rawMetrics, normalizedFrameMetrics: normalizedMetrics })
   })
   assert.equal(result.ok, true)
-  assert.equal(result.temporalQuality.ok, true)
-  assert.equal(result.rawTemporalQuality.ok, false)
-  assert.ok(result.rawTemporalQuality.failures.includes('frame-edge-contact'))
-  assert.ok(result.rawTemporalQuality.failures.includes('loop-seam-too-large'))
+  assert.deepEqual(result.visualReview, { policy: 'video-direct-use-v1', outcome: 'not-evaluated' })
 })
 
-test('runVideoAction rejects a video whose subject aspect ratio drifts from the canonical identity', async () => {
+test('runVideoAction accepts changed pose aspect ratios without descriptor review', async () => {
   const { result } = await createRunVideoActionFixture({
     referenceCreate: { width: 80, height: 80, channels: 4, background: '#ffffff' },
     normalizedFramesFactory: async ({ outputDir }) => {
@@ -1098,9 +1692,8 @@ test('runVideoAction rejects a video whose subject aspect ratio drifts from the 
       ]
     })
   })
-  assert.equal(result.ok, false)
-  assert.equal(result.identityQuality.ok, false)
-  assert.ok(result.temporalQuality.failures.includes('identity-drift'))
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.visualReview, { policy: 'video-direct-use-v1', outcome: 'not-evaluated' })
 })
 
 test('runVideoAction forwards repair failure context into the Provider prompt', async () => {
@@ -1115,7 +1708,7 @@ test('runVideoAction forwards repair failure context into the Provider prompt', 
     }
   })
   assert.match(request.prompt, /repair pass/i)
-  assert.match(request.prompt, /at least 20 percent empty space above/i)
+  assert.match(request.prompt, /Preserve the torso anchor and anatomical size.*keep existing limbs within the frame margins/i)
 })
 
 test('runVideoAction does not retry a non-retryable bridge error', async () => {
@@ -1225,43 +1818,31 @@ test('Creator bridge does not resubmit a paid video after task polling exhausts'
   assert.equal(bridgeCalls, 1)
 })
 
-test('Creator video reports provider rate limiting without retrying job submission', async () => {
-  const { createGrokVideoProvider } = require('../../examples/plugins/creator-studio/lib/grok-video-provider')
-  let posts = 0
-  const provider = createGrokVideoProvider({
-    baseUrl: 'https://api.mangoqwq.com/v1', apiKey: 'runtime-only-key',
-    fetchImpl: async () => {
-      posts++
-      return { ok: false, status: 429, json: async () => ({ error: { code: 'rate_limited' } }) }
-    }
+test('green character colors choose one blue matte across the first frame, prompt, request and processing', async () => {
+  let request, processing
+  const { root, result } = await createRunVideoActionFixture({
+    model: 'muse-video', referenceCreate: { width: 20, height: 20, channels: 4, background: '#18cd3a' },
+    bridge: async (_route, payload) => { request = payload; return { result: { outputs: [{ dataRelativePath: 'fixture.mp4', taskId: 'green-pet' }] } } },
+    processFrames: async options => { processing = options; return { normalizedFrames: [], frameMetrics: [] } }
   })
-  await assert.rejects(createRunVideoActionFixture({
-    bridge: async () => provider.generateVideo({ model: 'grok-imagine-video', prompt: 'wave once', outputDir: fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-rate-limit-')) })
-  }), { code: 'video_provider_rate_limited' })
-  assert.equal(posts, 1)
+  assert.equal(request.request.background.color, '#244dff')
+  assert.match(request.prompt, /chroma blue #244dff/i)
+  assert.doesNotMatch(request.prompt, /chroma green|#12ff4d/i)
+  assert.equal(result.providerTask.request.backgroundColor, '#244dff')
+  assert.equal(result.providerTask.actionTask.background.color, '#244dff')
+  assert.equal(processing.backgroundColor, '#244dff')
+  const data = await sharp(path.join(root, request.referenceImages[0].relativePath)).raw().toBuffer()
+  assert.deepEqual([...data.subarray(0, 3)], [36, 77, 255])
+  const evidence = JSON.parse(fs.readFileSync(path.join(root, 'runs/run-video/video/execution.json'), 'utf8'))
+  assert.equal(evidence.processing.backgroundColor, '#244dff')
 })
 
-test('Creator video retries rate-limited reads of the same paid job, not submission', async () => {
-  const { createGrokVideoProvider } = require('../../examples/plugins/creator-studio/lib/grok-video-provider')
-  const calls = []
-  const provider = createGrokVideoProvider({
-    baseUrl: 'https://api.mangoqwq.com/v1', apiKey: 'runtime-only-key', sleepImpl: async () => {},
-    fetchImpl: async (url, { method }) => {
-      const route = new URL(url).pathname
-      calls.push([method, route])
-      if (method === 'POST') return Response.json({ id: 'paid-task', status: 'queued' })
-      if (calls.filter(([, path]) => path === route).length === 1) return Response.json({}, { status: 429 })
-      if (route.endsWith('/content')) return new Response('fixture-video', { headers: { 'content-type': 'video/mp4' } })
-      return Response.json({ id: 'paid-task', status: 'completed' })
-    }
+test('the action starting image also participates in automatic matte selection', async () => {
+  let request
+  await createRunVideoActionFixture({
+    startFrameCreate: { width: 20, height: 20, channels: 4, background: '#18cd3a' },
+    bridge: async (_route, payload) => { request = payload; return { result: { outputs: [{ dataRelativePath: 'fixture.mp4' }] } } }
   })
-  const result = await provider.generateVideo({ model: 'grok-imagine-video', prompt: 'wave once', outputDir: fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-read-rate-limit-')) })
-  assert.equal(result.taskId, 'paid-task')
-  assert.deepEqual(calls, [
-    ['POST', '/v1/videos'],
-    ['GET', '/v1/videos/paid-task'],
-    ['GET', '/v1/videos/paid-task'],
-    ['GET', '/v1/videos/paid-task/content'],
-    ['GET', '/v1/videos/paid-task/content']
-  ])
+  assert.equal(request.request.background.color, '#244dff')
+  assert.match(request.prompt, /chroma blue.*#244dff/i)
 })

@@ -1278,7 +1278,7 @@ export function AiPane({
                       ariaLabel="视频 Model"
                       currentModel={videoGenerationConfig?.model || ''}
                       cachedCatalog={activeVideoGenerationConfig?.modelCatalog || { cacheKey: '', models: [], fetchedAt: '', source: 'none' }}
-                      recommendedModels={['grok-imagine-video-1.5', 'grok-imagine-video']}
+                      recommendedModels={['grok-imagine-video-1.5', 'grok-imagine-video', 'muse-video']}
                       saving={saving}
                       statusText={videoModelDiscoverySummary}
                       onSelectModel={(model) => onChangeVideoGeneration({ model })}
@@ -1896,7 +1896,7 @@ export function AiPane({
                     className="text-input"
                     type="number"
                     min={1}
-                    max={200}
+                    max={400}
                     step={1}
                     value={hatchPetAgentConfig.budgets.maxEvaluatorCalls}
                     onChange={(event) => onChangeHatchPetAgent({ budgets: { ...hatchPetAgentConfig.budgets, maxEvaluatorCalls: Number(event.target.value) } })}
@@ -1908,7 +1908,7 @@ export function AiPane({
                     className="text-input"
                     type="number"
                     min={1}
-                    max={200}
+                    max={400}
                     value={hatchPetAgentConfig.budgets.maxProviderCalls}
                     onChange={(event) => onChangeHatchPetAgent({ budgets: { ...hatchPetAgentConfig.budgets, maxProviderCalls: Number(event.target.value) } })}
                   />

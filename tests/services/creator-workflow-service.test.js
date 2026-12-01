@@ -31,6 +31,14 @@ const OFFICIAL_FULL_PET_ACTION_IDS = [
 const LEGACY_PNG_BYTES = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xn9pAAAAAElFTkSuQmCC', 'base64')
 const LEGACY_GIF_BYTES = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')
 
+const createAcceptedFrame = (pluginDataDir, runId, actionId) => {
+  const relativePath = `runs/${runId}/official-row-frames/${actionId}/01.png`
+  const file = path.join(pluginDataDir, relativePath)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, LEGACY_PNG_BYTES)
+  return { relativePath, sha256: crypto.createHash('sha256').update(LEGACY_PNG_BYTES).digest('hex') }
+}
+
 const createReadyHatchPetAgentService = () => ({
   getGenerationReadiness: () => ({
     ok: true,
@@ -73,6 +81,7 @@ const createPluginView = ({
 })
 
 const createHealthCoordinationFixture = ({
+  pluginDataDir = '/tmp/openpet-health-coordination',
   checkHealth = async () => ({ ok: true, code: 'provider_healthy', message: 'ready' }),
   getHealthCacheRevision = () => 0,
   getConfig = () => ({
@@ -114,7 +123,7 @@ const createHealthCoordinationFixture = ({
   const service = createCreatorWorkflowService({
     pluginService: {
       listPlugins: () => [createPluginView()],
-      getPluginCreatorDataDir: () => '/tmp/openpet-health-coordination',
+      getPluginCreatorDataDir: () => pluginDataDir,
       runCommand: async (...args) => {
         commandCalls.push(args)
         return runCommand(...args)
@@ -142,6 +151,24 @@ const createHealthCoordinationFixture = ({
   })
   return { service, commandCalls, referenceBindCalls, referenceApprovalCalls }
 }
+
+test('Creator restores the imported default character after restart for later action generation', async t => {
+  const pluginDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-progressive-restore-'))
+  t.after(() => fs.rmSync(pluginDataDir, { recursive: true, force: true }))
+  const { createRun, writeRun } = require('../../examples/plugins/creator-studio/lib/run-store')
+  const run = createRun({ dataDir: pluginDataDir, input: { petName: 'Default Pet', backend: 'provider', generationTask: {
+    mode: 'full-pet', pipeline: 'quality-first-v1', actions: [{ actionId: 'idle' }], questions: []
+  } } })
+  writeRun({ dataDir: pluginDataDir, run: { ...run, status: 'imported', importedPackId: 'default-pet', qualityFirst: {
+    phase: 'ready_for_review', actionResults: { idle: { ok: true } }
+  } } })
+  const { service } = createHealthCoordinationFixture({ pluginDataDir })
+  const state = await service.getState()
+  assert.equal(state.lastRun?.runId, run.runId)
+  assert.equal(state.lastRun.state, 'completed')
+  assert.equal(state.lastRun.mode, 'full-pet')
+  assert.equal(state.lastRun.diagnostics.progress.qualityFirst.actionResults.idle.ok, true)
+})
 
 test('Creator workflow service forwards browser-upload bytes to the Shell-owned reference service', () => {
   const harness = createHealthCoordinationFixture()
@@ -1175,10 +1202,13 @@ test('Create returns a cancelled state and reason when native approval is revoke
         fs.writeFileSync(path.join(runDir, 'run.json'), JSON.stringify({
           runId: 'run-revoked', status: 'generating', currentStep: 'generate', generationLease: { commandId }
         }))
+        const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+        fs.writeFileSync(path.join(runDir, 'retained.png'), bytes)
+        const frame = { relativePath: 'runs/run-revoked/retained.png', sha256: crypto.createHash('sha256').update(bytes).digest('hex') }
         fs.writeFileSync(path.join(runDir, 'full-pet-action-checkpoints.json'), JSON.stringify({
           actions: {
-            idle: { ok: true, row: { frames: [{}] } },
-            'running-right': { ok: true, row: { frames: [{}] } }
+            idle: { ok: true, row: { quality: 'video-direct-use', frames: [frame] } },
+            'running-right': { ok: true, row: { quality: 'video-direct-use', frames: [frame] } }
           }
         }))
         throw Object.assign(new Error('Creator Studio native execution approval was revoked'), { code: 'CREATOR_NATIVE_APPROVAL_REVOKED' })
@@ -1722,7 +1752,7 @@ test('creator workflow diagnostics expose stage and action progress for failed f
         ok: true,
         row: {
           quality: 'row-real',
-          frames: [{ relativePath: 'runs/run-progress-failed/official-row-frames/idle/01.png', sha256: 'a' }]
+          frames: [createAcceptedFrame(pluginDataDir, runId, 'idle')]
         },
         updatedAt: '2026-07-19T00:00:00.000Z'
       },
@@ -1731,7 +1761,7 @@ test('creator workflow diagnostics expose stage and action progress for failed f
         ok: true,
         row: {
           quality: 'row-real',
-          frames: [{ relativePath: 'runs/run-progress-failed/official-row-frames/running-right/01.png', sha256: 'b' }]
+          frames: [createAcceptedFrame(pluginDataDir, runId, 'running-right')]
         }
       },
       waving: {
@@ -1786,7 +1816,7 @@ test('creator workflow diagnostics mark generate active while checkpoints are pa
         ok: true,
         row: {
           quality: 'row-real',
-          frames: [{ relativePath: 'runs/run-progress-running/official-row-frames/idle/01.png', sha256: 'a' }]
+          frames: [createAcceptedFrame(pluginDataDir, runId, 'idle')]
         }
       }
     }
@@ -1849,7 +1879,7 @@ test('creator workflow diagnostics enter review stage for ready_for_review runs'
       ok: true,
       row: {
         quality: actionId === 'running-left' ? 'approved-mirror' : 'row-real',
-        frames: [{ relativePath: `runs/${runId}/official-row-frames/${actionId}/01.png`, sha256: actionId }]
+        frames: [createAcceptedFrame(pluginDataDir, runId, actionId)]
       }
     }]))
   }, null, 2)}\n`)
@@ -2105,7 +2135,7 @@ test('creator workflow progress polling attaches diagnostics onto lastRun during
         ok: true,
         row: {
           quality: 'row-real',
-          frames: [{ relativePath: 'runs/run-progress-live/official-row-frames/idle/01.png', sha256: 'a' }]
+          frames: [createAcceptedFrame(pluginDataDir, runId, 'idle')]
         }
       }
     }
@@ -2270,7 +2300,7 @@ test('creator workflow diagnostics expose failed assets and prompt metadata with
         ok: true,
         row: {
           quality: 'row-real',
-          frames: [{ relativePath: `runs/${runId}/official-row-frames/idle/01.png`, sha256: 'a' }]
+          frames: [{ relativePath: `runs/${runId}/official-row-frames/idle/01.png`, sha256: crypto.createHash('sha256').update(fs.readFileSync(framePath)).digest('hex') }]
         }
       },
       waving: {
@@ -2369,6 +2399,15 @@ test('creator workflow diagnostics expose renderer-safe quality-first identity c
       phase: 'ready_for_review',
       planHash: 'p'.repeat(64),
       nextAction: 'human-review',
+        finalPackageRepair: {
+          attempted: true,
+          boardSha256: 'd'.repeat(64),
+          evidenceRelativePath: `runs/${runId}/evaluations/final-package/repair-source.json`,
+          targets: [
+            { actionId: 'waving', failureCodes: ['visual-defect-style-drift', 'never-expose-raw-provider-message'] },
+            { actionId: 'unknown-action', failureCodes: ['visual-defect-style-drift'] }
+          ]
+        },
       package: {
         visualEvaluation: {
           recommended: false,
@@ -2440,6 +2479,12 @@ test('creator workflow diagnostics expose renderer-safe quality-first identity c
   assert.equal(diagnostics.progress.qualityFirst.packageReview.recommended, false)
   assert.deepEqual(diagnostics.progress.qualityFirst.packageReview.qualityWarningCodes, ['visual-score-overall-below-minimum'])
   assert.equal(diagnostics.progress.qualityFirst.packageReview.evidenceRelativePath, `runs/${runId}/evaluations/final-package.json`)
+  assert.deepEqual(diagnostics.progress.qualityFirst.finalPackageRepair, {
+    status: 'completed',
+    boardSha256: 'd'.repeat(64),
+    evidenceRelativePath: `runs/${runId}/evaluations/final-package/repair-source.json`,
+    targets: [{ actionId: 'waving', failureCodes: ['visual-defect-style-drift'] }]
+  })
   assert.equal(diagnostics.progress.qualityFirst.identityReview.status, 'selected')
   assert.equal(diagnostics.progress.qualityFirst.identityReview.selectedCandidateId, 'canonical-1')
   assert.equal(diagnostics.progress.qualityFirst.identityReview.candidates.length, 3)
@@ -2481,6 +2526,46 @@ test('creator workflow diagnostics expose renderer-safe quality-first identity c
   const staleView = __testInternals.readWorkflowDiagnostics({ pluginDataDir, runId })
   assert.equal(staleView.progress.qualityFirst.actionResults.idle.candidates[1].technicalEligible, false)
 
+})
+
+test('creator workflow exposes an interrupted final-package repair without leaking untrusted target fields', () => {
+  const view = __testInternals.createQualityFirstIdentityReviewView({
+    run: {
+      runId: 'repair-progress',
+      status: 'failed',
+      qualityFirst: {
+        phase: 'repairing-final-package',
+        finalPackageRepair: {
+          attempted: true,
+          boardSha256: 'E'.repeat(64),
+          evidenceRelativePath: 'runs/repair-progress/evaluations/final-package/evidence.json',
+          targets: [
+            { actionId: 'waving', failureCodes: ['visual-defect-style-drift', 'provider-secret'] },
+            { actionId: 'unknown', failureCodes: ['visual-defect-style-drift'] }
+          ]
+        }
+      }
+    },
+    pluginDataDir: '/tmp/openpet-repair-progress'
+  })
+  assert.deepEqual(view.finalPackageRepair, {
+    status: 'interrupted',
+    boardSha256: 'e'.repeat(64),
+    evidenceRelativePath: 'runs/repair-progress/evaluations/final-package/evidence.json',
+    targets: [{ actionId: 'waving', failureCodes: ['visual-defect-style-drift'] }]
+  })
+  const active = __testInternals.createQualityFirstIdentityReviewView({ run: {
+    runId: 'repair-progress', status: 'generating', qualityFirst: {
+      phase: 'repairing-final-package', finalPackageRepair: {
+        attempted: true, boardSha256: 'invalid-hash', evidenceRelativePath: 'runs/other-run/private.json', targets: []
+      }
+    }
+  } })
+  assert.deepEqual(active.finalPackageRepair, { status: 'in-progress', boardSha256: '', evidenceRelativePath: '', targets: [] })
+  const untouched = __testInternals.createQualityFirstIdentityReviewView({ run: {
+    runId: 'repair-progress', qualityFirst: { finalPackageRepair: { attempted: false } }
+  } })
+  assert.equal(untouched.finalPackageRepair, null)
 })
 
 test('creator workflow diagnostics reconstruct legacy action eligibility only from complete verified artifacts', () => {
@@ -3149,6 +3234,36 @@ test('quality-first identity retry returns to awaiting identity review instead o
   assert.equal(result.code, 'identity_review_required')
 })
 
+test('creator retained-video review forwards its candidate id to the plugin command', async () => {
+  const pluginDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-creator-retained-review-'))
+  const runId = 'run-retained-review'
+  fs.mkdirSync(path.join(pluginDataDir, 'runs', runId), { recursive: true })
+  fs.writeFileSync(path.join(pluginDataDir, 'runs', runId, 'run.json'), `${JSON.stringify({
+    runId, status: 'ready_for_review', currentStep: 'review',
+    generationTask: { mode: 'full-pet', pipeline: 'quality-first-v1' },
+    qualityFirst: { phase: 'ready_for_review', actionResults: {} }
+  })}\n`)
+  const calls = []
+  const service = createCreatorWorkflowService({
+    pluginService: {
+      listPlugins: () => [createPluginView()],
+      getPluginCreatorDataDir: () => pluginDataDir,
+      runCommand: async (_pluginId, commandId, payload) => {
+        calls.push({ commandId, payload })
+        return { commandId, result: { run: { runId, status: 'ready_for_review', qualityFirst: { phase: 'ready_for_review' } } } }
+      }
+    },
+    imageGenerationModelService: { checkHealth: async () => ({ ok: true }), getConfig: () => ({ provider: 'openai-compatible', model: 'gpt-image-2' }) },
+    actionService: { getConfig: () => ({ actions: [] }), acceptTriggerProposalItem: () => ({ animations: {} }) },
+    creatorReferenceService: { getReference: () => null, bindReference: async () => ({ replaced: false, reference: null }), copyReferenceIntoRun: () => ({}) }
+  })
+  const retainedCandidateId = 'video-01234567-1234-4567-89ab-0123456789ab-1'
+
+  await service.retryFullPetAction({ runId, actionId: 'idle', retainedCandidateId })
+
+  assert.deepEqual(calls, [{ commandId: 'retry-action', payload: { runId, actionId: 'idle', retainedCandidateId } }])
+})
+
 test('quality-first diagnostics keep raw and processed paid action candidates visible', () => {
   const pluginDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-creator-quality-assets-'))
   const runId = 'run-quality-assets'
@@ -3174,7 +3289,7 @@ test('quality-first diagnostics keep raw and processed paid action candidates vi
   assert.equal(waving.promptRelativePath, `runs/${runId}/prompts/quality-first/waving-candidate-1.txt`)
 })
 
-test('creator workflow service imports available actions as partial pack when idle failed frames are absent', async () => {
+test('creator workflow refuses partial import when the real idle action is missing', async () => {
   const pluginDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-creator-partial-import-'))
   const runId = 'run-partial-import'
   const runDir = path.join(pluginDataDir, 'runs', runId)
@@ -3190,6 +3305,7 @@ test('creator workflow service imports available actions as partial pack when id
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     'base64'
   )
+  const pngHash = crypto.createHash('sha256').update(png).digest('hex')
   fs.writeFileSync(path.join(rightDir, '01.png'), png)
   fs.writeFileSync(path.join(rightDir, '02.png'), png)
   fs.writeFileSync(path.join(leftDir, '01.png'), png)
@@ -3226,8 +3342,8 @@ test('creator workflow service imports available actions as partial pack when id
         row: {
           quality: 'row-real',
           frames: [
-            { relativePath: `runs/${runId}/official-row-frames/running-right/01.png`, sha256: 'r1' },
-            { relativePath: `runs/${runId}/official-row-frames/running-right/02.png`, sha256: 'r2' }
+            { relativePath: `runs/${runId}/official-row-frames/running-right/01.png`, sha256: pngHash },
+            { relativePath: `runs/${runId}/official-row-frames/running-right/02.png`, sha256: pngHash }
           ]
         }
       },
@@ -3237,14 +3353,15 @@ test('creator workflow service imports available actions as partial pack when id
         row: {
           quality: 'approved-mirror',
           frames: [
-            { relativePath: `runs/${runId}/official-row-frames/running-left/01.png`, sha256: 'l1' },
-            { relativePath: `runs/${runId}/official-row-frames/running-left/02.png`, sha256: 'l2' }
+            { relativePath: `runs/${runId}/official-row-frames/running-left/01.png`, sha256: pngHash },
+            { relativePath: `runs/${runId}/official-row-frames/running-left/02.png`, sha256: pngHash }
           ]
         }
       },
       waving: {
         actionId: 'waving',
-        ok: true,
+        ok: false,
+        error: 'waving_generation_failed',
         row: {
           quality: 'row-real',
           frames: [{ relativePath: `runs/${runId}/official-row-frames/waving/01.png`, sha256: 'corrupt' }]
@@ -3254,10 +3371,7 @@ test('creator workflow service imports available actions as partial pack when id
   }, null, 2)}\n`)
 
   const importedPacks = []
-  let inspectedManifest = null
-  let inspectedSourcePath = ''
-  let conflict = true
-  let expectedInstalledPackageHash = ''
+  let inspectionCalls = 0
   const service = createCreatorWorkflowService({
     pluginService: {
       listPlugins: () => ([{ id: 'openpet.creator-studio', enabled: true, runnable: true, commands: [{ id: 'draft-task' }] }]),
@@ -3278,28 +3392,17 @@ test('creator workflow service imports available actions as partial pack when id
       copyReferenceIntoRun: () => ({})
     },
     petPackService: {
-      inspectPackSource: (sourcePath) => {
-        inspectedSourcePath = sourcePath
-        assert.equal(fs.existsSync(path.join(sourcePath, 'pet.json')), true)
-        const manifest = JSON.parse(fs.readFileSync(path.join(sourcePath, 'pet.json'), 'utf-8'))
-        inspectedManifest = manifest
-        assert.equal(manifest.defaultAction, 'idle')
-        assert.equal(manifest.actions.some((action) => action.id === 'idle'), true)
-        assert.equal(manifest.availableActionIds.includes('running-right'), true)
+      inspectPackSource: () => {
+        inspectionCalls += 1
         return {
           selectionId: 'sel-partial',
           valid: true,
           errors: [],
-          pack: {
-            id: manifest.id,
-            displayName: manifest.displayName,
-            conflict: { installed: conflict, installedDisplayName: 'Partial Cat', installedPackageHash: 'old-pack-hash' }
-          }
+          pack: { id: 'partial-cat', displayName: 'Partial Cat' }
         }
       },
       importPack: (selectionId, options) => {
         assert.equal(selectionId, 'sel-partial')
-        expectedInstalledPackageHash = options.expectedInstalledPackageHash
         const pack = { id: 'partial-cat', displayName: 'Partial Cat', defaultAction: 'idle', clickAction: 'idle', packageHash: 'new-pack-hash' }
         importedPacks.push(pack)
         return { pack }
@@ -3308,62 +3411,13 @@ test('creator workflow service imports available actions as partial pack when id
     }
   })
 
-  const rejected = await service.importAvailableActions({ runId, activate: true })
-  assert.equal(rejected.state, 'import-failed')
-  assert.equal(rejected.code, 'pet_pack_import_conflict')
-  assert.match(rejected.message, /partial-cat/)
+  const result = await service.importAvailableActions({ runId, activate: true })
+  assert.equal(result.state, 'review-required')
+  assert.equal(result.code, 'idle_action_required')
+  assert.deepEqual(result.availableActionIds, [])
+  assert.equal(inspectionCalls, 0)
   assert.equal(importedPacks.length, 0)
   assert.equal(JSON.parse(fs.readFileSync(path.join(runDir, 'run.json'), 'utf-8')).importStatus, 'not-imported')
-
-  conflict = false
-  const result = await service.importAvailableActions({ runId, activate: true })
-  assert.equal(result.state, 'completed')
-  assert.equal(result.code, 'partial_actions_imported')
-  assert.equal(result.completeness, 'partial')
-  assert.equal(result.availableActionIds.includes('idle'), true)
-  assert.equal(result.availableActionIds.includes('running-right'), true)
-  assert.equal(result.availableActionIds.includes('waving'), false)
-  assert.equal(result.failedActionIds.includes('waving'), true)
-  assert.equal(result.omittedActionIds.includes('waving'), true)
-  assert.equal(inspectedManifest.actions.some((action) => action.id === 'waving'), false)
-  const wavingProgress = result.diagnostics.progress.actions.find((action) => action.actionId === 'waving')
-  assert.equal(wavingProgress.status, 'failed')
-  assert.equal(wavingProgress.importable, false)
-  assert.equal(result.diagnostics.progress.availableActionIds.includes('waving'), false)
-  assert.equal(result.diagnostics.progress.failedActionIds.includes('waving'), true)
-  assert.equal(result.failedActionIds.includes('idle') || result.importNotes.includes('idle'), true)
-  const archivedPrompt = result.processAssets.find((asset) => asset.kind === 'prompt' && asset.actionId === 'waving')
-  assert.equal(archivedPrompt.promptText, 'Archived waving repair prompt.')
-  assert.match(archivedPrompt.promptRelativePath, /^runs\/run-partial-import\/repairs\//)
-  assert.equal(inspectedManifest.actionAvailability.idle.available, false)
-  assert.equal(inspectedManifest.actionAvailability.idle.quality, 'placeholder')
-  assert.match(inspectedManifest.actionAvailability.idle.reason, /placeholder|fallback/i)
-  assert.deepEqual(inspectedManifest.creatorStudio.degradedActionIds, ['idle'])
-  for (const actionId of ['running-right', 'running-left']) {
-    const action = inspectedManifest.actions.find((item) => item.id === actionId)
-    assert.equal(action.frameCount, 2)
-    assert.match(action.sprite, /^sprites\/.+\.png$/)
-    const metadata = await sharp(path.join(inspectedSourcePath, action.sprite)).metadata()
-    assert.equal(metadata.width, action.frameWidth * action.frameCount)
-    assert.equal(metadata.height, action.frameHeight)
-  }
-  assert.equal(result.run.importedPackId, 'partial-cat')
-  assert.equal(importedPacks.length, 1)
-  assert.equal(JSON.stringify(result).includes(pluginDataDir), false)
-  assert.equal(result.persistFailed, false)
-  const persistedRun = JSON.parse(fs.readFileSync(path.join(runDir, 'run.json'), 'utf-8'))
-  assert.equal(persistedRun.status, 'imported')
-  assert.equal(persistedRun.importStatus, 'imported')
-  assert.equal(persistedRun.importedPackId, 'partial-cat')
-
-  const { importedPackageHash, ...legacyRun } = persistedRun
-  assert.equal(importedPackageHash, 'new-pack-hash')
-  fs.writeFileSync(path.join(runDir, 'run.json'), JSON.stringify(legacyRun))
-  conflict = true
-  const repaired = await service.importAvailableActions({ runId, activate: true })
-  assert.equal(repaired.state, 'completed')
-  assert.equal(expectedInstalledPackageHash, 'old-pack-hash')
-  assert.equal(importedPacks.length, 2)
 
   fs.writeFileSync(path.join(runDir, 'run.json'), `${JSON.stringify({
     runId,
@@ -3384,7 +3438,8 @@ test('creator workflow service imports available actions as partial pack when id
       idle: { actionId: 'idle', ok: false, error: 'row_identity_shape_drift' },
       waving: {
         actionId: 'waving',
-        ok: true,
+        ok: false,
+        error: 'waving_generation_failed',
         row: {
           quality: 'row-real',
           frames: [{ relativePath: `runs/${runId}/official-row-frames/waving/01.png`, sha256: 'corrupt' }]
@@ -3395,7 +3450,7 @@ test('creator workflow service imports available actions as partial pack when id
 
   const noValidFrames = await service.importAvailableActions({ runId, activate: true })
   assert.equal(noValidFrames.state, 'review-required')
-  assert.equal(noValidFrames.code, 'no_importable_action_frames')
+  assert.equal(noValidFrames.code, 'idle_action_required')
   assert.deepEqual(noValidFrames.availableActionIds, [])
   assert.equal(noValidFrames.failedActionIds.includes('waving'), true)
   assert.equal(noValidFrames.omittedActionIds.includes('waving'), true)
@@ -3440,7 +3495,7 @@ test('creator workflow import surfaces run.json persist failure instead of swall
         ok: true,
         row: {
           quality: 'row-real',
-          frames: [{ relativePath: `runs/${runId}/official-row-frames/idle/01.png`, sha256: 'i1' }]
+          frames: [{ relativePath: `runs/${runId}/official-row-frames/idle/01.png`, sha256: crypto.createHash('sha256').update(png).digest('hex') }]
         }
       },
       'running-right': {
@@ -3448,7 +3503,7 @@ test('creator workflow import surfaces run.json persist failure instead of swall
         ok: true,
         row: {
           quality: 'row-real',
-          frames: [{ relativePath: `runs/${runId}/official-row-frames/running-right/01.png`, sha256: 'r1' }]
+          frames: [{ relativePath: `runs/${runId}/official-row-frames/running-right/01.png`, sha256: crypto.createHash('sha256').update(png).digest('hex') }]
         }
       },
       'running-left': {
@@ -3456,7 +3511,7 @@ test('creator workflow import surfaces run.json persist failure instead of swall
         ok: true,
         row: {
           quality: 'row-real',
-          frames: [{ relativePath: `runs/${runId}/official-row-frames/running-left/01.png`, sha256: 'l1' }]
+          frames: [{ relativePath: `runs/${runId}/official-row-frames/running-left/01.png`, sha256: crypto.createHash('sha256').update(png).digest('hex') }]
         }
       }
     }

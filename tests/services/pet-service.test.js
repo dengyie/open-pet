@@ -3,6 +3,17 @@ const assert = require('node:assert/strict')
 
 const { createPetService } = require('../../apps/desktop/src/services/pet-service')
 
+test('Control Center action previews are immediate manual intents instead of autonomous queued actions', () => {
+  const intents = []
+  const service = createPetService({
+    settingsService: { get: () => ({}) }, actionService: { getAction: id => ({ id }), getConfig: () => ({ actions: [] }) },
+    companionIntentBroker: { submit: intent => { intents.push(intent); return { accepted: true } } }
+  })
+  service.playAction({ actionId: 'jumping', source: 'control-center:create-preview' })
+  assert.equal(intents[0].type, 'manual')
+  assert.equal(intents[0].payload.source, 'control-center:create-preview')
+})
+
 test('pet service exposes a snapshot composed from settings and actions', () => {
   const service = createPetService({
     settingsService: {

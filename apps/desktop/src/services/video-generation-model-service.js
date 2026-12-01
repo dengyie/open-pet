@@ -7,7 +7,7 @@ const {
   DEFAULT_MAX_OUTPUT_BYTES
 } = require('../../../../examples/plugins/creator-studio/lib/grok-video-provider')
 const {
-  isGrokVideoModel,
+  isSupportedVideoModel,
   normalizeBaseUrl
 } = require('../../../../examples/plugins/creator-studio/lib/video-provider-capabilities')
 
@@ -24,7 +24,7 @@ const MAX_VIDEO_PROMPT_LENGTH = 8_000
 const SAFE_RELATIVE_DIR = /^(?!\/)(?:[a-zA-Z0-9._-]+\/)*[a-zA-Z0-9._-]+$/
 const SAFE_FILE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
 
-const videoServiceError = (message, code = 'video_generation_invalid') => Object.assign(new Error(message), { code })
+const videoServiceError = (message, code = 'video_generation_invalid', details = {}) => Object.assign(new Error(message), { code, ...details })
 const isPlainObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 
 const containedPath = ({ root, relativePath, label, mustExist = false } = {}) => {
@@ -99,7 +99,7 @@ const createVideoGenerationModelService = ({
         fetchedAt: String(config.modelCatalog.fetchedAt || ''),
         source: config.modelCatalog.source === 'saved' ? 'saved' : 'none'
       } : { cacheKey: '', models: [], fetchedAt: '', source: 'none' },
-      modelFamily: 'grok-video'
+      modelFamily: config.model === 'muse-video' ? 'muse-video' : 'grok-video'
     })
   }
 
@@ -130,7 +130,7 @@ const createVideoGenerationModelService = ({
       timeoutMs: Math.max(1_000, Math.min(600_000, Number(partial.timeoutMs ?? current.timeoutMs) || DEFAULT_VIDEO_TIMEOUT_MS)),
       maxConcurrentJobs: Math.max(1, Math.min(8, Number(partial.maxConcurrentJobs ?? current.maxConcurrentJobs) || 1))
     }
-    if (!isGrokVideoModel(next.model)) throw videoServiceError('Video Provider model must be a supported Grok video model', 'video_model_unsupported')
+    if (!isSupportedVideoModel(next.model)) throw videoServiceError('Video Provider model must be a supported video model', 'video_model_unsupported')
     const saved = persistConfig(next)
     return saved && typeof saved.then === 'function' ? saved.then(() => getConfig()) : getConfig()
   }
@@ -167,7 +167,7 @@ const createVideoGenerationModelService = ({
     const result = await provider.discoverModels({ signal, timeoutMs: timeoutMs || config.timeoutMs })
     const models = Array.isArray(result.videoModels)
       ? result.videoModels
-      : (Array.isArray(result.models) ? result.models.filter(isGrokVideoModel) : [])
+      : (Array.isArray(result.models) ? result.models.filter(isSupportedVideoModel) : [])
     const current = getStoredConfig()
     const nextCatalog = { cacheKey: `video:${config.provider}:${config.baseUrl}`, models, fetchedAt: new Date().toISOString(), source: 'saved' }
     const persisted = persistConfig({ ...current, modelCatalog: nextCatalog })
@@ -189,16 +189,21 @@ const createVideoGenerationModelService = ({
     maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES,
     runId = '',
     signal,
-    onProgress
+    onProgress,
+    resumeTask
   } = {}) => {
+    const resuming = resumeTask !== undefined
+    if (resuming && (!isPlainObject(resumeTask) || typeof resumeTask.taskId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(resumeTask.taskId) || typeof resumeTask.receiptRelativePath !== 'string')) {
+      throw videoServiceError('Video resume receipt identity is invalid', 'video_recovery_invalid', { retryable: false })
+    }
     const config = getConfig()
     const normalizedModel = String(model || config.model || '').trim()
-    if (!isGrokVideoModel(normalizedModel)) throw videoServiceError('Selected model is not a supported Grok video model', 'video_model_unsupported')
+    if (!isSupportedVideoModel(normalizedModel)) throw videoServiceError('Selected model is not a supported video model', 'video_model_unsupported')
     const normalizedPrompt = String(prompt || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim()
-    if (!normalizedPrompt || normalizedPrompt.length > MAX_VIDEO_PROMPT_LENGTH) throw videoServiceError('Video prompt is invalid')
-    if (!Array.isArray(referenceImages) || referenceImages.length !== 1) throw videoServiceError('Video generation requires exactly one reference image', 'video_reference_contract_invalid')
+    if (!resuming && (!normalizedPrompt || normalizedPrompt.length > MAX_VIDEO_PROMPT_LENGTH)) throw videoServiceError('Video prompt is invalid')
+    if (!resuming && (!Array.isArray(referenceImages) || referenceImages.length !== 1)) throw videoServiceError('Video generation requires exactly one reference image', 'video_reference_contract_invalid')
     const dataDir = path.resolve(String(output.dataDir || ''))
-    const reference = normalizeReference({ dataDir, reference: referenceImages[0] })
+    const reference = resuming ? null : normalizeReference({ dataDir, reference: referenceImages[0] })
     const dataRelativeDir = String(output.dataRelativeDir || '').trim().replace(/\\/g, '/')
     const outputDir = containedPath({ root: dataDir, relativePath: dataRelativeDir, label: 'video output directory' })
     fs.mkdirSync(outputDir, { recursive: true })
@@ -206,17 +211,29 @@ const createVideoGenerationModelService = ({
     const outputFileName = SAFE_FILE_NAME.test(String(output.fileName || ''))
       ? String(output.fileName)
       : `${requestId}-${Date.now()}.mp4`
+    if (resuming) {
+      try {
+        const expected = `${dataRelativeDir}/${outputFileName}.task.json`
+        if (resumeTask.receiptRelativePath !== expected || !SAFE_FILE_NAME.test(String(output.fileName || ''))) throw new Error('Receipt output mismatch')
+        const receipt = containedPath({ root: dataDir, relativePath: expected, label: 'video receipt', mustExist: true })
+        if (fs.realpathSync(receipt) !== path.resolve(fs.realpathSync(dataDir), expected) || fs.lstatSync(receipt).isSymbolicLink()) throw new Error('Receipt path mismatch')
+      } catch (_) {
+        throw videoServiceError('Video resume receipt path is invalid', 'video_recovery_invalid', { retryable: false })
+      }
+    }
     const apiKey = secretService.getSecretValue(config.apiKeyRef)
     if (!apiKey) throw videoServiceError('Video generation API key is missing', 'video_missing_api_key')
     const provider = createGrokVideoProvider({ baseUrl: normalizeBaseUrl(config.baseUrl), apiKey, fetchImpl })
     const startedAt = now()
-    recordLog({ level: 'info', event: 'videoGeneration.request.started', message: 'Video Provider request started', details: { runId: String(runId || ''), model: normalizedModel, provider: config.provider, baseUrlHost: new URL(config.baseUrl).host } })
+    const logScope = resuming ? 'recovery' : 'request'
+    recordLog({ level: 'info', event: `videoGeneration.${logScope}.started`, message: resuming ? 'Video task recovery started' : 'Video Provider request started', details: { runId: String(runId || ''), model: normalizedModel, provider: config.provider, baseUrlHost: new URL(config.baseUrl).host } })
     try {
-      const generated = await provider.generateVideo({
+      const generated = await (resuming ? provider.resumeVideo : provider.generateVideo)({
+        ...(resuming ? { taskId: resumeTask.taskId } : {}),
         model: normalizedModel,
         prompt: normalizedPrompt,
-        referencePath: reference.path,
-        referenceMimeType: reference.mimeType,
+        referencePath: reference?.path,
+        referenceMimeType: reference?.mimeType,
         seconds,
         size,
         request,
@@ -247,11 +264,11 @@ const createVideoGenerationModelService = ({
           taskId: generated.taskId
         }
       }
-      recordLog({ level: 'info', event: 'videoGeneration.request.completed', message: 'Video Provider request completed', details: { runId: String(runId || ''), model: normalizedModel, durationMs: now().getTime() - startedAt.getTime(), byteLength: generated.byteLength } })
+      recordLog({ level: 'info', event: `videoGeneration.${logScope}.completed`, message: resuming ? 'Video task recovery completed' : 'Video Provider request completed', details: { runId: String(runId || ''), model: normalizedModel, durationMs: now().getTime() - startedAt.getTime(), byteLength: generated.byteLength } })
       return result
     } catch (error) {
       const taskId = String(error?.taskId || '')
-      recordLog({ level: 'error', event: 'videoGeneration.request.failed', message: 'Video Provider request failed', details: {
+      recordLog({ level: 'error', event: `videoGeneration.${logScope}.failed`, message: resuming ? 'Video task recovery failed' : 'Video Provider request failed', details: {
         runId: String(runId || ''), model: normalizedModel, durationMs: now().getTime() - startedAt.getTime(), errorCode: String(error?.code || 'video_provider_error'),
         ...(/^[a-zA-Z0-9_-]{1,256}$/.test(taskId) ? { taskId } : {}),
         ...(['submit', 'poll', 'content'].includes(error?.stage) ? { stage: error.stage } : {})

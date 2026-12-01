@@ -351,19 +351,36 @@ const createGenerationLease = ({ commandId, startedAt, leaseId }) => ({
 })
 
 const createGenerationLeaseHeartbeat = ({ dataDir, runId, leaseId, now = () => new Date().toISOString() }) => {
+  let failureReported = false
   const interval = setInterval(() => {
-    const current = readRun({ dataDir, runId })
-    if (current.status !== 'generating' || current.generationLease?.leaseId !== leaseId) return
-    writeRun({
-      dataDir,
-      run: {
-        ...current,
-        generationLease: {
-          ...current.generationLease,
-          heartbeatAt: now()
+    try {
+      const current = readRun({ dataDir, runId })
+      if (current.status !== 'generating' || current.generationLease?.leaseId !== leaseId) return
+      writeRun({
+        dataDir,
+        run: {
+          ...current,
+          generationLease: {
+            ...current.generationLease,
+            heartbeatAt: now()
+          }
         }
+      })
+      failureReported = false
+    } catch (error) {
+      // A timer exception bypasses the command's catch/finally and can kill the
+      // host. Retry renewal on the next tick; never invent a successful lease.
+      if (failureReported) return
+      failureReported = true
+      const code = String(error?.code || 'heartbeat_io_error').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)
+      try {
+        appendRunLog({ dataDir, runId, level: 'warn', event: 'generate.heartbeat-failed', message: 'Generation lease renewal failed; retrying on the next heartbeat', data: { code } })
+      } catch (_) {
+        // The journal may share the failed/full disk. Keep one bounded host
+        // diagnostic per failure episode without exposing paths or raw errors.
+        try { console.warn(`Creator Studio generation heartbeat failed: ${code}`) } catch (_) {}
       }
-    })
+    }
   }, GENERATION_LEASE_HEARTBEAT_INTERVAL_MS)
   interval.unref?.()
   return () => clearInterval(interval)
@@ -521,6 +538,14 @@ const writeRun = ({ dataDir, run }) => {
   const runPath = getRunPath({ dataDir, runId: run.runId })
   const backupPath = getRunBackupPath({ dataDir, runId: run.runId })
   const current = readValidRunFile({ filePath: runPath, runId: run.runId })
+  // Workflow snapshots span awaits while the heartbeat renews independently.
+  // Preserve the latest renewal only for the same active lease; completion and
+  // a new command must still be able to clear or replace it.
+  if (current?.status === 'generating' && run.status === 'generating' &&
+    run.generationLease?.leaseId && run.generationLease.leaseId === current.generationLease?.leaseId &&
+    toTimestampMs(current.generationLease.heartbeatAt) > toTimestampMs(run.generationLease.heartbeatAt)) {
+    run = { ...run, generationLease: { ...run.generationLease, heartbeatAt: current.generationLease.heartbeatAt } }
+  }
   if (current) {
     writeJsonAtomic(backupPath, current)
   } else if (fs.existsSync(runPath)) {

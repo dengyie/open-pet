@@ -53,7 +53,7 @@ const createAnimatedGif = async ({ frames, outputPath }) => {
     .toFile(outputPath)
 }
 
-const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, actionPolicy = {} } = {}) => {
+const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, actionPolicy = {}, referenceInput = null } = {}) => {
   if (!fs.existsSync(inputPath) || !fs.statSync(inputPath).isFile()) throw new Error('Sprite processor input must be a file')
   profile = profile && typeof profile === 'object' ? profile : {}
   const columns = Number(layout?.columns)
@@ -79,7 +79,7 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
   const gridSource = normalizedToCanvas
     ? await sharp(inputPath).resize({ width, height, fit: 'fill' }).png().toBuffer()
     : inputPath
-  const sheetBackgroundRemoval = await removeOpaqueEdgeBackground(gridSource)
+  const sheetBackgroundRemoval = await removeOpaqueEdgeBackground(gridSource, { referenceInput })
   const transparentGridSource = sheetBackgroundRemoval.buffer
 
   const cells = []
@@ -91,7 +91,7 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
       .ensureAlpha()
       .png()
       .toBuffer()
-    const backgroundRemoval = await removeOpaqueEdgeBackground(cellBuffer)
+    const backgroundRemoval = await removeOpaqueEdgeBackground(cellBuffer, { referenceInput })
     const { data, info } = await sharp(backgroundRemoval.buffer)
       .ensureAlpha()
       .raw()
@@ -115,10 +115,43 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
   if (!bodyHeights.length) throw new Error('Sprite processor found no visible frames')
   const targetHeight = Math.max(1, Number(profile.runtimeStandingHeightPx) || 92)
   const appliedScale = targetHeight / median(bodyHeights)
+  let sharedJumpOffsetY = 0
+  let jumpGrounding = null
+  if (actionPolicy.actionId === 'jumping' && actionPolicy.anchorPolicy === 'action-relative-root-v1') {
+    // Source-cell coordinates and the shared runtime character scale differ.
+    // Translate the whole trajectory together when it fits, preserving every
+    // relative height and anatomical dimension. Infeasible paths still fail.
+    const placements = cells.filter(cell => !cell.metrics.empty).map(cell => {
+      const bounds = cell.metrics.bodyBounds
+      const resizedHeight = Math.max(1, Math.round((bounds.maxY - bounds.minY + 1) * appliedScale))
+      const centerY = (bounds.minY + bounds.maxY) / 2 / cell.info.height * 128
+      return { index: cell.index, top: Math.round(centerY - resizedHeight / 2), height: resizedHeight }
+    })
+    const registeredGrounding = actionPolicy.motionPresetId === 'jumping-five-phase-v1' && actionPolicy.frameCount === 5 && placements.length === 5
+    const first = placements.find(frame => frame.index === 0)
+    const minimumOffset = Math.max(...placements.map(frame => -frame.top))
+    const maximumOffset = Math.min(...placements.map(frame => 128 - frame.top - frame.height))
+    const desiredOffset = registeredGrounding && first ? Math.round(128 * 0.9) - first.top - first.height : 0
+    if (minimumOffset <= maximumOffset) sharedJumpOffsetY = Math.max(minimumOffset, Math.min(maximumOffset, desiredOffset))
+    if (registeredGrounding && first) {
+      jumpGrounding = { policy: 'registered-five-phase-support-v1', groundedFrameIndices: [0, 3, 4],
+        baselineY: first.top + first.height + sharedJumpOffsetY, maxCorrectionPx: 16 }
+    }
+  }
   fs.mkdirSync(outputDir, { recursive: true })
   const frameDir = path.join(outputDir, 'frames')
   fs.mkdirSync(frameDir, { recursive: true })
+  const reviewDir = path.join(outputDir, 'review-frames')
+  fs.mkdirSync(reviewDir, { recursive: true })
   const frames = []
+  const reviewFrames = []
+  const writeReviewFrame = async (index, body = null, left = 0, top = 0) => {
+    const reviewPath = path.join(reviewDir, `${String(index + 1).padStart(2, '0')}.png`)
+    await sharp({ create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .composite(body ? [{ input: body, left: left * 4, top: top * 4 }] : [])
+      .png().toFile(reviewPath)
+    reviewFrames.push({ index, path: reviewPath, sha256: sha256File(reviewPath) })
+  }
   const frameMetrics = []
   const rawAnchors = []
 
@@ -126,6 +159,7 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
     const outputPath = path.join(frameDir, `${String(cell.index + 1).padStart(2, '0')}.png`)
     if (cell.metrics.empty) {
       await sharp({ create: { width: 128, height: 128, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toFile(outputPath)
+      await writeReviewFrame(cell.index)
       frames.push({ index: cell.index, path: outputPath, sha256: sha256File(outputPath) })
       frameMetrics.push({ index: cell.index, empty: true, appliedScale, edgeTouch: false, pasteClamped: false, unmatchedComponentCount: 0 })
       continue
@@ -149,9 +183,17 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
     const outputAnchorCenterY = actionPolicy.anchorPolicy === 'action-relative-root-v1'
       ? rawAnchorY * 128
       : 64
-    const top = airborne
-      ? Math.round(outputAnchorCenterY - resizedHeight / 2)
+    let top = airborne
+      ? Math.round(outputAnchorCenterY - resizedHeight / 2) + sharedJumpOffsetY
       : Math.round(128 * 0.9) - resizedHeight
+    let groundingMetrics = {}
+    if (jumpGrounding?.groundedFrameIndices.includes(cell.index)) {
+      const requestedCorrection = jumpGrounding.baselineY - top - resizedHeight
+      const groundingRejected = Math.abs(requestedCorrection) > jumpGrounding.maxCorrectionPx
+      const groundingCorrectionY = groundingRejected ? 0 : requestedCorrection
+      groundingMetrics = { groundingCorrectionY, groundingRequestedCorrectionY: requestedCorrection, groundingRejected }
+      top += groundingCorrectionY
+    }
     const outputAnchorY = airborne
       ? top + (resizedHeight / 2)
       : top + resizedHeight
@@ -160,6 +202,7 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
     const edgeTouch = bounds.minX <= 0 || bounds.minY <= 0 || bounds.maxX >= cell.info.width - 1 || bounds.maxY >= cell.info.height - 1
     if (pasteClamped) {
       await sharp({ create: { width: 128, height: 128, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toFile(outputPath)
+      await writeReviewFrame(cell.index)
       frames.push({ index: cell.index, path: outputPath, sha256: sha256File(outputPath) })
       frameMetrics.push({
         index: cell.index,
@@ -176,6 +219,7 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
         anchorY: rawAnchorY,
         outputAnchorY,
         outputAnchorYRatio: outputAnchorY / 128,
+        ...groundingMetrics,
         coreThicknessP75Ratio: cell.metrics.coreThicknessP75Ratio
       })
       continue
@@ -184,6 +228,13 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
       .composite([{ input: bodyBuffer, left, top }])
       .png()
       .toFile(outputPath)
+    // Retain detail from the cleaned source cell, not from the already reduced
+    // runtime image. Both views share exactly the same pose, scale and anchor.
+    const reviewBody = await sharp(cleaned, { raw: cell.info })
+      .extract({ left: bounds.minX, top: bounds.minY, width: bodyWidth, height: bodyHeight })
+      .resize({ width: resizedWidth * 4, height: resizedHeight * 4, fit: 'fill' })
+      .png().toBuffer()
+    await writeReviewFrame(cell.index, reviewBody, left, top)
     frames.push({ index: cell.index, path: outputPath, sha256: sha256File(outputPath) })
     frameMetrics.push({
       index: cell.index,
@@ -200,6 +251,7 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
       anchorY: rawAnchorY,
       outputAnchorY,
       outputAnchorYRatio: outputAnchorY / 128,
+      ...groundingMetrics,
       coreThicknessP75Ratio: cell.metrics.coreThicknessP75Ratio
     })
   }
@@ -228,6 +280,11 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
     layout: { columns, rows, cellCount, unusedCells: [...unused] },
     unusedCellMetrics,
     rawTrajectory: rawAnchors.length ? { minY: Math.min(...rawAnchors), maxY: Math.max(...rawAnchors) } : null,
+    outputTrajectory: (() => {
+      const anchors = frameMetrics.filter(frame => !frame.empty && !frame.pasteClamped).map(frame => frame.outputAnchorYRatio)
+      return anchors.length ? { minY: Math.min(...anchors), maxY: Math.max(...anchors) } : null
+    })(),
+    ...(jumpGrounding ? { jumpGrounding } : {}),
     frames: frameMetrics
   }
   const metadataPath = path.join(outputDir, 'processor-meta.json')
@@ -241,6 +298,7 @@ const processSpriteSheet = async ({ inputPath, outputDir, layout, profile = {}, 
   }
   return {
     frames,
+    reviewFrames,
     processedSheet: { path: processedSheetPath, sha256: hashes.processedSheet },
     contactSheet: { path: contactSheetPath, sha256: hashes.contactSheet },
     gif: { path: gifPath, sha256: hashes.gif },

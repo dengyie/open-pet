@@ -22,6 +22,15 @@ const writeFrame = async ({ outputPath, rects }) => {
     .toFile(outputPath)
 }
 
+test('video-direct-use row skips pixel metrics and requires only the structural frame count', async () => {
+  const frames = Array.from({ length: 6 }, (_, index) => ({ path: `/uninspected/frame-${index}.png` }))
+  const result = await analyzeRowFrames({ actionId: 'review', frames, sourceKind: 'video-direct-use' })
+  assert.equal(result.quality, 'video-direct-use')
+  assert.deepEqual(result.warnings, [])
+  assert.equal(result.frames[0].path, frames[0].path)
+  assert.equal(result.centroidDrift, undefined)
+})
+
 const writeFrames = async ({ outputDir, frameCount, createRects }) => {
   fs.mkdirSync(outputDir, { recursive: true })
   const frames = []
@@ -53,12 +62,11 @@ test('varied stable official row becomes row-real', async () => {
   assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
   assert.equal(qa.frameCount, 4)
   assert.equal(qa.expectedFrameCount, 4)
-  assert.equal(qa.uniqueFrameCount, 4)
   assert.deepEqual(qa.errors, [])
   assert.ok(qa.baselineDrift <= 30)
 })
 
-test('repeated static row is rejected', async () => {
+test('byte-identical static row reaches semantic review without pixel-motion scoring', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'static'),
@@ -74,12 +82,12 @@ test('repeated static row is rejected', async () => {
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.equal(qa.uniqueFrameCount, 1)
-  assert.ok(qa.errors.includes('row_repeated_static'))
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
+  assert.equal(qa.warnings.some((warning) => /static|motion/i.test(warning)), false)
 })
 
-test('translated base-like content is rejected as transform-like', async () => {
+test('translated base-like content is sent to semantic action review without transform heuristics', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'translated'),
@@ -95,16 +103,14 @@ test('translated base-like content is rejected as transform-like', async () => {
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.equal(qa.uniqueFrameCount, 6)
-  assert.ok(qa.errors.includes('row_transform_like'))
+  assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
 })
 
-test('recolor-only frames are rejected as missing locomotion motion', async () => {
+for (const actionId of ['running', 'running-right', 'running-left']) test(`${actionId} uses semantic review instead of pixel motion scores`, async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'recolor-running'),
-    frameCount: 8,
+    frameCount: actionId === 'running' ? 6 : 8,
     createRects: (index) => [
       { x: 62, y: 94, width: 68, height: 72, color: `hsl(${index * 45}, 70%, 55%)` },
       { x: 78, y: 166, width: 16, height: 18, color: `hsl(${index * 45}, 70%, 45%)` },
@@ -113,17 +119,16 @@ test('recolor-only frames are rejected as missing locomotion motion', async () =
   })
 
   const qa = await analyzeRowFrames({
-    actionId: 'running-right',
+    actionId,
     frames,
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.equal(qa.alphaMaskUniqueFrameCount, 1)
-  assert.ok(qa.errors.includes('row_locomotion_motion_missing'))
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
 })
 
-test('recolor-only waving is rejected when the silhouette never moves', async () => {
+test('recolor-only waving reaches perceptual review without silhouette scoring', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'recolor-waving'),
@@ -140,16 +145,45 @@ test('recolor-only waving is rejected when the silhouette never moves', async ()
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.equal(qa.alphaMaskUniqueFrameCount, 1)
-  assert.ok(qa.errors.includes('row_waving_motion_missing'))
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
 })
 
-test('upper-body-only motion passes stationary work but fails both directional gait rows', async () => {
+test('stationary work accepts two internal strokes inside an unchanged silhouette', async () => {
+  const frames = await writeFrames({
+    outputDir: path.join(createTempDir(), 'internal-work'),
+    frameCount: 6,
+    createRects: (index) => [
+      { x: 62, y: 94, width: 68, height: 72, color: '#f6b73c' },
+      { x: 78, y: 166, width: 16, height: 18, color: '#d49a2d' },
+      { x: 108, y: 166, width: 16, height: 18, color: '#d49a2d' },
+      { x: 100, y: [125, 120, 138, 121, 140, 125][index], width: 22, height: 5, color: '#392310' }
+    ]
+  })
+  const qa = await analyzeRowFrames({ actionId: 'running', frames, sourceKind: 'row-strip' })
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL, JSON.stringify(qa.errors))
+})
+
+test('stationary work uses semantic review instead of internal pixel-noise scoring', async () => {
+  const frames = await writeFrames({
+    outputDir: path.join(createTempDir(), 'internal-noise'),
+    frameCount: 6,
+    createRects: (index) => [
+      { x: 62, y: 94, width: 68, height: 72, color: '#f6b73c' },
+      { x: 78, y: 166, width: 16, height: 18, color: '#d49a2d' },
+      { x: 108, y: 166, width: 16, height: 18, color: '#d49a2d' },
+      { x: 100 + index, y: 130, width: 1, height: 1, color: '#392310' }
+    ]
+  })
+  const qa = await analyzeRowFrames({ actionId: 'running', frames, sourceKind: 'row-strip' })
+  assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
+})
+
+for (const actionId of ['running', 'running-right', 'running-left']) test(`${actionId} applies its work-state or directional gait semantics to planted feet`, async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'upper-only-running'),
-    frameCount: 8,
+    frameCount: actionId === 'running' ? 6 : 8,
     createRects: (index) => [
       { x: 62, y: 96, width: 68, height: 70, color: '#f6b73c' },
       { x: 78, y: 166, width: 16, height: 18, color: '#d49a2d' },
@@ -159,22 +193,20 @@ test('upper-body-only motion passes stationary work but fails both directional g
   })
 
   const qa = await analyzeRowFrames({
-    actionId: 'running',
-    frames: frames.slice(0, 6),
+    actionId,
+    frames,
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL, JSON.stringify(qa.errors))
-  assert.equal(qa.lowerAlphaMaskUniqueFrameCount, 1)
-  for (const actionId of ['running-right', 'running-left']) {
-    const gait = await analyzeRowFrames({ actionId, frames, sourceKind: 'row-strip' })
-    assert.equal(gait.quality, FULL_PET_ROW_QUALITY.FAILED)
-    assert.ok(gait.errors.includes('row_locomotion_lower_body_motion_missing'))
-    assert.ok(!gait.errors.includes('row_frame_count_mismatch'))
+  if (actionId === 'running') {
+    assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL, JSON.stringify(qa.errors))
+  } else {
+    assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+    assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
   }
 })
 
-test('directional running rejects trivial one-pixel lower-body changes as fake gait motion', async () => {
+for (const actionId of ['running-right', 'running-left']) test(`${actionId} omits lower-body pixel-change scoring`, async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'pixel-running'),
@@ -188,36 +220,16 @@ test('directional running rejects trivial one-pixel lower-body changes as fake g
   })
 
   const qa = await analyzeRowFrames({
-    actionId: 'running-right',
+    actionId,
     frames,
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.ok(qa.errors.includes('row_locomotion_lower_body_motion_missing'))
-  assert.equal(qa.motion.lower.averageChangedRatio < 0.01, true)
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.equal(qa.motion.comparison, 'perceptual-sequence-review')
 })
 
-test('stationary work still requires cadence and a stable baseline', async () => {
-  const outputDir = createTempDir()
-  const frames = await writeFrames({
-    outputDir,
-    frameCount: 6,
-    createRects: (index) => [
-      { x: 62, y: 86 + index * 7, width: 68, height: 65, color: '#f6b73c' },
-      { x: 128 + index * 2, y: 72, width: 12, height: 32, color: '#1c7ed6' }
-    ]
-  })
-  const drifting = await analyzeRowFrames({ actionId: 'running', frames })
-  assert.ok(drifting.errors.includes('row_baseline_drift'))
-  const staticRow = await analyzeRowFrames({ actionId: 'running', frames: Array(6).fill(frames[0]) })
-  assert.ok(staticRow.errors.includes('row_work_cadence_missing'))
-  const alternating = await analyzeRowFrames({ actionId: 'running', frames: Array.from({ length: 6 }, (_, index) => frames[index % 2]) })
-  assert.ok(alternating.errors.includes('row_work_cadence_missing'))
-  assert.ok(!alternating.errors.includes('row_repeated_static'))
-})
-
-test('jumping rows require a real vertical pose progression', async () => {
+test('jumping rows use sequence review instead of fixed vertical-pixel thresholds', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'flat-jump'),
@@ -234,11 +246,11 @@ test('jumping rows require a real vertical pose progression', async () => {
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.ok(qa.errors.includes('row_vertical_motion_missing'))
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
 })
 
-test('jumping rows must land back near the starting baseline', async () => {
+test('jumping landing progression is left to perceptual sequence review', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'no-landing-jump'),
@@ -255,12 +267,11 @@ test('jumping rows must land back near the starting baseline', async () => {
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.ok(qa.errors.includes('row_vertical_return_missing'))
-  assert.equal(qa.verticalMotion.returnDrift >= 30, true)
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.equal(qa.motion.comparison, 'perceptual-sequence-review')
 })
 
-test('official rows reject nearly opaque frames even with a tiny transparent gutter', async () => {
+test('official rows send unusual edge margins and opaque coverage to semantic review', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'nearly-opaque'),
@@ -277,12 +288,14 @@ test('official rows reject nearly opaque frames even with a tiny transparent gut
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.ok(qa.errors.includes('row_opaque_coverage') || qa.errors.includes('row_frame_touches_edge'))
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.deepEqual(qa.errors, [])
+  assert.ok(qa.warnings.includes('row_opaque_coverage'))
+  assert.ok(qa.warnings.includes('row_frame_touches_edge'))
   assert.equal(qa.maxAlphaCoverage > 0.9, true)
 })
 
-test('official rows reject large same-color identity silhouette redesigns', async () => {
+test('official rows do not compare per-frame alpha silhouettes for identity', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'shape-drift'),
@@ -304,12 +317,11 @@ test('official rows reject large same-color identity silhouette redesigns', asyn
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.ok(qa.errors.includes('row_identity_shape_drift'))
-  assert.equal(qa.motion.identityCore.maxChangedRatio > 0.4, true)
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.ok(qa.warnings.includes('semantic-sequence-review-required'))
 })
 
-test('official rows reject foreground colors that conflict with provider keyframe identity', async () => {
+test('official rows do not infer identity from per-frame foreground color', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'wrong-identity-wave'),
@@ -327,12 +339,11 @@ test('official rows reject foreground colors that conflict with provider keyfram
     identityReferenceMeanRgb: { r: 216, g: 160, b: 78 }
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.ok(qa.errors.includes('row_identity_reference_mismatch'))
-  assert.ok(qa.identityReference.maxMeanRgbDistance > 120)
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.deepEqual(qa.identityReference, { comparison: 'perceptual-sequence-review' })
 })
 
-test('official rows reject same-color characters with a different identity layout', async () => {
+test('official rows retain descriptor differences for semantic identity review', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'spatial-identity-wave'),
@@ -359,11 +370,11 @@ test('official rows reject same-color characters with a different identity layou
     }
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.ok(qa.errors.includes('row_identity_descriptor_mismatch'))
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.deepEqual(qa.identityReference, { comparison: 'perceptual-sequence-review' })
 })
 
-test('official rows reject cropped frames that touch the output boundary', async () => {
+test('official rows send boundary contact to perceptual completeness review', async () => {
   const tempDir = createTempDir()
   const frames = await writeFrames({
     outputDir: path.join(tempDir, 'cropped-wave'),
@@ -380,8 +391,9 @@ test('official rows reject cropped frames that touch the output boundary', async
     sourceKind: 'row-strip'
   })
 
-  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.FAILED)
-  assert.ok(qa.errors.includes('row_frame_touches_edge'))
+  assert.equal(qa.quality, FULL_PET_ROW_QUALITY.ROW_REAL)
+  assert.deepEqual(qa.errors, [])
+  assert.ok(qa.warnings.includes('row_frame_touches_edge'))
 })
 
 test('approved mirror row keeps approved-mirror quality when varied and stable', async () => {
@@ -404,6 +416,5 @@ test('approved mirror row keeps approved-mirror quality when varied and stable',
   assert.equal(qa.quality, FULL_PET_ROW_QUALITY.APPROVED_MIRROR)
   assert.equal(qa.frameCount, 8)
   assert.equal(qa.expectedFrameCount, 8)
-  assert.equal(qa.uniqueFrameCount, 8)
   assert.deepEqual(qa.errors, [])
 })

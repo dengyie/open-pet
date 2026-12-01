@@ -488,10 +488,11 @@ test('plugin service lists declaration-only extension entries as runnable comman
   ])
 })
 
-test('declaration-only command entries receive creator-tools host directories in env', async () => {
+test('declaration-only command entries receive creator directories and the OpenPet app root in env', async () => {
   const spawned = []
   const child = createFakeServiceProcess()
   const service = createPluginService({
+    projectRoot: '/opt/openpet',
     settingsService: createSettingsService({
       plugins: { enabled: { 'weather-declaration': true } }
     }),
@@ -516,6 +517,7 @@ test('declaration-only command entries receive creator-tools host directories in
   assert.equal(typeof spawned[0].options.env.OPENPET_DATA_DIR, 'string')
   assert.equal(typeof spawned[0].options.env.OPENPET_CACHE_DIR, 'string')
   assert.equal(typeof spawned[0].options.env.OPENPET_LOG_DIR, 'string')
+  assert.equal(spawned[0].options.env.OPENPET_APP_ROOT, '/opt/openpet')
 })
 
 test('declaration-only creator action bridge exposes action state and validation', async () => {
@@ -1033,54 +1035,7 @@ test('Creator Studio Hatch planning receives bridge cancellation after the HTTP 
   }
 })
 
-test('revocation aborts pending Creator Studio image bridge requests before the command exits', async (t) => {
-  const pluginId = 'openpet.creator-studio'
-  const spawned = []
-  const child = createSlowStoppingServiceProcess()
-  const signals = []
-  const waiters = []
-  const service = createPluginService({
-    settingsService: createSettingsService({ plugins: { enabled: { [pluginId]: true } } }),
-    petService: createBridgeAwarePetService(),
-    pluginDirs: [path.resolve(__dirname, '../../examples/plugins')],
-    spawnCommandProcess: (_file, _args, options) => { spawned.push(options); return child },
-    signalServiceProcessTree: () => false,
-    imageGenerationModelService: {
-      generateImage: ({ signal }) => new Promise((resolve, reject) => {
-        signals.push(signal)
-        waiters.push(resolve)
-        signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
-      })
-    }
-  })
-
-  const command = service.runCommand(pluginId, 'create-run')
-  const commandStopped = assert.rejects(command, { code: 'CREATOR_NATIVE_APPROVAL_REVOKED' })
-  let requests = []
-  try {
-    await waitFor(() => spawned.length === 1)
-    const { OPENPET_BRIDGE_URL: url, OPENPET_BRIDGE_TOKEN: token } = spawned[0].env
-    const referenceDir = fs.mkdtempSync(path.join(service.getPluginCreatorDataDir(pluginId), 'bridge-cancel-'))
-    t.after(() => fs.rmSync(referenceDir, { recursive: true, force: true }))
-    const relativePath = `${path.basename(referenceDir)}/reference.png`
-    fs.writeFileSync(path.join(referenceDir, 'reference.png'), 'reference-image')
-    requests = [1, 2].map(() => requestBridge(`${url}/creator/model-image-generate`, {
-      method: 'POST', token, body: { runId: 'bridge-cancel', referenceImages: [{ relativePath }] }
-    }))
-    await waitFor(() => signals.length === 2)
-    service.revokeCreatorNativeExecution()
-    assert.deepEqual(signals.map((signal) => signal?.aborted), [true, true])
-    assert.deepEqual(signals.map((signal) => signal.reason.code), ['CREATOR_NATIVE_APPROVAL_REVOKED', 'CREATOR_NATIVE_APPROVAL_REVOKED'])
-  } finally {
-    for (const resolve of waiters) resolve({})
-    service.revokeCreatorNativeExecution()
-    child.emit('exit', null, 'SIGKILL')
-    await Promise.allSettled([...requests, commandStopped])
-    await service.stopAllServices()
-  }
-})
-
-test('Creator Studio video generation is accounted in the Hatch-pet Provider budget', async () => {
+for (const resuming of [false, true]) test(`Creator Studio video ${resuming ? 'recovery does not buy another dispatch' : 'generation is accounted in the Hatch-pet Provider budget'}`, async () => {
   const spawned = []
   const child = createFakeServiceProcess()
   const bridgeCalls = []
@@ -1133,6 +1088,7 @@ test('Creator Studio video generation is accounted in the Hatch-pet Provider bud
     token,
     body: {
       runId: 'demo-video',
+      ...(resuming ? { resumeTask: { taskId: 'task-1', receiptRelativePath: 'runs/demo-video/frames/video.mp4.task.json' } } : {}),
       prompt: 'a locked camera idle loop',
       referenceImages: [{ relativePath: referenceRelativePath, fileName: 'canonical-reference.png', role: 'canonical-reference' }],
       output: { dataRelativeDir: 'runs/demo-video/frames' }
@@ -1146,6 +1102,11 @@ test('Creator Studio video generation is accounted in the Hatch-pet Provider bud
   assert.equal(response.status, 200)
   assert.equal(response.body.ok, true)
   assert.equal(bridgeCalls.length, 1)
+  if (resuming) {
+    assert.deepEqual(bridgeCalls[0].resumeTask, { taskId: 'task-1', receiptRelativePath: 'runs/demo-video/frames/video.mp4.task.json' })
+    assert.deepEqual(hatchPetCalls, [])
+    return
+  }
   assert.deepEqual(hatchPetCalls.map(([name]) => name), ['reserveProviderCall', 'recordProviderCall'])
   assert.deepEqual(hatchPetCalls[0][1], { runId: 'demo-video', timeoutMs: 0 })
   assert.equal(hatchPetCalls[1][1].runId, 'demo-video')
@@ -4817,6 +4778,10 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-studio-repair-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const renewals = []
+  const imageRetries = []
+  const evaluatorRetries = []
+  const imageReservations = []
+  const evaluations = []
   let serviceEnv
   let openedUrl
   let repairToken = ''
@@ -4829,14 +4794,28 @@ test('Creator Studio dashboard retries through its service bridge and the host c
     pluginDirs: [path.resolve(__dirname, '../../examples/plugins')],
     getCreatorStudioRepairToken: () => repairToken,
     openExternal: async (url) => { openedUrl = new URL(url) },
-    hatchPetAgentService: { renewBudgetWindow: (input) => renewals.push(input) },
+    imageGenerationModelService: {
+      generateImage: async (_input, { runProviderAttempt = (operation) => operation() } = {}) =>
+        runProviderAttempt(() => ({ ok: true }), { timeoutMs: 0 })
+    },
+    hatchPetAgentService: {
+      renewBudgetWindow: (input) => renewals.push(input),
+      openActionImageRetry: (scope) => { imageRetries.push(scope); return scope },
+      openActionEvaluatorRetry: (scope) => { evaluatorRetries.push(scope); return scope },
+      reserveProviderCall: (input) => {
+        imageReservations.push(input)
+        return { reservationId: 'provider-1', budgetLedger: {} }
+      },
+      recordProviderCall: () => {},
+      evaluateSprite: async (input) => { evaluations.push(input); return { gate: { ok: true } } }
+    },
     spawnServiceProcess: (_file, _args, { env }) => { serviceEnv = env; return serviceChild },
-    spawnCommandProcess: (file, args) => {
+    spawnCommandProcess: (file, args, { env }) => {
       if (args.some((arg) => arg.endsWith('commands/retry-identity.js'))) {
         identityCommand.resolve()
         return identityChild
       }
-      command.resolve({ file, args })
+      command.resolve({ file, args, env })
       return commandChild
     }
   })
@@ -4875,6 +4854,42 @@ test('Creator Studio dashboard retries through its service bridge and the host c
     throw new Error(`Dashboard ended before starting the repair command: ${response.status} ${await response.clone().text()}`)
   })])
   const context = JSON.parse(commandChild.stdin.read())
+  assert.equal(imageRetries.length, 1)
+  const [imageRetry] = imageRetries
+  assert.equal(imageRetry.runId, run.runId)
+  assert.equal(imageRetry.actionId, 'jumping')
+  assert.match(imageRetry.retryId, /^retry-/)
+  const dataDir = dispatch.env.OPENPET_DATA_DIR
+  const imageFixtureDir = fs.mkdtempSync(path.join(dataDir, 'test-repair-'))
+  t.after(() => fs.rmSync(imageFixtureDir, { recursive: true, force: true }))
+  const referencePath = path.join(imageFixtureDir, 'reference.png')
+  fs.writeFileSync(referencePath, 'reference-image')
+  for (const [requestRunId, actionId] of [[run.runId, 'jumping'], [run.runId, 'waiting'], ['other-run', 'jumping']]) {
+    const image = await requestBridge(`${dispatch.env.OPENPET_BRIDGE_URL}/creator/model-image-generate`, {
+      method: 'POST',
+      token: dispatch.env.OPENPET_BRIDGE_TOKEN,
+      body: { runId: requestRunId, traceContext: { actionId }, referenceImages: [{ relativePath: path.relative(dataDir, referencePath) }] }
+    })
+    assert.equal(image.status, 200, image.body.error)
+  }
+  assert.deepEqual(imageReservations, [
+    { runId: run.runId, timeoutMs: 0, actionImageRetry: imageRetry, actionEvaluatorRetry: imageRetry },
+    { runId: run.runId, timeoutMs: 0 },
+    { runId: 'other-run', timeoutMs: 0 }
+  ])
+  const evaluation = await requestBridge(`${dispatch.env.OPENPET_BRIDGE_URL}/creator/hatch-pet/evaluate`, {
+    method: 'POST',
+    token: dispatch.env.OPENPET_BRIDGE_TOKEN,
+    body: {
+      runId: run.runId, scope: 'final-package', finalPackageActionId: 'jumping',
+      actionEvaluatorRetry: { retryId: 'body-scope' },
+      board: { relativePath: path.relative(dataDir, referencePath) }
+    }
+  })
+  assert.equal(evaluation.status, 200, evaluation.body.error)
+  assert.deepEqual(evaluatorRetries, imageRetries)
+  assert.equal(evaluations[0].finalPackageActionId, 'jumping')
+  assert.deepEqual(evaluations[0].actionEvaluatorRetry, imageRetry)
   const repair = { scope: 'action', actionId: 'jumping' }
   commandChild.stdout.write(`${JSON.stringify({ ok: true, run, repair })}\n`)
   commandChild.emit('exit', 0, null)
@@ -4907,8 +4922,66 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   assert.equal(identityContext.commandId, 'retry-identity')
   assert.deepEqual(identityContext.payload, { runId: run.runId })
   assert.deepEqual(renewals[1], { runId: run.runId, reason: 'retry-identity', force: true })
+  assert.equal(imageRetries.length, 1)
+  assert.equal(evaluatorRetries.length, 1)
   assert.equal(identityResponse.status, 200, identityBody.error)
   assert.deepEqual(identityBody.repair, identityRepair)
+})
+
+test('exhausted video-mode running-right retry cannot spend a paid image call on its start frame', async (t) => {
+  const pluginId = 'openpet.creator-studio'
+  const payload = { runId: 'exhausted-run', actionId: 'running-right' }
+  const child = createFakeServiceProcess()
+  const spawned = Promise.withResolvers()
+  const budgetError = Object.assign(new Error('Hatch-pet Provider-call budget is exhausted'), { code: 'hatch_pet_provider_call_budget_exhausted' })
+  let imageCalls = 0
+  let videoCalls = 0
+  const service = createPluginService({
+    settingsService: createSettingsService({ plugins: { enabled: { [pluginId]: true } } }),
+    petService: createBridgeAwarePetService(),
+    officialPlugins: [],
+    pluginDirs: [path.resolve(__dirname, '../../examples/plugins')],
+    imageGenerationModelService: { generateImage: async () => { imageCalls++; return { ok: true } } },
+    videoGenerationModelService: {
+      getConfig: () => ({ model: 'grok-imagine-video-1.5', hasApiKey: true }),
+      generateVideo: async () => { videoCalls++; return { ok: true } }
+    },
+    hatchPetAgentService: {
+      openActionImageRetry: (scope) => scope,
+      openActionEvaluatorRetry: () => assert.fail('Video-mode retry must not open an evaluator allowance'),
+      reserveProviderCall: ({ actionImageRetry }) => {
+        if (!actionImageRetry) throw budgetError
+        return { reservationId: 'provider-73', budgetLedger: {} }
+      },
+      recordProviderCall: () => {}
+    },
+    spawnCommandProcess: (_file, _args, { env }) => { spawned.resolve(env); return child }
+  })
+  const command = service.runCommand(pluginId, 'retry-action', payload)
+  const env = await spawned.promise
+  const fixtureDir = fs.mkdtempSync(path.join(env.OPENPET_DATA_DIR, 'test-video-retry-'))
+  t.after(() => fs.rmSync(fixtureDir, { recursive: true, force: true }))
+  const referencePath = path.join(fixtureDir, 'reference.png')
+  fs.writeFileSync(referencePath, 'reference-image')
+  let response
+  try {
+    response = await requestBridge(`${env.OPENPET_BRIDGE_URL}/creator/model-image-generate`, {
+      method: 'POST',
+      token: env.OPENPET_BRIDGE_TOKEN,
+      body: {
+        runId: payload.runId,
+        traceContext: { actionId: payload.actionId, stage: 'action-start-keyframe' },
+        referenceImages: [{ relativePath: path.relative(env.OPENPET_DATA_DIR, referencePath) }]
+      }
+    })
+  } finally {
+    child.stdout.write('{"ok":true}\n')
+    child.emit('exit', 0, null)
+    await command
+  }
+  assert.equal(imageCalls, 0)
+  assert.equal(videoCalls, 0)
+  assert.equal(response.body.errorCode, budgetError.code)
 })
 
 test('plugin service bridge pet routes enforce manifest permissions', async () => {

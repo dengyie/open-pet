@@ -63,7 +63,7 @@ test('matrix continues after a failed action and writes only safe relative evide
       rawVideo: { relativePath: path.relative(dataDir, rawPath).replace(/\\/g, '/'), sha256: 'a'.repeat(64), byteLength: 5, mimeType: 'video/mp4', taskId: `task-${action.actionId}` },
       decoded: { framePaths: Array.from({ length: action.frameCount }, () => 'frame'), fps: 12 },
       processed: { normalizedFrames: [] },
-      temporalQuality: { ok: true, failures: [], metrics: { frameCount: action.frameCount } }
+      temporalQuality: { ok: action.actionId !== 'jumping', failures: action.actionId === 'jumping' ? ['visual-style-drift'] : [], metrics: { frameCount: action.frameCount } }
     }
   }
   const createArtifactsImpl = async ({ outputDir: artifactDir, expectedFrameCount }) => {
@@ -99,6 +99,9 @@ test('matrix continues after a failed action and writes only safe relative evide
   ])
   assert.deepEqual(report.summary, { expected: 3, completed: 3, passed: 2, failed: 1 })
   assert.equal(report.ok, false)
+  const jumping = report.results.find((result) => result.actionId === 'jumping')
+  assert.equal(jumping.ok, true, 'video output stays adopted when only a visual diagnostic is negative')
+  assert.equal(jumping.processingDiagnostics.ok, false)
   const persisted = fs.readFileSync(path.join(outputDir, report.sessionId, report.resultPath), 'utf8')
   assert.doesNotMatch(persisted, /sk-private-test-value/)
   assert.doesNotMatch(persisted, /api\.example\.test/)

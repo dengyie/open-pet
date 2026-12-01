@@ -13,6 +13,210 @@ const descriptors = (perceptualHash, offset = 0) => ({
   alphaMaskDescriptor: [offset, offset + 0.2]
 })
 
+test('video start-frame failure keeps video model identity and separate image-model attempts', async () => {
+  const saved = []
+  const attempts = [{ model: 'gpt-image-2', ok: false, requestId: 'image-request' }]
+  await runQualityFirstAction({ context: { actionId: 'review', generationKind: 'video', model: 'muse-video', provider: 'mango-api' },
+    reserveCreativeDispatch: () => {}, generateCandidate: async () => { throw Object.assign(new Error('pose rejected'), { code: 'video_start_frame_rejected', modelAttempts: attempts }) },
+    persistCandidate: c => saved.push(c), processCandidate: async () => assert.fail('no video'), evaluateCandidate: async () => assert.fail('no video') })
+  assert.ok(saved.length)
+  for (const candidate of saved) {
+    assert.equal(candidate.model, 'muse-video')
+    assert.equal(candidate.strategyId, 'video-muse-video')
+    assert.equal(candidate.requestId, '', 'image request is not a video task identity')
+    assert.deepEqual(candidate.modelAttempts, attempts)
+  }
+})
+
+test('image candidate dispatches persist before the next generation starts', async () => {
+  const saved = new Map()
+  const events = []
+  let calls = 0
+  await runQualityFirstAction({
+    context: { actionId: 'waving', generationKind: 'image' }, reserveCreativeDispatch: () => {},
+    generateCandidate: async ({ candidateId }) => {
+      calls += 1
+      events.push(`generate-${calls}`)
+      return { candidateId, descriptors: descriptors(calls === 1 ? '0000' : 'ffff', calls) }
+    },
+    persistCandidate: candidate => { events.push(`persist-${candidate.candidateId}`); saved.set(candidate.candidateId, { ...candidate }) },
+    processCandidate: async () => ({ qa: { ok: true, failures: [] } }),
+    evaluateCandidate: async () => ({ gate: { ok: true, outcome: 'pass', failures: [] } })
+  })
+  assert.equal(calls, 2)
+  assert.ok(events.indexOf('persist-candidate-1') < events.indexOf('generate-2'), JSON.stringify(events))
+  assert.equal(saved.get('candidate-1').evaluationState, 'completed')
+})
+
+test('candidate persistence failure stops before buying another candidate', async () => {
+  let calls = 0
+  const diskError = new Error('candidate store unavailable')
+  await assert.rejects(runQualityFirstAction({
+    context: { actionId: 'waving' }, reserveCreativeDispatch: () => {},
+    generateCandidate: async () => ({ descriptors: descriptors(++calls === 1 ? '0000' : 'ffff', calls) }),
+    persistCandidate: async () => { throw diskError },
+    processCandidate: async () => ({ qa: { ok: true, failures: [] } }), evaluateCandidate: async () => ({ gate: { ok: true } })
+  }), error => error === diskError)
+  assert.equal(calls, 1)
+})
+
+for (const cancelledAt of [1, 2]) test(`image cancellation during dispatch ${cancelledAt} stops generation and preserves prior outcomes`, async () => {
+  const saved = []
+  let calls = 0
+  const cancellation = Object.assign(new Error('cancelled'), { name: 'AbortError', code: 'ABORT_ERR' })
+  await assert.rejects(runQualityFirstAction({
+    context: { actionId: 'waving', generationKind: 'image' }, reserveCreativeDispatch: () => {},
+    generateCandidate: async () => {
+      if (++calls === cancelledAt) throw cancellation
+      return { descriptors: descriptors('0000') }
+    }, persistCandidate: candidate => saved.push(candidate.candidateId),
+    processCandidate: async () => assert.fail('cancelled batch'), evaluateCandidate: async () => assert.fail('cancelled batch')
+  }), error => error === cancellation)
+  assert.equal(calls, cancelledAt)
+  if (cancelledAt === 2) assert.ok(saved.includes('candidate-1'))
+})
+
+test('video generation failure is returned without blind artistic repair', async () => {
+  const dispatches = []
+  const persisted = []
+  const result = await runQualityFirstAction({
+    context: { actionId: 'jumping', generationKind: 'video' },
+    reserveCreativeDispatch: () => {},
+    generateCandidate: async ({ attemptKind, failureCodes }) => {
+      dispatches.push({ attemptKind, failureCodes })
+      throw Object.assign(new Error('source clipped'), {
+        code: 'video_source_clipped', taskId: `paid-${dispatches.length}`,
+        videoCandidateEvidence: { artifacts: [{ role: 'raw-video', path: '/fixture/video.mp4', sha256: 'a'.repeat(64) }], rawVideoPath: '/fixture/video.mp4' }
+      })
+    },
+    processCandidate: async () => assert.fail('no usable frames'),
+    evaluateCandidate: async () => assert.fail('no usable frames'),
+    persistCandidate: candidate => persisted.push(candidate)
+  })
+  assert.equal(result.ok, false)
+  assert.deepEqual(dispatches.map(d => d.attemptKind), ['initial'])
+  assert.equal(persisted[0].requestId, 'paid-1')
+  assert.equal(persisted[0].artifacts[0].role, 'raw-video')
+})
+
+test('video candidates do not dispatch duplicates for diversity scoring', async () => {
+  const dispatches = []
+  await runQualityFirstAction({
+    context: { actionId: 'waving', generationKind: 'video' },
+    reserveCreativeDispatch: () => {},
+    generateCandidate: async ({ attemptKind }) => {
+      dispatches.push(attemptKind)
+      return { candidateId: 'candidate-1' }
+    },
+    processCandidate: async candidate => ({ ...candidate, qa: { ok: true, failures: [] } }),
+    evaluateCandidate: async () => ({ gate: { ok: true, outcome: 'pass', failures: [] } })
+  })
+  assert.deepEqual(dispatches, ['initial'])
+})
+
+test('image candidates still require the visual evaluator recommendation', async () => {
+  let evaluations = 0
+  const result = await runQualityFirstAction({
+    context: { actionId: 'waving', generationKind: 'image' }, reserveCreativeDispatch: () => {},
+    generateCandidate: async ({ dispatchIndex }) => ({ descriptors: descriptors(`0${dispatchIndex}0${dispatchIndex}`, dispatchIndex) }),
+    processCandidate: async () => ({ technicalEligible: true, qa: { ok: true, failures: [] } }),
+    evaluateCandidate: async () => { evaluations++; return { gate: { ok: false, outcome: 'reject', failures: ['visual-defect-action-unreadable'] } } }
+  })
+  assert.equal(evaluations, 3)
+  assert.equal(result.ok, false)
+  assert.equal(result.failureCode, 'action_quality_gate_failed')
+})
+
+for (const passes of [true, false]) test(`local video reprocessing evaluates existing candidates without any paid dispatch (passes=${passes})`, async () => {
+  const result = await runQualityFirstAction({
+    context: { actionId: 'waving', noPaidGeneration: true },
+    existingCandidates: [{ candidateId: 'reprocessed-repair', attemptKind: 'repair', dispatchIndex: 3, descriptors: descriptors('0000') }],
+    reserveCreativeDispatch: async () => assert.fail('local reprocessing cannot buy video'),
+    generateCandidate: async () => assert.fail('local reprocessing cannot buy video'),
+    processCandidate: async candidate => ({ ...candidate, qa: { ok: true, failures: [] } }),
+    evaluateCandidate: async () => ({ gate: { ok: passes, outcome: passes ? 'pass' : 'reject', failures: passes ? [] : ['visual-defect-style-drift'] } })
+  })
+  assert.equal(result.ok, passes)
+  assert.equal(result.candidates.length, 1)
+})
+
+for (const passes of [true, false]) test(`interrupted repair evaluates its retained paid candidate without regeneration (passes=${passes})`, async () => {
+  const result = await runQualityFirstAction({
+    context: { actionId: 'waving', repairOnly: true, resumeEvaluation: true },
+    existingCandidates: [{ candidateId: 'retained-repair', attemptKind: 'repair', dispatchIndex: 3, descriptors: descriptors('0000') }],
+    reserveCreativeDispatch: async () => assert.fail('already paid'),
+    generateCandidate: async () => assert.fail('already paid'),
+    processCandidate: async candidate => ({ ...candidate, qa: { ok: true, failures: [] } }),
+    evaluateCandidate: async () => ({ gate: { ok: passes, outcome: passes ? 'pass' : 'repair', failures: passes ? [] : ['visual-defect-style-drift'] } })
+  })
+  assert.equal(result.ok, passes)
+  assert.equal(result.candidates.length, 1)
+  assert.equal(result.candidates[0].candidateId, 'retained-repair')
+})
+
+for (const passes of [true, false]) test(`package repair generates exactly one reason-directed candidate (passes=${passes})`, async () => {
+  const dispatches = [], stored = []
+  const result = await runQualityFirstAction({
+    context: { actionId: 'waving', repairOnly: true, failureCodes: ['visual-defect-style-drift'] },
+    reserveCreativeDispatch: () => {},
+    generateCandidate: async request => {
+      dispatches.push(request)
+      return { candidateId: request.candidateId, descriptors: descriptors('0000') }
+    },
+    processCandidate: async candidate => ({ ...candidate, qa: { ok: true, failures: [] } }),
+    evaluateCandidate: async () => ({ gate: { ok: passes, outcome: passes ? 'pass' : 'repair', failures: passes ? [] : ['visual-defect-style-drift'] } }),
+    persistCandidate: candidate => stored.push(candidate)
+  })
+  assert.equal(dispatches.length, 1)
+  assert.equal(dispatches[0].attemptKind, 'repair')
+  assert.deepEqual(dispatches[0].failureCodes, ['visual-defect-style-drift'])
+  assert.equal(stored.length, 2, 'generation snapshot followed by evaluation snapshot')
+  assert.equal(result.ok, passes)
+  assert.equal(result.candidates.length, 1)
+})
+
+for (const detail of [
+  { code: 'video_generation_outcome_unknown', retryable: false },
+  { code: 'video_provider_timeout', retryable: false, stage: 'submit' },
+  { code: 'video_provider_network_error', retryable: false, stage: 'poll', taskId: 'paid-task-1' },
+  { code: 'video_provider_retryable_http', retryable: false, stage: 'content', taskId: 'paid-task-1' }
+]) test(`uncertain video ${detail.stage || 'bridge'} outcome stops creative replacement and retains evidence`, async () => {
+  const failure = Object.assign(new Error('video outcome is unknown'), detail)
+  let dispatches = 0
+  const retained = []
+  await assert.rejects(runQualityFirstAction({
+    context: { actionId: 'idle', model: 'grok-imagine-video-1.5' },
+    reserveCreativeDispatch: () => {},
+    generateCandidate: async () => { dispatches++; throw failure },
+    processCandidate: async () => assert.fail('no completed video'),
+    evaluateCandidate: async () => assert.fail('no completed video'),
+    persistCandidate: candidate => retained.push(candidate),
+    archiveCandidateRevision: () => assert.fail('must not dispatch a repair')
+  }), error => error === failure)
+  assert.equal(dispatches, 1)
+  assert.equal(retained.length, 1)
+  assert.deepEqual(retained[0].failureCodes, [detail.code])
+  if (detail.taskId) assert.equal(retained[0].requestId, detail.taskId)
+})
+
+for (const code of ['video_provider_rate_limited', 'video_provider_unavailable']) test(`${code} stops creative replacements while retaining task evidence`, async () => {
+  const failure = Object.assign(new Error('Video channel unavailable'), { code, retryable: false, stage: 'poll', taskId: 'task-outage' })
+  let dispatches = 0
+  const retained = []
+  await assert.rejects(runQualityFirstAction({
+    context: { actionId: 'jumping', model: 'grok-imagine-video-1.5' },
+    reserveCreativeDispatch: () => {},
+    generateCandidate: async () => { dispatches++; throw failure },
+    processCandidate: async () => assert.fail('No video to process'),
+    evaluateCandidate: async () => assert.fail('No video to evaluate'),
+    persistCandidate: candidate => retained.push(candidate)
+  }), error => error === failure)
+  assert.equal(dispatches, 1)
+  assert.equal(retained.length, 1)
+  assert.equal(retained[0].requestId, 'task-outage')
+  assert.deepEqual(retained[0].failureCodes, [code])
+})
+
 const createHarness = ({ generated, qaById = {}, evaluationById = {} }) => {
   const calls = { generated: [], processed: [], evaluated: [], reserved: [], persisted: [], archives: [] }
   const queue = [...generated]
@@ -32,11 +236,29 @@ const createHarness = ({ generated, qaById = {}, evaluationById = {} }) => {
         calls.evaluated.push(candidate.candidateId)
         return evaluationById[candidate.candidateId] || { evaluation: { scores: { overall: 90 } }, gate: { ok: true, outcome: 'pass', failures: [] } }
       },
-      persistCandidate: (candidate) => calls.persisted.push(candidate.candidateId),
+      persistCandidate: (candidate) => { if (!calls.persisted.includes(candidate.candidateId)) calls.persisted.push(candidate.candidateId) },
       archiveCandidateRevision: (entry) => calls.archives.push(entry)
     }
   }
 }
+
+test('a confirmed failed video task still permits bounded fresh creative candidates', async () => {
+  const h = createHarness({ generated: [] })
+  let dispatches = 0
+  const result = await runQualityFirstAction({
+    context: { actionId: 'idle' }, ...h.callbacks,
+    generateCandidate: async () => {
+      dispatches++
+      if (dispatches === 1) throw Object.assign(new Error('confirmed task failure'), {
+        code: 'video_generation_failed', retryable: false, stage: 'poll', taskId: 'terminal-failed-task'
+      })
+      return { candidateId: `candidate-${dispatches}`, descriptors: descriptors(dispatches === 2 ? '0000' : 'ffff', dispatches) }
+    }
+  })
+  assert.equal(result.ok, true)
+  assert.equal(dispatches, 3)
+  assert.equal(result.candidates[0].requestId, 'terminal-failed-task')
+})
 
 test('runner stops on exhausted evaluation budget, retaining generated evidence without a repair dispatch', async () => {
   const h = createHarness({ generated: [
@@ -55,6 +277,33 @@ test('runner stops on exhausted evaluation budget, retaining generated evidence 
   assert.deepEqual(h.calls.persisted, ['candidate-1', 'candidate-2'])
   assert.equal(h.calls.generated.length, 2)
   assert.equal(h.calls.archives.length, 0)
+})
+
+for (const failure of [
+  Object.assign(new Error('AI provider authentication failed'), { providerStatus: 403, providerCode: 'insufficient_user_quota' }),
+  Object.assign(new Error('AI provider request timed out'), { name: 'TimeoutError' }),
+  Object.assign(new Error('Invalid sprite evaluation: schemaVersion must be 1'), { code: 'invalid_sprite_evaluation' })
+]) test(`runner retains paid assets and stops creative repair after evaluator throws: ${failure.message}`, async () => {
+  const h = createHarness({ generated: [
+    { candidateId: 'candidate-1', descriptors: descriptors('0000', 0) },
+    { candidateId: 'candidate-2', descriptors: descriptors('ffff', 2) }
+  ] })
+  const retainedStore = new Map()
+  let evaluations = 0
+  await assert.rejects(runQualityFirstAction({
+    context: { actionId: 'running' }, ...h.callbacks,
+    evaluateCandidate: async () => { evaluations++; throw failure },
+    persistCandidate: async candidate => retainedStore.set(candidate.candidateId, { ...candidate })
+  }), error => error === failure)
+  const retained = [...retainedStore.values()]
+  assert.equal(evaluations, 1)
+  assert.equal(h.calls.generated.length, 2)
+  assert.equal(h.calls.archives.length, 0)
+  assert.deepEqual(retained.map(candidate => candidate.candidateId), ['candidate-1', 'candidate-2'])
+  assert.equal(retained[0].gate.outcome, 'cannot-evaluate')
+  assert.equal(retained[0].recommended, false)
+  assert.ok(retained[0].qualityWarningCodes.includes('candidate-evaluation-failed'))
+  assert.equal(retained[1].gate, undefined)
 })
 
 test('runner propagates Provider budget refusal without spending a replacement or repair dispatch', async () => {
@@ -413,7 +662,7 @@ test('action revisions use distinct candidate IDs for outputs and failed records
       evaluateCandidate: async () => ({})
     })
     assert.equal(result.failureCode, 'video_generation_failed')
-    assert.equal(result.candidates.length, 1)
+    assert.equal(result.candidates.length, 2)
     assert.ok(result.candidates.every((candidate) => candidate.candidateId.startsWith(candidateIdPrefix + '-')))
   }
   assert.equal(new Set(ids).size, ids.length)
@@ -469,7 +718,9 @@ test('an evaluator outage retains paid assets without requesting a new candidate
   })
   assert.equal(result.failureCode, 'evaluator_unavailable')
   assert.deepEqual(generated, ['candidate-1', 'candidate-2'])
-  assert.deepEqual(persisted, generated)
+  assert.deepEqual([...new Set(persisted)], generated)
+  assert.deepEqual(persisted, [...generated, generated[0]], 'retain raw assets first, then save the evaluator failure')
+  assert.equal(result.candidates[0].gate.outcome, 'cannot-evaluate')
 })
 
 test('cannot-evaluate persists the completion classification without extra diagnostic fields', async (t) => {

@@ -2,6 +2,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { spawn } = require('child_process')
+const { usesCreatorVideoActionPipeline } = require('../../../../examples/plugins/creator-studio/lib/video-provider-capabilities')
 const { createServiceProcessTree } = require('./service-process-tree')
 const { normalizePluginManifest } = require('./plugins/manifest')
 const { coerceConfigValue, normalizeConfigSchema } = require('./plugins/config-schema')
@@ -510,7 +511,7 @@ const assertStorageKey = (key) => {
   }
 }
 
-const createPluginService = ({ settingsService, petService, actionService, actionImportService, petPackService, aiService, aiTalkService, imageGenerationModelService, videoGenerationModelService = null, secretService = null, hatchPetAgentService = null, fetchImpl = globalThis.fetch, resolveAddress, pluginNetworkConnect = connectPinnedHttps, pluginNetworkTimeoutMs = 10000, serviceHealthTimeoutMs, healthCheckTimeoutMs = serviceHealthTimeoutMs ?? PLUGIN_SERVICE_HEALTH_TIMEOUT_MS, serviceStopGracePeriodMs = PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS, commandProcessTimeoutMs = LOCAL_PLUGIN_COMMAND_TIMEOUT_MS, openExternal = async () => { throw new Error('Dashboard opener is not available') }, selectCreatorAssetFrameFolder = async () => { throw new Error('Creator asset folder picker is not available') }, onPetPackActivated = () => {}, spawnServiceProcess = spawn, spawnSetupProcess = spawnServiceProcess, spawnCommandProcess = spawnServiceProcess, killServiceProcess = process.kill, signalServiceProcessTree = defaultServiceProcessTree.signalServiceProcessTree, setServiceHealthTimer = setTimeout, clearServiceHealthTimer = clearTimeout, probeAgentAwarenessActivity = defaultProbeAgentAwarenessActivity, setAgentAwarenessAutostartTimer = setInterval, clearAgentAwarenessAutostartTimer = clearInterval, agentAwarenessAutostartIntervalMs = DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS, pluginDirs = [], officialPlugins = [], readCreatorNativeApproval, getCreatorStudioRepairToken, getPluginBlockStatus = () => ({ blocked: false, reasons: [] }) }) => {
+const createPluginService = ({ projectRoot = process.cwd(), settingsService, petService, actionService, actionImportService, petPackService, aiService, aiTalkService, imageGenerationModelService, videoGenerationModelService = null, secretService = null, hatchPetAgentService = null, fetchImpl = globalThis.fetch, resolveAddress, pluginNetworkConnect = connectPinnedHttps, pluginNetworkTimeoutMs = 10000, serviceHealthTimeoutMs, healthCheckTimeoutMs = serviceHealthTimeoutMs ?? PLUGIN_SERVICE_HEALTH_TIMEOUT_MS, serviceStopGracePeriodMs = PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS, commandProcessTimeoutMs = LOCAL_PLUGIN_COMMAND_TIMEOUT_MS, openExternal = async () => { throw new Error('Dashboard opener is not available') }, selectCreatorAssetFrameFolder = async () => { throw new Error('Creator asset folder picker is not available') }, onPetPackActivated = () => {}, spawnServiceProcess = spawn, spawnSetupProcess = spawnServiceProcess, spawnCommandProcess = spawnServiceProcess, killServiceProcess = process.kill, signalServiceProcessTree = defaultServiceProcessTree.signalServiceProcessTree, setServiceHealthTimer = setTimeout, clearServiceHealthTimer = clearTimeout, probeAgentAwarenessActivity = defaultProbeAgentAwarenessActivity, setAgentAwarenessAutostartTimer = setInterval, clearAgentAwarenessAutostartTimer = clearInterval, agentAwarenessAutostartIntervalMs = DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS, pluginDirs = [], officialPlugins = [], readCreatorNativeApproval = null, getCreatorStudioRepairToken = null, getPluginBlockStatus = () => ({ blocked: false, reasons: [] }) }) => {
   let effectiveHatchPetAgentService = hatchPetAgentService
   if (!settingsService) throw new Error('settingsService is required')
   if (!petService) throw new Error('petService is required')
@@ -1022,46 +1023,62 @@ const createPluginService = ({ settingsService, petService, actionService, actio
         effectiveHatchPetAgentService?.reserveProviderCall &&
         effectiveHatchPetAgentService?.recordProviderCall
       )
-      const reservation = canAccountProviderCall
-        ? effectiveHatchPetAgentService.reserveProviderCall({
-            runId,
-            timeoutMs: Math.max(0, Number(payload.timeoutMs) || 0)
-          })
-        : null
-      let result
-      try {
-        result = await imageGenerationModelService.generateImage({
-          ...providerPayload,
-          signal,
-          referenceImages: sanitizeCreatorModelReferenceImages(plugin.manifest, payload.referenceImages),
-          output: {
-            ...(payload.output || {}),
-            dataDir: ensurePluginCreatorDirs(plugin.manifest).dataDir
+      const matchesRetry = (retry) => canAccountProviderCall && retry?.runId === runId &&
+        retry.actionId === providerPayload.traceContext.actionId
+      const imageRetry = matchesRetry(bridgeState.actionImageRetry) ? bridgeState.actionImageRetry : null
+      const evaluatorRetry = matchesRetry(bridgeState.actionEvaluatorRetry) ? bridgeState.actionEvaluatorRetry : null
+      const canUseRetryAllowance = (imageRetry || evaluatorRetry) && !usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())
+      const actionImageRetry = canUseRetryAllowance ? imageRetry : null
+      const actionEvaluatorRetry = canUseRetryAllowance ? evaluatorRetry : null
+      const runProviderAttempt = async (operation, { timeoutMs } = {}) => {
+        const reservation = canAccountProviderCall
+          ? effectiveHatchPetAgentService.reserveProviderCall({
+              runId,
+              timeoutMs: Math.max(0, Number(timeoutMs) || 0),
+              ...(actionImageRetry ? { actionImageRetry } : {}),
+              ...(actionEvaluatorRetry ? { actionEvaluatorRetry } : {})
+            })
+          : null
+        let result
+        try {
+          result = await operation()
+        } catch (error) {
+          if (reservation) {
+            const httpStatus = String(error?.message || '').match(/HTTP\s+(\d{3})/i)?.[1]
+            effectiveHatchPetAgentService.recordProviderCall({
+              runId,
+              reservationId: reservation.reservationId,
+              budgetLedger: reservation.budgetLedger,
+              ok: false,
+              code: httpStatus ? `http-${httpStatus}` : String(error?.code || 'provider-request-error').slice(0, 80)
+            })
           }
-        })
-      } catch (error) {
+          throw error
+        }
         if (reservation) {
-          const httpStatus = String(error?.message || '').match(/HTTP\s+(\d{3})/i)?.[1]
           effectiveHatchPetAgentService.recordProviderCall({
             runId,
             reservationId: reservation.reservationId,
             budgetLedger: reservation.budgetLedger,
-            ok: false,
-            code: httpStatus ? `http-${httpStatus}` : String(error?.code || 'provider-request-error').slice(0, 80)
+            ok: true,
+            code: 'ok',
+            estimatedCost: result?.usage?.estimatedCostUsd ?? null
           })
         }
-        throw error
+        return result
       }
-      if (reservation) {
-        effectiveHatchPetAgentService.recordProviderCall({
-          runId,
-          reservationId: reservation.reservationId,
-          budgetLedger: reservation.budgetLedger,
-          ok: true,
-          code: 'ok',
-          estimatedCost: result?.usage?.estimatedCostUsd ?? null
-        })
-      }
+      const generate = (options) => imageGenerationModelService.generateImage({
+        ...providerPayload,
+        signal,
+        referenceImages: sanitizeCreatorModelReferenceImages(plugin.manifest, payload.referenceImages),
+        output: {
+          ...(payload.output || {}),
+          dataDir: ensurePluginCreatorDirs(plugin.manifest).dataDir
+        }
+      }, options)
+      const result = actionImageRetry
+        ? await generate({ runProviderAttempt })
+        : await runProviderAttempt(() => generate(), { timeoutMs: payload.timeoutMs })
       return {
         ok: true,
         result
@@ -1083,6 +1100,7 @@ const createPluginService = ({ settingsService, petService, actionService, actio
       const runId = String(rawRunId || '').trim()
       const canAccountProviderCall = Boolean(
         plugin.manifest.id === CREATOR_STUDIO_PLUGIN_ID &&
+        payload.resumeTask === undefined &&
         runId &&
         effectiveHatchPetAgentService?.reserveProviderCall &&
         effectiveHatchPetAgentService?.recordProviderCall
@@ -1151,6 +1169,8 @@ const createPluginService = ({ settingsService, petService, actionService, actio
       const board = payload.board && typeof payload.board === 'object' ? payload.board : {}
       const boardPath = resolvePluginDataPath(plugin.manifest, board.relativePath)
       if (!fs.statSync(boardPath).isFile()) throw new Error('Creator hatch-pet review board must be a file')
+      const actionEvaluatorRetry = !usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())
+        ? bridgeState.actionEvaluatorRetry : null
       appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.hatch-pet evaluate invoked' })
       return {
         ok: true,
@@ -1164,6 +1184,7 @@ const createPluginService = ({ settingsService, petService, actionService, actio
             regions: Array.isArray(board.regions) ? board.regions : []
           },
           qa: payload.qa && typeof payload.qa === 'object' ? payload.qa : {},
+          ...(actionEvaluatorRetry ? { actionEvaluatorRetry, finalPackageActionId: payload.finalPackageActionId } : {}),
           signal
         })
       }
@@ -2054,6 +2075,7 @@ const createPluginService = ({ settingsService, petService, actionService, actio
     }
     return runPluginCommandEntryProcess({
       plugin,
+      projectRoot,
       commandEntry,
       commandId,
       payload,
@@ -2072,6 +2094,18 @@ const createPluginService = ({ settingsService, petService, actionService, actio
       beforeSpawn: () => {
         beforeSpawn?.()
         commandRuntimeRegistry.assertNotActive(pluginId, commandId)
+        if (pluginId === CREATOR_STUDIO_PLUGIN_ID && commandId === 'retry-action' &&
+          typeof payload?.runId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(payload.runId)) {
+          const retryScope = {
+            runId: payload.runId,
+            actionId: payload.actionId,
+            retryId: `retry-${createPluginBridgeRunId()}`
+          }
+          bridgeState.actionImageRetry = effectiveHatchPetAgentService?.openActionImageRetry?.(retryScope)
+          if (!usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())) {
+            bridgeState.actionEvaluatorRetry = effectiveHatchPetAgentService?.openActionEvaluatorRetry?.(retryScope)
+          }
+        }
       },
       signal,
       spawnCommandProcess,

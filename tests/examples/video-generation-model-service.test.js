@@ -21,6 +21,34 @@ const videoResponse = (bytes) => ({
   async arrayBuffer() { return bytes }
 })
 
+test('video service resumes a persisted receipt without a prompt or new generation', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'openpet-video-service-resume-'))
+  const relativeDir = 'runs/recover/candidates/waving/video/raw'
+  await fs.mkdir(path.join(root, relativeDir), { recursive: true })
+  await fs.writeFile(path.join(root, relativeDir, 'waving.mp4.task.json'), JSON.stringify({ schemaVersion: 1, taskId: 'task_service_resume', model: 'muse-video' }))
+  const calls = []
+  const service = createVideoGenerationModelService({
+    settingsService: { get: () => ({ models: { videoGeneration: { model: 'muse-video', apiKeyRef: 'video-key' } } }) },
+    secretService: { getSecretValue: () => 'private-key' },
+    fetchImpl: async (url, init) => {
+      assert.notEqual(init.method, 'POST')
+      calls.push(url)
+      if (url.endsWith('/videos/task_service_resume')) return jsonResponse({ id: 'task_service_resume', status: 'completed' })
+      if (url.endsWith('/videos/task_service_resume/content')) return videoResponse(Buffer.from('retained-video'))
+      assert.fail(url)
+    }
+  })
+  const result = await service.generateVideo({ runId: 'recover', resumeTask: { taskId: 'task_service_resume', receiptRelativePath: `${relativeDir}/waving.mp4.task.json` }, output: { dataDir: root, dataRelativeDir: relativeDir, fileName: 'waving.mp4' } })
+  assert.equal(result.result.outputs[0].taskId, 'task_service_resume')
+  assert.equal(calls.length, 2)
+  assert.doesNotMatch(JSON.stringify(result), /private-key/)
+})
+
+test('malformed resume payload never falls back to a paid generation', async () => {
+  const service = createVideoGenerationModelService({ settingsService: { get: () => ({}) }, secretService: { getSecretValue: () => 'private-key' }, fetchImpl: async () => assert.fail('no network allowed') })
+  await assert.rejects(service.generateVideo({ resumeTask: null, prompt: 'valid prompt', referenceImages: [{}] }), error => error.code === 'video_recovery_invalid')
+})
+
 test('video generation defaults to the live-tested Grok 1.5 model', () => {
   const service = createVideoGenerationModelService({
     settingsService: { get: () => ({}) },
@@ -141,4 +169,33 @@ test('video failure diagnostics retain only the accepted task ID and code-owned 
   assert.equal(failed.details.taskId, 'video_retained-task')
   assert.equal(failed.details.stage, 'poll')
   assert.doesNotMatch(JSON.stringify(logs), /runtime-secret-key/)
+})
+
+
+test('Muse config, discovery and generation retain the host secret boundary', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'openpet-muse-service-'))
+  await fs.writeFile(path.join(root, 'reference.png'), 'reference')
+  let config = { model: 'grok-imagine-video', apiKeyRef: 'secret:model.video.openai-compatible.apiKey' }
+  const calls = []
+  const service = createVideoGenerationModelService({
+    settingsService: { get: () => ({ models: { videoGeneration: config } }), saveVideo: next => { config = next } },
+    secretService: { getSecretValue: () => 'host-private-video-key' },
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init })
+      if (url.endsWith('/models')) return jsonResponse({ data: [{ id: 'muse-video' }, { id: 'grok-imagine-video' }, { id: 'gpt-image-2' }] })
+      if (url.endsWith('/videos')) return jsonResponse({ id: 'muse-host-task', status: 'completed' })
+      if (url.endsWith('/videos/muse-host-task/content')) return videoResponse(Buffer.from('muse-video'))
+      throw new Error('Unexpected provider route')
+    }
+  })
+  assert.equal(service.saveConfig({ model: 'muse-video' }).model, 'muse-video')
+  assert.deepEqual((await service.discoverModels()).videoModels, ['muse-video', 'grok-imagine-video'])
+  const result = await service.generateVideo({ prompt: 'Jump once.', seconds: 4, referenceImages: [{ relativePath: 'reference.png' }], output: { dataDir: root, dataRelativeDir: 'runs/muse', fileName: 'jump.mp4' } })
+  const body = JSON.parse(calls.find(call => call.url.endsWith('/videos')).init.body)
+  assert.equal(body.model, 'muse-video')
+  assert.equal(body.duration, 6)
+  assert.equal(body.images.length, 1)
+  assert.equal(result.model, 'muse-video')
+  assert.doesNotMatch(JSON.stringify(result), /host-private-video-key/)
+  assert.equal(await fs.readFile(path.join(root, 'runs/muse/jump.mp4'), 'utf8'), 'muse-video')
 })

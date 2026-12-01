@@ -100,6 +100,26 @@ const state = {
   clickActionTimer: 0    // 延迟执行单击动作，双击时可取消
 }
 
+const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
+  getBounds: () => window.petAPI.getBounds(),
+  moveBy: delta => window.petAPI.moveBy(delta),
+  schedule: (callback, delay) => window.setTimeout(callback, delay),
+  cancel: timer => window.clearTimeout(timer),
+  runDurationMs: () => state.walkDuration,
+  onTurn: direction => {
+    const next = direction < 0 ? 'running-left' : 'running-right'
+    if (state.animations[next]) setAction(next, { announce: false, preserveMotion: true })
+    else setAction(state.defaultAction, { announce: false })
+  },
+  onComplete: actionId => {
+    // Non-looping clips own their return to idle. The independent motion
+    // clock can finish before the last sprite has received its display time.
+    if (state.action === actionId && state.animations[actionId]?.loop === false) return
+    setAction(state.defaultAction, { announce: false })
+  },
+  onError: error => logPetEvent('pet.motion.failed', { message: String(error?.message || error) }, { level: 'warn' })
+})
+
 const roundNumber = (value) => Math.round((Number(value) || 0) * 100) / 100
 const normalizePetScale = (scale) => Math.max((Number(scale) || 1) * PET_BASE_SCALE, Number.EPSILON)
 const logPetEvent = (event, details = {}, { level = 'debug', actor = 'system', message = event } = {}) => {
@@ -226,10 +246,11 @@ let frameCount = 0  // 当前动作总帧数
 
 /**
  * 根据原始帧尺寸计算实际 CSS 显示尺寸。
- * 确保宽度不超过 MAX_DISPLAY_SIZE，等比例缩放。
+ * 跳跃使用高度限制，给横向展开的姿势留空间，避免宽画布缩小主体。
  */
 const getDisplayDimensions = (animation) => {
-  const s = Math.min(1, MAX_DISPLAY_SIZE / animation.frameWidth, MAX_DISPLAY_SIZE / animation.frameHeight)
+  const jumping = animation.motion?.type === 'jump' || animation.id === 'jumping'
+  const s = Math.min(1, MAX_DISPLAY_SIZE / animation.frameHeight, jumping ? 1 : MAX_DISPLAY_SIZE / animation.frameWidth)
   return { width: Math.round(animation.frameWidth * s), height: Math.round(animation.frameHeight * s), fitScale: s }
 }
 
@@ -309,8 +330,10 @@ const getFrameDuration = (animation, frameIndex) => {
 }
 
 const renderCurrentFrame = () => {
-  catEl.style.backgroundPositionX = -((frameColumn + state.frameIndex) * frameStepX) + 'px'
-  catEl.style.backgroundPositionY = -(frameRow * frameStepY) + 'px'
+  const columns = state.animations[state.action]?.atlas?.columns || frameCount
+  const index = frameColumn + state.frameIndex
+  catEl.style.backgroundPositionX = -((index % columns) * frameStepX) + 'px'
+  catEl.style.backgroundPositionY = -((frameRow + Math.floor(index / columns)) * frameStepY) + 'px'
 }
 
 const applyCurrentActionScale = () => {
@@ -332,6 +355,7 @@ const freezeActionForScalePreview = () => {
   state.frameIndex = 0
   window.clearTimeout(state.frameTimer)
   applyCurrentActionScale()
+  actionMotion?.stop().catch(() => {})
 }
 
 const scheduleFrameTick = () => {
@@ -600,6 +624,11 @@ const applyLoadedAction = (action, a, options) => {
 
   if (options.scheduleFrame === false || state.scalePreview) window.clearTimeout(state.frameTimer)
   else scheduleFrameTick()
+  if (!options.preserveMotion) {
+    if (options.scheduleFrame === false || state.walking) actionMotion?.stop().catch(() => {})
+    else actionMotion?.start(a, state.scale).catch(() => {})
+  }
+  if (['running-right', 'running-left'].includes(action)) catEl.style.setProperty('--cat-direction', '1')
 
   // 用户本地点击/菜单触发的非待机动作才提示动作名，避免 AI 回复被动作 label 覆盖。
   if (options.announce !== false && action === state.clickAction && action !== state.defaultAction) {
@@ -628,6 +657,11 @@ const setWalkDirection = (d) => {
   const nextDirection = d < 0 ? -1 : 1
   if (state.walkDirection === nextDirection) return
   state.walkDirection = nextDirection
+  const directional = state.walkDirection < 0 ? 'running-left' : 'running-right'
+  if (state.walking && state.animations[directional]?.sprite) {
+    setAction(directional, { announce: false })
+    return
+  }
   catEl.style.setProperty('--cat-direction', state.walkDirection < 0 ? '1' : '-1')
   refreshMouseStateFromLastPoint()
 }
@@ -675,6 +709,7 @@ const tickWalk = async () => {
  * — 设置自动停止定时器（默认 15 秒）。
  */
 const toggleWalk = async () => {
+  const wasWalking = state.walking
   if (state.walking) {
     stopWalk()
   } else {
@@ -696,7 +731,8 @@ const toggleWalk = async () => {
     }, state.walkDuration)
   }
 
-  setAction(state.defaultAction)
+  if (!state.walking && wasWalking) setAction(state.defaultAction)
+  else if (state.walking && !state.animations[state.walkDirection < 0 ? 'running-left' : 'running-right']) setAction(state.defaultAction)
   say(state.walking ? '出发' : '休息一下')
   logPetEvent('pet.walk.toggled', {
     walking: state.walking,
@@ -725,11 +761,16 @@ const onPointerDown = async (event) => {
   }
   const drag = { pointerId: event.pointerId, offset: null, lastMove: null }
   state.drag = drag
+  // Publish capture synchronously so pointerup can cancel this exact gesture
+  // while either native motion or the bounds query is still pending.
+  const stoppedMotion = actionMotion?.stop({ restore: false }).catch(() => {})
   pet.classList.add('dragging')
   updateMousePassthroughFromPoint(event)
 
   let bounds
   try {
+    await stoppedMotion
+    if (state.drag !== drag) return
     bounds = await window.petAPI.getBounds()
   } catch (_) {
     if (state.drag === drag) cancelDrag(event)

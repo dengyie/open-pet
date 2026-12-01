@@ -37,6 +37,12 @@ test('remote host validates loopback ports and exposes idle health', async () =>
   }
 })
 
+test('long-running Creator generation bridge requests use the plugin command deadline', async () => {
+  const { __testInternals } = await hostModule
+  assert.equal(__testInternals.shellRequestTimeoutMs({ type: 'creator.request', operation: 'retry-action' }, 20), 43_560_000)
+  assert.equal(__testInternals.shellRequestTimeoutMs({ type: 'creator.request', operation: 'get-state' }, 20), 20)
+})
+
 test('remote host fixes child storage, proxies authenticated API, and correlates reverse Shell replies', async () => {
   const { createBackendHost } = await hostModule
   const root = await mkdtemp(path.join(os.tmpdir(), 'openpet-remote-host-'))

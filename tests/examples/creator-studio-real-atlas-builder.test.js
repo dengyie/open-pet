@@ -418,9 +418,7 @@ test('real atlas builder composes official row package into complete Codex actio
     ])
   )
   const jumpingRowQa = rowQa.rows.find((row) => row.actionId === 'jumping')
-  assert.equal(jumpingRowQa.alphaMaskUniqueFrameCount >= 3, true)
-  assert.equal(jumpingRowQa.upperAlphaMaskUniqueFrameCount >= 3, true)
-  assert.equal(jumpingRowQa.lowerAlphaMaskUniqueFrameCount >= 3, true)
+  assert.ok(jumpingRowQa.warnings.includes('semantic-sequence-review-required'))
   assert.equal(jumpingRowQa.centroidYRange >= 8, true)
   assert.equal(JSON.stringify(atlasQa).includes(dataDir), false)
   assert.equal(JSON.stringify(rowQa).includes(dataDir), false)
@@ -496,7 +494,7 @@ test('real atlas builder supports the quality-first profile used by Creator Stud
   assert.equal(rowQa.rows[0].quality, FULL_PET_ROW_QUALITY.ROW_REAL)
 })
 
-test('real atlas builder does not let stable-slots hide identity drift', async () => {
+test('real atlas builder delegates articulated identity review to the perceptual evaluator', async () => {
   const dataDir = makeTempDataDir()
   const { relativePath } = await writeSourcePng({ dataDir })
   const outputDir = path.join(dataDir, 'runs', 'run-1', 'outputs')
@@ -509,13 +507,16 @@ test('real atlas builder does not let stable-slots hide identity drift', async (
     await writeJitteredOfficialFrame({ outputPath: frame.path, frameIndex })
   }
 
-  await assert.rejects(buildRealAtlasFromGeneratedImage({
+  const result = await buildRealAtlasFromGeneratedImage({
     dataDir,
     generationResult: createGenerationResult(relativePath),
     outputDir,
     qaDir,
     officialRows
-  }), /row_identity_shape_drift/)
+  })
+  assert.equal(fs.existsSync(result.spritesheetPath), true)
+  const rowQa = JSON.parse(fs.readFileSync(path.join(qaDir, 'full-pet-row-validation.json'), 'utf-8'))
+  assert.ok(rowQa.rows.find((row) => row.actionId === 'waving').warnings.includes('semantic-sequence-review-required'))
 })
 
 test('real atlas builder rejects wrong-sized official frames instead of stretching them', async () => {
@@ -537,7 +538,7 @@ test('real atlas builder rejects wrong-sized official frames instead of stretchi
   )
 })
 
-test('real atlas builder still rejects transform-like official rows after stable-slots retry', async () => {
+test('real atlas builder delegates transform-like official rows to the perceptual evaluator', async () => {
   const dataDir = makeTempDataDir()
   const { relativePath } = await writeSourcePng({ dataDir })
   const outputDir = path.join(dataDir, 'runs', 'run-1', 'outputs')
@@ -550,20 +551,16 @@ test('real atlas builder still rejects transform-like official rows after stable
     await writeTranslatedOfficialFrame({ outputPath: frame.path, frameIndex })
   }
 
-  await assert.rejects(
-    buildRealAtlasFromGeneratedImage({
-      dataDir,
-      generationResult: createGenerationResult(relativePath),
-      outputDir,
-      qaDir,
-      officialRows
-    }),
-    { code: 'official_full_pet_row_qa_failed', actionId: 'running', message: /Official full-pet row running failed QA:/ }
-  )
-  assert.equal(
-    fs.existsSync(path.join(dataDir, 'runs', 'run-1', 'qa', 'stable-rows', 'running', 'stable-slots-metadata.json')),
-    false
-  )
+  const result = await buildRealAtlasFromGeneratedImage({
+    dataDir,
+    generationResult: createGenerationResult(relativePath),
+    outputDir,
+    qaDir,
+    officialRows
+  })
+  assert.equal(fs.existsSync(result.spritesheetPath), true)
+  const rowQa = JSON.parse(fs.readFileSync(path.join(qaDir, 'full-pet-row-validation.json'), 'utf-8'))
+  assert.ok(rowQa.rows.find((row) => row.actionId === 'running').warnings.includes('semantic-sequence-review-required'))
 })
 
 test('real atlas builder accepts row frames extracted from official row job manifest outputs', async () => {
