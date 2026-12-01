@@ -4,7 +4,8 @@ const canRepairPackage = ({ error, run, actionResults, repairableActionIds, mirr
   const targets = Array.isArray(error?.repairTargets) ? error.repairTargets : []
   if (targets.some(target => !target || typeof target !== 'object' || Array.isArray(target))) return false
   const ids = targets.map(target => target.actionId)
-  return error?.code === 'final_package_visual_gate_failed' && error.gate?.ok === false && error.gate.outcome === 'repair' &&
+  return error?.code === 'final_package_visual_gate_failed' && !error.reprocessedActionIds?.length &&
+    error.gate?.ok === false && error.gate.outcome === 'repair' &&
     run.qualityFirst?.finalPackageRepair?.attempted !== true && /^[a-f0-9]{64}$/.test(String(error.boardSha256 || '')) &&
     targets.length > 0 && targets.length <= 7 && new Set(ids).size === targets.length &&
     targets.every(target => target.actionId !== 'idle' && target.actionId !== 'running-left' &&

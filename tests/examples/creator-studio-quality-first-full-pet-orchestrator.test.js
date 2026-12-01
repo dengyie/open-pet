@@ -2,6 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 
 const { createQualityFirstFullPetOrchestrator } = require('../../examples/plugins/creator-studio/lib/quality-first-full-pet-orchestrator')
+const { finalizePackageWithRepair } = require('../../examples/plugins/creator-studio/lib/final-package-workflow')
 
 const recommendedCanonical = ({ candidateId, sha256, score = 0, ...rest }) => ({
   candidateId,
@@ -278,6 +279,18 @@ test('final package defects trigger one bounded repair for the mapped action and
   assert.equal(run.qualityFirst.actionResults.waving.selectedCandidateId, 'waving-3')
   assert.equal(run.qualityFirst.package.visualEvaluation.recommended, true)
   assert.equal(events.filter(event => event.scope === 'action' && event.actionId === 'waving' && event.status === 'started').length, 2)
+})
+
+test('final QA rejection during checkpoint reprocessing does not regenerate accepted actions', async () => {
+  const failure = Object.assign(packageRepairError(), { reprocessedActionIds: ['idle', 'waving'] })
+  await assert.rejects(finalizePackageWithRepair({
+    run: { runId: 'run-1' },
+    actionResults: { idle: { ok: true }, waving: { ok: true } },
+    repairableActionIds: ['waving'],
+    finalizePackage: async () => { throw failure },
+    runAction: async () => assert.fail('must not regenerate an accepted action after failed reprocessing'),
+    persistRunState: async () => assert.fail('must not enter an automatic repair round')
+  }), error => error === failure)
 })
 
 test('final package rejection cannot cause an unbounded second action repair round', async () => {

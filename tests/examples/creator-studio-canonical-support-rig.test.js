@@ -13,7 +13,7 @@ const validateCanonicalRigRow = options => rigModule().validateCanonicalRigRow(o
 const { analyzeSpriteCandidate } = require('../../examples/plugins/creator-studio/lib/sprite-candidate-qa')
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 const fixture = async () => {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-support-rig-'))
+  const dataDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'openpet-support-rig-'))
   const canonicalPath = path.join(dataDir, 'canonical.png')
   const image = Buffer.from('<svg width="300" height="320"><defs><linearGradient id="g"><stop stop-color="#12ff4d"/><stop offset="1" stop-color="#ffe44d"/></linearGradient></defs><ellipse cx="150" cy="150" rx="90" ry="115" fill="url(#g)" stroke="#392310" stroke-width="5"/><path d="M105 245 L95 275 L122 275 L132 246 M165 246 L175 275 L200 275 L193 245" fill="#f78528" stroke="#392310" stroke-width="4"/><circle cx="119" cy="110" r="9" fill="#392310"/><circle cx="175" cy="110" r="9" fill="#392310"/></svg>')
   await sharp(image).png().toFile(canonicalPath)
@@ -470,6 +470,33 @@ test('rig provenance survives candidate records and padded checkpoint reuse, and
   const packaged = await buildRealAtlasFromGeneratedImage(input)
   assert.equal(packaged.basicActions.actionAvailability.jumping.quality, 'approved-rig')
   await assert.rejects(buildRealAtlasFromGeneratedImage({ ...input, outputDir: path.join(f.dataDir, 'invalid-package'), qaDir: path.join(f.dataDir, 'invalid-qa'), officialRows: [input.officialRows[0], { ...input.officialRows[1], provenance: undefined }] }), /provenance/)
+})
+
+test('package row resolution retains an older rig only when its evidence still validates', async t => {
+  const f = await fixture()
+  t.after(() => fs.rmSync(f.dataDir, { recursive: true, force: true }))
+  const { resolvePackageActionRows } = require('../../examples/plugins/creator-studio/lib/package-action-rows')
+  const { writeActionCheckpoint, readActionCheckpoints } = require('../../examples/plugins/creator-studio/lib/full-pet-action-checkpoints')
+  const rig = await renderCanonicalSupportRig(f)
+  const runId = 'older-rig'
+  const bindings = { planHash: 'a'.repeat(64), canonicalHash: f.canonical.sha256, profileHash: 'b'.repeat(64),
+    processorVersion: 4, qualityProfileHash: 'c'.repeat(64) }
+  writeActionCheckpoint({ dataDir: f.dataDir, runId, result: {
+    actionId: 'jumping', ok: true, bindings,
+    row: { actionId: 'jumping', quality: 'approved-rig', provenance: rig.provenance,
+      frames: rig.processed.frames.map((frame, frameIndex) => ({ path: frame.path, frameIndex })) }
+  } })
+  const before = readActionCheckpoints({ dataDir: f.dataDir, runId })
+  const input = { dataDir: f.dataDir, runId, plan: { hash: bindings.planHash, actions: [f.action] },
+    canonical: f.canonical, profile: { hash: bindings.profileHash }, actionResults: { jumping: { ok: true } },
+    processorVersionForAction: () => 5, qualityProfileHash: bindings.qualityProfileHash,
+    reprocessCheckpoint: async () => assert.fail('an intact rig does not need image-sheet reprocessing') }
+  const [row] = await resolvePackageActionRows(input)
+  assert.equal(row.quality, 'approved-rig')
+  assert.deepEqual(row.frames.map(frame => frame.path), rig.processed.frames.map(frame => frame.path))
+  assert.deepEqual(readActionCheckpoints({ dataDir: f.dataDir, runId }), before)
+  fs.appendFileSync(rig.manifestPath, ' ')
+  await assert.rejects(resolvePackageActionRows(input), /manifest hash/i)
 })
 
 test('retained rig selection preserves audited runtime pixels through host persistence and checkpoint reuse', async () => {

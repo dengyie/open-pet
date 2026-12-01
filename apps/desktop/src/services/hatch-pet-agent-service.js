@@ -776,9 +776,13 @@ const createHatchPetAgentService = ({
       throw new Error('Sprite evaluator review board escaped the Creator Studio data directory')
     }
     const effectiveProfile = profile || DEFAULT_SPRITE_VISUAL_PROFILE
-    const actionId = scope === 'final-package'
+    let actionId = scope === 'final-package'
       ? finalPackageActionId
       : ['airborne-action', 'grounded-action'].includes(scope) ? qa?.actionIntent?.actionId : undefined
+    if (scope === 'canonical') {
+      if (['jump-crouch', 'jump-apex'].includes(qa?.poseIntent)) actionId = 'jumping'
+      if (['work-contact', 'work-lift'].includes(qa?.poseIntent)) actionId = 'running'
+    }
     const evaluatorRetry = actionEvaluatorRetry?.runId === runId && actionEvaluatorRetry.actionId === actionId ? actionEvaluatorRetry : undefined
     let ledger = resolveBudgetLedger({ runId, supplied: budgetLedger, limits: config.budgets })
     let repairReason = ''

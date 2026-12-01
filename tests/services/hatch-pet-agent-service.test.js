@@ -1233,6 +1233,42 @@ test('an explicit evaluator retry persists and charges every repair and fallback
   })
 })
 
+test('prepared pose review charges only its matching action retry on an exhausted run', async (t) => {
+  const h = createHarness({ completions: [{ arguments: {
+    schemaVersion: 1, recommendation: 'pass', confidence: 0.95, defects: [],
+    scores: { identity: 96, silhouette: 94, smallScale: 90, completeness: 98, style: 92, overall: 94 }
+  } }] })
+  t.after(() => fs.rmSync(h.dataDir, { recursive: true, force: true }))
+  const runId = 'retained-pose-review'
+  const boardPath = path.join(h.dataDir, 'board.png')
+  await sharp({ create: { width: 8, height: 8, channels: 4, background: '#fff' } }).png().toFile(boardPath)
+  const ledgerPath = path.join(h.dataDir, 'runs', runId, 'budgets', 'ledger.json')
+  const ledger = createBudgetLedger()
+  fs.mkdirSync(path.dirname(ledgerPath), { recursive: true })
+  fs.writeFileSync(ledgerPath, JSON.stringify({ ...ledger, usage: { ...ledger.usage, evaluatorCalls: 68 } }))
+  const retry = { runId, retryId: 'retry-jump', actionId: 'jumping' }
+  assert.deepEqual(h.service.openActionEvaluatorRetry(retry), retry)
+  const input = {
+    runId, scope: 'canonical',
+    board: { path: boardPath, sha256: 'a'.repeat(64), regions: [{ regionId: 'source' }, { regionId: 'jump-pose' }] },
+    qa: { ok: true, failures: [], poseIntent: 'jump-crouch' },
+    profile: getQualityFirstQualityProfile()
+  }
+  const exhausted = { code: 'hatch_pet_evaluator_call_budget_exhausted' }
+  await assert.rejects(h.service.evaluateSprite(input), exhausted)
+  await assert.rejects(h.service.evaluateSprite({ ...input, qa: {}, actionEvaluatorRetry: retry }), exhausted)
+  await assert.rejects(h.service.evaluateSprite({ ...input, qa: { poseIntent: 'work-contact' }, actionEvaluatorRetry: retry }), exhausted)
+  await assert.rejects(h.service.evaluateSprite({ ...input, actionEvaluatorRetry: { ...retry, retryId: 'not-opened' } }), exhausted)
+  assert.equal(h.calls.length, 0)
+  const result = await h.service.evaluateSprite({ ...input, actionEvaluatorRetry: retry })
+  assert.equal(result.gate.ok, true)
+  assert.equal(h.calls.length, 1)
+  const persisted = JSON.parse(fs.readFileSync(ledgerPath))
+  assert.equal(persisted.limits.maxEvaluatorCalls, 68)
+  assert.equal(persisted.usage.evaluatorCalls, 69)
+  assert.deepEqual(persisted.actionEvaluatorRetries, { 'retry-jump': { actionId: 'jumping', usedCalls: 1 } })
+})
+
 test('restoring a legacy ledger keeps an explicit null renewal timestamp null', () => {
   const h = createHarness()
   const runId = 'run-legacy-null-renewal'

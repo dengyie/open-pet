@@ -1,9 +1,11 @@
 // Runtime operation with an explicit dependency context.
 const createFinalizePackage = dependencies => {
-  const { PROVIDER_BACKEND, buildRealAtlasFromGeneratedImage, createCreatorStudioMetadata, crypto, dataDir, evaluateQualityFirstFinalPackage, exportCanonicalRigEvidence, fs, getOfficialFullPetRow, path, plan, processorVersionForAction, qualityProfile, resolvePackageActionRows, run, settings, sha256, sha256File, sourceReference, useVideoActionPipeline, writeZip } = dependencies
+  const { PROVIDER_BACKEND, buildRealAtlasFromGeneratedImage, createCreatorStudioMetadata, crypto, dataDir, evaluateQualityFirstFinalPackage, exportCanonicalRigEvidence, fs, getOfficialFullPetRow, path, plan, processorVersionForAction, qualityProfile, reprocessCheckpoint, resolvePackageActionRows, run, settings, sha256, sha256File, sourceReference, useVideoActionPipeline, writeActionCheckpoints, writeZip } = dependencies
   return async ({ canonical, profile, actionResults = {}, finalPackageActionId, finalVisualConfirmation }) => {
+    const stagedCheckpoints = new Map()
     const officialRows = await resolvePackageActionRows({ dataDir, runId: run.runId, plan, canonical, profile,
-      actionResults, qualityProfileHash: qualityProfile.hash, processorVersionForAction })
+      actionResults, qualityProfileHash: qualityProfile.hash, processorVersionForAction,
+      reprocessCheckpoint: useVideoActionPipeline ? undefined : reprocessCheckpoint, stagedCheckpoints })
     if (!officialRows.some((row) => row.actionId === 'idle')) return null
     const atlasGenerationResult = {
       outputs: [{ dataRelativePath: canonical.relativePath }]
@@ -19,19 +21,27 @@ const createFinalizePackage = dependencies => {
       officialRows,
       qualityProfile
     })
-    const visualEvaluation = await evaluateQualityFirstFinalPackage({
-      finalPackageActionId,
-      generationKind: useVideoActionPipeline ? 'video' : 'image',
-      dataDir,
-      runId: run.runId,
-      sourcePath: sourceReference.path,
-      canonicalPath: path.join(dataDir, canonical.relativePath),
-      spritesheetPath: packaged.spritesheetPath,
-      atlasQaPath: packaged.atlasQaPath,
-      actions: plan.actions,
-      officialRows,
-      finalVisualConfirmation
-    })
+    let visualEvaluation
+    try {
+      visualEvaluation = await evaluateQualityFirstFinalPackage({
+        finalPackageActionId,
+        generationKind: useVideoActionPipeline ? 'video' : 'image',
+        dataDir,
+        runId: run.runId,
+        sourcePath: sourceReference.path,
+        canonicalPath: path.join(dataDir, canonical.relativePath),
+        spritesheetPath: packaged.spritesheetPath,
+        atlasQaPath: packaged.atlasQaPath,
+        actions: plan.actions,
+        officialRows,
+        finalVisualConfirmation: stagedCheckpoints.size ? undefined : finalVisualConfirmation
+      })
+    } catch (error) {
+      if (stagedCheckpoints.size && error?.code === 'final_package_visual_gate_failed') {
+        error.reprocessedActionIds = [...stagedCheckpoints.keys()]
+      }
+      throw error
+    }
     const generatedImage = {
       ok: true,
       backend: PROVIDER_BACKEND,
@@ -79,7 +89,7 @@ const createFinalizePackage = dependencies => {
     }, null, 2)}\n`)
     const bundlePath = path.join(outputDir, `${run.petId}.codex-pet.zip`)
     writeZip(outputDir, bundlePath)
-    return {
+    const result = {
       spritesheetRelativePath: path.relative(dataDir, packaged.spritesheetPath).replace(/\\/g, '/'),
       atlasQaRelativePath: path.relative(dataDir, packaged.atlasQaPath).replace(/\\/g, '/'),
       sourceQaRelativePath: path.relative(dataDir, packaged.sourceQaPath).replace(/\\/g, '/'),
@@ -99,6 +109,8 @@ const createFinalizePackage = dependencies => {
         generatedImage
       }
     }
+    if (stagedCheckpoints.size) writeActionCheckpoints({ dataDir, runId: run.runId, results: [...stagedCheckpoints.values()] })
+    return result
   }
 }
 
