@@ -26,12 +26,14 @@ const resolvePackageActionRows = async ({ dataDir, runId, plan, canonical, profi
         frames.some((frame, index) => frame.frameIndex !== index)) throw invalidCheckpoint(actionId)
     }
     let checkpoint = resolveReusableActionResult(bindings)
-    if (!checkpoint && reprocessCheckpoint) {
+    if (!checkpoint) {
       const oldVersion = readActionCheckpoints({ dataDir, runId }).actions?.[actionId]?.bindings?.processorVersion
       if (Number.isInteger(oldVersion) && oldVersion > 0 && oldVersion < bindings.processorVersion) {
         const retained = resolveReusableActionResult({ ...bindings, processorVersion: oldVersion })
         assertRow(retained)
-        if (retained.row.quality === 'row-real' || retained.row.quality === 'approved-mirror') {
+        if (retained.row.quality === 'approved-rig') {
+          checkpoint = retained
+        } else if (reprocessCheckpoint && ['row-real', 'approved-mirror'].includes(retained.row.quality)) {
           const source = retained.row.quality === 'approved-mirror' && actionResults['running-right']?.ok === true
             ? await resolveRow('running-right') : null
           checkpoint = await reprocessCheckpoint({ actionId, retained, source, canonical, profile, result: actionResults[actionId] })

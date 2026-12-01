@@ -472,6 +472,33 @@ test('rig provenance survives candidate records and padded checkpoint reuse, and
   await assert.rejects(buildRealAtlasFromGeneratedImage({ ...input, outputDir: path.join(f.dataDir, 'invalid-package'), qaDir: path.join(f.dataDir, 'invalid-qa'), officialRows: [input.officialRows[0], { ...input.officialRows[1], provenance: undefined }] }), /provenance/)
 })
 
+test('package row resolution retains an older rig only when its evidence still validates', async t => {
+  const f = await fixture()
+  t.after(() => fs.rmSync(f.dataDir, { recursive: true, force: true }))
+  const { resolvePackageActionRows } = require('../../examples/plugins/creator-studio/lib/package-action-rows')
+  const { writeActionCheckpoint, readActionCheckpoints } = require('../../examples/plugins/creator-studio/lib/full-pet-action-checkpoints')
+  const rig = await renderCanonicalSupportRig(f)
+  const runId = 'older-rig'
+  const bindings = { planHash: 'a'.repeat(64), canonicalHash: f.canonical.sha256, profileHash: 'b'.repeat(64),
+    processorVersion: 4, qualityProfileHash: 'c'.repeat(64) }
+  writeActionCheckpoint({ dataDir: f.dataDir, runId, result: {
+    actionId: 'jumping', ok: true, bindings,
+    row: { actionId: 'jumping', quality: 'approved-rig', provenance: rig.provenance,
+      frames: rig.processed.frames.map((frame, frameIndex) => ({ path: frame.path, frameIndex })) }
+  } })
+  const before = readActionCheckpoints({ dataDir: f.dataDir, runId })
+  const input = { dataDir: f.dataDir, runId, plan: { hash: bindings.planHash, actions: [f.action] },
+    canonical: f.canonical, profile: { hash: bindings.profileHash }, actionResults: { jumping: { ok: true } },
+    processorVersionForAction: () => 5, qualityProfileHash: bindings.qualityProfileHash,
+    reprocessCheckpoint: async () => assert.fail('an intact rig does not need image-sheet reprocessing') }
+  const [row] = await resolvePackageActionRows(input)
+  assert.equal(row.quality, 'approved-rig')
+  assert.deepEqual(row.frames.map(frame => frame.path), rig.processed.frames.map(frame => frame.path))
+  assert.deepEqual(readActionCheckpoints({ dataDir: f.dataDir, runId }), before)
+  fs.appendFileSync(rig.manifestPath, ' ')
+  await assert.rejects(resolvePackageActionRows(input), /manifest hash/i)
+})
+
 test('retained rig selection preserves audited runtime pixels through host persistence and checkpoint reuse', async () => {
   const f = await fixture()
   const runId = 'rig-selection'
