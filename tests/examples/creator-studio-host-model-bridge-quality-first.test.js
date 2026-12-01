@@ -98,7 +98,7 @@ test('Host finalization refuses a mutated accepted checkpoint before atlas const
 })
 
 test('image package reprocesses an older accepted checkpoint only from verified source and publishes it after QA', async t => {
-  for (const scenario of ['pass', 'missing', 'tampered', 'technical QA', 'final QA']) {
+  for (const scenario of ['pass', 'archived', 'missing', 'tampered', 'technical QA', 'final QA']) {
     await t.test(scenario, async t => {
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-checkpoint-reprocess-'))
       const dataDir = path.join(tempDir, 'symlinked-data')
@@ -145,7 +145,7 @@ test('image package reprocesses an older accepted checkpoint only from verified 
         processorVersion: 4, qualityProfileHash: getQualityFirstQualityProfile().hash }
       const candidateId = 'paid-idle'
       writeCandidateRecord({ dataDir, runId, scope: 'action-idle', candidate: {
-        candidateId, sha256: sha(rawPath), bindings: { ...bindings, profileHash: '' },
+        candidateId, sha256: sha(rawPath), technicalEligible: true, bindings: { ...bindings, profileHash: '' },
         artifacts: [{ role: 'raw-sheet', path: rawPath, sha256: sha(rawPath) }]
       } })
       writeActionCheckpoint({ dataDir, runId, result: {
@@ -153,7 +153,13 @@ test('image package reprocesses an older accepted checkpoint only from verified 
         row: { actionId: 'idle', quality: 'row-real', frames: Array.from({ length: 6 }, (_, frameIndex) => ({ path: canonicalPath, frameIndex })) }
       } })
       before = readActionCheckpoints({ dataDir, runId })
-      const actionResults = { idle: { ok: true, selectedCandidateId: candidateId, candidates: [{ candidateId, sha256: sha(rawPath) }] } }
+      const candidateView = { candidateId, sha256: sha(rawPath), technicalEligible: true }
+      if (scenario === 'archived') {
+        const archive = archiveCandidateRevision({ dataDir, runId, scope: 'action-idle' })
+        candidateView.candidateRecordRelativePath = `${archive}/${candidateId}/candidate.json`
+        fs.unlinkSync(rawPath)
+      }
+      const actionResults = { idle: { ok: true, selectedCandidateId: candidateId, candidates: [candidateView] } }
       const runtime = await createQualityFirstHostRuntime({
         dataDir, run: { runId, petId: runId, input: { referenceImage: canonical }, qualityFirst: { actionResults } }, planOverride: plan
       })
@@ -161,7 +167,7 @@ test('image package reprocesses an older accepted checkpoint only from verified 
       if (scenario === 'missing') fs.unlinkSync(rawPath)
       if (scenario === 'tampered') fs.appendFileSync(rawPath, 'changed')
       const packagePet = () => runtime.finalizePackage({ canonical, profile, actionResults, finalPackageActionId: 'review' })
-      if (scenario === 'pass') {
+      if (['pass', 'archived'].includes(scenario)) {
         const packaged = await packagePet()
         assert.equal(packaged.visualEvaluation.gate.ok, true)
         assert.ok(fs.existsSync(packaged.artifacts.bundle))
@@ -178,7 +184,7 @@ test('image package reprocesses an older accepted checkpoint only from verified 
         assert.deepEqual(readActionCheckpoints({ dataDir, runId }), before)
       }
       assert.deepEqual(evaluations.map(request => [request.scope, request.finalPackageActionId]),
-        ['pass', 'final QA'].includes(scenario) ? [['final-package', 'review']] : [])
+        ['pass', 'archived', 'final QA'].includes(scenario) ? [['final-package', 'review']] : [])
     })
   }
 })

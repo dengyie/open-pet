@@ -1,4 +1,5 @@
 const { assertRetainedCandidateAssetCurrent } = require('../backend-runner/candidate-validation')
+const { loadRetainedActionCandidateForSelection } = require('../backend-runner/action-result')
 const { loadRetainedQualityFirstActionCandidates } = require('../host-model-bridge/generation-records')
 
 const createReprocessActionCheckpoint = ({ crypto, dataDir, path, run, materializeActionCandidate, mirrorRunningLeft, prepareActionCheckpoint }) => {
@@ -22,19 +23,22 @@ const createReprocessActionCheckpoint = ({ crypto, dataDir, path, run, materiali
       }
       const candidateView = accepted?.candidates?.find(candidate => candidate.candidateId === selectedCandidateId)
       const expected = retained.bindings
-      const [candidate] = loadRetainedQualityFirstActionCandidates({ dataDir, runId, actionId, selectedCandidateId,
-        matchBindings: bindings => bindings?.planHash === expected.planHash &&
+      const matchBindings = bindings => bindings?.planHash === expected.planHash &&
           bindings.canonicalHash === expected.canonicalHash &&
           bindings.profileHash === (actionId === 'idle' ? '' : expected.profileHash) &&
           bindings.qualityProfileHash === expected.qualityProfileHash &&
           Number.isInteger(bindings.processorVersion) && bindings.processorVersion > 0 &&
           bindings.processorVersion <= expected.processorVersion
-      })
-      if (!candidate?.rawPath || (candidateView?.sha256 && candidateView.sha256 !== candidate.sha256)) {
-        throw fail('retained source candidate is missing or its hash or bindings do not match')
-      }
-      const { relativePath } = candidate
       try {
+        const candidate = candidateView?.candidateRecordRelativePath
+          ? await loadRetainedActionCandidateForSelection({ dataDir, runId, actionId, candidateView })
+          : loadRetainedQualityFirstActionCandidates({ dataDir, runId, actionId, selectedCandidateId, matchBindings })[0]
+        const rawArtifact = candidate?.artifacts?.find(artifact => artifact.role === 'raw-sheet')
+        if (!candidate?.relativePath || (candidateView?.sha256 && candidateView.sha256 !== candidate.sha256) ||
+          (candidateView?.candidateRecordRelativePath && (!matchBindings(candidate.bindings) || rawArtifact?.sha256 !== candidate.sha256))) {
+          throw new Error('retained source candidate is missing or its hash or bindings do not match')
+        }
+        const { relativePath } = candidate
         assertRetainedCandidateAssetCurrent({ dataDir, runId, candidate: { relativePath, sha256: candidate.sha256 } })
         reprocessed = await materializeActionCandidate({
           actionId, canonical, profile, candidate: { ...candidate, relativePath },
