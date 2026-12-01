@@ -33,7 +33,7 @@ const createReprocessActionCheckpoint = ({ crypto, dataDir, path, run, materiali
       if (!candidate?.rawPath || (candidateView?.sha256 && candidateView.sha256 !== candidate.sha256)) {
         throw fail('retained source candidate is missing or its hash or bindings do not match')
       }
-      const relativePath = path.relative(dataDir, candidate.rawPath).split(path.sep).join('/')
+      const { relativePath } = candidate
       try {
         assertRetainedCandidateAssetCurrent({ dataDir, runId, candidate: { relativePath, sha256: candidate.sha256 } })
         reprocessed = await materializeActionCandidate({

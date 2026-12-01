@@ -250,6 +250,7 @@ const loadRetainedQualityFirstActionCandidates = ({ dataDir, runId, actionId, se
           ...(descriptors ? { descriptors } : {}),
           ...(raw ? {
             rawPath: raw.absolutePath,
+            ...(selectedCandidateId ? { relativePath: raw.relativePath } : {}),
             sha256: raw.sha256,
             outputDir: path.join(root, `runs/${normalizedRunId}/candidates/${normalizedActionId}/${candidateId}/processed`)
           } : {}),

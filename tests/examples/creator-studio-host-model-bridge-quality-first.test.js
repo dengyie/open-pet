@@ -100,7 +100,9 @@ test('Host finalization refuses a mutated accepted checkpoint before atlas const
 test('image package reprocesses an older accepted checkpoint only from verified source and publishes it after QA', async t => {
   for (const scenario of ['pass', 'missing', 'tampered', 'technical QA', 'final QA']) {
     await t.test(scenario, async t => {
-      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-checkpoint-reprocess-'))
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-checkpoint-reprocess-'))
+      const dataDir = path.join(tempDir, 'symlinked-data')
+      fs.symlinkSync(fs.realpathSync(tempDir), dataDir, 'junction')
       const runId = 'checkpoint-migration'
       const runDir = path.join(dataDir, 'runs', runId)
       const previous = { fetch: global.fetch, url: process.env.OPENPET_BRIDGE_URL, token: process.env.OPENPET_BRIDGE_TOKEN }
@@ -110,7 +112,7 @@ test('image package reprocesses an older accepted checkpoint only from verified 
           if (value == null) delete process.env[key]
           else process.env[key] = value
         }
-        fs.rmSync(dataDir, { recursive: true, force: true })
+        fs.rmSync(tempDir, { recursive: true, force: true })
       })
       process.env.OPENPET_BRIDGE_URL = 'http://127.0.0.1:1'
       process.env.OPENPET_BRIDGE_TOKEN = 'fixture-token'
