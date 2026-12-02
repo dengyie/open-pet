@@ -184,11 +184,32 @@ test('service process tree treats windows taskkill exit 128 as already stopped a
 
   const exitedTree = createServiceProcessTree({
     platform: 'win32',
+    killProcessImpl: () => {
+      throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+    },
     execFileSyncImpl: () => {
       throw Object.assign(new Error('not found'), { status: 128 })
     }
   })
   assert.equal(exitedTree.signalServiceProcessTree(100, 'SIGTERM'), false)
+
+  const headlessStatus128Calls = []
+  const headlessStatus128Tree = createServiceProcessTree({
+    platform: 'win32',
+    killProcessImpl: () => true,
+    execFileSyncImpl: (_file, args) => {
+      headlessStatus128Calls.push(args)
+      if (!args.includes('/F')) {
+        throw Object.assign(new Error('headless console requires /F'), { status: 128 })
+      }
+      return ''
+    }
+  })
+  assert.equal(headlessStatus128Tree.signalServiceProcessTree(100, 'SIGTERM'), true)
+  assert.deepEqual(headlessStatus128Calls, [
+    ['/PID', '100', '/T'],
+    ['/PID', '100', '/T', '/F']
+  ])
 })
 
 test('service process tree ignores invalid root pid values', () => {
