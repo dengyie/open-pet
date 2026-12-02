@@ -334,12 +334,12 @@ test("Backend web Creator can continue from a hash-verified generated image arti
 	const pluginDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-creator-generated-reference-plugin-"))
 	t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
 	t.after(() => fs.rmSync(pluginDataDir, { recursive: true, force: true }))
+	const { createAiService, toDiskWebRelativePath } = require("../../services/backend/domains/ai/image-generation.js")
 	const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])
 	const relativePath = "creator-web/runs/image-generate:123e4567-e89b-12d3-a456-426614174000/0001.png"
-	const outputPath = path.join(dataDir, relativePath)
+	const outputPath = path.join(dataDir, toDiskWebRelativePath(relativePath))
 	fs.mkdirSync(path.dirname(outputPath), { recursive: true })
 	fs.writeFileSync(outputPath, bytes)
-	const { createAiService } = require("../../services/backend/domains/ai/image-generation.js")
 	const ai = createAiService({
 		settings: { read: () => ({ version: 1, values: { models: { imageGeneration: {} } } }), patch: () => ({}) },
 		secrets: { get: () => "" },
@@ -386,7 +386,7 @@ test("Backend Creator refuses to stage browser references through a symlink", as
 	const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-creator-reference-symlink-outside-"))
 	t.after(() => fs.rmSync(pluginDataDir, { recursive: true, force: true }))
 	t.after(() => fs.rmSync(outsideDir, { recursive: true, force: true }))
-	fs.symlinkSync(outsideDir, path.join(pluginDataDir, "incoming"), "dir")
+	fs.symlinkSync(outsideDir, path.join(pluginDataDir, "incoming"), process.platform === "win32" ? "junction" : "dir")
 	let pluginCalls = 0
 	const creator = (await import("../../services/backend/domains/creator/index.js")).createCreatorDomain({
 		db: ctx.db,

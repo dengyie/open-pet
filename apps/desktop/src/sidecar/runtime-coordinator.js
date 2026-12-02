@@ -292,6 +292,27 @@ function createSidecarRuntimeCoordinator(options = {}) {
 				return backend
 			} catch (error) {
 				safeLog(options.logger, "error", "sidecar startup failed", { error: String(error) })
+				if (currentGeneration === generation && child) {
+					const failedChild = child
+					const closeTransport = transportClose
+					const pid = Number(failedChild.pid) || 0
+					child = null
+					transportClose = null
+					let cleaned = false
+					try {
+						if (closeTransport) await closeTransport()
+						else await stopSidecar(failedChild)
+						cleaned = true
+					} catch (cleanupError) {
+						safeLog(options.logger, "warn", "sidecar startup rollback failed", { error: String(cleanupError) })
+					}
+					// A failed termination must retain the ledger entry for the next sweep.
+					if (cleaned && pid > 0) {
+						try { pidLedger?.unregister?.(pid) } catch (cleanupError) {
+							safeLog(options.logger, "warn", "sidecar startup PID cleanup failed", { pid, error: String(cleanupError) })
+						}
+					}
+				}
 				degrade(failureReason(error), currentGeneration)
 				return null
 			} finally {

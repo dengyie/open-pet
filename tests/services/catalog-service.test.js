@@ -41,7 +41,8 @@ const writeCatalog = (catalog) => {
 
 const zipDirectory = (sourceDir) => {
   const zipPath = path.join(createTempDir('catalog-zip'), 'package.zip')
-  execFileSync('zip', ['-qr', zipPath, '.'], { cwd: sourceDir })
+  const { writeZipFromDirectorySync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipFromDirectorySync(sourceDir, zipPath)
   const buffer = fs.readFileSync(zipPath)
   return { zipPath, buffer, sha256: sha256Buffer(buffer) }
 }

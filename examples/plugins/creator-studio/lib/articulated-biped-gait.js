@@ -1,6 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 
 const TRANSPARENT = { r: 0, g: 0, b: 0, alpha: 0 }
 const CANVAS = 512

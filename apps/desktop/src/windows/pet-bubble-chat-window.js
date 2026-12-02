@@ -351,6 +351,14 @@ const createPendingBubbleItem = (pendingMessage = {}) => ({
 })
 
 const estimateBubbleHeight = (state = {}) => {
+  if (state.mode === 'speech') {
+    const visualLength = Array.from(String(state.message?.text || '')).reduce((total, character) => {
+      if (/\s/.test(character)) return total + 0.3
+      return total + (character.codePointAt(0) > 0x2e7f ? 1 : 0.55)
+    }, 0)
+    const lineCount = Math.max(1, Math.ceil(visualLength / 28))
+    return clamp(68 + lineCount * 22, 90, MAX_BUBBLE_HEIGHT - 20)
+  }
   const items = Array.isArray(state.items) ? state.items : []
   const estimatedItemsHeight = items.slice(-8).reduce((total, item) => {
     const text = String(item?.text || '')
@@ -388,7 +396,9 @@ const createPetBubbleChatWindowManager = ({
   settingsService,
   BrowserWindow = electron.BrowserWindow,
   screen = electron.screen,
-  appLogService
+  appLogService,
+  canShow = () => true,
+  onShow = () => {}
 } = {}) => {
   if (!settingsService) throw new Error('settingsService is required')
   let bubbleWindow = null
@@ -402,6 +412,7 @@ const createPetBubbleChatWindowManager = ({
   let syncingWindowBounds = false
   const dialogueVisibility = new Map()
   let state = {
+    mode: 'speech',
     visible: false,
     hasWindow: false,
     pinned: false,
@@ -468,6 +479,14 @@ const createPetBubbleChatWindowManager = ({
 
   const getSettings = () => normalizeBubbleChatSettings(settingsService.get?.().petBubbleChat)
 
+  const notifyShown = (mode, source) => {
+    try {
+      onShow({ mode, source })
+    } catch (_) {
+      // A peer window failing to hide must not prevent this window from opening.
+    }
+  }
+
   const applyHitTestMode = (interactive = state.hitTestInteractive) => {
     if (!bubbleWindow || bubbleWindow.isDestroyed?.() || typeof bubbleWindow.setIgnoreMouseEvents !== 'function') return
     const shouldInteract = Boolean(interactive)
@@ -518,7 +537,7 @@ const createPetBubbleChatWindowManager = ({
     clearHideTimer('hide')
     clearHistoryTimer()
     if (bubbleWindow && !bubbleWindow.isDestroyed?.()) bubbleWindow.hide?.()
-    patchState({ visible: false, interacting: false, hitTestInteractive: false })
+    patchState({ visible: false, interacting: false, pinned: false, autoPinned: false, hitTestInteractive: false })
     applyHitTestMode(false)
     recordLog({
       level: 'info',
@@ -531,17 +550,19 @@ const createPetBubbleChatWindowManager = ({
 
   const shouldHoldVisible = () => {
     const settings = getSettings()
-    return isPinned() || state.interacting || state.awaitingReply || isActiveStreamState(state.streaming) || Boolean(state.error) || settings.autoHide === false
+    const waitingInChat = state.mode === 'chat' && (state.awaitingReply || isActiveStreamState(state.streaming))
+    return isPinned() || state.interacting || waitingInChat || settings.autoHide === false
   }
+
+  const shouldHoldForStreaming = () => state.mode === 'chat' && isActiveStreamState(state.streaming)
 
   const getHoldVisibleReason = () => {
     const settings = getSettings()
     if (settings.autoHide === false) return 'auto-hide-disabled'
     if (isPinned()) return state.autoPinned && !state.pinned ? 'auto-pinned' : 'pinned'
     if (state.interacting) return 'interacting'
-    if (state.awaitingReply) return 'awaiting-reply'
-    if (isActiveStreamState(state.streaming)) return 'streaming'
-    if (state.error) return 'error'
+    if (state.mode === 'chat' && state.awaitingReply) return 'awaiting-reply'
+    if (shouldHoldForStreaming()) return 'streaming'
     return ''
   }
 
@@ -588,7 +609,7 @@ const createPetBubbleChatWindowManager = ({
 
   const pruneDialogueVisibility = (items = []) => {
     const now = Date.now()
-    if (shouldHoldVisible()) return
+    if (state.mode === 'chat' || shouldHoldVisible()) return
     for (const item of items) {
       if (item.kind !== 'dialogue' || !item.text) continue
       const key = getDialogueVisibilityKey(item)
@@ -600,9 +621,29 @@ const createPetBubbleChatWindowManager = ({
     }
   }
 
+  // Entries are keyed by message text and were only ever flipped to hidden —
+  // never deleted — so the Map grew without bound across a long-lived session.
+  // Drop keys that no longer map to any current item (FIFO cap as backstop).
+  const MAX_DIALOGUE_VISIBILITY_ENTRIES = 600
+  const evictStaleDialogueVisibility = (items = []) => {
+    const liveKeys = new Set()
+    for (const item of items) {
+      if (item.kind !== 'dialogue' || !item.text) continue
+      liveKeys.add(getDialogueVisibilityKey(item))
+    }
+    for (const key of dialogueVisibility.keys()) {
+      if (!liveKeys.has(key)) dialogueVisibility.delete(key)
+    }
+    while (dialogueVisibility.size > MAX_DIALOGUE_VISIBILITY_ENTRIES) {
+      const oldest = dialogueVisibility.keys().next().value
+      if (oldest === undefined) break
+      dialogueVisibility.delete(oldest)
+    }
+  }
+
   const scheduleHistoryPrune = () => {
     clearHistoryTimer()
-    if (shouldHoldVisible()) return
+    if (state.mode === 'chat' || shouldHoldVisible()) return
     const candidates = Array.from(dialogueVisibility.values())
       .filter((entry) => entry && !entry.hidden && Number.isFinite(entry.visibleUntil))
       .map((entry) => entry.visibleUntil)
@@ -643,16 +684,14 @@ const createPetBubbleChatWindowManager = ({
       })
       return
     }
-    if (!state.message?.ttlMs) {
-      recordLog({
-        level: 'debug',
-        event: 'pet-bubble-chat.auto-hide.skipped',
-        message: 'Pet bubble chat auto-hide skipped',
-        details: getStateLogDetails({ reason: 'missing-ttl' })
-      })
-      return
-    }
-    hideTimerDetails = getStateLogDetails({ reason, ttlMs: state.message.ttlMs })
+    // Manual prompts and messages hydrated from history have no explicit ttl.
+    // They still need an idle deadline after the user leaves the bubble.
+    const ttlMs = calculateBubbleTtlMs({
+      text: state.error || state.message?.text || '',
+      source: state.message?.source || '',
+      ttlMs: state.message?.ttlMs
+    })
+    hideTimerDetails = getStateLogDetails({ reason, ttlMs })
     recordLog({
       level: 'debug',
       event: 'pet-bubble-chat.auto-hide.scheduled',
@@ -679,7 +718,7 @@ const createPetBubbleChatWindowManager = ({
           details: getStateLogDetails({ reason: getHoldVisibleReason() || 'timer-expired-held' })
         })
       }
-    }, state.message.ttlMs)
+    }, ttlMs)
   }
 
   const getPetBounds = () => {
@@ -767,7 +806,7 @@ const createPetBubbleChatWindowManager = ({
   }
 
   const dragWindowTo = ({ x, y, source = 'pet-bubble-chat-renderer' } = {}) => {
-    if (!bubbleWindow || bubbleWindow.isDestroyed?.()) return getState()
+    if (!state.visible || !bubbleWindow || bubbleWindow.isDestroyed?.()) return getState()
     if (!Number.isFinite(x) || !Number.isFinite(y)) return getState()
     const currentBounds = normalizePetBounds(bubbleWindow.getBounds?.()) || state.bounds || calculateBounds()
     const petBounds = getPetBounds()
@@ -922,18 +961,20 @@ const createPetBubbleChatWindowManager = ({
       return getState()
     }
     const win = ensureWindow()
+    const conversationMessages = lastConversationMessages
     patchState({
+      mode: 'chat',
       anchorMode: BUBBLE_ANCHOR_MODE.ANCHORED,
       placement: ''
     })
-    syncToPetWindow()
+    rebuildItems({ conversationMessages, reason: 'manual-open' })
     clearHideTimer('manual-open')
     patchState({
       message: state.message || createManualOpenMessage(),
       visible: true,
-      interacting: true,
       error: ''
     })
+    notifyShown('chat', source)
     if (focus && typeof win.show === 'function') win.show()
     else if (typeof win.showInactive === 'function') win.showInactive()
     else win.show?.()
@@ -956,6 +997,7 @@ const createPetBubbleChatWindowManager = ({
         ...getPetLogDetails()
       })
     })
+    scheduleAutoHide('manual-open')
     return getState()
   }
 
@@ -980,16 +1022,17 @@ const createPetBubbleChatWindowManager = ({
     ])
     markDialogueVisibility(dialogueItems)
     pruneDialogueVisibility(dialogueItems)
+    evictStaleDialogueVisibility(dialogueItems)
     const visibleDialogueItems = dialogueItems
       .filter((item) => {
         const visibility = dialogueVisibility.get(getDialogueVisibilityKey(item))
-        return !visibility?.hidden
+        return state.mode === 'chat' || !visibility?.hidden
       })
       .slice(-MAX_DIALOGUE_ITEMS)
     const nextTransientDialogues = normalizedTransientDialogues
       .filter((item) => {
         const visibility = dialogueVisibility.get(getDialogueVisibilityKey(item))
-        return !visibility?.hidden
+        return state.mode === 'chat' || !visibility?.hidden
       })
       .slice(-MAX_DIALOGUE_ITEMS)
     const pendingItems = state.pendingUserMessages
@@ -1006,7 +1049,7 @@ const createPetBubbleChatWindowManager = ({
       items,
       noticeItems: normalizedNotices,
       transientDialogueItems: nextTransientDialogues,
-      message: getLatestBubbleItem(items, state.message)
+      message: state.mode === 'speech' ? state.message : getLatestBubbleItem(items, state.message)
     })
     syncToPetWindow()
     scheduleHistoryPrune()
@@ -1079,7 +1122,8 @@ const createPetBubbleChatWindowManager = ({
 
   const showMessage = (payload = {}) => {
     const settings = getSettings()
-    if (!settings.enabled || !settings.autoPopup) {
+    const openChat = state.visible && state.mode === 'chat'
+    if (!settings.enabled || (!settings.autoPopup && !openChat)) {
       recordLog({
         level: 'info',
         event: 'pet-bubble-chat.message.skipped',
@@ -1098,7 +1142,22 @@ const createPetBubbleChatWindowManager = ({
     }
     const message = normalizeMessagePayload(payload)
     if (!message) return getState()
+    const mode = state.visible && state.mode === 'chat' ? 'chat' : 'speech'
+    if (!canShow({ mode, source: message.source })) {
+      recordLog({
+        level: 'debug',
+        event: 'pet-bubble-chat.message.suppressed',
+        message: 'Pet bubble chat message suppressed while another chat surface is active',
+        details: getStateLogDetails({ source: message.source, reason: 'peer-chat-visible', textChars: message.text.length })
+      })
+      return getState()
+    }
     appendNoticeOrDialogue({ ...payload, ...message })
+    patchState({
+      mode,
+      interacting: mode === 'chat' ? state.interacting : false,
+      autoPinned: mode === 'chat' ? state.autoPinned : false
+    })
     const win = ensureWindow()
     if (!state.visible) patchState({ anchorMode: BUBBLE_ANCHOR_MODE.ANCHORED, placement: '' })
     syncToPetWindow()
@@ -1110,6 +1169,7 @@ const createPetBubbleChatWindowManager = ({
       },
       visible: true
     })
+    notifyShown(mode, message.source || 'pet-speech')
     win.showInactive?.()
     win.moveTop?.()
     syncToPetWindow()
@@ -1130,13 +1190,14 @@ const createPetBubbleChatWindowManager = ({
   }
 
   const setPinned = (pinned, { source = 'pet-bubble-chat-renderer' } = {}) => {
-    patchState({ pinned: Boolean(pinned), autoPinned: false })
+    const nextPinned = state.visible && Boolean(pinned)
+    patchState({ pinned: nextPinned, autoPinned: false })
     syncToPetWindow()
     recordLog({
       level: 'info',
-      event: Boolean(pinned) ? 'pet-bubble-chat.interaction.pinned' : 'pet-bubble-chat.interaction.unpinned',
-      message: Boolean(pinned) ? 'Pet bubble chat pinned' : 'Pet bubble chat unpinned',
-      details: getStateLogDetails({ source, reason: Boolean(pinned) ? 'pinned' : 'unpinned' })
+      event: nextPinned ? 'pet-bubble-chat.interaction.pinned' : 'pet-bubble-chat.interaction.unpinned',
+      message: nextPinned ? 'Pet bubble chat pinned' : 'Pet bubble chat unpinned',
+      details: getStateLogDetails({ source, reason: nextPinned ? 'pinned' : 'unpinned' })
     })
     scheduleAutoHide('pin-changed')
     scheduleHistoryPrune()
@@ -1144,7 +1205,7 @@ const createPetBubbleChatWindowManager = ({
   }
 
   const setInteracting = (interacting, { source = 'pet-bubble-chat-renderer' } = {}) => {
-    const nextInteracting = Boolean(interacting)
+    const nextInteracting = state.visible && Boolean(interacting)
     const settings = getSettings()
     const shouldAutoPin = settings.pinOnInteraction !== false && nextInteracting && !state.pinned
     const shouldReleaseAutoPin = !nextInteracting && state.autoPinned
@@ -1169,7 +1230,7 @@ const createPetBubbleChatWindowManager = ({
   }
 
   const setHitTestMode = ({ interactive = false, source = 'pet-bubble-chat-renderer' } = {}) => {
-    const shouldInteract = Boolean(interactive)
+    const shouldInteract = state.visible && Boolean(interactive)
     patchState({ hitTestInteractive: shouldInteract })
     applyHitTestMode(shouldInteract)
     recordLog({
@@ -1204,15 +1265,13 @@ const createPetBubbleChatWindowManager = ({
   const applyStreamState = (payload = {}) => {
     const streaming = normalizeStreamState(payload)
     const active = isActiveStreamState(streaming)
-    if (active) ensureWindow()
     patchState({
       streaming,
       sending: active,
       awaitingReply: active || state.pendingUserMessages.some((item) => item.status === 'queued' || item.status === 'sending'),
       error: streaming.status === 'failed' ? streaming.errorMessage : ''
     })
-    if (active) {
-      if (!state.visible) patchState({ visible: true, anchorMode: BUBBLE_ANCHOR_MODE.ANCHORED, placement: '' })
+    if (active && state.mode === 'chat' && state.visible) {
       if (bubbleWindow && !bubbleWindow.isDestroyed?.()) {
         syncToPetWindow()
         bubbleWindow.showInactive?.()
@@ -1332,7 +1391,7 @@ const createPetBubbleChatWindowManager = ({
       pendingUserMessages: nextPending,
       streaming: state.streaming?.requestId === requestId ? null : state.streaming,
       sending: false,
-      awaitingReply: nextPending.length > 0,
+      awaitingReply: nextPending.some((item) => item.status === 'queued' || item.status === 'sending'),
       error: String(error || '').slice(0, 240)
     })
     const nextState = rebuildItems({
@@ -1340,6 +1399,7 @@ const createPetBubbleChatWindowManager = ({
       noticeItems: state.noticeItems,
       reason: 'request-failed'
     })
+    scheduleAutoHide('request-failed')
     recordLog({
       level: 'warn',
       event: 'pet-bubble-chat.request.failed',

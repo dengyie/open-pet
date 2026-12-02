@@ -532,7 +532,8 @@ test('plugin install service accepts legacy .ibot-plugin.zip packages for compat
   const zipRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-legacy-plugin-zip-'))
   const sourcePath = createPluginPackage()
   const zipPath = path.join(zipRoot, 'focus-timer.ibot-plugin.zip')
-  execFileSync('zip', ['-qr', zipPath, '.'], { cwd: sourcePath })
+  const { writeZipFromDirectorySync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipFromDirectorySync(sourcePath, zipPath)
   const service = createPluginInstallService({ settingsService: createSettingsService(), pluginDir })
 
   const review = await service.inspectPluginPackage(zipPath)
@@ -547,8 +548,8 @@ test('plugin install service rejects zip packages with path traversal entries', 
   const zipRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-plugin-zip-'))
   const zipPath = path.join(zipRoot, 'bad.openpet-plugin.zip')
   const evilName = `${path.basename(zipRoot)}-evil.txt`
-  fs.writeFileSync(path.join(path.dirname(zipRoot), evilName), 'bad')
-  execFileSync('zip', ['-q', zipPath, `../${evilName}`], { cwd: zipRoot })
+  const { writeZipEntriesSync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipEntriesSync([{ name: `../${evilName}`, data: 'bad' }], zipPath)
 
   const service = createPluginInstallService({ settingsService: createSettingsService(), pluginDir })
 
@@ -558,11 +559,13 @@ test('plugin install service rejects zip packages with path traversal entries', 
 test('plugin install service rejects zip packages containing symbolic links', async (t) => {
   const pluginDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-installed-plugins-'))
   const sourcePath = createPluginPackage()
-  const outsidePath = path.join(path.dirname(sourcePath), 'outside.txt')
-  fs.writeFileSync(outsidePath, 'outside')
-  fs.symlinkSync(outsidePath, path.join(sourcePath, 'linked.txt'))
   const zipPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-plugin-link-')), 'linked.openpet-plugin.zip')
-  execFileSync('zip', ['-qry', zipPath, '.'], { cwd: sourcePath })
+  const { writeZipEntriesSync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipEntriesSync([
+    { name: 'plugin.json', data: fs.readFileSync(path.join(sourcePath, 'plugin.json')) },
+    { name: 'index.js', data: fs.readFileSync(path.join(sourcePath, 'index.js')) },
+    { name: 'linked.txt', data: 'outside.txt', mode: 0o120777 }
+  ], zipPath)
   const service = createPluginInstallService({ settingsService: createSettingsService(), pluginDir })
   t.after(() => service.clearPendingSelection())
 

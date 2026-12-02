@@ -1,6 +1,6 @@
 const fs = require('fs')
 const path = require('path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { sanitizeCreativeBrief } = require('./openpet-prompt-builder')
 const { removeOpaqueEdgeBackground } = require('./edge-background-cutout')
 const { resolveGuidanceReasonCodes } = require('./pet-generation-human-examples')

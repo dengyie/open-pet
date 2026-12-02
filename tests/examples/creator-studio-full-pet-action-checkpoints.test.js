@@ -48,7 +48,7 @@ const HASH_BINDINGS = Object.freeze({
   qualityProfileHash: '4'.repeat(64)
 })
 
-test('checkpoint reuse rejects a frame symlink outside the data directory even with matching bytes', () => {
+test('checkpoint reuse rejects a frame symlink outside the data directory even with matching bytes', (t) => {
   const dataDir = makeDataDir(), runId = 'symlink-frame'
   const result = createSuccessfulResult({ dataDir, runId })
   result.bindings = HASH_BINDINGS
@@ -57,7 +57,15 @@ test('checkpoint reuse rejects a frame symlink outside the data directory even w
   const outside = path.join(makeDataDir(), 'outside.png')
   fs.copyFileSync(frame, outside)
   fs.renameSync(frame, `${frame}.original`)
-  fs.symlinkSync(outside, frame)
+  try {
+    fs.symlinkSync(outside, frame)
+  } catch (error) {
+    if (process.platform === 'win32' && error?.code === 'EPERM') {
+      t.skip('Windows file symlinks require Developer Mode')
+      return
+    }
+    throw error
+  }
   assert.equal(resolveReusableActionResult({ dataDir, runId, actionId: 'idle', ...HASH_BINDINGS, requireBindings: true }), null)
 })
 

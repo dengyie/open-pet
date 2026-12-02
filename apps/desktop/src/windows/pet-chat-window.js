@@ -142,12 +142,23 @@ const createPetChatWindowManager = ({
   screen = electron.screen,
   app = electron.app,
   appLogService,
-  createSettingsWindow = () => {}
+  createSettingsWindow = () => {},
+  onShow = () => {}
 } = {}) => {
   if (!settingsService) throw new Error('settingsService is required')
   let chatWindow = null
+  let chatWindowReady = false
   let allowClose = false
   let streamingState = null
+  let opening = false
+
+  const notifyShown = (source) => {
+    try {
+      onShow({ source })
+    } catch (_) {
+      // Hiding a peer surface must not prevent chat from opening.
+    }
+  }
 
   const recordLog = (entry) => {
     try {
@@ -181,6 +192,7 @@ const createPetChatWindowManager = ({
     return {
       ...desktopChat,
       streaming: streamingState,
+      opening,
       visible: Boolean(chatWindow && !chatWindow.isDestroyed?.() && chatWindow.isVisible?.()),
       hasWindow: Boolean(chatWindow && !chatWindow.isDestroyed?.())
     }
@@ -195,7 +207,22 @@ const createPetChatWindowManager = ({
     if (!chatWindow || chatWindow.isDestroyed?.()) return getDesktopChatSettings()
     const bounds = normalizeBounds(chatWindow.getBounds?.())
     if (!bounds) return getDesktopChatSettings()
-    const desktopChat = saveDesktopChatSettings({ bounds, hasUserBounds: true })
+    let desktopChat
+    try {
+      desktopChat = saveDesktopChatSettings({ bounds, hasUserBounds: true })
+    } catch (error) {
+      recordLog({
+        level: 'warn',
+        event: 'pet-chat.window.bounds-save-failed',
+        message: 'Pet chat window bounds could not be saved',
+        details: {
+          source,
+          errorName: String(error?.name || 'Error').slice(0, 80),
+          errorMessage: String(error?.message || 'Settings unavailable').slice(0, 240)
+        }
+      })
+      return getDesktopChatSettings()
+    }
     recordLog({
       level: 'debug',
       event: 'pet-chat.window.bounds-saved',
@@ -222,9 +249,10 @@ const createPetChatWindowManager = ({
   }
 
   const hide = ({ source = 'pet-chat' } = {}) => {
+    opening = false
     if (!chatWindow || chatWindow.isDestroyed?.()) return getState()
-    saveBounds({ source: `${source}:hide` })
     chatWindow.hide?.()
+    saveBounds({ source: `${source}:hide` })
     recordLog({
       level: 'info',
       event: 'pet-chat.window.hidden',
@@ -237,6 +265,13 @@ const createPetChatWindowManager = ({
 
   const open = () => {
     if (chatWindow && !chatWindow.isDestroyed?.()) {
+      if (!chatWindowReady) {
+        opening = true
+        sendStateChanged()
+        return getState()
+      }
+      notifyShown('open-request')
+      opening = false
       bringToFront()
       recordLog({
         level: 'info',
@@ -253,29 +288,38 @@ const createPetChatWindowManager = ({
       ? petWindow.getBounds()
       : null
     const bounds = resolveChatWindowBounds({ desktopChat, petBounds, screen })
+    opening = true
 
-    chatWindow = new BrowserWindow({
-      x: bounds.x,
-      y: bounds.y,
-      width: bounds.width,
-      height: bounds.height,
-      minWidth: MIN_CHAT_WIDTH,
-      minHeight: MIN_CHAT_HEIGHT,
-      frame: false,
-      transparent: false,
-      resizable: true,
-      movable: true,
-      show: false,
-      alwaysOnTop: desktopChat.alwaysOnTop,
-      skipTaskbar: true,
-      title: 'OpenPet Extended Chat',
-      backgroundColor: '#fff8ef',
-      webPreferences: {
-        preload: path.join(projectRoot, 'apps', 'desktop', 'src', 'windows', 'pet-chat-preload.js'),
-        contextIsolation: true,
-        nodeIntegration: false
-      }
-    })
+    try {
+      chatWindow = new BrowserWindow({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        minWidth: MIN_CHAT_WIDTH,
+        minHeight: MIN_CHAT_HEIGHT,
+        frame: false,
+        transparent: false,
+        resizable: true,
+        movable: true,
+        show: false,
+        alwaysOnTop: desktopChat.alwaysOnTop,
+        skipTaskbar: true,
+        ...(process.platform === 'win32' ? { icon: path.join(projectRoot, 'build', 'icon.ico') } : {}),
+        title: 'OpenPet Extended Chat',
+        backgroundColor: '#fff8ef',
+        webPreferences: {
+          preload: path.join(projectRoot, 'apps', 'desktop', 'src', 'windows', 'pet-chat-preload.js'),
+          contextIsolation: true,
+          nodeIntegration: false
+        }
+      })
+    } catch (error) {
+      opening = false
+      throw error
+    }
+    chatWindowReady = false
+    const openingWindow = chatWindow
 
     // 扩展聊天窗挂着 preload 桥：不锁导航，一次渲染进程注入就能把窗口导到远端页面并接管桥。
     applyNavigationLock(chatWindow, PET_CHAT_ENTRY_PATH)
@@ -287,19 +331,35 @@ const createPetChatWindowManager = ({
       event?.preventDefault?.()
       hide({ source: 'window-close' })
     })
-    chatWindow.once?.('closed', () => {
+    openingWindow.once?.('closed', () => {
+      if (chatWindow !== openingWindow) return
       chatWindow = null
+      chatWindowReady = false
     })
-    chatWindow.once?.('ready-to-show', () => {
-      if (!chatWindow || chatWindow.isDestroyed?.()) return
-      chatWindow.show?.()
+    openingWindow.once?.('ready-to-show', () => {
+      if (chatWindow !== openingWindow || openingWindow.isDestroyed?.()) return
+      chatWindowReady = true
+      if (!opening) {
+        sendStateChanged()
+        return
+      }
+      notifyShown('ready-to-show')
+      opening = false
+      openingWindow.show?.()
       bringToFront()
       sendStateChanged()
     })
-    Promise.resolve(chatWindow.loadFile?.(PET_CHAT_ENTRY_PATH)).catch((error) => {
-      if (chatWindow && !chatWindow.isDestroyed?.()) {
-        chatWindow.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>OpenPet Extended Chat</title><body style="font-family: sans-serif; padding: 16px;">扩展聊天面板加载失败：${error.message}</body>`)}`)
+    let loadPromise
+    try {
+      loadPromise = openingWindow.loadFile?.(PET_CHAT_ENTRY_PATH)
+    } catch (error) {
+      loadPromise = Promise.reject(error)
+    }
+    Promise.resolve(loadPromise).catch((error) => {
+      if (chatWindow === openingWindow && !openingWindow.isDestroyed?.()) {
+        return Promise.resolve(openingWindow.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>OpenPet Extended Chat</title><body style="font-family: sans-serif; padding: 16px;">扩展聊天面板加载失败：${error.message}</body>`)}`)).catch(() => {})
       }
+      return undefined
     })
 
     recordLog({

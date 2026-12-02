@@ -5,7 +5,8 @@ const signAdHoc = ({ electronPlatformName, appOutDir, packager } = {}, { execFil
   if (electronPlatformName !== 'darwin') return { signed: false, reason: 'not-macos' }
   const appName = packager?.appInfo?.productFilename
   if (typeof appName !== 'string' || !appName.trim()) throw new Error('macOS app product filename is unavailable')
-  const appPath = path.join(appOutDir || '', `${appName}.app`)
+  const normalizedOutDir = String(appOutDir || '').replace(/\\/g, '/')
+  const appPath = path.posix.join(normalizedOutDir, `${appName}.app`)
   if (!appOutDir || !appPath.endsWith('.app')) throw new Error('macOS app output path is unavailable')
   execFile('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' })
   execFile('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' })

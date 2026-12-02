@@ -127,17 +127,16 @@ const createCodexPetDirectory = (root, manifest = {}) => {
 const createZipFromDirectory = (sourceDir, zipName = 'pet.codex-pet.zip') => {
   const zipRoot = createTempDir('pet-pack-zip')
   const zipPath = path.join(zipRoot, zipName)
-  execFileSync('zip', ['-qr', zipPath, '.'], { cwd: sourceDir })
+  const { writeZipFromDirectorySync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipFromDirectorySync(sourceDir, zipPath)
   return zipPath
 }
 
 const createUnsafeZip = () => {
   const sourceRoot = createTempDir('pet-pack-unsafe-src')
-  const nested = path.join(sourceRoot, 'nested')
-  fs.mkdirSync(nested)
-  fs.writeFileSync(path.join(sourceRoot, 'evil.txt'), 'evil')
   const zipPath = path.join(sourceRoot, 'unsafe.codex-pet.zip')
-  execFileSync('zip', ['-q', zipPath, '../evil.txt'], { cwd: nested })
+  const { writeZipEntriesSync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipEntriesSync([{ name: '../evil.txt', data: 'evil' }], zipPath)
   return zipPath
 }
 
@@ -1058,7 +1057,12 @@ test('pet pack service rejects source folders containing symlinks', async () => 
   await createPetPackDirectory(sourceDir, { id: 'symlink-cat' })
   const targetPath = path.join(sourceDir, 'sprites', 'idle.png')
   const linkPath = path.join(sourceDir, 'sprites', 'idle-link.png')
-  fs.symlinkSync(targetPath, linkPath)
+  try {
+    fs.symlinkSync(targetPath, linkPath)
+  } catch (error) {
+    if (process.platform !== 'win32' || error?.code !== 'EPERM') throw error
+    fs.symlinkSync(path.join(sourceDir, 'sprites'), path.join(sourceDir, 'sprites-link'), 'junction')
+  }
   const service = createService()
 
   const inspection = await service.inspectPackDirectory(sourceDir)
@@ -1072,7 +1076,7 @@ test('pet pack service rejects a source folder that is itself a symlink', async 
   await createPetPackDirectory(sourceDir, { id: 'root-symlink-cat' })
   const linkParent = createTempDir('pet-pack-root-link')
   const linkDir = path.join(linkParent, 'pack-link')
-  fs.symlinkSync(sourceDir, linkDir, 'dir')
+  fs.symlinkSync(sourceDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
   const service = createService()
 
   const inspection = await service.inspectPackDirectory(linkDir)
@@ -1179,12 +1183,14 @@ test('pet pack service self-heals invalid active installed packs when listing pa
 test('pet pack service rejects zip packages containing symbolic links', async () => {
   const sourceDir = createTempDir('codex-pet-zip-link-source')
   createCodexPetDirectory(sourceDir, { id: 'linked-codex-cat' })
-  const outsidePath = path.join(createTempDir('codex-pet-zip-link-outside'), 'outside.txt')
-  fs.writeFileSync(outsidePath, 'outside')
-  fs.symlinkSync(outsidePath, path.join(sourceDir, 'linked.txt'))
   const zipRoot = createTempDir('pet-pack-zip')
   const zipPath = path.join(zipRoot, 'linked.codex-pet.zip')
-  execFileSync('zip', ['-qry', zipPath, '.'], { cwd: sourceDir })
+  const { writeZipEntriesSync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipEntriesSync([
+    { name: 'pet.json', data: fs.readFileSync(path.join(sourceDir, 'pet.json')) },
+    { name: 'spritesheet.webp', data: fs.readFileSync(path.join(sourceDir, 'spritesheet.webp')) },
+    { name: 'linked.txt', data: 'outside.txt', mode: 0o120777 }
+  ], zipPath)
   const service = createService()
 
   const inspection = await service.inspectPackSource(zipPath)

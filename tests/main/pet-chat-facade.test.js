@@ -30,7 +30,7 @@ test('pet chat facade builds current chat state from AI, full chat, bubble chat,
       getState: () => ({ alwaysOnTop: true, visible: true, hasWindow: true })
     },
     petBubbleChatWindowService: {
-      getState: () => ({ visible: true, hasWindow: true, pinned: true, placement: 'above' })
+      getState: () => ({ mode: 'chat', visible: true, hasWindow: true, pinned: true, placement: 'above' })
     }
   })
 
@@ -52,7 +52,7 @@ test('pet chat facade builds current chat state from AI, full chat, bubble chat,
   assert.equal(state.bubble.text, '最新气泡')
   assert.equal(state.bubble.source, 'pet:event')
   assert.equal(state.bubble.ttlMs, 1200)
-  assert.deepEqual(state.bubbleChat, { visible: true, hasWindow: true, pinned: true, placement: 'above' })
+  assert.deepEqual(state.bubbleChat, { mode: 'chat', visible: true, hasWindow: true, pinned: true, placement: 'above' })
   assert.deepEqual(state.messages, [
     { id: 'u1', role: 'user', content: 'hello', createdAt: '2026-06-24T00:00:00.000Z' },
     { id: 'a1', role: 'assistant', content: 'hi', createdAt: '2026-06-24T00:00:01.000Z' }
@@ -137,4 +137,28 @@ test('pet chat facade keeps bubble refresh failures from breaking the caller flo
   assert.equal(logs[0].details.reason, 'test-refresh')
   assert.equal(logs[0].details.errorMessage, 'conversation store unavailable')
   assert.equal(logs[1].details.errorMessage, 'bubble renderer unavailable')
+})
+
+test('opening the bubble chat reloads the latest conversation after passive speech', () => {
+  const calls = []
+  const messages = [{ id: 'latest-user', role: 'user', content: '最近的问题' }]
+  const facade = createPetChatFacade({
+    aiTalkService: { getConversation: () => messages },
+    petBubbleChatWindowService: {
+      rebuildItems: ({ conversationMessages, reason }) => {
+        calls.push(['refresh', reason, conversationMessages])
+      },
+      open: (options) => {
+        calls.push(['open', options])
+        return { mode: 'chat', visible: true }
+      }
+    }
+  })
+
+  facade.openBubbleChat()
+
+  assert.deepEqual(calls, [
+    ['refresh', 'manual-open', messages],
+    ['open', { source: 'pet-renderer', focus: true }]
+  ])
 })

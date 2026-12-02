@@ -4,7 +4,7 @@ import { chmod, mkdir, realpath, readFile, rename, stat, unlink, writeFile } fro
 import { existsSync } from "node:fs"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { extname, join, resolve, relative, sep } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { backendToShellEnvelopeSchema, shellToBackendEnvelopeSchema } from "@openpet/contracts"
 
 const BRIDGE_VERSION = 1
@@ -128,7 +128,7 @@ function validateHostOptions(options) {
 	const bridgePort = options.bridgePort ?? DEFAULT_BRIDGE_PORT
 	const backendPort = options.backendPort ?? DEFAULT_BACKEND_PORT
 	const dataDir = resolve(options.dataDir ?? "/var/lib/openpet")
-	const entry = resolve(options.entry ?? new URL("./index.js", import.meta.url).pathname)
+	const entry = resolve(options.entry ?? fileURLToPath(new URL("./index.js", import.meta.url)))
 	const webRoot = resolve(options.webRoot ?? join(options.rootDir ?? join(entry, "..", "..", ".."), "dist", "web-control"))
 	const webPasswordFile = options.webPasswordFile ? resolve(options.webPasswordFile) : ""
 	const providerKeysFile = options.providerKeysFile ? resolve(options.providerKeysFile) : DEFAULT_PROVIDER_KEYS_FILE
@@ -175,7 +175,9 @@ export function createBackendHost(options = {}) {
 		if (!config.providerKeysFile) return {}
 		if (!existsSync(config.providerKeysFile)) return {}
 		const metadata = await stat(config.providerKeysFile)
-		if ((metadata.mode & 0o077) !== 0) throw new Error("provider key file permissions must be 0600")
+		// Windows stat/chmod do not expose POSIX mode bits (mode always reports 0666),
+		// so the 0600 check is POSIX-only; ACL enforcement on Windows stays with the directory.
+		if (process.platform !== "win32" && (metadata.mode & 0o077) !== 0) throw new Error("provider key file permissions must be 0600")
 		if (typeof process.getuid === "function" && metadata.uid !== process.getuid()) throw new Error("provider key file owner is invalid")
 		let parsed
 		try { parsed = JSON.parse(await readFile(config.providerKeysFile, "utf8")) } catch { throw new Error("provider key file is invalid JSON") }
@@ -252,23 +254,42 @@ export function createBackendHost(options = {}) {
 		active.pendingBackend.clear()
 	}
 
+	// child.send throws synchronously once the IPC channel has closed (child crash
+	// race). A throw inside the void-ed async message handler would surface as an
+	// unhandledRejection and take the host down, so every reply path uses this.
+	function safeChildSend(child, envelope) {
+		try {
+			child.send?.(envelope)
+			return true
+		} catch {
+			return false
+		}
+	}
+
 	function stopChild(child, graceMs = 5_000) {
 		if (!child || child.exitCode !== null) return Promise.resolve()
 		return new Promise((resolveStop) => {
+			let sigtermTimer = null
 			const timer = setTimeout(() => {
 				try { child.kill("SIGKILL") } catch {}
 			}, graceMs)
 			timer.unref?.()
 			child.once("exit", () => {
 				clearTimeout(timer)
+				clearTimeout(sigtermTimer)
 				resolveStop()
 			})
+			// Deliver the graceful-shutdown envelope first and give the child a
+			// moment to run its drain path; SIGTERM arrives only as the next step.
+			// On Windows child.kill("SIGTERM") is TerminateProcess and would kill
+			// the child before the queued envelope is ever processed.
 			try {
 				child.send?.({ v: BRIDGE_VERSION, id: `host-shutdown-${Date.now()}`, at: Date.now(), body: { type: "shutdown" } })
-				child.kill?.("SIGTERM")
-			} catch {
+			} catch {}
+			sigtermTimer = setTimeout(() => {
 				try { child.kill?.("SIGTERM") } catch {}
-			}
+			}, 250)
+			sigtermTimer.unref?.()
 		})
 	}
 
@@ -449,10 +470,10 @@ export function createBackendHost(options = {}) {
 					if (active.resident && envelope.body.type === "secrets.persist.request") {
 						try {
 							await persistResidentProviderKey(envelope.body.providerId, envelope.body.value)
-							child.send({ v: BRIDGE_VERSION, id: envelope.id, at: Date.now(), body: { type: "secrets.persist.result", providerId: envelope.body.providerId, ok: true } })
+							safeChildSend(child, { v: BRIDGE_VERSION, id: envelope.id, at: Date.now(), body: { type: "secrets.persist.result", providerId: envelope.body.providerId, ok: true } })
 						} catch (error) {
 							log("warn", "resident Provider key persistence failed", { reason: error?.message || "persistence-failed" })
-							child.send({ v: BRIDGE_VERSION, id: envelope.id, at: Date.now(), body: { type: "secrets.persist.result", providerId: envelope.body.providerId, ok: false, error: "Provider key persistence failed" } })
+							safeChildSend(child, { v: BRIDGE_VERSION, id: envelope.id, at: Date.now(), body: { type: "secrets.persist.result", providerId: envelope.body.providerId, ok: false, error: "Provider key persistence failed" } })
 						}
 						return
 					}
@@ -460,12 +481,12 @@ export function createBackendHost(options = {}) {
 					try {
 						active.bridgeReady = true
 						const reply = await requestShell(active, envelope, wantsReply)
-						if (wantsReply && reply) child.send(reply)
+						if (wantsReply && reply) safeChildSend(child, reply)
 					} catch (error) {
 						active.bridgeReady = false
 						if (wantsReply) {
 							log("warn", "Shell bridge request failed", { type: envelope.body.type, error: error.message })
-							child.send({ v: BRIDGE_VERSION, id: envelope.id, at: Date.now(), body: { type: "bridge.error", code: "BACKEND_UNAVAILABLE", message: "desktop Shell bridge is unavailable" } })
+							safeChildSend(child, { v: BRIDGE_VERSION, id: envelope.id, at: Date.now(), body: { type: "bridge.error", code: "BACKEND_UNAVAILABLE", message: "desktop Shell bridge is unavailable" } })
 						}
 					}
 				}

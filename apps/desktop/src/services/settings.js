@@ -258,6 +258,14 @@ const mergeSettings = (settings = {}) => ({
 const syncLoginItemSettings = (autoStart) => {
   // macOS 开发态 Electron 未打包成 .app 时设置登录项会报权限错误；打包后再同步系统设置。
   if (process.platform === 'darwin' && !app.isPackaged) return
+  if (process.platform === 'win32' && !app.isPackaged) {
+    app.setLoginItemSettings({
+      openAtLogin: Boolean(autoStart),
+      path: process.execPath,
+      args: [path.resolve(__dirname, '../../../..')]
+    })
+    return
+  }
   app.setLoginItemSettings({ openAtLogin: autoStart })
 }
 

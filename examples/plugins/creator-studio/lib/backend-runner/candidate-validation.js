@@ -5,7 +5,7 @@ const path = require('path')
 const fs = require('fs')
 const { sha256 } = require('../fake-hatch-pet')
 const { getQualityFirstQualityProfile } = require('../pet-generation-quality-profile')
-const sharp = require('sharp')
+const sharp = require('../sharp-compat')
 const { normalizeStoredCandidateDecision } = require('../candidate-decision')
 
 const createCandidateValidationError = (code, message) => {

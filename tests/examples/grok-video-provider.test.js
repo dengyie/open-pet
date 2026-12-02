@@ -123,12 +123,22 @@ test('accepted receipt resumes through GET/content only without replacing its id
   assert.equal(calls.length, 2)
 })
 
-for (const defect of ['missing', 'task', 'model', 'json', 'symlink']) test(`resume rejects ${defect} receipt without any network request`, async () => {
+for (const defect of ['missing', 'task', 'model', 'json', 'symlink']) test(`resume rejects ${defect} receipt without any network request`, async (t) => {
   const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openpet-video-bad-resume-'))
   const receipt = path.join(outputDir, 'video.mp4.task.json')
   const bytes = JSON.stringify({ schemaVersion: 1, taskId: defect === 'task' ? 'other' : 'accepted-resume', model: defect === 'model' ? 'grok-imagine-video' : 'muse-video' })
   if (defect !== 'missing') await fs.writeFile(defect === 'symlink' ? `${receipt}.source` : receipt, defect === 'json' ? '{' : bytes)
-  if (defect === 'symlink') await fs.symlink(`${receipt}.source`, receipt)
+  if (defect === 'symlink') {
+    try {
+      await fs.symlink(`${receipt}.source`, receipt)
+    } catch (error) {
+      if (process.platform === 'win32' && error?.code === 'EPERM') {
+        t.skip('Windows file symlinks require Developer Mode')
+        return
+      }
+      throw error
+    }
+  }
   const provider = createGrokVideoProvider({ baseUrl: 'https://api.mangoqwq.com/v1', apiKey: 'runtime-only-key', fetchImpl: async () => assert.fail('receipt must be verified first') })
   await assert.rejects(provider.resumeVideo({ taskId: 'accepted-resume', model: 'muse-video', outputDir }), error => error.code === 'video_recovery_invalid' && error.retryable === false)
 })

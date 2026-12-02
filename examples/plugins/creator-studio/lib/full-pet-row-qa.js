@@ -1,4 +1,4 @@
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const {
   FULL_PET_ROW_QUALITY,
   getOfficialFullPetRow

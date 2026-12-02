@@ -691,3 +691,7 @@ test('main persists repaired cursor metadata and collection entry when repair re
     delete require.cache[mainPath]
   }
 })
+
+test.after(() => {
+  require('fs').rmSync(path.join(__dirname, '..', '.tmp-main-scale-injection'), { recursive: true, force: true })
+})

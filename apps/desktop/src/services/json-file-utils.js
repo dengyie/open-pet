@@ -16,6 +16,27 @@
 const fs = require('fs')
 const path = require('path')
 
+const WINDOWS_RENAME_RETRYABLE_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const WINDOWS_RENAME_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4))
+
+const renameWithWindowsRetrySync = (sourcePath, targetPath, {
+  platform = process.platform,
+  renameSync = fs.renameSync,
+  maxRetries = 4
+} = {}) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(sourcePath, targetPath)
+      return
+    } catch (error) {
+      if (platform !== 'win32' || attempt >= maxRetries || !WINDOWS_RENAME_RETRYABLE_CODES.has(error?.code)) {
+        throw error
+      }
+      Atomics.wait(WINDOWS_RENAME_WAIT_BUFFER, 0, 0, 15 * (attempt + 1))
+    }
+  }
+}
+
 /**
  * 原子写入 JSON 文件。
  *
@@ -25,13 +46,13 @@ const path = require('path')
  */
 const writeJsonAtomic = (filePath, value) => {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`
   try {
     fs.writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
       encoding: 'utf-8',
       flush: true
     })
-    fs.renameSync(temporaryPath, filePath)
+    renameWithWindowsRetrySync(temporaryPath, filePath)
   } catch (error) {
     try {
       fs.rmSync(temporaryPath, { force: true })
@@ -40,4 +61,7 @@ const writeJsonAtomic = (filePath, value) => {
   }
 }
 
-module.exports = { writeJsonAtomic }
+module.exports = {
+  renameWithWindowsRetrySync,
+  writeJsonAtomic
+}

@@ -1,5 +1,5 @@
 const { crc32 } = require('zlib')
-const sharp = require('sharp')
+const sharp = require('../../services/sharp-compat')
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 const SHARP_DEFAULT_PIXEL_LIMIT = 0x3FFF ** 2

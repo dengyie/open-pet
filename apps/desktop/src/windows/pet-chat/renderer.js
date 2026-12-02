@@ -37,6 +37,8 @@ const normalizeStreaming = (streaming = null) => {
 }
 
 const renderMessages = (messages = [], streaming = null) => {
+  const scrollTop = messagesEl.scrollTop
+  const followLatest = messagesEl.scrollHeight - messagesEl.clientHeight - scrollTop <= 28
   const streamItem = normalizeStreaming(streaming)
   if ((!Array.isArray(messages) || !messages.length) && !streamItem) {
     messagesEl.innerHTML = [
@@ -63,7 +65,7 @@ const renderMessages = (messages = [], streaming = null) => {
       ].join('')
     : ''
   messagesEl.innerHTML = messageHtml + streamingHtml
-  messagesEl.scrollTop = messagesEl.scrollHeight
+  messagesEl.scrollTop = followLatest ? messagesEl.scrollHeight : scrollTop
 }
 
 const renderBubble = (bubble = {}) => {
@@ -127,7 +129,6 @@ topmostButton.addEventListener('click', async () => {
 bubbleChatButton.addEventListener('click', async () => {
   try {
     await window.petChatAPI.openBubbleChat?.()
-    window.petChatAPI.hide()
   } catch (_) {
     // Keep the full chat window available when the bubble handoff fails.
   }

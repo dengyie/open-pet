@@ -1,4 +1,4 @@
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { sanitizeNearTransparentPixels } = require('./edge-background-cutout')
 const { OFFICIAL_FULL_PET_ROWS } = require('./full-pet-row-contract')
 

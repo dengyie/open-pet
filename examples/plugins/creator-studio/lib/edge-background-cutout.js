@@ -1,4 +1,4 @@
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { readChromaPolicy, canKeyColor } = require('./chroma-color-policy')
 
 const VISIBLE_ALPHA_THRESHOLD = 8

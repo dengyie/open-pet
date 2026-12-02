@@ -18,6 +18,8 @@ const {
 const {
   createPluginCommunitySourceDiscoveryReport
 } = require('../../scripts/create-plugin-community-source-discovery-report')
+const { writeZipFromDirectorySync } = require('../../apps/desktop/src/services/zip-archive-utils')
+const { resolveCscCompilerPath } = require('../../scripts/build-windows-job-runner')
 
 const EXAMPLE_PLUGIN_PATH = path.join(__dirname, '../../examples/plugins/weather-status')
 
@@ -44,7 +46,7 @@ const createCompatibleArchiveFixture = () => {
   copyDir(EXAMPLE_PLUGIN_PATH, pluginDir)
 
   const archivePath = path.join(root, 'community-plugin-main.zip')
-  execFileSync('zip', ['-qr', archivePath, 'community-plugin-main'], { cwd: root })
+  writeZipFromDirectorySync(archiveRoot, archivePath, { prefix: 'community-plugin-main' })
   return {
     archivePath,
     archiveSha256: sha256(archivePath),
@@ -68,7 +70,7 @@ const createInvalidPluginJsonArchiveFixture = () => {
   fs.writeFileSync(path.join(archiveRoot, 'index.js'), 'module.exports = {}\n')
 
   const archivePath = path.join(root, 'foreign-plugin-main.zip')
-  execFileSync('zip', ['-qr', archivePath, 'foreign-plugin-main'], { cwd: root })
+  writeZipFromDirectorySync(archiveRoot, archivePath, { prefix: 'foreign-plugin-main' })
   return {
     archivePath,
     archiveSha256: sha256(archivePath),
@@ -88,43 +90,69 @@ const createDownloadArchive = (fixture, finalUrl) => ({ archivePath }) => {
 
 const createFakeCurlBin = ({ archivePath, finalUrl }) => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-fake-curl-bin-'))
-  const curlPath = path.join(binDir, 'curl')
-  fs.writeFileSync(curlPath, [
-    '#!/bin/sh',
-    'set -eu',
-    'output=""',
-    'write_out=""',
-    'url=""',
-    'while [ "$#" -gt 0 ]; do',
-    '  case "$1" in',
-    '    --output)',
-    '      output="$2"',
-    '      shift 2',
-    '      ;;',
-    '    --write-out)',
-    '      write_out="$2"',
-    '      shift 2',
-    '      ;;',
-    '    --location|--fail|--silent|--show-error)',
-    '      shift 1',
-    '      ;;',
-    '    *)',
-    '      url="$1"',
-    '      shift 1',
-    '      ;;',
-    '  esac',
-    'done',
-    'cp "$OPENPET_FAKE_CURL_SOURCE_ARCHIVE" "$output"',
-    'if [ -n "$write_out" ]; then',
-    '  printf "%s" "${OPENPET_FAKE_CURL_FINAL_URL:-$url}"',
-    'fi',
-    ''
-  ].join('\n'))
-  fs.chmodSync(curlPath, 0o755)
+  if (process.platform === 'win32') {
+    const csPath = path.join(binDir, 'FakeCurl.cs')
+    const exePath = path.join(binDir, 'curl.exe')
+    fs.writeFileSync(csPath, [
+      'using System;',
+      'using System.IO;',
+      'class P {',
+      '  static int Main(string[] args) {',
+      '    string output = ""; string writeOut = ""; string url = "";',
+      '    for (int i = 0; i < args.Length; i++) {',
+      '      if (args[i] == "--output" && i + 1 < args.Length) { output = args[++i]; }',
+      '      else if (args[i] == "--write-out" && i + 1 < args.Length) { writeOut = args[++i]; }',
+      '      else if (!args[i].StartsWith("--")) { url = args[i]; }',
+      '    }',
+      '    File.Copy(Environment.GetEnvironmentVariable("OPENPET_FAKE_CURL_SOURCE_ARCHIVE"), output, true);',
+      '    if (!string.IsNullOrEmpty(writeOut)) {',
+      '      string final = Environment.GetEnvironmentVariable("OPENPET_FAKE_CURL_FINAL_URL");',
+      '      Console.Out.Write(string.IsNullOrEmpty(final) ? url : final);',
+      '    }',
+      '    return 0;',
+      '  }',
+      '}'
+    ].join('\n'))
+    execFileSync(resolveCscCompilerPath(), ['/nologo', '/target:exe', `/out:${exePath}`, csPath], { stdio: 'pipe', windowsHide: true })
+  } else {
+    const curlPath = path.join(binDir, 'curl')
+    fs.writeFileSync(curlPath, [
+      '#!/bin/sh',
+      'set -eu',
+      'output=""',
+      'write_out=""',
+      'url=""',
+      'while [ "$#" -gt 0 ]; do',
+      '  case "$1" in',
+      '    --output)',
+      '      output="$2"',
+      '      shift 2',
+      '      ;;',
+      '    --write-out)',
+      '      write_out="$2"',
+      '      shift 2',
+      '      ;;',
+      '    --location|--fail|--silent|--show-error)',
+      '      shift 1',
+      '      ;;',
+      '    *)',
+      '      url="$1"',
+      '      shift 1',
+      '      ;;',
+      '  esac',
+      'done',
+      'cp "$OPENPET_FAKE_CURL_SOURCE_ARCHIVE" "$output"',
+      'if [ -n "$write_out" ]; then',
+      '  printf "%s" "${OPENPET_FAKE_CURL_FINAL_URL:-$url}"',
+      'fi',
+      ''
+    ].join('\n'))
+    fs.chmodSync(curlPath, 0o755)
+  }
   return {
     env: {
       ...process.env,
-      PATH: `${binDir}:${process.env.PATH}`,
+      PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
       OPENPET_FAKE_CURL_SOURCE_ARCHIVE: archivePath,
       OPENPET_FAKE_CURL_FINAL_URL: finalUrl
     }

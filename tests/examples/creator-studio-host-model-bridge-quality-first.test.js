@@ -893,8 +893,8 @@ test('work motion reference prepares one start-dependent lift with canonical QA 
     action: { actionId: 'running', motionParameters: { leadSide: 'viewer-right' } }, canonical,
     resolveStart: async () => { starts++; return start },
     createConditioningBoard: async input => {
-      assert.equal(input.canonicalPath, '/data/canonical.png')
-      assert.equal(input.contactPath, '/data/contact.png')
+      assert.equal(input.canonicalPath, path.join('/data', 'canonical.png'))
+      assert.equal(input.contactPath, path.join('/data', 'contact.png'))
       return { path: '/data/conditioning.png', relativePath: 'conditioning.png', metadataRelativePath: 'conditioning.json', sha256: 'd'.repeat(64) }
     },
     generateKeyframe: async input => { calls.push(input); return { ok: true, referenceImage: { relativePath: 'lift.png' }, keyframe: { sha256: 'c'.repeat(64) } } }
@@ -907,7 +907,7 @@ test('work motion reference prepares one start-dependent lift with canonical QA 
   assert.equal(calls.length, 1)
   assert.equal(calls[0].referenceImages.length, 1)
   assert.equal(calls[0].referenceImages[0].sha256, start.sha256)
-  assert.equal(calls[0].referenceImages[0].path, '/data/contact.png')
+  assert.equal(calls[0].referenceImages[0].path, path.join('/data', 'contact.png'))
   assert.equal(calls[0].referenceImages[0].role, 'work-contact-conditioning')
   assert.deepEqual(calls[0].referenceInterpretation, { type: 'single-character', primaryRegion: 'complete approved work contact', secondaryRegion: '', ignorePresentationLayout: false })
   assert.equal(first.conditioningSource, start)
@@ -1699,12 +1699,12 @@ test('host reloads retained paid action candidates for diversity-failure recover
     }
   })
   const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-quality-first-retained-outside-'))
-  const outsidePath = path.join(outsideDir, 'outside.png')
+  const outsidePath = path.join(outsideDir, '0001.png')
   fs.writeFileSync(outsidePath, 'outside-paid-sheet')
   const symlinkRelativePath = `runs/${runId}/candidates/idle/candidate-3/raw/0001.png`
   const symlinkPath = path.join(dataDir, symlinkRelativePath)
-  fs.mkdirSync(path.dirname(symlinkPath), { recursive: true })
-  fs.symlinkSync(outsidePath, symlinkPath)
+  fs.mkdirSync(path.dirname(path.dirname(symlinkPath)), { recursive: true })
+  fs.symlinkSync(outsideDir, path.dirname(symlinkPath), process.platform === 'win32' ? 'junction' : 'dir')
   const escapedRecordDir = path.join(dataDir, `runs/${runId}/candidates/action-idle/candidate-3`)
   fs.mkdirSync(escapedRecordDir, { recursive: true })
   fs.writeFileSync(path.join(escapedRecordDir, 'candidate.json'), `${JSON.stringify({
@@ -2473,7 +2473,7 @@ test('image work dispatch uses both QA-prepared motion poses and retains them wi
       assert.notEqual(conditioningPath, path.join(dataDir, `runs/${runId}/keyframes/actions/running-start-keyframe/0001.png`))
       assert.equal(request.referenceImages[0].role, 'work-contact-conditioning')
       assert.match(path.basename(conditioningPath), /-source\.png$/)
-      assert.equal((await sharp(conditioningPath).metadata()).width, 300)
+      assert.equal((await sharp(fs.readFileSync(conditioningPath)).metadata()).width, 300)
       assert.match(request.prompt, /exact white paw silhouette and pixel texture/i)
       assert.match(request.prompt, /wrist, forearm and upper arm completely still/i)
       assert.match(request.prompt, /leading tip edge upward exactly four source pixels/i)

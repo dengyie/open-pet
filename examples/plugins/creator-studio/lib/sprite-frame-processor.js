@@ -1,7 +1,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 
 const { ALPHA_THRESHOLD, measureBodyMask } = require('./character-scale-profile')
 const { removeOpaqueEdgeBackground } = require('./edge-background-cutout')

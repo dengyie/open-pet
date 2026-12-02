@@ -35,7 +35,8 @@ const createArchiveFixture = () => {
   copyDir(EXAMPLE_PLUGIN_PATH, pluginDir)
 
   const archivePath = path.join(root, 'community-plugin-main.zip')
-  execFileSync('zip', ['-qr', archivePath, 'community-plugin-main'], { cwd: root })
+  const { writeZipFromDirectorySync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipFromDirectorySync(archiveRoot, archivePath, { prefix: 'community-plugin-main' })
   return {
     archivePath,
     archiveSha256: sha256(archivePath),

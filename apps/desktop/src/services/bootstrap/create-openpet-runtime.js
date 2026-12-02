@@ -418,6 +418,19 @@ const createOpenPetRuntime = ({
     settingsService,
     appLogService
   })
+  const systemTray = factories.createSystemTray?.({
+    app,
+    projectRoot,
+    getPetWindow,
+    openControlCenter: () => {
+      const currentPetWindow = getPetWindow()
+      if (currentPetWindow && !currentPetWindow.isDestroyed?.()) {
+        createControlCenterWindow(currentPetWindow)
+      }
+    },
+    openPetChat: (options) => petChatWindowService?.open?.(options),
+    appLogService
+  }) || null
 
   try {
     console.log(`OpenPet app log: ${appLogService.logPath}`)
@@ -435,6 +448,7 @@ const createOpenPetRuntime = ({
     aiTalkService,
     petService,
     systemCursorService,
+    systemTray,
     sidecarRuntimeCoordinator,
     getPluginService: () => pluginService
   })

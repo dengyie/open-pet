@@ -169,7 +169,7 @@ test('pet chat window opens next to the pet and saves moved bounds', () => {
   assert.equal(chatWindow.options.x, 262)
   assert.equal(chatWindow.options.y, 200)
   assert.equal(chatWindow.visible, true)
-  assert.match(chatWindow.loadedFile, /apps\/desktop\/src\/windows\/pet-chat\/index\.html$/)
+  assert.match(chatWindow.loadedFile.replaceAll('\\', '/'), /apps\/desktop\/src\/windows\/pet-chat\/index\.html$/)
 
   chatWindow.setBounds({ x: 320, y: 180, width: 420, height: 540 })
   chatWindow.emit('move')
@@ -179,6 +179,117 @@ test('pet chat window opens next to the pet and saves moved bounds', () => {
     hasUserBounds: true,
     alwaysOnTop: true
   })
+})
+
+test('pet chat hides its peer only when the native window is ready to show', () => {
+  FakeChatWindow.instances = []
+  const shown = []
+  const { createPetChatWindowManager } = loadPetChatWindowModule()
+  const manager = createPetChatWindowManager({
+    settingsService: createSettingsServiceStub(),
+    BrowserWindow: FakeChatWindow,
+    screen: createScreenStub(),
+    app: createAppStub(),
+    onShow: (event) => shown.push(event)
+  })
+
+  manager.open()
+  assert.deepEqual(shown, [])
+  assert.equal(manager.getState().opening, true)
+  FakeChatWindow.instances[0].emit('ready-to-show')
+
+  assert.deepEqual(shown, [{ source: 'ready-to-show' }])
+  assert.equal(manager.getState().opening, false)
+  assert.equal(manager.getState().visible, true)
+})
+
+test('pet chat repeated open waits for the in-flight native window to become ready', () => {
+  FakeChatWindow.instances = []
+  const shown = []
+  const { createPetChatWindowManager } = loadPetChatWindowModule()
+  const manager = createPetChatWindowManager({
+    settingsService: createSettingsServiceStub(),
+    BrowserWindow: FakeChatWindow,
+    screen: createScreenStub(),
+    app: createAppStub(),
+    onShow: (event) => shown.push(event)
+  })
+
+  manager.open()
+  const window = FakeChatWindow.instances[0]
+  manager.open()
+
+  assert.equal(manager.getState().opening, true)
+  assert.equal(window.showCalls, 0)
+  assert.deepEqual(shown, [])
+  window.emit('ready-to-show')
+  assert.equal(window.showCalls, 1)
+  assert.equal(manager.getState().visible, true)
+  assert.deepEqual(shown, [{ source: 'ready-to-show' }])
+})
+
+test('pet chat hide and reopen while loading preserves the latest visibility intent', () => {
+  FakeChatWindow.instances = []
+  const { createPetChatWindowManager } = loadPetChatWindowModule()
+  const manager = createPetChatWindowManager({
+    settingsService: createSettingsServiceStub(),
+    BrowserWindow: FakeChatWindow,
+    screen: createScreenStub(),
+    app: createAppStub()
+  })
+
+  manager.open()
+  const window = FakeChatWindow.instances[0]
+  manager.hide()
+  assert.equal(manager.getState().opening, false)
+  manager.open()
+  window.emit('ready-to-show')
+
+  assert.equal(window.showCalls, 1)
+  assert.equal(manager.getState().visible, true)
+})
+
+test('pet chat is hidden even when saving its bounds fails', () => {
+  FakeChatWindow.instances = []
+  const logs = []
+  const settingsService = createSettingsServiceStub()
+  settingsService.save = () => { throw new Error('settings store unavailable') }
+  const { createPetChatWindowManager } = loadPetChatWindowModule()
+  const manager = createPetChatWindowManager({
+    settingsService,
+    BrowserWindow: FakeChatWindow,
+    screen: createScreenStub(),
+    app: createAppStub(),
+    appLogService: { record: (entry) => logs.push(entry) }
+  })
+  manager.open()
+  const window = FakeChatWindow.instances[0]
+  window.emit('ready-to-show')
+
+  const state = manager.hide({ source: 'test' })
+
+  assert.equal(window.visible, false)
+  assert.equal(state.visible, false)
+  assert.equal(logs.some((entry) => entry.event === 'pet-chat.window.bounds-save-failed'), true)
+})
+
+test('pet chat releases the opening guard when native window creation fails', () => {
+  FakeChatWindow.instances = []
+  class FailingChatWindow {
+    constructor() {
+      throw new Error('native window unavailable')
+    }
+  }
+  const { createPetChatWindowManager } = loadPetChatWindowModule()
+  const manager = createPetChatWindowManager({
+    settingsService: createSettingsServiceStub(),
+    BrowserWindow: FailingChatWindow,
+    screen: createScreenStub(),
+    app: createAppStub()
+  })
+
+  assert.throws(() => manager.open(), /native window unavailable/)
+  assert.equal(manager.getState().opening, false)
 })
 
 test('pet chat window close hides instead of destroying and later focuses the singleton', () => {

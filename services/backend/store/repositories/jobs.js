@@ -337,7 +337,13 @@ export function createJobsRepository({ db, now = Date.now } = {}) {
 				db.prepare("SELECT id, job_id, at, phase, percent, message FROM job_events WHERE id = ?").get(result.lastInsertRowid),
 			)
 		} catch (error) {
-			if (error?.code === "ERR_SQLITE_CONSTRAINT_FOREIGNKEY") {
+			// node:sqlite reports FK violations as ERR_SQLITE_ERROR with
+			// errcode 787 (SQLITE_CONSTRAINT_FOREIGNKEY); the extended code string
+			// is never ERR_SQLITE_CONSTRAINT_FOREIGNKEY.
+			const foreignKeyViolation = error?.errcode === 787
+				|| error?.code === "ERR_SQLITE_CONSTRAINT_FOREIGNKEY"
+				|| (error?.code === "ERR_SQLITE_ERROR" && typeof error?.message === "string" && /foreign key/i.test(error.message))
+			if (foreignKeyViolation) {
 				throw new ApiError("NOT_FOUND", "Job 不存在", { details: { jobId }, cause: error })
 			}
 			throw error

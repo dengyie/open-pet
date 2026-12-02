@@ -108,13 +108,42 @@ const createServiceProcessTree = ({
     }
 
     if (platform === 'win32') {
-      const args = ['/PID', String(rootPid), '/T']
-      if (signal === 'SIGKILL') args.push('/F')
-      execFileSyncImpl('taskkill', args, {
-        stdio: 'ignore',
-        windowsHide: true
-      })
-      return true
+      const runTaskkill = (force) => {
+        const args = ['/PID', String(rootPid), '/T']
+        if (force) args.push('/F')
+        execFileSyncImpl('taskkill', args, {
+          stdio: 'ignore',
+          windowsHide: true
+        })
+      }
+
+      const isPidStillAlive = () => {
+        try {
+          killProcessImpl(rootPid, 0)
+          return true
+        } catch (probeError) {
+          return probeError?.code === 'EPERM'
+        }
+      }
+
+      try {
+        runTaskkill(signal === 'SIGKILL')
+        return true
+      } catch (error) {
+        const ambiguousExitStatus = error?.status === 128 || error?.status === 255
+        if (signal !== 'SIGKILL' && (error?.status === 1 || (ambiguousExitStatus && isPidStillAlive()))) {
+          try {
+            runTaskkill(true)
+            return true
+          } catch (forceError) {
+            if ((forceError?.status === 128 || forceError?.status === 255) && !isPidStillAlive()) return false
+            throw forceError
+          }
+        }
+        if (ambiguousExitStatus && !isPidStillAlive()) return false
+        if (error?.status === 128) return false
+        throw error
+      }
     }
 
     const descendants = listServiceDescendantPids(rootPid)

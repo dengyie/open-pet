@@ -162,7 +162,12 @@ test('createPluginCleanupEvidenceArchiveManifest fails when required evidence fi
 
 test('createPluginCleanupEvidenceArchiveManifest rejects symlinked evidence files', () => {
   const { archiveDir, evidenceDir } = createArchive()
-  fs.symlinkSync(path.join(evidenceDir, 'environment.txt'), path.join(evidenceDir, 'environment-link.txt'))
+  try {
+    fs.symlinkSync(path.join(evidenceDir, 'environment.txt'), path.join(evidenceDir, 'environment-link.txt'))
+  } catch (error) {
+    if (process.platform !== 'win32' || error?.code !== 'EPERM') throw error
+    fs.symlinkSync(evidenceDir, path.join(evidenceDir, 'environment-link.txt'), 'junction')
+  }
 
   const manifest = createPluginCleanupEvidenceArchiveManifest({ archiveDir, now: fixedNow })
 
@@ -174,7 +179,7 @@ test('createPluginCleanupEvidenceArchiveManifest rejects symlinked evidence file
 test('createPluginCleanupEvidenceArchiveManifest rejects required evidence symlinks without following them', () => {
   const { archiveDir, evidenceDir } = createArchive()
   fs.unlinkSync(path.join(evidenceDir, 'manual-checks.md'))
-  fs.symlinkSync(evidenceDir, path.join(evidenceDir, 'manual-checks.md'))
+  fs.symlinkSync(evidenceDir, path.join(evidenceDir, 'manual-checks.md'), process.platform === 'win32' ? 'junction' : 'dir')
 
   const manifest = createPluginCleanupEvidenceArchiveManifest({ archiveDir, now: fixedNow })
 
@@ -202,7 +207,12 @@ test('createPluginCleanupEvidenceArchiveManifest rejects misleading collector pa
 test('createPluginCleanupEvidenceArchiveManifest rejects evidence symlinks without accepting them as required files', () => {
   const { archiveDir, evidenceDir } = createArchive()
   fs.unlinkSync(path.join(evidenceDir, 'manual-checks.md'))
-  fs.symlinkSync(path.join(evidenceDir, 'environment.txt'), path.join(evidenceDir, 'manual-checks.md'))
+  try {
+    fs.symlinkSync(path.join(evidenceDir, 'environment.txt'), path.join(evidenceDir, 'manual-checks.md'))
+  } catch (error) {
+    if (process.platform !== 'win32' || error?.code !== 'EPERM') throw error
+    fs.symlinkSync(evidenceDir, path.join(evidenceDir, 'manual-checks.md'), 'junction')
+  }
 
   const manifest = createPluginCleanupEvidenceArchiveManifest({ archiveDir, now: fixedNow })
 

@@ -16,6 +16,7 @@ const { clampToWorkArea, getMovementState } = require('./src/windows/screen')
 const { applyPetViewport, applyWindowScale, createWindow, createSettingsWindow, loadPetWindow, restorePetPlacement } = require('./src/windows/window')
 const { createPetChatWindowManager } = require('./src/windows/pet-chat-window')
 const { createPetBubbleChatWindowManager } = require('./src/windows/pet-bubble-chat-window')
+const { createSystemTray } = require('./src/windows/system-tray')
 const { createPetRendererSettings, normalizeLocalHttpConfig, reloadAndSendAnimations, registerIpcHandlers } = require('./src/ipc')
 const { createOpenPetRuntime } = require('./src/services/bootstrap/create-openpet-runtime')
 const { configureUserDataPath } = require('./src/services/user-data-path')
@@ -63,6 +64,9 @@ const getPetWindow = () => petWindow
 // Electron's single-instance lock is scoped by app identity/user data,
 // so configure this before requesting the lock.
 configureUserDataPath({ app })
+if (process.platform === 'win32') {
+  app.setAppUserModelId?.('com.openpet.desktop-pet')
+}
 
 // ── 单实例锁：同一时间只允许一个宠物窗口 ──
 const canBootstrap = configureSingleInstanceLock({ app, getPetWindow })
@@ -133,6 +137,7 @@ const bootstrapOpenPet = () => {
       createSidecarPidLedger: createDefaultSidecarPidLedger,
       createPetChatWindowManager,
       createPetBubbleChatWindowManager,
+      createSystemTray,
       createSidecarRuntimeCoordinator
     }
   })

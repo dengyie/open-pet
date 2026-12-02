@@ -3,7 +3,7 @@ const require = createRequire(import.meta.url)
 
 const crypto = require('crypto')
 const { sanitizeLogText } = require('../../../../apps/desktop/src/services/log-safety.js')
-const { readBoundedResponseBuffer } = require('../../../../apps/desktop/src/services/bounded-response-body.js')
+const { readBoundedResponseBuffer, cancelResponseBodyQuietly } = require('../../../../apps/desktop/src/services/bounded-response-body.js')
 const { normalizeProviderResponseLimits } = require('../../../../apps/desktop/src/services/provider-response-limits.js')
 const {
   createSavedProviderModelCatalog,
@@ -536,6 +536,9 @@ const readStreamTextChunks = async function * (body, linkedSignal = null, maxByt
   const iterator = body[Symbol.asyncIterator]?.()
   if (!iterator) return
   let reachedEnd = false
+  // Hoisted decoder: a per-chunk TextDecoder/toString treats every chunk as a fresh
+  // stream, so a multi-byte UTF-8 character split across two chunks mojibakes.
+  const decoder = new TextDecoder()
   try {
     while (true) {
       const { done, value: chunk } = await raceWithLinkedAbort(iterator.next(), linkedSignal)
@@ -543,14 +546,10 @@ const readStreamTextChunks = async function * (body, linkedSignal = null, maxByt
         reachedEnd = true
         break
       }
-      if (Buffer.isBuffer(chunk)) {
+      if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) {
         totalBytes += chunk.byteLength
         assertProviderByteLimit(totalBytes, maxBytes, linkedSignal)
-        yield chunk.toString('utf8')
-      } else if (chunk instanceof Uint8Array) {
-        totalBytes += chunk.byteLength
-        assertProviderByteLimit(totalBytes, maxBytes, linkedSignal)
-        yield new TextDecoder().decode(chunk)
+        yield decoder.decode(chunk, { stream: true })
       } else {
         const text = String(chunk || '')
         totalBytes += Buffer.byteLength(text, 'utf8')
@@ -558,6 +557,8 @@ const readStreamTextChunks = async function * (body, linkedSignal = null, maxByt
         yield text
       }
     }
+    const tail = decoder.decode()
+    if (tail) yield tail
   } finally {
     if (!reachedEnd) {
       try {
@@ -621,6 +622,10 @@ const readJsonBody = async (response, linkedSignal = null, maxBytes = Infinity) 
     }
     if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error
     return { ok: false, body: {} }
+  } finally {
+    // Bounded reads that end early leave the socket body unconsumed; cancel it
+    // so the underlying connection is released instead of lingering.
+    if (typeof response?.body?.cancel === 'function') cancelResponseBodyQuietly(response)
   }
 }
 

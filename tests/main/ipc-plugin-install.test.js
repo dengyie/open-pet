@@ -47,7 +47,8 @@ const createSignedPluginPackageZip = ({ pluginId = 'focus-timer' } = {}) => {
     }
   }, null, 2))
   const zipPath = path.join(zipRoot, `${pluginId}.openpet-plugin.zip`)
-  execFileSync('zip', ['-qr', zipPath, '.'], { cwd: sourceRoot })
+  const { writeZipFromDirectorySync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipFromDirectorySync(sourceRoot, zipPath)
   return { zipPath, sourceRoot, zipRoot }
 }
 

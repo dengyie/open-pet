@@ -117,21 +117,41 @@ const createPluginDirWithInvalidManifest = () => {
 const createPluginDirWithEscapingSymlink = ({ fieldName }) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-plugin-symlink-'))
   const pluginPath = path.join(root, 'escape-plugin')
-  const outsidePath = path.join(root, fieldName === 'main' ? 'outside.js' : 'outside.schema.json')
+  const outsideDir = path.join(root, 'outside-dir')
+  const fileName = fieldName === 'main' ? 'outside.js' : 'outside.schema.json'
+  const outsidePath = path.join(outsideDir, fileName)
   fs.mkdirSync(pluginPath)
+  fs.mkdirSync(outsideDir)
   fs.writeFileSync(outsidePath, fieldName === 'main'
     ? 'module.exports = function activate() { return {} }'
     : JSON.stringify({ type: 'object', properties: { ok: { type: 'string' } } }))
-  fs.writeFileSync(path.join(pluginPath, 'plugin.json'), JSON.stringify({
-    id: 'escape-plugin',
-    name: 'Escape Plugin',
-    version: '1.0.0',
-    main: 'index.js',
-    configSchema: fieldName === 'configSchema' ? 'config.schema.json' : undefined,
-    permissions: [],
-    commands: [{ id: 'start', title: 'Start' }]
-  }))
-  fs.symlinkSync(outsidePath, path.join(pluginPath, fieldName === 'main' ? 'index.js' : 'config.schema.json'))
+  try {
+    fs.symlinkSync(outsidePath, path.join(pluginPath, fieldName === 'main' ? 'index.js' : 'config.schema.json'))
+    fs.writeFileSync(path.join(pluginPath, 'plugin.json'), JSON.stringify({
+      id: 'escape-plugin',
+      name: 'Escape Plugin',
+      version: '1.0.0',
+      main: 'index.js',
+      configSchema: fieldName === 'configSchema' ? 'config.schema.json' : undefined,
+      permissions: [],
+      commands: [{ id: 'start', title: 'Start' }]
+    }))
+  } catch (error) {
+    if (process.platform !== 'win32' || error?.code !== 'EPERM') throw error
+    fs.symlinkSync(outsideDir, path.join(pluginPath, 'escaped'), 'junction')
+    if (fieldName !== 'main') {
+      fs.writeFileSync(path.join(pluginPath, 'index.js'), 'module.exports = function activate() { return {} }')
+    }
+    fs.writeFileSync(path.join(pluginPath, 'plugin.json'), JSON.stringify({
+      id: 'escape-plugin',
+      name: 'Escape Plugin',
+      version: '1.0.0',
+      main: fieldName === 'main' ? 'escaped/outside.js' : 'index.js',
+      configSchema: fieldName === 'configSchema' ? 'escaped/outside.schema.json' : undefined,
+      permissions: [],
+      commands: [{ id: 'start', title: 'Start' }]
+    }))
+  }
   return root
 }
 
@@ -954,7 +974,7 @@ test('non-Creator plugins can generate images without mutating Creator Studio ha
     candidateId: 'candidate-2'
   })
   assert.equal(bridgeCalls[1][1].output.dataRelativeDir, 'runs/demo-run/frames/base')
-  assert.match(bridgeCalls[1][1].output.dataDir, /\.openpet\/weather-declaration\/data$/)
+  assert.match(bridgeCalls[1][1].output.dataDir.replaceAll('\\', '/'), /\.openpet\/weather-declaration\/data$/)
   assert.deepEqual(hatchPetCalls, [])
   assert.deepEqual(bridgeCalls[1][1].referenceImages, [{
     path: fs.realpathSync(path.join(pluginDataDir, referenceRelativePath)),
@@ -3337,7 +3357,7 @@ test('plugin service rejects declaration command cwd symlinks escaping the plugi
   const root = createDeclarationOnlyPluginDir({ commandCwd: 'command-link' })
   const outsidePath = path.join(root, 'outside-command')
   fs.mkdirSync(outsidePath)
-  fs.symlinkSync(outsidePath, path.join(root, 'weather-declaration', 'command-link'))
+  fs.symlinkSync(outsidePath, path.join(root, 'weather-declaration', 'command-link'), process.platform === 'win32' ? 'junction' : 'dir')
   const spawned = []
   const service = createPluginService({
     settingsService: createSettingsService({
@@ -3363,7 +3383,7 @@ test('plugin service rejects declaration command cwd paths resolving outside the
   const root = createDeclarationOnlyPluginDir({ commandCwd: 'safe-command-link' })
   const outsidePath = path.join(root, 'outside-command-resolved')
   fs.mkdirSync(outsidePath)
-  fs.symlinkSync(outsidePath, path.join(root, 'weather-declaration', 'safe-command-link'))
+  fs.symlinkSync(outsidePath, path.join(root, 'weather-declaration', 'safe-command-link'), process.platform === 'win32' ? 'junction' : 'dir')
   const spawned = []
   const service = createPluginService({
     settingsService: createSettingsService({
@@ -3736,10 +3756,23 @@ test('plugin service runs enabled setup entries without shell expansion', async 
   assert.equal(path.basename(spawned[0].options.cwd), 'weather-declaration')
   assert.equal(spawned[0].options.shell, false)
   assert.equal(spawned[0].options.detached, false)
-  assert.deepEqual(
-    Object.keys(spawned[0].options.env).sort(),
-    ['NODE_PATH', 'PATH'].sort()
-  )
+  if (process.platform === 'win32') {
+    assert.equal(Boolean(spawned[0].options.env.PATH), true)
+    assert.equal(Boolean(spawned[0].options.env.NODE_PATH), true)
+    const allowedKeys = new Set([
+      'NODE_PATH', 'PATH', 'SystemRoot', 'WINDIR', 'SystemDrive', 'COMSPEC', 'PATHEXT',
+      'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH',
+      'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)'
+    ])
+    for (const key of Object.keys(spawned[0].options.env)) {
+      assert.equal(allowedKeys.has(key), true, `unexpected setup env key: ${key}`)
+    }
+  } else {
+    assert.deepEqual(
+      Object.keys(spawned[0].options.env).sort(),
+      ['NODE_PATH', 'PATH'].sort()
+    )
+  }
   assert.equal(settingsService.get().plugins.logs[0].message, 'Setup started')
 
   child.stdout.write('ready\n')
@@ -3911,7 +3944,7 @@ test('plugin service rejects setup cwd symlinks escaping the plugin directory', 
   })
   const outsidePath = path.join(root, 'outside-setup')
   fs.mkdirSync(outsidePath)
-  fs.symlinkSync(outsidePath, path.join(root, 'weather-declaration', 'setup-link'))
+  fs.symlinkSync(outsidePath, path.join(root, 'weather-declaration', 'setup-link'), process.platform === 'win32' ? 'junction' : 'dir')
   const service = createPluginService({
     settingsService: createSettingsService({
       plugins: { enabled: { 'weather-declaration': true } }
@@ -5575,7 +5608,7 @@ test('plugin service rejects service cwd symlinks escaping the plugin directory'
   const root = createDeclarationOnlyPluginDir({ serviceCwd: 'service-link' })
   const outsidePath = path.join(root, 'outside-service')
   fs.mkdirSync(outsidePath)
-  fs.symlinkSync(outsidePath, path.join(root, 'weather-declaration', 'service-link'))
+  fs.symlinkSync(outsidePath, path.join(root, 'weather-declaration', 'service-link'), process.platform === 'win32' ? 'junction' : 'dir')
   const service = createPluginService({
     settingsService: createSettingsService({
       plugins: { enabled: { 'weather-declaration': true } }

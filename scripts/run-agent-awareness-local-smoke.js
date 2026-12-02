@@ -30,7 +30,10 @@ const usage = () => [
   'and keeps the remaining acceptance boundary explicit for human review.'
 ].join('\n')
 
-const defaultCodexHome = ({ homedir = os.homedir } = {}) => path.join(homedir(), '.codex')
+const defaultCodexHome = ({ homedir = os.homedir } = {}) => {
+  const home = String(homedir() || '')
+  return home.startsWith('/') ? path.posix.join(home, '.codex') : path.join(home, '.codex')
+}
 
 const createSessionId = (date) => date.toISOString().replace(/[:.]/g, '-')
 
@@ -56,7 +59,7 @@ const toRepoRelativePath = (filePath, projectRoot, fallback = '') => {
   const resolvedProjectRoot = path.resolve(rootPath)
   if (resolvedFilePath === resolvedProjectRoot) return '.'
   if (!resolvedFilePath.startsWith(`${resolvedProjectRoot}${path.sep}`)) return fallback || sanitizeText(rawPath, 240)
-  return path.relative(resolvedProjectRoot, resolvedFilePath) || '.'
+  return (path.relative(resolvedProjectRoot, resolvedFilePath) || '.').split(path.sep).join('/')
 }
 
 const sanitizePersistedValue = (value, depth = 0) => {

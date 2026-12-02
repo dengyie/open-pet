@@ -7,6 +7,7 @@ const reuseExistingControlCenterServer = process.env.OPENPET_CONTROL_CENTER_REUS
 module.exports = defineConfig({
   testDir: './tests/control-center',
   testMatch: /.*\.spec\.[jt]s/,
+  workers: process.platform === 'win32' ? 2 : undefined,
   timeout: 30_000,
   expect: {
     timeout: 5_000

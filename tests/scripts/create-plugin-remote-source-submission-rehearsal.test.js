@@ -39,7 +39,8 @@ const createArchiveFixture = () => {
   copyDir(EXAMPLE_PLUGIN_PATH, pluginDir)
 
   const archivePath = path.join(root, 'openpet-main.zip')
-  execFileSync('zip', ['-qr', archivePath, 'OpenPet-main'], { cwd: root })
+  const { writeZipFromDirectorySync } = require('../../apps/desktop/src/services/zip-archive-utils')
+  writeZipFromDirectorySync(archiveRoot, archivePath, { prefix: 'OpenPet-main' })
   return {
     archivePath,
     archiveSha256: sha256(archivePath),

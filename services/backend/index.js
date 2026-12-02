@@ -704,9 +704,13 @@ if (!runtime.degraded && runtime.jobs) {
 		runtime.queue = createQueue({
 			repo: runtime.jobs,
 			logger,
+			emit: (name, payload) => eventHub.publish(name, payload),
 			onJobTerminal: (job) => {
 				if (job?.kind?.startsWith("creator.") || job?.kind?.startsWith("sprite.")) {
 					runtime.creator?.forgetJobInput?.(job.id)
+				}
+				if (job?.kind === "plugin.command") {
+					runtime.commandServer?.forgetInput?.(job.id)
 				}
 			},
 		})
@@ -735,6 +739,7 @@ if (!runtime.degraded && runtime.jobs) {
 		forgetPrivateInput: (jobId) => {
 			privateInputs.delete(jobId)
 			runtime.creator?.forgetJobInput?.(jobId)
+			runtime.commandServer?.forgetInput?.(jobId)
 		},
 		onQueuedCancel: async (job, privateInput) => {
 			if (job.kind === "actions.import-frames" && typeof privateInput?.selectionId === "string") {

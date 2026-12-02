@@ -1,7 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 
 const videoDirectUseDecision = () => ({
   gate: { ok: true, policy: 'video-direct-use-v1', outcome: 'not-evaluated', failures: [] },

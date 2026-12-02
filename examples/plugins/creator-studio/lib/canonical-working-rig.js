@@ -1,5 +1,5 @@
 const path = require('node:path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 
 const CANVAS = 512
 // The input is an engaged chest-level pose. Include the inner wing tip rather

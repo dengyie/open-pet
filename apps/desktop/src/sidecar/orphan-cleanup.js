@@ -2,9 +2,11 @@
 
 const fs = require("node:fs")
 const path = require("node:path")
-const { execFileSync } = require("node:child_process")
+const { execFile, execFileSync } = require("node:child_process")
+const { renameWithWindowsRetrySync } = require("../services/json-file-utils")
 
 const PROCESS_INSPECTION_TIMEOUT_MS = 1_000
+const WINDOWS_PROCESS_INSPECTION_TIMEOUT_MS = 5_000
 const PROCESS_INSPECTION_MAX_BUFFER = 64 * 1024
 const PROCESS_TERMINATION_TIMEOUT_MS = 1_000
 const PROCESS_TERMINATION_POLL_MS = 10
@@ -98,7 +100,7 @@ async function waitForProcessTermination(entry, isAlive, {
 		await new Promise((resolve) => setTimeout(resolve, pollMs))
 		let observed
 		try {
-			observed = isAlive(entry)
+			observed = await isAlive(entry)
 		} catch {
 			return { status: "unknown" }
 		}
@@ -119,7 +121,7 @@ async function cleanupOrphansAsync({ file, isAlive, kill, logger, writeFile = fs
 		checked += 1
 		let observed
 		try {
-			observed = isAlive(entry)
+			observed = await isAlive(entry)
 		} catch (error) {
 			logger?.warn?.("检查 sidecar 孤儿失败", { pid: entry.pid, error: String(error) })
 			remaining.push(entry)
@@ -160,7 +162,7 @@ function writeEntries(file, entries, writeFile = fs.writeFileSync) {
 	const temporary = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
 	try {
 		writeFile(temporary, JSON.stringify({ processes: entries }, null, 2) + "\n", "utf8")
-		fs.renameSync(temporary, file)
+		renameWithWindowsRetrySync(temporary, file)
 	} catch (error) {
 		try { fs.rmSync(temporary, { force: true }) } catch {}
 		throw error
@@ -211,9 +213,12 @@ function createSidecarPidLedger({ file, isAlive, kill, logger, now = Date.now, w
 }
 
 function inspectProcessIdentity(pid, { platform = process.platform, execFileSyncImpl = execFileSync } = {}) {
+	const timeoutMs = platform === "win32" && execFileSyncImpl === execFileSync
+		? WINDOWS_PROCESS_INSPECTION_TIMEOUT_MS
+		: PROCESS_INSPECTION_TIMEOUT_MS
 	const commandOptions = {
 		encoding: "utf8",
-		timeout: PROCESS_INSPECTION_TIMEOUT_MS,
+		timeout: timeoutMs,
 		maxBuffer: PROCESS_INSPECTION_MAX_BUFFER,
 	}
 	try {
@@ -237,12 +242,49 @@ function inspectProcessIdentity(pid, { platform = process.platform, execFileSync
 	}
 }
 
+function execFileTextAsync(file, args, options, execFileImpl = execFile) {
+	return new Promise((resolve, reject) => {
+		execFileImpl(file, args, options, (error, stdout) => {
+			if (error) reject(error)
+			else resolve(String(stdout || ""))
+		})
+	})
+}
+
+async function inspectProcessIdentityAsync(pid, { platform = process.platform, execFileImpl = execFile } = {}) {
+	const commandOptions = {
+		encoding: "utf8",
+		timeout: platform === "win32" ? WINDOWS_PROCESS_INSPECTION_TIMEOUT_MS : PROCESS_INSPECTION_TIMEOUT_MS,
+		maxBuffer: PROCESS_INSPECTION_MAX_BUFFER,
+	}
+	try {
+		if (platform === "win32") {
+			const output = (await execFileTextAsync("powershell.exe", [
+				"-NoProfile", "-Command",
+				`$p = Get-CimInstance Win32_Process -Filter \"ProcessId = ${pid}\"; if ($p) { $started = $p.CreationDate.ToUniversalTime().ToString('o'); \"$($p.Name)|$started\" }`,
+			], { ...commandOptions, windowsHide: true }, execFileImpl)).trim()
+			if (!output) return null
+			const [name, creationDate] = output.split("|")
+			const startedAt = creationDate ? Date.parse(creationDate) : NaN
+			return name && Number.isFinite(startedAt) ? { processName: path.basename(name), startedAt } : null
+		}
+		const name = (await execFileTextAsync("ps", ["-p", String(pid), "-o", "comm="], commandOptions, execFileImpl)).trim()
+		const startText = (await execFileTextAsync("ps", ["-p", String(pid), "-o", "lstart="], commandOptions, execFileImpl)).trim()
+		if (!name) return null
+		const startedAt = Date.parse(startText)
+		return Number.isFinite(startedAt) ? { processName: path.basename(name), startedAt } : null
+	} catch {
+		return null
+	}
+}
+
 function createDefaultSidecarPidLedger({
 	app,
 	logger,
 	now = Date.now,
 	platform = process.platform,
 	execFileSyncImpl = execFileSync,
+	execFileImpl = execFile,
 	killProcess = process.kill,
 } = {}) {
 	const userDataDir = app?.getPath?.("userData")
@@ -262,6 +304,21 @@ function createDefaultSidecarPidLedger({
 		if (!identity) throw new Error("SIDECAR_PROCESS_INSPECTION_FAILED")
 		return { pid: entry.pid, ...identity }
 	}
+	const isAliveAsync = async (entry) => {
+		if (execFileSyncImpl !== execFileSync) return isAlive(entry)
+		try { killProcess(entry.pid, 0) } catch (error) {
+			if (error?.code === "ESRCH") return false
+			if (error?.code === "EPERM") {
+				const identity = await inspectProcessIdentityAsync(entry.pid, { platform, execFileImpl })
+				if (!identity) throw new Error("SIDECAR_PROCESS_INSPECTION_FAILED")
+				return { pid: entry.pid, ...identity }
+			}
+			throw error
+		}
+		const identity = await inspectProcessIdentityAsync(entry.pid, { platform, execFileImpl })
+		if (!identity) throw new Error("SIDECAR_PROCESS_INSPECTION_FAILED")
+		return { pid: entry.pid, ...identity }
+	}
 	const kill = (pid) => killProcess(pid, "SIGTERM")
 	return createSidecarPidLedger({
 		file,
@@ -270,7 +327,7 @@ function createDefaultSidecarPidLedger({
 		isAlive,
 		kill,
 		sweep() {
-			return cleanupOrphansAsync({ file, logger, isAlive, kill })
+			return cleanupOrphansAsync({ file, logger, isAlive: isAliveAsync, kill })
 		},
 	})
 }
@@ -281,6 +338,7 @@ module.exports = {
 	createSidecarPidLedger,
 	createDefaultSidecarPidLedger,
 	inspectProcessIdentity,
+	inspectProcessIdentityAsync,
 	PROCESS_INSPECTION_TIMEOUT_MS,
 	PROCESS_INSPECTION_MAX_BUFFER,
 }

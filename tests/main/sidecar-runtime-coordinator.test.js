@@ -65,6 +65,47 @@ test("runs the settings hydration callback after sidecar ready", async () => {
 	assert.deepEqual(hydrated, { baseUrl: "http://127.0.0.1:3210/api/v1", sessionToken: "session-token" })
 })
 
+for (const remote of [false, true]) {
+	test(`cleans the owned ${remote ? "remote transport" : "sidecar"} when startup hydration fails`, async () => {
+		const calls = []
+		const child = { pid: 8123, send() {} }
+		const started = { child, baseUrl: "http://127.0.0.1:3210/api/v1", sessionToken: "session-token", close: async () => calls.push("close") }
+		const coordinator = createSidecarRuntimeCoordinator({
+			spawnSidecar: async () => started,
+			...(remote ? { remoteBackend: { sshAlias: "host" }, connectRemoteBackend: async () => started } : {}),
+			stopSidecar: async (target) => { assert.equal(target, child); calls.push("stop") },
+			createMessageHandler: () => ({ handle: async () => {} }),
+			onReady: async () => { throw new Error("settings hydration failed") },
+			pidLedger: { register: () => calls.push("register"), unregister: () => calls.push("unregister") },
+		})
+		assert.equal(await coordinator.start(), null)
+		assert.equal(coordinator.getState().status, "degraded")
+		assert.equal(coordinator.getBackend(), null)
+		assert.deepEqual(calls, ["register", remote ? "close" : "stop", "unregister"])
+		await coordinator.stop()
+		assert.equal(calls.filter((call) => call === (remote ? "close" : "stop")).length, 1)
+	})
+
+	test(`retains PID recovery evidence when ${remote ? "remote transport" : "sidecar"} startup rollback fails`, async () => {
+		const calls = []
+		const child = { pid: 8124, send() {} }
+		const failCleanup = async () => { calls.push("cleanup"); throw new Error("termination failed") }
+		const started = { child, baseUrl: "http://127.0.0.1:3210/api/v1", sessionToken: "session-token", close: failCleanup }
+		const coordinator = createSidecarRuntimeCoordinator({
+			spawnSidecar: async () => started,
+			...(remote ? { remoteBackend: { sshAlias: "host" }, connectRemoteBackend: async () => started } : {}),
+			stopSidecar: failCleanup,
+			createMessageHandler: () => ({ handle: async () => {} }),
+			onReady: async () => { throw new Error("settings hydration failed") },
+			pidLedger: { register: () => calls.push("register"), unregister: () => calls.push("unregister") },
+		})
+		assert.equal(await coordinator.start(), null)
+		assert.equal(coordinator.getState().status, "degraded")
+		assert.equal(coordinator.getBackend(), null)
+		assert.deepEqual(calls, ["register", "cleanup"], "failed cleanup must remain discoverable by the next startup sweep")
+	})
+}
+
 test("starts the remote Backend transport and routes Shell replies through its adapter", async () => {
 	const sent = []
 	const child = { pid: 88, send: (message) => sent.push(message), kill() {} }

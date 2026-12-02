@@ -163,6 +163,34 @@ test('service process tree uses taskkill for windows force-stop', () => {
   }])
 })
 
+test('service process tree treats windows taskkill exit 128 as already stopped and escalates headless exit 1 to force-stop', () => {
+  const calls = []
+  const tree = createServiceProcessTree({
+    platform: 'win32',
+    execFileSyncImpl: (_file, args) => {
+      calls.push(args)
+      if (!args.includes('/F')) {
+        throw Object.assign(new Error('headless process requires /F'), { status: 1 })
+      }
+      return ''
+    }
+  })
+
+  assert.equal(tree.signalServiceProcessTree(100, 'SIGTERM'), true)
+  assert.deepEqual(calls, [
+    ['/PID', '100', '/T'],
+    ['/PID', '100', '/T', '/F']
+  ])
+
+  const exitedTree = createServiceProcessTree({
+    platform: 'win32',
+    execFileSyncImpl: () => {
+      throw Object.assign(new Error('not found'), { status: 128 })
+    }
+  })
+  assert.equal(exitedTree.signalServiceProcessTree(100, 'SIGTERM'), false)
+})
+
 test('service process tree ignores invalid root pid values', () => {
   let called = false
   const tree = createServiceProcessTree({

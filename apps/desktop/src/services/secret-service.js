@@ -1,5 +1,6 @@
 const fs = require('fs')
 const path = require('path')
+const { renameWithWindowsRetrySync } = require('./json-file-utils')
 const { CAPABILITY_SECRET_REFS } = require('./provider-owner-policy')
 const { DEFAULT_HATCH_PET_AGENT_CONFIG } = require('./hatch-pet-agent-contracts')
 
@@ -106,7 +107,7 @@ const writeStore = (storePath, store, safeStorage) => {
       flush: true
     })
     if (process.platform !== 'win32') fs.chmodSync(temporaryPath, 0o600)
-    fs.renameSync(temporaryPath, storePath)
+    renameWithWindowsRetrySync(temporaryPath, storePath)
     ensurePrivateFileMode(storePath)
   } catch (error) {
     try {

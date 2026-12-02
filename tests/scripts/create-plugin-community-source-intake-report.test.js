@@ -10,6 +10,7 @@ const {
   createPluginCommunitySourceIntakeReport,
   parseArgs
 } = require('../../scripts/create-plugin-community-source-intake-report')
+const { writeZipFromDirectorySync } = require('../../apps/desktop/src/services/zip-archive-utils')
 
 const EXAMPLE_PLUGIN_PATH = path.join(__dirname, '../../examples/plugins/weather-status')
 
@@ -32,7 +33,7 @@ const createCompatibleArchiveFixture = () => {
   copyDir(EXAMPLE_PLUGIN_PATH, pluginDir)
 
   const archivePath = path.join(root, 'community-plugin-main.zip')
-  execFileSync('zip', ['-qr', archivePath, 'community-plugin-main'], { cwd: root })
+  writeZipFromDirectorySync(archiveRoot, archivePath, { prefix: 'community-plugin-main' })
   return {
     archivePath,
     archiveSha256: sha256(archivePath),
@@ -46,7 +47,7 @@ const createCompatibleRootArchiveFixture = () => {
   copyDir(EXAMPLE_PLUGIN_PATH, archiveRoot)
 
   const archivePath = path.join(root, 'community-plugin-root.zip')
-  execFileSync('zip', ['-qr', archivePath, 'community-plugin-root'], { cwd: root })
+  writeZipFromDirectorySync(archiveRoot, archivePath, { prefix: 'community-plugin-root' })
   return {
     archivePath,
     archiveSha256: sha256(archivePath),
@@ -66,7 +67,7 @@ const createIncompatibleArchiveFixture = () => {
   fs.writeFileSync(path.join(archiveRoot, 'README.md'), '# OpenCode Pets\n')
 
   const archivePath = path.join(root, 'opencode-pets-main.zip')
-  execFileSync('zip', ['-qr', archivePath, 'opencode-pets-main'], { cwd: root })
+  writeZipFromDirectorySync(archiveRoot, archivePath, { prefix: 'opencode-pets-main' })
   return {
     archivePath,
     archiveSha256: sha256(archivePath),
@@ -90,7 +91,7 @@ const createInvalidPluginJsonArchiveFixture = () => {
   fs.writeFileSync(path.join(archiveRoot, 'index.js'), 'module.exports = {}\n')
 
   const archivePath = path.join(root, 'foreign-plugin-main.zip')
-  execFileSync('zip', ['-qr', archivePath, 'foreign-plugin-main'], { cwd: root })
+  writeZipFromDirectorySync(archiveRoot, archivePath, { prefix: 'foreign-plugin-main' })
   return {
     archivePath,
     archiveSha256: sha256(archivePath),

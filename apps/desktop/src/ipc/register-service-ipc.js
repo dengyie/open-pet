@@ -89,6 +89,24 @@ const registerServiceIpc = ({
     return createServiceStatusView(savedSettings.localHttp, sidecarConfigured ? runtime : (localHttpService.getStatus() || runtime))
   })
 
+  // Serialize full sidecar restarts: overlapping SAVE_CONFIG calls (double-click
+  // while the remote backend is reconnecting) would each run stop()→start(),
+  // bumping the coordinator generation and killing the in-flight spawn — a
+  // spawn/kill storm costing a remote health timeout per cycle.
+  let sidecarRestartChain = Promise.resolve()
+  const restartSidecarOnce = async () => {
+    const previous = sidecarRestartChain
+    let release
+    sidecarRestartChain = new Promise((resolve) => { release = resolve })
+    await previous.catch(() => {})
+    try {
+      await sidecarRuntimeCoordinator.stop()
+      await sidecarRuntimeCoordinator.start()
+    } finally {
+      release()
+    }
+  }
+
   ipcMainService.handle(IPC.SERVICE_SAVE_CONFIG, async (_event, config) => {
     const currentSettings = petService.getSettings()
     const nextConfig = normalizeLocalHttpConfig(currentSettings.localHttp, config)
@@ -111,8 +129,7 @@ const registerServiceIpc = ({
       const reconnectingUnavailableBackend = coordinatorState && coordinatorState.status !== 'ready'
       if (backendTargetChanged(currentSettings.localHttp, nextConfig) || reconnectingUnavailableBackend) {
         const savedSettings = petService.saveSettings({ ...currentSettings, localHttp: nextConfig })
-        await sidecarRuntimeCoordinator.stop()
-        await sidecarRuntimeCoordinator.start()
+        await restartSidecarOnce()
         runtime = await requestSidecar('/service/status')
         return createServiceStatusView(savedSettings.localHttp, runtime)
       }

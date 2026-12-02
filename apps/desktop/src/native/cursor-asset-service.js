@@ -2,7 +2,7 @@ const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
 const { pathToFileURL } = require('url')
-const sharp = require('sharp')
+const sharp = require('../services/sharp-compat')
 const {
   CUSTOM_CURSOR_MAX_BYTES,
   createDefaultRuntimeCursor,

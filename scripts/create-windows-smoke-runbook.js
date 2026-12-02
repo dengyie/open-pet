@@ -70,8 +70,10 @@ const loadReport = (reportPath, fsImpl = fs) => {
 const defaultOutputPath = (reportPath) => path.join(path.dirname(path.resolve(reportPath)), DEFAULT_OUTPUT_NAME)
 
 const commandPath = (reportPath) => {
-  const relative = path.relative(process.cwd(), path.resolve(reportPath))
-  return relative && !relative.startsWith('..') ? relative : path.resolve(reportPath)
+  const relative = path.relative(process.cwd(), path.resolve(reportPath)).replace(/\\/g, '/')
+  return relative && !relative.startsWith('..') && !/^[A-Za-z]:\//.test(relative)
+    ? relative
+    : path.resolve(reportPath).replace(/\\/g, '/')
 }
 
 const valueOrPlaceholder = (value, placeholder = '<fill during Windows validation>') => {

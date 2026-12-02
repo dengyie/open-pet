@@ -13,5 +13,6 @@ playwright-report/
 test-results/
 tests/.tmp-main-scale-injection/
 examples/plugins/.openpet/
+.codex-memory/
 .DS_Store
 npm-debug.log*

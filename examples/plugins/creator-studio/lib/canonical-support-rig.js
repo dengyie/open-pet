@@ -1,7 +1,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { measureBodyMask } = require('./character-scale-profile')
 const { createMotionDriver } = require('./motion-driver-registry')
 const { processFrameSequence } = require('./video-matte-pipeline')

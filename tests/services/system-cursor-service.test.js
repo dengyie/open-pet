@@ -54,16 +54,65 @@ const emitJsonLine = (child, payload) => {
   child.stdout.write(`${JSON.stringify(payload)}\n`)
 }
 
-test('system cursor service rejects whole-computer mode outside macOS', async () => {
+test('system cursor service rejects whole-computer mode outside macOS and Windows', async () => {
   const service = createSystemCursorService({
-    platform: 'win32',
+    platform: 'linux',
     projectRoot: '/workspace/OpenPet',
     userDataPath: '/tmp/openpet',
     appLogService: { record: () => {} }
   })
 
   assert.equal(service.getStatus().supported, false)
-  await assert.rejects(service.apply(cursor), /only supported on macOS/i)
+  await assert.rejects(service.apply(cursor), /only supported on macOS and Windows/i)
+})
+
+test('system cursor service supports Windows helper lifecycle via stdin reload and stop commands', async (t) => {
+  const fixture = createFixture()
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }))
+  const winHelperPath = path.join(fixture.root, 'OpenPetSystemCursor.exe')
+  fs.writeFileSync(winHelperPath, 'MZ')
+  const configPath = path.join(fixture.root, 'system-cursor-runtime', 'config.json')
+  const child = createFakeChild()
+  child.stdin = new PassThrough()
+  const commands = []
+  child.stdin.on('data', (chunk) => {
+    for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+      commands.push(line)
+      if (line === 'reload') {
+        const saved = JSON.parse(fs.readFileSync(configPath, 'utf-8'))
+        queueMicrotask(() => emitJsonLine(child, { event: 'updated', version: saved.version }))
+      }
+      if (line === 'stop') {
+        queueMicrotask(() => child.emit('exit', 0, null))
+      }
+    }
+  })
+
+  let nextVersion = 0
+  const service = createSystemCursorService({
+    platform: 'win32',
+    arch: 'x64',
+    projectRoot: fixture.root,
+    userDataPath: fixture.root,
+    appLogService: { record: () => {} },
+    resolveHelperPath: () => winHelperPath,
+    prepareCursorAsset: async () => fixture.imagePath,
+    spawnProcess: () => {
+      queueMicrotask(() => emitJsonLine(child, { event: 'ready', version: '1' }))
+      return child
+    },
+    versionFactory: () => String(++nextVersion)
+  })
+
+  assert.equal(service.getStatus().supported, true)
+  const started = await service.apply(cursor)
+  assert.equal(started.active, true)
+  assert.equal(started.platform, 'win32')
+
+  await service.apply({ ...cursor, width: 64, height: 64 })
+  await service.stop('test')
+  assert.deepEqual(commands, ['reload', 'stop'])
+  assert.equal(service.getStatus().active, false)
 })
 
 test('system cursor service starts the helper and becomes active only after ready', async (t) => {

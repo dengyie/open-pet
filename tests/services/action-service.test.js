@@ -1,7 +1,10 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 
 const { createActionService } = require('../../apps/desktop/src/services/action-service')
+const expectedFileUrl = (...segments) => pathToFileURL(path.resolve(...segments)).href
 
 test('action service returns legacy animation config as runtime actions', () => {
   const service = createActionService({
@@ -31,7 +34,7 @@ test('action service returns legacy animation config as runtime actions', () => 
         frameMs: 95,
         frameWidth: 191,
         frameHeight: 453,
-        sprite: 'file:///app/openpet/sprites/idle.png'
+        sprite: expectedFileUrl('/app/openpet', 'sprites/idle.png')
       },
       {
         id: 'eat',
@@ -42,7 +45,7 @@ test('action service returns legacy animation config as runtime actions', () => 
         frameMs: 85,
         frameWidth: 381,
         frameHeight: 253,
-        sprite: 'file:///app/openpet/sprites/eat.png'
+        sprite: expectedFileUrl('/app/openpet', 'sprites/eat.png')
       }
     ]
   })
@@ -75,8 +78,8 @@ test('action service can expose the normalized pet pack while preserving animati
     triggerProposalInbox: [],
     triggerRules: [],
     actions: [
-      { id: 'idle', sprite: 'file:///packs/cat/sprites/idle.png' },
-      { id: 'eat', sprite: 'file:///packs/cat/sprites/eat.png' }
+      { id: 'idle', sprite: expectedFileUrl('/packs/cat', 'sprites/idle.png') },
+      { id: 'eat', sprite: expectedFileUrl('/packs/cat', 'sprites/eat.png') }
     ]
   })
 })
@@ -107,7 +110,7 @@ test('action service resolves active pet pack sprites for the desktop renderer',
 
   assert.equal(
     service.getConfig().actions[0].sprite,
-    'file:///app/openpet/assets/pet-packs/duodong/spritesheet.webp'
+    expectedFileUrl('/app/openpet/assets/pet-packs/duodong', 'spritesheet.webp')
   )
 })
 
@@ -130,8 +133,8 @@ test('action service can expose preview-safe file urls for sprites', () => {
   })), [
     {
       id: 'idle',
-      sprite: 'file:///app/openpet/cat_anime/sprites/idle.png',
-      previewSprite: 'file:///app/openpet/cat_anime/sprites/idle.png'
+      sprite: expectedFileUrl('/app/openpet', 'cat_anime/sprites/idle.png'),
+      previewSprite: expectedFileUrl('/app/openpet', 'cat_anime/sprites/idle.png')
     }
   ])
 })

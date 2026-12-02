@@ -76,6 +76,103 @@ const createFakeBrowserWindow = () => {
   return { FakeBrowserWindow, instances }
 }
 
+const createDialogIsolationHarness = ({ settings = {}, ...options } = {}) => {
+  const { FakeBrowserWindow, instances } = createFakeBrowserWindow()
+  const screen = { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }) }
+  const { createPetBubbleChatWindowManager } = loadModuleWithElectron({
+    BrowserWindow: FakeBrowserWindow,
+    screen,
+    app: { on() {} }
+  })
+  const manager = createPetBubbleChatWindowManager({
+    BrowserWindow: FakeBrowserWindow,
+    screen,
+    settingsService: { get: () => ({ petBubbleChat: { autoHide: false, ...settings } }) },
+    getPetWindow: () => ({ isDestroyed: () => false, getBounds: () => ({ x: 300, y: 300, width: 120, height: 120 }) }),
+    ...options
+  })
+  return { manager, instances }
+}
+
+test('dialog isolation: a manually opened chat receives replies when auto popup is disabled', () => {
+  const { manager, instances } = createDialogIsolationHarness({ settings: { autoPopup: false } })
+  manager.open({ focus: true })
+
+  const reply = manager.showMessage({ text: '手动聊天的回复', source: 'ai' })
+
+  assert.equal(reply.visible, true)
+  assert.equal(reply.mode, 'chat')
+  assert.equal(reply.message.text, '手动聊天的回复')
+  assert.equal(instances.length, 1)
+  assert.equal(instances[0].isVisible(), true)
+  manager.hide()
+  assert.equal(manager.showMessage({ text: '关闭后的被动回复', source: 'ai' }).visible, false)
+})
+
+test('dialog isolation: transcript refresh cannot replace the current passive utterance', () => {
+  const { manager } = createDialogIsolationHarness()
+  manager.showMessage({ text: '我正在这里陪你', source: 'pet-renderer', createdAt: '2026-11-23T00:00:01.000Z' })
+
+  const refreshed = manager.refreshItems({
+    conversationMessages: [
+      { id: 'saved-user', role: 'user', content: '另一处正在发送的问题', createdAt: '2026-11-23T00:00:02.000Z' }
+    ]
+  })
+
+  assert.equal(refreshed.mode, 'speech')
+  assert.equal(refreshed.message.text, '我正在这里陪你')
+  assert.equal(refreshed.items.some((item) => item.text === '另一处正在发送的问题'), true)
+})
+
+test('dialog isolation: opening input chat restores conversation items after speech expiry', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const { manager } = createDialogIsolationHarness({ settings: { autoHide: true } })
+  const conversationMessages = [
+    { id: 'saved-user', role: 'user', content: '之前的问题', createdAt: '2026-11-23T00:00:00.000Z' },
+    { id: 'saved-pet', role: 'assistant', content: '之前的回答', createdAt: '2026-11-23T00:00:01.000Z' }
+  ]
+  manager.refreshItems({ conversationMessages })
+  t.mock.timers.tick(30001)
+
+  const opened = manager.open({ focus: true })
+
+  assert.equal(opened.mode, 'chat')
+  assert.deepEqual(opened.items.map((item) => item.text), ['之前的问题', '之前的回答'])
+  t.mock.timers.tick(30001)
+  assert.equal(manager.getState().visible, false)
+  assert.deepEqual(manager.open({ focus: true }).items.map((item) => item.text), ['之前的问题', '之前的回答'])
+})
+
+test('dialog isolation: hiding releases automatic pinning and ignores late interaction commands', () => {
+  const { manager, instances } = createDialogIsolationHarness()
+  manager.open({ focus: true })
+  assert.equal(manager.setInteracting(true).autoPinned, true)
+  manager.setPinned(true)
+
+  const hidden = manager.hide()
+
+  assert.equal(hidden.autoPinned, false)
+  assert.equal(hidden.pinned, false)
+  assert.equal(manager.setInteracting(true).interacting, false)
+  assert.equal(manager.setInteracting(true).autoPinned, false)
+  assert.equal(manager.setPinned(true).pinned, false)
+  assert.equal(manager.setHitTestMode({ interactive: true }).hitTestInteractive, false)
+  assert.equal(manager.dragWindowTo({ x: 100, y: 100 }).visible, false)
+  assert.equal(instances[0].isVisible(), false)
+})
+
+test('dialog isolation: passive speech can expire while another surface is streaming', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const { manager } = createDialogIsolationHarness({ settings: { autoHide: true } })
+  manager.applyStreamState({ requestId: 'other-surface-request', status: 'streaming', partialReply: '另一处回复', canCancel: true })
+  manager.showMessage({ text: '路过说一句', source: 'pet-renderer', ttlMs: 6000 })
+
+  t.mock.timers.tick(30001)
+
+  assert.equal(manager.getState().visible, false)
+  assert.equal(manager.getState().streaming.requestId, 'other-surface-request')
+})
+
 test('calculateBubbleTtlMs scales with message length and clamps explicit ttl values', () => {
   const { calculateBubbleTtlMs } = loadModuleWithElectron({ app: { on: () => {} } })
 
@@ -247,7 +344,8 @@ test('pet bubble chat manager opens manually with a chat prompt even when auto p
   const openGap = visiblePetTop - (instances[0].bounds.y + instances[0].bounds.height)
   assert.ok(openGap >= 0 && openGap <= 4)
   assert.equal(state.visible, true)
-  assert.equal(state.interacting, true)
+  assert.equal(state.mode, 'chat', 'manual opening enters the interactive chat mode')
+  assert.equal(state.interacting, false, 'opening a window is not sustained user interaction')
   assert.equal(state.message.text, '想聊点什么？')
   assert.equal(state.message.kind, 'dialogue')
   assert.equal(state.message.role, 'pet')
@@ -256,6 +354,73 @@ test('pet bubble chat manager opens manually with a chat prompt even when auto p
     entry.details.anchorProfile === 'tight-head-anchor-v1'
   )), true)
   assert.equal(logs.some((entry) => entry.event === 'pet-bubble-chat.window.opened' && entry.details.anchorProfile === 'tight-head-anchor-v1'), true)
+})
+
+test('pet bubble chat messages enter single-line speech mode', () => {
+  const { FakeBrowserWindow } = createFakeBrowserWindow()
+  const { createPetBubbleChatWindowManager } = loadModuleWithElectron({
+    BrowserWindow: FakeBrowserWindow,
+    app: { on() {} },
+    screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }) }
+  })
+  const modesShown = []
+  const manager = createPetBubbleChatWindowManager({
+    BrowserWindow: FakeBrowserWindow,
+    screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }) },
+    settingsService: { get: () => ({ petBubbleChat: { enabled: true, autoPopup: true, autoHide: true } }) },
+    getPetWindow: () => ({ isDestroyed: () => false, getBounds: () => ({ x: 300, y: 300, width: 120, height: 120 }) }),
+    onShow: (details) => modesShown.push(details)
+  })
+
+  const speech = manager.showMessage({ text: '今天天气很好', source: 'pet-renderer' })
+  const chat = manager.open({ source: 'pet-double-click', focus: true })
+
+  assert.equal(speech.mode, 'speech')
+  assert.equal(chat.mode, 'chat')
+  assert.deepEqual(modesShown.map(({ mode }) => mode), ['speech', 'chat'])
+})
+
+test('long passive utterances expand to a bounded native window that can scroll', () => {
+  const { FakeBrowserWindow, instances } = createFakeBrowserWindow()
+  const { createPetBubbleChatWindowManager } = loadModuleWithElectron({
+    BrowserWindow: FakeBrowserWindow,
+    app: { on() {} },
+    screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }) }
+  })
+  const manager = createPetBubbleChatWindowManager({
+    BrowserWindow: FakeBrowserWindow,
+    screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }) },
+    settingsService: { get: () => ({ petBubbleChat: { enabled: true, autoPopup: true, autoHide: true } }) },
+    getPetWindow: () => ({ isDestroyed: () => false, getBounds: () => ({ x: 300, y: 300, width: 120, height: 120 }) })
+  })
+
+  const speech = manager.showMessage({ text: '请慢慢读完这一段宠物说的话。'.repeat(40), source: 'pet-renderer' })
+
+  assert.equal(speech.mode, 'speech')
+  assert.ok(instances[0].options.height > 156)
+  assert.ok(instances[0].options.height <= 340)
+  assert.equal(speech.items.filter((item) => item.role === 'pet').length, 1)
+})
+
+test('pet speech does not create a popup while the full chat surface is active', () => {
+  const { FakeBrowserWindow, instances } = createFakeBrowserWindow()
+  const { createPetBubbleChatWindowManager } = loadModuleWithElectron({
+    BrowserWindow: FakeBrowserWindow,
+    app: { on() {} },
+    screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }) }
+  })
+  const manager = createPetBubbleChatWindowManager({
+    BrowserWindow: FakeBrowserWindow,
+    screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }) },
+    settingsService: { get: () => ({ petBubbleChat: { enabled: true, autoPopup: true, autoHide: true } }) },
+    canShow: () => false
+  })
+
+  const state = manager.showMessage({ text: '聊天窗口里已经看得到', source: 'ai' })
+
+  assert.equal(instances.length, 0)
+  assert.equal(state.visible, false)
+  assert.equal(state.items.length, 0)
 })
 
 test('pet bubble chat manager tracks transient streaming state without persisting dialogue', () => {
@@ -278,6 +443,7 @@ test('pet bubble chat manager tracks transient streaming state without persistin
     appLogService: { record: () => {} }
   })
 
+  manager.open({ source: 'test', focus: true })
   const streaming = manager.applyStreamState({
     requestId: 'chat-stream-1',
     conversationId: 'control-center:legacy-cat:main',
@@ -763,11 +929,11 @@ test('pet bubble chat manager does not show when disabled and holds visible whil
     assert.equal(instances.length, 0)
 
     settings = { enabled: true, autoPopup: true, autoHide: true, pinOnInteraction: true }
-    manager.setPinned(true)
     manager.showMessage({ text: 'stay visible', ttlMs: 3000 })
+    manager.setPinned(true)
 
     assert.equal(instances.length, 1)
-    assert.equal(timers.length, 0)
+    assert.equal(timers.some((timer) => !timer.cleared), false)
     assert.equal(manager.getState().visible, true)
     assert.equal(logs.some((entry) => entry.event === 'pet-bubble-chat.auto-hide.frozen' && entry.details.reason === 'pinned'), true)
   } finally {
@@ -1032,7 +1198,7 @@ test('pet bubble chat manager supports renderer-driven dragging without a toolba
   assert.equal(state.bounds.y, 360)
 })
 
-test('pet bubble chat manager stays visible during sending and after a recoverable send error', () => {
+test('pet bubble chat manager holds during sending but hides an unattended recoverable error after its ttl', () => {
   const timers = []
   const logs = []
   const originalSetTimeout = global.setTimeout
@@ -1086,13 +1252,66 @@ test('pet bubble chat manager stays visible during sending and after a recoverab
     assert.equal(afterError.interacting, false)
     assert.equal(afterError.error, 'Temporary provider failure')
     assert.equal(timers.some((timer) => timer.cleared), true)
-    assert.equal(timers.every((timer) => timer.cleared), true)
-    assert.equal(logs.some((entry) => entry.event === 'pet-bubble-chat.auto-hide.frozen' && entry.details.reason === 'awaiting-reply'), true)
-    assert.equal(logs.some((entry) => entry.event === 'pet-bubble-chat.auto-hide.frozen' && entry.details.reason === 'error'), true)
+    const idleTimer = timers.findLast((timer) => !timer.cleared)
+    assert.ok(idleTimer, 'a settled error must have an idle hide deadline')
+    assert.equal(afterError.visible, true, 'allow time to read or retry the error')
+    idleTimer.callback()
+    assert.equal(manager.getState().visible, false)
+    assert.equal(manager.getState().error, 'Temporary provider failure', 'hiding must not discard recovery state')
+    assert.equal(logs.some((entry) => entry.event === 'pet-bubble-chat.auto-hide.scheduled' && entry.details.ttlMs > 0), true)
   } finally {
     global.setTimeout = originalSetTimeout
     global.clearTimeout = originalClearTimeout
   }
+})
+
+test('manually opened empty and expired-history bubbles hide after interaction ends', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const { FakeBrowserWindow } = createFakeBrowserWindow()
+  const { createPetBubbleChatWindowManager } = loadModuleWithElectron({ app: { on() {} } })
+  const manager = createPetBubbleChatWindowManager({
+    BrowserWindow: FakeBrowserWindow,
+    screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }) },
+    settingsService: { get: () => ({ petBubbleChat: { enabled: true, autoHide: true } }) },
+    getPetWindow: () => ({ isDestroyed: () => false, getBounds: () => ({ x: 300, y: 300, width: 120, height: 120 }) })
+  })
+  manager.open({ focus: true })
+  t.mock.timers.tick(31000)
+  assert.equal(manager.getState().visible, false, 'an empty prompt must time out')
+  manager.rebuildItems({ conversationMessages: [{ id: 'a1', role: 'assistant', content: 'old reply' }] })
+  t.mock.timers.tick(31000)
+  manager.open()
+  manager.setInteracting(false)
+  t.mock.timers.tick(31000)
+  assert.equal(manager.getState().visible, false, 'a history message without ttl must time out')
+  manager.open()
+  manager.setPinned(true)
+  manager.setInteracting(false)
+  t.mock.timers.tick(31000)
+  assert.equal(manager.getState().visible, true, 'explicit pin must still hold the bubble')
+  manager.setPinned(false)
+  t.mock.timers.tick(31000)
+  assert.equal(manager.getState().visible, false)
+})
+
+test('failed queued requests hide on idle without discarding retryable messages', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const { FakeBrowserWindow } = createFakeBrowserWindow()
+  const { createPetBubbleChatWindowManager } = loadModuleWithElectron({ app: { on() {} } })
+  const manager = createPetBubbleChatWindowManager({
+    BrowserWindow: FakeBrowserWindow,
+    screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 900, height: 700 } }) },
+    settingsService: { get: () => ({ petBubbleChat: { enabled: true, autoHide: true } }) },
+    getPetWindow: () => ({ isDestroyed: () => false, getBounds: () => ({ x: 300, y: 300, width: 120, height: 120 }) })
+  })
+  manager.open()
+  manager.queueOutgoingMessage({ text: 'retry me', requestId: 'r1' })
+  t.mock.timers.tick(31000)
+  assert.equal(manager.getState().visible, true, 'a running request must stay visible')
+  manager.failRequest({ requestId: 'r1', error: 'provider unavailable' })
+  t.mock.timers.tick(31000)
+  assert.equal(manager.getState().visible, false)
+  assert.deepEqual(manager.startQueuedRequest('r2'), ['retry me'])
 })
 
 test('pet bubble chat manager supports queued follow-ups and pending-merge recovery', () => {
@@ -1135,6 +1354,7 @@ test('pet bubble chat manager supports queued follow-ups and pending-merge recov
     ['第二句', 'pending-merge']
   ])
   assert.equal(manager.getState().error, 'Temporary provider failure')
+  assert.equal(manager.getState().awaitingReply, false, 'retryable messages are not an active reply')
 
   const retryBatch = manager.startQueuedRequest('req-3')
   assert.deepEqual(retryBatch, ['第一句', '第二句'])

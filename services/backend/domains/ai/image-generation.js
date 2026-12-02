@@ -56,6 +56,17 @@ function safeWebRelativePath(value) {
 	return normalized
 }
 
+export function toDiskWebRelativePath(value, platform = process.platform) {
+	const normalized = String(value || "").replaceAll("\\", "/")
+	if (platform !== "win32" || !normalized.startsWith(`${WEB_IMAGE_ROOT}/`)) return normalized
+	return normalized.replaceAll(":", "%3A")
+}
+
+function fromDiskWebEntryName(name, platform = process.platform) {
+	const value = String(name || "")
+	return platform === "win32" ? value.replace(/%3A/gi, ":") : value
+}
+
 function imageMimeType(filePath) {
 	const extension = extname(filePath).toLowerCase()
 	return ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" })[extension] || ""
@@ -312,7 +323,7 @@ export function createAiService({ settings, secrets, fetchImpl, logger, userData
 			} } : {}),
 			output: {
 				dataDir: resolve(String(userDataDir || "")),
-				dataRelativeDir: join(WEB_IMAGE_ROOT, "runs", id),
+				dataRelativeDir: `${WEB_IMAGE_ROOT}/runs/${id}`,
 			},
 		}
 	}
@@ -349,7 +360,7 @@ export function createAiService({ settings, secrets, fetchImpl, logger, userData
 		const normalized = safeWebRelativePath(relativePath)
 		const root = fs.realpathSync.native(resolve(userDataDir))
 		const webRoot = resolveWebImageRoot(userDataDir)
-		const candidate = resolve(root, normalized)
+		const candidate = resolve(root, toDiskWebRelativePath(normalized))
 		assertRealContained(webRoot, candidate, "Image preview path is invalid")
 		if (!fs.existsSync(candidate) || fs.lstatSync(candidate).isSymbolicLink() || !fs.statSync(candidate).isFile()) throw new ApiError("NOT_FOUND", "Generated image not found")
 		const mimeType = imageMimeType(candidate)
@@ -372,7 +383,7 @@ export function createAiService({ settings, secrets, fetchImpl, logger, userData
 		}
 		const root = fs.realpathSync.native(resolve(userDataDir))
 		const webRoot = resolveWebImageRoot(userDataDir)
-		const candidate = resolve(root, normalized)
+		const candidate = resolve(root, toDiskWebRelativePath(normalized))
 		assertRealContained(webRoot, candidate, "Generated image reference path is invalid")
 		if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile() || fs.lstatSync(candidate).isSymbolicLink()) {
 			throw new ApiError("NOT_FOUND", "Generated image not found")
@@ -408,7 +419,8 @@ export function createAiService({ settings, secrets, fetchImpl, logger, userData
 
 		const retainedHashes = new Set(Array.from(retainedContentHashes || [], (value) => String(value || "").toLowerCase()).filter((value) => /^[a-f0-9]{64}$/.test(value)))
 		for (const entry of fs.readdirSync(runsDir, { withFileTypes: true })) {
-			if (!WEB_IMAGE_RUN_DIRECTORY.test(entry.name) || !entry.isDirectory()) continue
+			const logicalEntryName = fromDiskWebEntryName(entry.name)
+			if (!WEB_IMAGE_RUN_DIRECTORY.test(logicalEntryName) || !entry.isDirectory()) continue
 			const candidateDir = resolve(runsDir, entry.name)
 			const candidateStat = fs.lstatSync(candidateDir)
 			if (candidateStat.isSymbolicLink() || !candidateStat.isDirectory()) continue
@@ -418,7 +430,7 @@ export function createAiService({ settings, secrets, fetchImpl, logger, userData
 			for (const file of fs.readdirSync(candidateDir, { withFileTypes: true })) {
 				if (!file.isFile()) continue
 				const candidatePath = resolve(candidateDir, file.name)
-				const relativePath = `${WEB_IMAGE_ROOT}/runs/${entry.name}/${file.name}`
+				const relativePath = `${WEB_IMAGE_ROOT}/runs/${logicalEntryName}/${file.name}`
 				if (!WEB_IMAGE_OUTPUT_PATH.test(relativePath)) continue
 				const fileStat = fs.lstatSync(candidatePath)
 				if (fileStat.isSymbolicLink() || !fileStat.isFile()) continue
@@ -444,9 +456,10 @@ export function createAiService({ settings, secrets, fetchImpl, logger, userData
 		const sourceRoot = resolve(prepared.tmpDir)
 		const targetRoot = resolve(String(destination?.dataDir || userDataDir || ""))
 		const relativeDir = String(destination?.dataRelativeDir || "").trim()
-		if (!relativeDir || !targetRoot) throw new Error("Image generation output must target the allowed data directory")
+		const normalizedRelativeDir = relativeDir.replaceAll("\\", "/")
+		if (!normalizedRelativeDir || !targetRoot) throw new Error("Image generation output must target the allowed data directory")
 		const sourceDir = resolve(sourceRoot, "outputs")
-		const targetDir = resolve(targetRoot, relativeDir)
+		const targetDir = resolve(targetRoot, toDiskWebRelativePath(normalizedRelativeDir))
 		const allowedRoot = userDataDir ? resolve(userDataDir) : targetRoot
 		if (!fs.existsSync(allowedRoot)) fs.mkdirSync(allowedRoot, { recursive: true })
 		assertRealContained(allowedRoot, targetRoot, "Image generation output path is invalid")
@@ -479,12 +492,12 @@ export function createAiService({ settings, secrets, fetchImpl, logger, userData
 			try { fs.rmSync(stageDir, { recursive: true, force: true }) } catch {}
 			throw error
 		}
-		if (!String(relativeDir).startsWith(`${WEB_IMAGE_ROOT}/`)) return prepared.result
+		if (!normalizedRelativeDir.startsWith(`${WEB_IMAGE_ROOT}/`)) return prepared.result
 		const result = structuredClone(prepared.result)
 		result.outputs = (Array.isArray(result.outputs) ? result.outputs : []).map((output) => {
 			const relativeOutput = String(output.dataRelativePath || "").replaceAll("\\", "/")
 			const name = relativeOutput.startsWith("outputs/") ? relativeOutput.slice("outputs/".length) : relativeOutput
-			return { ...output, dataRelativePath: join(relativeDir, name).replaceAll("\\", "/") }
+			return { ...output, dataRelativePath: `${normalizedRelativeDir}/${name}` }
 		})
 		return result
 	}

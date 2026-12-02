@@ -97,7 +97,9 @@ const assertDoesNotExist = (targetPath, role, fsImpl = fs) => {
 
 const createSafeArchiveDirPath = (archiveDir, sessionId) => {
   const relative = toPosixPath(path.relative(process.cwd(), String(archiveDir || '').trim()))
-  if (relative && !relative.startsWith('../') && !path.isAbsolute(relative)) return sanitizeText(relative, 240)
+  if (relative && !relative.startsWith('../') && !path.isAbsolute(relative) && !/^[A-Za-z]:\//.test(relative)) {
+    return sanitizeText(relative, 240)
+  }
   return `${toPosixPath(DEFAULT_ARCHIVE_ROOT)}/${sanitizeText(sessionId, 80)}`
 }
 
@@ -112,7 +114,9 @@ const sanitizeReferenceImageSummary = (value) => {
 const sanitizeSourceSessionDir = (sessionDir) => {
   const source = toPosixPath(String(sessionDir || '').trim())
   const relative = toPosixPath(path.relative(process.cwd(), source))
-  if (relative && !relative.startsWith('../') && !path.isAbsolute(relative)) return sanitizeText(relative, 240)
+  if (relative && !relative.startsWith('../') && !path.isAbsolute(relative) && !/^[A-Za-z]:\//.test(relative)) {
+    return sanitizeText(relative, 240)
+  }
   const marker = 'release/creator-workflow-host-smoke/'
   const markerIndex = source.lastIndexOf(marker)
   if (markerIndex >= 0) {
@@ -322,7 +326,7 @@ const createReadme = ({ report, archiveResult, archiveDir }) => {
     '',
     '```bash',
     `npm run smoke:creator-workflow-host -- --source-user-data-dir "[redacted-local-user-data]" --reference-image "${archiveResult.referenceImage.path}" --scenario both`,
-    `node scripts/create-creator-workflow-host-smoke-archive.js --session-dir ${archiveResult.sourceSummary.sessionDir} --archive-dir ${sanitizeText(toPosixPath(path.relative(process.cwd(), archiveDir) || archiveDir), 240)}`,
+    `node scripts/create-creator-workflow-host-smoke-archive.js --session-dir ${archiveResult.sourceSummary.sessionDir} --archive-dir ${archiveResult.archive.archiveDir}`,
     '```',
     ''
   ].join('\n')

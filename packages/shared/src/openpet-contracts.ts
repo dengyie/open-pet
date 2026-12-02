@@ -3106,6 +3106,7 @@ export interface PetChatBubbleViewState {
 }
 
 export interface PetBubbleChatWindowStateViewState {
+  mode?: 'speech' | 'chat'
   visible: boolean
   hasWindow: boolean
   pinned: boolean

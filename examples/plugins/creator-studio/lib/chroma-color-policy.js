@@ -1,4 +1,4 @@
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 
 const MATTE_COLORS = Object.freeze(['#12ff4d', '#244dff', '#ff244d'])
 const SAFE_KEY_DISTANCE = 24

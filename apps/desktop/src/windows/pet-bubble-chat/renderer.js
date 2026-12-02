@@ -17,12 +17,15 @@ let hovering = false
 let localUnseenCount = 0
 let lastItemSignature = ''
 let lastItemCount = 0
+let lastRenderedMode = ''
 let scrollingHistory = false
+let scrollingPassiveSpeech = false
 let scrollInteractionTimer = null
 let dragState = null
 const DRAG_START_DISTANCE_PX = 4
 
 const hasTextSelection = () => Boolean(String(window.getSelection?.() || '').trim())
+const isInputChatVisible = () => currentState.visible === true && currentState.mode === 'chat'
 
 const normalizeSourceLabel = (source = '') => {
   const normalizedSource = String(source || '').trim()
@@ -42,6 +45,11 @@ const createFallbackItem = (message = {}) => ({
 })
 
 const getRenderableItems = (state = {}) => {
+  if (state.mode === 'speech') {
+    return state.message?.text && state.message.role !== 'user'
+      ? [createFallbackItem(state.message)]
+      : []
+  }
   const items = Array.isArray(state.items) && state.items.length
     ? state.items.filter((item) => item?.text)
     : (state.message?.text ? [createFallbackItem(state.message)] : [])
@@ -109,6 +117,7 @@ const getSourceLabel = (item = {}) => {
 }
 
 const shouldHoldScroll = () => Boolean(
+  isInputChatVisible() && (
   currentState.pinned ||
   currentState.interacting ||
   scrollingHistory ||
@@ -119,12 +128,18 @@ const shouldHoldScroll = () => Boolean(
   currentState.sending ||
   currentState.error ||
   currentState.streaming?.canCancel
+  )
 )
 
 const canScrollHistory = () => {
+  if (currentState.mode !== 'chat') return false
   const itemCount = Array.isArray(currentState.items) ? currentState.items.length : 0
   return itemCount > 1
 }
+
+const canScrollPassiveSpeech = () => currentState.visible === true &&
+  currentState.mode === 'speech' &&
+  Number(bubbleStream?.scrollHeight) > Number(bubbleStream?.clientHeight) + 1
 
 const canUseWindowControls = () => Boolean(
   currentState.visible &&
@@ -137,18 +152,21 @@ const canUseWindowControls = () => Boolean(
 )
 
 const shouldAcceptHitTest = () => {
-  const hasDraft = Boolean(miniInput.value.trim())
-  const focused = document.activeElement === miniInput
+  if (currentState.visible !== true) return false
+  const inputChat = isInputChatVisible()
+  const hasDraft = inputChat && Boolean(miniInput.value.trim())
+  const focused = inputChat && document.activeElement === miniInput
   return Boolean(dragState) ||
-    scrollingHistory ||
+    (inputChat && scrollingHistory) ||
+    scrollingPassiveSpeech ||
     canUseWindowControls() ||
     hovering ||
     focused ||
     hasDraft ||
     hasTextSelection() ||
-    Boolean(currentState.sending) ||
-    Boolean(currentState.streaming?.canCancel) ||
-    Boolean(currentState.error) ||
+    (inputChat && Boolean(currentState.sending)) ||
+    (inputChat && Boolean(currentState.streaming?.canCancel)) ||
+    (inputChat && Boolean(currentState.error)) ||
     canScrollHistory()
 }
 
@@ -235,12 +253,16 @@ const flushFinalDragMove = (bounds, source) => {
 }
 
 const handleBubbleWheel = (event) => {
-  expanded = true
-  scrollingHistory = true
+  if (!isInputChatVisible() && !canScrollPassiveSpeech()) return
+  const inputChat = isInputChatVisible()
+  if (inputChat) expanded = true
+  scrollingHistory = inputChat
+  scrollingPassiveSpeech = !inputChat
   syncUiInteractionState()
   if (scrollInteractionTimer) window.clearTimeout(scrollInteractionTimer)
   scrollInteractionTimer = window.setTimeout(() => {
     scrollingHistory = false
+    scrollingPassiveSpeech = false
     syncUiInteractionState()
   }, 180)
   const hadHitTest = Boolean(currentState.hitTestInteractive)
@@ -253,7 +275,7 @@ const handleBubbleWheel = (event) => {
 
 const updateUnseenButton = () => {
   if (!newMessageButton) return
-  newMessageButton.hidden = localUnseenCount <= 0
+  newMessageButton.hidden = currentState.mode !== 'chat' || localUnseenCount <= 0
   newMessageButton.textContent = localUnseenCount > 1
     ? `有 ${localUnseenCount} 条新消息`
     : '有新消息'
@@ -270,15 +292,16 @@ const renderBubbleItems = (items = []) => {
     node.dataset.itemId = getItemKey(item, index)
     if (item.requestId) node.dataset.requestId = item.requestId
 
-    const label = document.createElement('span')
-    label.className = 'bubble-item-source'
-    label.textContent = getSourceLabel(item)
-
     const text = document.createElement('p')
     text.className = 'bubble-item-text'
     text.textContent = item.text
 
-    node.appendChild(label)
+    if (currentState.mode !== 'speech') {
+      const label = document.createElement('span')
+      label.className = 'bubble-item-source'
+      label.textContent = getSourceLabel(item)
+      node.appendChild(label)
+    }
     node.appendChild(text)
     if (item.canCancel) {
       const cancel = document.createElement('button')
@@ -311,6 +334,8 @@ const renderBubbleItems = (items = []) => {
 }
 
 const renderState = (state = {}) => {
+  const previousScrollTop = bubbleStream?.scrollTop || 0
+  const hadItems = lastItemCount > 0
   const wasNearLatest = isNearLatest()
   const nextAwaitingReply = Object.prototype.hasOwnProperty.call(state, 'awaitingReply')
     ? Boolean(state.awaitingReply)
@@ -321,13 +346,33 @@ const renderState = (state = {}) => {
     awaitingReply: nextAwaitingReply,
     message: state.message === null ? null : (state.message || currentState.message || null)
   }
+  const mode = currentState.mode === 'chat' ? 'chat' : 'speech'
+  if (!isInputChatVisible()) {
+    expanded = false
+    scrollingHistory = false
+    if (currentState.visible !== true || mode !== 'speech') {
+      scrollingPassiveSpeech = false
+      if (scrollInteractionTimer) window.clearTimeout(scrollInteractionTimer)
+      scrollInteractionTimer = null
+    }
+  }
+  if (currentState.visible !== true) {
+    hovering = false
+    scrollingPassiveSpeech = false
+    dragState = null
+    setDraggingUi(false)
+  }
+  shell.dataset.mode = mode
   const items = getRenderableItems(currentState)
-  const signature = items.map(getItemKey).join('|')
-  const holdScroll = shouldHoldScroll()
+  const modeChanged = mode !== lastRenderedMode
+  const signature = `${mode}:${items.map(getItemKey).join('|')}`
+  const holdScroll = shouldHoldScroll() || (hadItems && !wasNearLatest)
   let itemsChanged = false
   if (signature !== lastItemSignature) {
     itemsChanged = true
-    if (holdScroll && !wasNearLatest) {
+    if (modeChanged) {
+      localUnseenCount = 0
+    } else if (holdScroll && !wasNearLatest) {
       localUnseenCount += Math.max(1, items.length - lastItemCount)
     } else {
       localUnseenCount = 0
@@ -337,21 +382,27 @@ const renderState = (state = {}) => {
   } else if (!holdScroll) {
     localUnseenCount = 0
   }
+  lastRenderedMode = mode
 
   if (itemsChanged) renderBubbleItems(items)
   const composerHint = currentState.error
     ? '宠物刚才没接住，再试一次'
     : (currentState.awaitingReply ? '宠物正在回复…' : '')
-  lastUserMessage.hidden = !composerHint
+  lastUserMessage.hidden = mode === 'speech' || !composerHint
   lastUserMessage.textContent = composerHint
-  errorMessage.hidden = !currentState.error
+  errorMessage.hidden = mode === 'speech' || !currentState.error
   errorMessage.textContent = currentState.error || ''
   inputForm.classList.toggle('expanded', expanded || Boolean(miniInput.value.trim()) || currentState.awaitingReply)
-  miniInput.disabled = false
-  sendButton.disabled = !miniInput.value.trim()
+  inputForm.hidden = mode === 'speech'
+  codexDetailsButton.hidden = mode === 'speech'
+  miniInput.disabled = !isInputChatVisible()
+  sendButton.disabled = !isInputChatVisible() || !miniInput.value.trim()
   sendButton.textContent = currentState.awaitingReply ? '继续发送' : '发送'
-  shell.hidden = !items.length && !currentState.error && !currentState.sending && !currentState.awaitingReply
-  if ((itemsChanged && (!holdScroll || wasNearLatest)) || !holdScroll) scrollToLatest()
+  shell.hidden = currentState.visible !== true || (mode === 'speech'
+    ? !items.length
+    : (!items.length && !currentState.error && !currentState.sending && !currentState.awaitingReply))
+  if (itemsChanged && (!holdScroll || wasNearLatest)) scrollToLatest()
+  else if (itemsChanged && bubbleStream) bubbleStream.scrollTop = previousScrollTop
   updateUnseenButton()
 }
 
@@ -380,9 +431,12 @@ const syncPassiveHitTestMode = (source = 'renderer-state-sync') => {
 
 const syncUiInteractionState = () => {
   const dragging = Boolean(dragState)
-  const hasDraft = Boolean(miniInput.value.trim())
-  const focused = document.activeElement === miniInput
-  const shouldInteract = dragging || hovering || focused || hasDraft || scrollingHistory || hasTextSelection() || Boolean(currentState.sending) || Boolean(currentState.error)
+  const inputChat = isInputChatVisible()
+  const hasDraft = inputChat && Boolean(miniInput.value.trim())
+  const focused = inputChat && document.activeElement === miniInput
+  const shouldInteract = currentState.visible === true && (
+    dragging || hovering || focused || hasDraft || (inputChat && scrollingHistory) || scrollingPassiveSpeech || hasTextSelection()
+  )
   if (!shouldInteract) expanded = false
   setInteracting(shouldInteract)
   setHitTestMode(shouldAcceptHitTest(), 'renderer-interaction-sync')
@@ -428,6 +482,10 @@ document.addEventListener('selectionchange', () => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
+    if (!isInputChatVisible()) {
+      window.petBubbleChatAPI.hide()
+      return
+    }
     if (expanded || miniInput.value) {
       miniInput.value = ''
       expanded = false
@@ -539,6 +597,7 @@ document.addEventListener('pointerup', (event) => finishDrag(event, 'renderer-dr
 document.addEventListener('pointercancel', (event) => finishDrag(event, 'renderer-drag-cancel'))
 
 document.addEventListener('dblclick', () => {
+  if (!isInputChatVisible()) return
   expanded = true
   setInteracting(true)
   setHitTestMode(true, 'renderer-double-click')
@@ -557,6 +616,7 @@ newMessageButton?.addEventListener('click', (event) => {
 bubbleStream?.addEventListener('wheel', handleBubbleWheel)
 
 miniInput?.addEventListener('focus', () => {
+  if (!isInputChatVisible()) return
   expanded = true
   setInteracting(true)
   setHitTestMode(true, 'renderer-input-focus')
@@ -592,6 +652,7 @@ inputForm?.addEventListener('wheel', (event) => {
 
 inputForm?.addEventListener('submit', async (event) => {
   event.preventDefault()
+  if (!isInputChatVisible()) return
   const message = miniInput.value.trim()
   if (!message) return
   miniInput.value = ''
@@ -616,6 +677,13 @@ inputForm?.addEventListener('submit', async (event) => {
 })
 
 window.addEventListener('focus', refreshState)
+window.addEventListener('blur', () => {
+  // Chromium can retain activeElement after the native window loses focus.
+  // An empty composer must not pin an otherwise abandoned bubble forever.
+  hovering = false
+  if (!isInputChatVisible() || !miniInput.value.trim()) miniInput.blur?.()
+  syncUiInteractionState()
+})
 window.petBubbleChatAPI.onStateChanged((state) => {
   renderState(state)
   syncPassiveHitTestMode('renderer-state-changed')

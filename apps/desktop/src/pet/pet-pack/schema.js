@@ -3,6 +3,7 @@ const DEFAULT_SCHEMA_VERSION = 1
 const MIN_FRAME_MS = 16
 const MAX_FRAME_MS = 5000
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/
+const SAFE_VERSION_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9+._-]{0,63}$/
 const SAFE_TRIGGER_RULE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9:_-]*$/
 const TRIGGER_RULE_TYPES = new Set(['random', 'state', 'event'])
 const TRIGGER_RULE_STATUSES = new Set(['active', 'disabled'])
@@ -33,6 +34,15 @@ const assertSafeId = (value, fieldName) => {
   if (!SAFE_ID_PATTERN.test(value)) {
     throw new Error(`pet pack ${fieldName} must be a safe id`)
   }
+}
+
+const normalizeVersion = (value) => {
+  const version = String(value ?? '').trim()
+  if (!version) return DEFAULT_VERSION
+  if (!SAFE_VERSION_PATTERN.test(version)) {
+    throw new Error('pet pack version must be a filesystem-safe version string')
+  }
+  return version
 }
 
 const assertSafeRelativePath = (value, fieldName) => {
@@ -293,7 +303,7 @@ const normalizePetPackManifest = (manifest) => {
     schemaVersion: Number(manifest.schemaVersion || DEFAULT_SCHEMA_VERSION),
     id: manifest.id,
     displayName: manifest.displayName || manifest.id,
-    version: manifest.version || DEFAULT_VERSION,
+    version: normalizeVersion(manifest.version || DEFAULT_VERSION),
     provenance: normalizeProvenance(manifest),
     persona: normalizePersona(manifest.persona),
     defaultAction,

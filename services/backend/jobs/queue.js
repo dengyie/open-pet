@@ -44,6 +44,7 @@ export function createQueue({
 	queueTimeoutMs = QUEUE_TIMEOUT_MS,
 	tickMs = QUEUE_TICK_MS,
 	onJobTerminal = () => {},
+	emit = () => {},
 } = {}) {
 	if (!repo || typeof repo.insert !== "function" || typeof repo.byId !== "function") {
 		throw new ApiError("INTERNAL", "Jobs queue 需要 repository")
@@ -133,6 +134,7 @@ export function createQueue({
 		assertTransition(current.status, "canceled", { jobId: id })
 		const canceled = typeof repo.transition === "function" ? repo.transition(id, "canceled") : current
 		onJobTerminal(canceled)
+		try { emit("job.canceled", { jobId: canceled.id, reason: "queued-cancel" }) } catch {}
 		return canceled
 	}
 
@@ -146,6 +148,9 @@ export function createQueue({
 			if (!current || current.status !== "queued") continue
 			const canceled = typeof repo.transition === "function" ? repo.transition(entry.id, "canceled") : current
 			onJobTerminal(canceled)
+			// runner.cancel publishes job.canceled; queue expiry must reach clients
+			// the same way, or the job silently flips to canceled with no event.
+			try { emit("job.canceled", { jobId: canceled.id, reason: "queue-timeout" }) } catch {}
 			expired.push(canceled)
 			logger?.warn?.("Job 排队超时", { jobId: entry.id, group: entry.group })
 		}

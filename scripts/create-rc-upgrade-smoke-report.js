@@ -10,9 +10,9 @@ const DEFAULT_OUTPUT_PATH = path.join(__dirname, '..', 'release', 'rc-upgrade-sm
 const DEFAULT_APP_DATA_DIR_LABEL = 'app-data'
 
 const defaultAppDataDir = ({ platform = process.platform, env = process.env, homedir = os.homedir } = {}) => {
-  if (platform === 'darwin') return path.join(homedir(), 'Library', 'Application Support')
-  if (platform === 'win32') return env.APPDATA || path.join(homedir(), 'AppData', 'Roaming')
-  return env.XDG_CONFIG_HOME || path.join(homedir(), '.config')
+  if (platform === 'darwin') return path.posix.join(String(homedir() || '').replace(/\\/g, '/'), 'Library', 'Application Support')
+  if (platform === 'win32') return env.APPDATA || path.win32.join(String(homedir() || ''), 'AppData', 'Roaming')
+  return env.XDG_CONFIG_HOME || path.posix.join(String(homedir() || '').replace(/\\/g, '/'), '.config')
 }
 
 const usage = () => [

@@ -127,7 +127,12 @@ const zipPluginDirectory = ({ pluginDir, outputDir, pluginId, execFile = execFil
   fsImpl.mkdirSync(outputDir, { recursive: true })
   const zipPath = path.join(outputDir, `${pluginId}.openpet-plugin.zip`)
   fsImpl.rmSync(zipPath, { force: true })
-  execFile('zip', ['-qr', zipPath, '.'], { cwd: pluginDir })
+  if (execFile !== execFileSync) {
+    execFile('zip', ['-qr', zipPath, '.'], { cwd: pluginDir })
+  } else {
+    const { writeZipFromDirectorySync } = require('../apps/desktop/src/services/zip-archive-utils')
+    writeZipFromDirectorySync(pluginDir, zipPath)
+  }
   return zipPath
 }
 

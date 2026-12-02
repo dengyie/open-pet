@@ -1,7 +1,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { processFrameSequence } = require('./video-matte-pipeline')
 const { createMotionDriver } = require('./motion-driver-registry')
 const { VIDEO_MOTION_POLICY } = require('./video-motion-contract')

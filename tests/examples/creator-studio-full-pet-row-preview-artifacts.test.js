@@ -79,8 +79,8 @@ test('creates contact sheet and gif previews for official row frames', async () 
     assert.equal(metadata.pages, row.frameCount)
   }
 
-  assert.equal(JSON.stringify(result).includes(dataDir), true)
-  assert.equal(JSON.stringify(result.previews.map((preview) => preview.relativePath)).includes(dataDir), false)
+  assert.equal(JSON.stringify(result).includes(JSON.stringify(dataDir).slice(1, -1)), true)
+  assert.equal(JSON.stringify(result.previews.map((preview) => preview.relativePath)).includes(JSON.stringify(dataDir).slice(1, -1)), false)
 })
 
 test('creates a full-size contact sheet but previews only available rows', async () => {

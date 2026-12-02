@@ -14,10 +14,11 @@ const inventory = JSON.parse(fs.readFileSync(inventoryPathArg, 'utf8'))
 const entry = inventory.matches.find((item) => item.target === targetRelativePath)
 if (!entry || !Array.isArray(entry.files) || !entry.files.length) throw new Error('Target is not covered by the duplicate inventory')
 
+const currentUid = typeof process.getuid === 'function' ? process.getuid() : null
 const targetPath = path.resolve(runDir, targetRelativePath)
 const targetStat = fs.lstatSync(targetPath)
 if (fs.realpathSync(targetPath) !== targetPath || !targetPath.startsWith(`${repairsDir}${path.sep}`) ||
-    targetStat.isSymbolicLink() || !targetStat.isDirectory() || targetStat.uid !== process.getuid()) {
+    targetStat.isSymbolicLink() || !targetStat.isDirectory() || (currentUid !== null && targetStat.uid !== currentUid)) {
   throw new Error('Target path, type, or ownership changed')
 }
 
@@ -31,7 +32,7 @@ for (const file of entry.files) {
   if (recoveryPath.startsWith(`${targetPath}${path.sep}`)) throw new Error('Retained source cannot be inside the removal target')
   for (const filePath of [duplicatePath, recoveryPath]) {
     const stat = fs.lstatSync(filePath)
-    if (fs.realpathSync(filePath) !== filePath || stat.isSymbolicLink() || !stat.isFile() || stat.uid !== process.getuid()) {
+    if (fs.realpathSync(filePath) !== filePath || stat.isSymbolicLink() || !stat.isFile() || (currentUid !== null && stat.uid !== currentUid)) {
       throw new Error('A duplicate or retained source file changed type, ownership, or path')
     }
     if (stat.size !== file.bytes || hashFile(filePath) !== file.sha256) throw new Error('A duplicate or retained source hash changed')

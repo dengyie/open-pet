@@ -52,13 +52,40 @@ function descendantPids(rootPid) {
 }
 
 export function signalProcessTree(processHandle, signal) {
+	if (typeof processHandle?.signalTree === "function") {
+		return processHandle.signalTree(signal)
+	}
 	const pid = normalizePid(processHandle)
 	if (pid === null) return false
 	if (process.platform === "win32") {
+		const isPidAlive = () => {
+			try {
+				process.kill(pid, 0)
+				return true
+			} catch (probeError) {
+				return probeError?.code === "EPERM"
+			}
+		}
 		const args = ["/PID", String(pid), "/T"]
 		if (signal === "SIGKILL") args.push("/F")
-		execFileSync("taskkill", args, { stdio: "ignore", windowsHide: true })
-		return true
+		try {
+			execFileSync("taskkill", args, { stdio: "ignore", windowsHide: true })
+			return true
+		} catch (error) {
+			const ambiguousExitStatus = error?.status === 128 || error?.status === 255
+			if (signal !== "SIGKILL" && (error?.status === 1 || (ambiguousExitStatus && isPidAlive()))) {
+				try {
+					execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
+					return true
+				} catch (forceError) {
+					if ((forceError?.status === 128 || forceError?.status === 255) && !isPidAlive()) return false
+					throw forceError
+				}
+			}
+			if (ambiguousExitStatus && !isPidAlive()) return false
+			if (error?.status === 128) return false
+			throw error
+		}
 	}
 	for (const childPid of descendantPids(pid)) {
 		try { process.kill(childPid, signal) } catch (error) { if (error?.code !== "ESRCH") throw error }
@@ -68,6 +95,7 @@ export function signalProcessTree(processHandle, signal) {
 }
 
 function isProcessRunning(processHandle) {
+	if (typeof processHandle?.isTreeRunning === "function") return processHandle.isTreeRunning()
 	if (processHandle && typeof processHandle === "object" && processHandle.exitCode !== null) return false
 	const pid = normalizePid(processHandle)
 	if (pid === null) return false
@@ -141,6 +169,10 @@ export function createRunner({
 			if (!record.processHandle) return
 			try {
 				signalTree(record.processHandle, "SIGTERM")
+			} catch (error) {
+				logger?.warn?.("发送 SIGTERM 到 Job 子进程树失败", { jobId: record.jobId, error: String(error) })
+			}
+			try {
 				await delay(SIGKILL_DELAY_MS)
 				if (isRunning(record.processHandle)) signalTree(record.processHandle, "SIGKILL")
 			} catch (error) {
@@ -178,21 +210,52 @@ export function createRunner({
 		}
 
 		const tmpDir = jobTmpDirectory(tmpRoot, job.id)
-		if (tmpDir !== null) fs.mkdirSync(tmpDir, { recursive: true })
-		const record = {
-			jobId: job.id,
-			kind: job.kind,
-			controller: new AbortController(),
-			processHandle: null,
-			phase: job.progress?.phase ?? null,
-			canceled: false,
-			interrupted: false,
-			cancelPromise: null,
-			terminationPromise: null,
-			promise: null,
+		let record = null
+		const failSetup = (error) => {
+			forgetPrivateInput(job.id)
+			if (tmpDir !== null) {
+				try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch (cleanupError) {
+					logger?.warn?.("清理初始化失败的 Job 临时目录失败", { jobId: job.id, tmpDir, error: String(cleanupError) })
+				}
+			}
+			active.delete(job.id)
+			const current = repo.byId(job.id)
+			if (current?.status === "running") {
+				const failed = repo.finish(job.id, { status: "failed", error: jobError(error) })
+				emit?.("job.failed", failed)
+			}
+			if (!shuttingDown) {
+				const nextJob = queue.release(job.id)
+				if (nextJob) void execute(nextJob).catch((nextError) => {
+					logger?.error?.("后续 Job 执行失败", { jobId: nextJob.id, error: String(nextError) })
+				})
+			}
+			throw error
 		}
-		active.set(job.id, record)
-		const jobProgress = createJobProgress(record)
+		try {
+			if (tmpDir !== null) fs.mkdirSync(tmpDir, { recursive: true })
+			record = {
+				jobId: job.id,
+				kind: job.kind,
+				controller: new AbortController(),
+				processHandle: null,
+				phase: job.progress?.phase ?? null,
+				canceled: false,
+				interrupted: false,
+				cancelPromise: null,
+				terminationPromise: null,
+				promise: null,
+			}
+			active.set(job.id, record)
+		} catch (error) {
+			return failSetup(error)
+		}
+		let jobProgress
+		try {
+			jobProgress = createJobProgress(record)
+		} catch (error) {
+			return failSetup(error)
+		}
 
 		const context = {
 			job,

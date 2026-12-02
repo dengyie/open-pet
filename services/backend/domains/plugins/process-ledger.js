@@ -5,10 +5,12 @@ import { execFileSync } from "node:child_process"
 
 const require = createRequire(import.meta.url)
 const { createServiceProcessTree } = require("../../../../apps/desktop/src/services/service-process-tree.js")
+const { renameWithWindowsRetrySync } = require("../../../../apps/desktop/src/services/json-file-utils.js")
 
 export const PID_LEDGER_FILE = "pids.json"
 
 const INSPECTION_TIMEOUT_MS = 1_000
+const WINDOWS_INSPECTION_TIMEOUT_MS = 5_000
 const INSPECTION_MAX_BUFFER = 64 * 1024
 
 function clone(value) {
@@ -39,7 +41,7 @@ function writeEntries(file, entries) {
 	const temporary = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
 	try {
 		fs.writeFileSync(temporary, JSON.stringify({ processes: entries }, null, 2) + "\n", { encoding: "utf8", mode: 0o600 })
-		fs.renameSync(temporary, file)
+		renameWithWindowsRetrySync(temporary, file)
 	} catch (error) {
 		try { fs.rmSync(temporary, { force: true }) } catch {}
 		throw error
@@ -68,7 +70,10 @@ function inspectProcessIdentity(pid, {
 	platform = process.platform,
 	execFileSyncImpl = execFileSync,
 } = {}) {
-	const options = { encoding: "utf8", timeout: INSPECTION_TIMEOUT_MS, maxBuffer: INSPECTION_MAX_BUFFER }
+	const timeout = platform === "win32" && execFileSyncImpl === execFileSync
+		? WINDOWS_INSPECTION_TIMEOUT_MS
+		: INSPECTION_TIMEOUT_MS
+	const options = { encoding: "utf8", timeout, maxBuffer: INSPECTION_MAX_BUFFER }
 	try {
 		if (platform === "win32") {
 			const output = execFileSyncImpl("powershell.exe", [
