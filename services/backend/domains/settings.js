@@ -5,10 +5,14 @@
 // 快照做乐观锁判断。
 
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { dirname } from "node:path"
 
 import { ApiError } from "../http/middleware.js"
+
+const require = createRequire(import.meta.url)
+const { renameWithWindowsRetrySync } = require("../../../apps/desktop/src/services/json-file-utils.js")
 
 export const SETTINGS_CACHE_TTL_MS = 5_000
 
@@ -96,7 +100,7 @@ function writePersisted(file, settings, logger) {
 	const temporaryFile = `${file}.tmp-${process.pid}-${randomUUID()}`
 	try {
 		writeFileSync(temporaryFile, `${JSON.stringify(settings)}\n`, { encoding: "utf8", mode: 0o600 })
-		renameSync(temporaryFile, file)
+		renameWithWindowsRetrySync(temporaryFile, file)
 	} catch (error) {
 		try {
 			unlinkSync(temporaryFile)

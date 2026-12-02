@@ -22,6 +22,7 @@ let scrollingHistory = false
 let scrollingPassiveSpeech = false
 let scrollInteractionTimer = null
 let dragState = null
+let lastSpokenUtteranceId = ''
 const DRAG_START_DISTANCE_PX = 4
 
 const hasTextSelection = () => Boolean(String(window.getSelection?.() || '').trim())
@@ -404,6 +405,23 @@ const renderState = (state = {}) => {
   if (itemsChanged && (!holdScroll || wasNearLatest)) scrollToLatest()
   else if (itemsChanged && bubbleStream) bubbleStream.scrollTop = previousScrollTop
   updateUnseenButton()
+  const utterance = currentState.visible && currentState.voiceUtterance?.id && currentState.voiceUtterance?.text
+    ? currentState.voiceUtterance
+    : null
+  if (!utterance) {
+    if (lastSpokenUtteranceId) {
+      lastSpokenUtteranceId = ''
+      try { window.speechSynthesis?.cancel?.() } catch (_) {}
+    }
+  } else if (utterance.id !== lastSpokenUtteranceId) {
+    lastSpokenUtteranceId = utterance.id
+    if (typeof window.speechSynthesis?.speak === 'function' && typeof window.SpeechSynthesisUtterance === 'function') {
+      try {
+        window.speechSynthesis.cancel?.()
+        window.speechSynthesis.speak(new window.SpeechSynthesisUtterance(String(utterance.text)))
+      } catch (_) {}
+    }
+  }
 }
 
 const refreshState = async () => {

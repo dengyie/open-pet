@@ -188,10 +188,34 @@ const validateDownloadUrl = (value, baseUrl) => {
   } catch {
     return ''
   }
-  if (url.protocol !== 'https:' || url.username || url.password || url.hash) return ''
-  const hostname = url.hostname.toLowerCase()
-  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '0.0.0.0' || hostname.startsWith('10.') || hostname.startsWith('192.168.') || /^172\.(?:1[6-9]|2\d|3[01])\./.test(hostname)) return ''
-  if (url.origin === base.origin) return url.toString()
+  const allowLocalHttp = base.protocol === 'http:' && url.origin === base.origin && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname.toLowerCase())
+  if ((url.protocol !== 'https:' && !allowLocalHttp) || url.username || url.password || url.hash) return ''
+  if (allowLocalHttp) return url.toString()
+  const rawHost = url.hostname.toLowerCase()
+  const hostname = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
+  if (
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname === '::' ||
+    hostname === '::1' ||
+    hostname.startsWith('fe80:') ||
+    hostname.startsWith('fc') ||
+    hostname.startsWith('fd') ||
+    hostname.startsWith('::ffff:') ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    !hostname.includes('.') ||
+    /^0\./.test(hostname) ||
+    /^127\./.test(hostname) ||
+    /^10\./.test(hostname) ||
+    /^169\.254\./.test(hostname) ||
+    /^192\.168\./.test(hostname) ||
+    /^172\.(?:1[6-9]|2\d|3[01])\./.test(hostname) ||
+    /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(hostname)
+  ) {
+    return ''
+  }
   return url.toString()
 }
 

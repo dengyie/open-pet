@@ -307,6 +307,7 @@ const createPetPackService = ({
   settingsService,
   userPacksDir,
   projectRoot = path.join(__dirname, '..', '..', '..', '..'),
+  resolveLegacyRootPath = () => projectRoot,
   bundledPacksDir = DEFAULT_BUNDLED_PACKS_DIR,
   loadLegacyAnimations = getLegacyPetAnimations,
   now = () => new Date(),
@@ -331,7 +332,10 @@ const createPetPackService = ({
     return getSettings()
   }
 
-  const getBuiltInPack = () => createBuiltInPack({ projectRoot, loadLegacyAnimations })
+  const getBuiltInPack = () => createBuiltInPack({
+    projectRoot: resolveLegacyRootPath() || projectRoot,
+    loadLegacyAnimations
+  })
 
   const resetActivePackToBuiltIn = () => {
     const current = getSettings()

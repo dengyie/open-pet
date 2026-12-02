@@ -30,7 +30,13 @@ const createTelegramUpdateState = ({ statePath = '', fsImpl = fs } = {}) => {
     fsImpl.mkdirSync(path.dirname(statePath), { recursive: true })
     const tempPath = `${statePath}.${process.pid}.tmp`
     fsImpl.writeFileSync(tempPath, `${JSON.stringify({ claimedUpdateIds })}\n`, { mode: 0o600 })
-    fsImpl.renameSync(tempPath, statePath)
+    const retryWait = new Int32Array(new SharedArrayBuffer(4))
+    for (let attempt = 0; ; attempt += 1) {
+      try { fsImpl.renameSync(tempPath, statePath); break } catch (error) {
+        if (process.platform !== 'win32' || attempt >= 4 || !new Set(['EPERM', 'EACCES', 'EBUSY']).has(error?.code)) throw error
+        Atomics.wait(retryWait, 0, 0, 15 * (attempt + 1))
+      }
+    }
   }
 
   return {

@@ -19,14 +19,18 @@ const registerRuntimeAppLifecycle = ({
   getPluginService,
   shutdownTimeoutMs = PLUGIN_SHUTDOWN_TIMEOUT_MS
 }) => {
-  let pluginShutdownInFlight = false
+  let shutdownState = 'idle'
 
   registerAppLifecycleLogs({
     app,
     appLogService,
     onBeforeQuit: (event) => {
-      if (pluginShutdownInFlight) return
-      pluginShutdownInFlight = true
+      if (shutdownState === 'completed') return
+      if (shutdownState === 'shutting-down') {
+        event?.preventDefault?.()
+        return
+      }
+      shutdownState = 'shutting-down'
       event?.preventDefault?.()
       systemTray?.dispose?.()
 
@@ -161,6 +165,7 @@ const registerRuntimeAppLifecycle = ({
           }
         })
         .finally(() => {
+          shutdownState = 'completed'
           app.quit()
         })
     }
@@ -218,6 +223,7 @@ const normalizePetWindowForDisplayChange = async ({
     } else {
       petService.saveSettings(nextSettings)
     }
+    if (activePetWindow.isDestroyed?.() || activePetWindow.webContents?.isDestroyed?.()) return
     activePetWindow.webContents.send(IPC.SETTINGS_CHANGED, createPetRendererSettings(
       petService.getSettings(),
       systemCursorService?.getStatus?.()
@@ -227,6 +233,7 @@ const normalizePetWindowForDisplayChange = async ({
 
 const registerDisplayLifecycle = ({
   screen,
+  appLogService,
   getPetWindow,
   petService,
   systemCursorService,
@@ -247,9 +254,21 @@ const registerDisplayLifecycle = ({
     petChatWindowService
   })
 
-  screen?.on?.('display-metrics-changed', normalizeForDisplayChange)
-  screen?.on?.('display-removed', normalizeForDisplayChange)
-  screen?.on?.('display-added', normalizeForDisplayChange)
+  const onDisplayEvent = () => Promise.resolve(normalizeForDisplayChange()).catch((error) => {
+    try {
+      appLogService?.record?.({
+        scope: 'window',
+        level: 'warn',
+        actor: 'system',
+        event: 'window.display-normalize.failed',
+        message: error?.message || 'Display normalization failed'
+      })
+    } catch (_) {}
+  })
+
+  screen?.on?.('display-metrics-changed', onDisplayEvent)
+  screen?.on?.('display-removed', onDisplayEvent)
+  screen?.on?.('display-added', onDisplayEvent)
 
   return normalizeForDisplayChange
 }

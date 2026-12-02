@@ -24,22 +24,41 @@ const normalizeFileText = (text) => text.endsWith('\n') ? text : `${text}\n`
 
 const shellQuote = (value) => `'${String(value).replace(/'/g, "'\\''")}'`
 
-const createHookSenderScript = () => `#!/usr/bin/env node
+const createHookSenderScript = ({ dataDir = '', port = DEFAULT_PORT } = {}) => `#!/usr/bin/env node
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
 
-const DEFAULT_ENDPOINT = 'http://127.0.0.1:8795/api/events'
-const DEFAULT_DATA_DIR = path.join(
-  os.homedir(),
-  'Library',
-  'Application Support',
-  'ibot',
-  'plugins',
-  '.openpet',
-  'openpet.agent-awareness',
-  'data'
-)
+const CONFIGURED_DATA_DIR = ${JSON.stringify(String(dataDir || ''))}
+const DEFAULT_ENDPOINT = ${JSON.stringify(`http://127.0.0.1:${port}/api/events`)}
+const DEFAULT_DATA_DIR = process.platform === 'win32'
+  ? path.join(
+      process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
+      'ibot',
+      'plugins',
+      '.openpet',
+      'openpet.agent-awareness',
+      'data'
+    )
+  : process.platform === 'darwin'
+    ? path.join(
+        os.homedir(),
+        'Library',
+        'Application Support',
+        'ibot',
+        'plugins',
+        '.openpet',
+        'openpet.agent-awareness',
+        'data'
+      )
+    : path.join(
+        process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'),
+        'ibot',
+        'plugins',
+        '.openpet',
+        'openpet.agent-awareness',
+        'data'
+      )
 
 const readStdinJson = () => {
   try {
@@ -98,7 +117,7 @@ const progressLabelForEvent = (eventName, toolName) => {
 
 const main = async () => {
   const input = readStdinJson()
-  const dataDir = process.env.OPENPET_AGENT_AWARENESS_DATA_DIR || DEFAULT_DATA_DIR
+  const dataDir = process.env.OPENPET_AGENT_AWARENESS_DATA_DIR || CONFIGURED_DATA_DIR || DEFAULT_DATA_DIR
   const endpoint = process.env.OPENPET_AGENT_AWARENESS_URL || DEFAULT_ENDPOINT
   const token = readToken(dataDir)
   if (!token) return
@@ -144,7 +163,13 @@ const isOpenPetHook = (hook = {}) => (
   hook.command.includes(OPENPET_HOOK_SCRIPT)
 )
 
-const createHookCommand = ({ dataDir, port, scriptPath }) => {
+const createHookCommand = ({ dataDir, port, scriptPath, platform }) => {
+  const useWin32Command = platform !== undefined
+    ? platform === 'win32'
+    : (process.platform === 'win32' && !String(scriptPath || '').startsWith('/'))
+  if (useWin32Command) {
+    return `node "${String(scriptPath).replace(/"/g, '\\"')}"`
+  }
   const endpoint = `http://127.0.0.1:${port}/api/events`
   return [
     `OPENPET_AGENT_AWARENESS_DATA_DIR=${shellQuote(dataDir)}`,
@@ -316,7 +341,7 @@ const installCodexHooks = ({
   const hooksChanged = !sameJson(existingConfig, nextConfig)
   const scriptResult = writeFileIfChanged({
     filePath: hookScriptPath,
-    content: createHookSenderScript(),
+    content: createHookSenderScript({ dataDir: resolvedDataDir, port }),
     mode: 0o700,
     dryRun
   })

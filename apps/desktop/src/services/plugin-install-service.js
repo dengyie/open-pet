@@ -4,6 +4,7 @@ const crypto = require('crypto')
 const zipArchiveUtils = require('./zip-archive-utils')
 const { normalizePluginManifest, normalizeSignature } = require('./plugins/manifest')
 const { normalizeConfigSchema } = require('./plugins/config-schema')
+const { isPathInside, renameWithWindowsRetrySync, rmSyncWithWindowsRetry } = require('./json-file-utils')
 
 const PLUGIN_SELECTION_TTL_MS = 10 * 60 * 1000
 // zip 安全策略统一由 zip-archive-utils 提供；这里只固定插件包的错误文案。
@@ -22,13 +23,13 @@ const assertNoSymlinks = (rootPath) => zipArchiveUtils.assertNoSymlinks(rootPath
 const assertInsideDirectory = (rootPath, targetPath, fieldName) => {
   const rootRealPath = fs.realpathSync(rootPath)
   const targetRealPath = fs.realpathSync(targetPath)
-  if (targetRealPath !== rootRealPath && !targetRealPath.startsWith(`${rootRealPath}${path.sep}`)) {
+  if (!isPathInside(rootRealPath, targetRealPath)) {
     throw new Error(`Plugin ${fieldName} must stay inside the plugin directory`)
   }
 }
 
 const copyDirectory = (sourceDir, targetDir) => {
-  fs.rmSync(targetDir, { recursive: true, force: true })
+  rmSyncWithWindowsRetry(targetDir)
   ensureDirectory(path.dirname(targetDir))
   fs.cpSync(sourceDir, targetDir, { recursive: true })
 }
@@ -120,7 +121,7 @@ const resolvePluginReference = (manifest, relativePath, fieldName) => {
   if (!relativePath) return ''
   const targetPath = path.resolve(manifest.basePath, relativePath)
   const basePath = path.resolve(manifest.basePath)
-  if (targetPath !== basePath && !targetPath.startsWith(`${basePath}${path.sep}`)) {
+  if (!isPathInside(basePath, targetPath)) {
     throw new Error(`Plugin ${fieldName} must stay inside the plugin directory`)
   }
   if (!fs.existsSync(targetPath)) throw new Error(`Plugin ${fieldName} file does not exist`)
@@ -228,7 +229,7 @@ const createPluginInstallService = ({
   const limits = { ...DEFAULT_ZIP_LIMITS, ...zipLimits }
 
   const cleanupSelection = (selection) => {
-    if (selection?.cleanupPath) fs.rmSync(selection.cleanupPath, { recursive: true, force: true })
+    if (selection?.cleanupPath) rmSyncWithWindowsRetry(selection.cleanupPath)
   }
 
   const pruneSelections = () => {
@@ -322,7 +323,7 @@ const createPluginInstallService = ({
     try {
       return buildReview(source)
     } catch (error) {
-      if (source.cleanupPath) fs.rmSync(source.cleanupPath, { recursive: true, force: true })
+      if (source.cleanupPath) rmSyncWithWindowsRetry(source.cleanupPath)
       throw error
     }
   }
@@ -341,7 +342,7 @@ const createPluginInstallService = ({
     try {
       return buildReview(source)
     } catch (error) {
-      if (source.cleanupPath) fs.rmSync(source.cleanupPath, { recursive: true, force: true })
+      if (source.cleanupPath) rmSyncWithWindowsRetry(source.cleanupPath)
       throw error
     }
   }
@@ -404,10 +405,10 @@ const createPluginInstallService = ({
         throw new Error('Plugin package changed after inspection')
       }
       if (fs.existsSync(targetDir)) {
-        fs.renameSync(targetDir, backupDir)
+        renameWithWindowsRetrySync(targetDir, backupDir, { maxRetries: 6 })
         backupCreated = true
       }
-      fs.renameSync(stagingDir, targetDir)
+      renameWithWindowsRetrySync(stagingDir, targetDir, { maxRetries: 6 })
       stagingPromoted = true
       settingsWriteAttempted = true
       savePluginSettings({
@@ -417,15 +418,15 @@ const createPluginInstallService = ({
         signature: selection.signature,
         disable: true
       })
-      if (backupCreated) fs.rmSync(backupDir, { recursive: true, force: true })
+      if (backupCreated) rmSyncWithWindowsRetry(backupDir)
     } catch (error) {
       runRecoverySteps(error, [
-        () => fs.rmSync(stagingDir, { recursive: true, force: true }),
+        () => rmSyncWithWindowsRetry(stagingDir),
         () => {
-          if (stagingPromoted && fs.existsSync(targetDir)) fs.rmSync(targetDir, { recursive: true, force: true })
+          if (stagingPromoted && fs.existsSync(targetDir)) rmSyncWithWindowsRetry(targetDir)
         },
         () => {
-          if (backupCreated && fs.existsSync(backupDir)) fs.renameSync(backupDir, targetDir)
+          if (backupCreated && fs.existsSync(backupDir)) renameWithWindowsRetrySync(backupDir, targetDir, { maxRetries: 6 })
         },
         () => {
           if (settingsWriteAttempted) settingsService.save(previousSettings)
@@ -474,20 +475,20 @@ const createPluginInstallService = ({
     const backupDir = path.join(pluginDir, `.${pluginId}.backup-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`)
     let settingsWriteAttempted = false
     try {
-      fs.renameSync(targetDir, backupDir)
+      renameWithWindowsRetrySync(targetDir, backupDir, { maxRetries: 6 })
       settingsWriteAttempted = true
       settingsService.save(nextSettings)
-      fs.rmSync(backupDir, { recursive: true, force: true })
+      rmSyncWithWindowsRetry(backupDir)
     } catch (error) {
       runRecoverySteps(error, [
         () => {
           if (settingsWriteAttempted) settingsService.save(settings)
         },
         () => {
-          if (fs.existsSync(targetDir)) fs.rmSync(targetDir, { recursive: true, force: true })
+          if (fs.existsSync(targetDir)) rmSyncWithWindowsRetry(targetDir)
         },
         () => {
-          if (fs.existsSync(backupDir)) fs.renameSync(backupDir, targetDir)
+          if (fs.existsSync(backupDir)) renameWithWindowsRetrySync(backupDir, targetDir, { maxRetries: 6 })
         }
       ])
       throw error
@@ -507,7 +508,13 @@ const createPluginInstallService = ({
     return { ok: true }
   }
 
-  return { inspectPluginPackage, inspectPluginPackageSync, installPlugin, updatePlugin, uninstallPlugin, clearPendingSelection }
+  const getPendingSelectionPluginId = (selectionId) => {
+    if (!selectionId) return ''
+    pruneSelections()
+    return pendingSelections.get(selectionId)?.plugin?.id || ''
+  }
+
+  return { inspectPluginPackage, inspectPluginPackageSync, installPlugin, updatePlugin, uninstallPlugin, clearPendingSelection, getPendingSelectionPluginId }
 }
 
 module.exports = { createPluginInstallService, diffPluginPermissions, assertNoSymlinks }

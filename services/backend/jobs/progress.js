@@ -19,6 +19,7 @@ export function createProgressThrottle({ onEmit, now = Date.now } = {}) {
 	}
 
 	const report = (frame) => {
+		if (!frame || typeof frame !== "object" || !Number.isFinite(frame.percent)) return
 		if (highestPercent !== null && frame.percent < highestPercent) return
 
 		const phaseChanged = lastEmitted !== null && frame.phase !== lastEmitted.phase

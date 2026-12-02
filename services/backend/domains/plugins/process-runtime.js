@@ -58,6 +58,7 @@ export function createPluginProcessRuntime({
 	signalProcessTree,
 	setTimeoutImpl = setTimeout,
 	clearTimeoutImpl = clearTimeout,
+	onProcessExit,
 } = {}) {
 	const runtimes = new Map()
 	const resolveCwd = createPluginEntryCwdResolver()
@@ -92,7 +93,7 @@ export function createPluginProcessRuntime({
 				const startedAt = now()
 				const child = spawnProcess(launch.file, launch.args, {
 					cwd,
-					detached: true,
+					detached: platform !== "win32",
 					env: {
 						...createPluginProcessEnv({ env: processEnv, platform, runAsNode: launch.runAsNode }),
 						OPENPET_DATA_DIR: dirs.dataDir,
@@ -114,9 +115,31 @@ export function createPluginProcessRuntime({
 					pid: Number(child.pid) || 0,
 					processName: processName(launch.file),
 					startedAt,
+					stopping: false,
 				}
 				started.push(runtime)
-				child.once?.("exit", () => {
+				const drainPipe = (stream, streamName) => {
+					if (!stream) return
+					if (typeof stream.on === "function") {
+						stream.on("data", (chunk) => {
+							const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk ?? "")
+							const trimmed = text.trim()
+							if (trimmed) {
+								logger?.[streamName === "stderr" ? "warn" : "info"]?.("Plugin process output", {
+									pluginId: plugin.id,
+									serviceId: entry.id,
+									stream: streamName,
+									text: trimmed.slice(0, 240),
+								})
+							}
+						})
+						stream.on("error", () => {})
+					}
+					stream.resume?.()
+				}
+				drainPipe(child.stdout, "stdout")
+				drainPipe(child.stderr, "stderr")
+				child.once?.("exit", (code, signal) => {
 					const remaining = (runtimes.get(plugin.id) ?? []).filter((item) => item !== runtime)
 					if (remaining.length) runtimes.set(plugin.id, remaining)
 					else {
@@ -125,6 +148,18 @@ export function createPluginProcessRuntime({
 						void Promise.resolve(bridgeServer?.closePlugin?.(plugin.id)).catch((error) => {
 							logger?.warn?.("Plugin runtime bridge cleanup failed", { pluginId: plugin.id, error: String(error) })
 						})
+					}
+					if (!runtime.stopping) {
+						try {
+							onProcessExit?.({
+								pluginId: plugin.id,
+								pid: runtime.pid,
+								serviceId: runtime.serviceId,
+								remainingCount: remaining.length,
+								code: code ?? null,
+								signal: signal ?? null,
+							})
+						} catch {}
 					}
 				})
 				child.once?.("error", (error) => logger?.error?.("Plugin process failed", {
@@ -158,6 +193,7 @@ export function createPluginProcessRuntime({
 			return { ok: true, alreadyStopped: true }
 		}
 		try {
+			for (const runtime of active) runtime.stopping = true
 			await Promise.all(pending.map((runtime) => new Promise((resolve, reject) => {
 				let settled = false
 				const finish = (error) => {

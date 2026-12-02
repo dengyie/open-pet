@@ -1,5 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
+const { renameWithWindowsRetrySync, rmSyncWithWindowsRetry } = require('./json-file-utils')
 
 // Staging and rollback live beside the install so every rename stays on the
 // same filesystem. Only paths allocated by this transaction are cleaned up.
@@ -16,10 +17,10 @@ const installPetPackDirectory = ({ sourceDir, targetDir, validateStaging, commit
     if (fs.existsSync(targetDir)) {
       const stat = fs.lstatSync(targetDir)
       if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Pet pack install target must be a regular directory')
-      fs.renameSync(targetDir, backupDir)
+      renameWithWindowsRetrySync(targetDir, backupDir, { maxRetries: 6 })
       backupCreated = true
     }
-    fs.renameSync(stagingDir, targetDir)
+    renameWithWindowsRetrySync(stagingDir, targetDir, { maxRetries: 6 })
     promoted = true
     commitAttempted = true
     result = commit()
@@ -30,17 +31,17 @@ const installPetPackDirectory = ({ sourceDir, targetDir, validateStaging, commit
     }
     // Move the failed new install aside before restoring the old directory.
     // If restoration itself fails, retain both versions for recovery.
-    if (promoted) recover(() => fs.renameSync(targetDir, stagingDir))
-    if (backupCreated) recover(() => fs.renameSync(backupDir, targetDir))
+    if (promoted) recover(() => renameWithWindowsRetrySync(targetDir, stagingDir, { maxRetries: 6 }))
+    if (backupCreated) recover(() => renameWithWindowsRetrySync(backupDir, targetDir, { maxRetries: 6 }))
     if (commitAttempted) recover(rollbackCommit)
-    if (!rollbackErrors.length) recover(() => fs.rmSync(stagingDir, { recursive: true, force: true }))
+    if (!rollbackErrors.length) recover(() => rmSyncWithWindowsRetry(stagingDir))
     if (rollbackErrors.length) error.rollbackErrors = rollbackErrors
     throw error
   }
   // The new install and settings are committed. A cleanup failure must never
   // start rollback after some of the previous version has already been removed.
   if (backupCreated) {
-    try { fs.rmSync(backupDir, { recursive: true, force: true }) } catch (_) {
+    try { rmSyncWithWindowsRetry(backupDir) } catch (_) {
       console.warn('Pet pack update committed; previous-version cleanup is pending')
     }
   }

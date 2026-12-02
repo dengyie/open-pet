@@ -24,7 +24,11 @@ export function registerServiceRoutes(router, { manager } = {}) {
 	router.put("/service/config", async (ctx) => sendSuccess(ctx, await manager.setConfig(ctx.body ?? {})))
 	router.post("/service/diagnostics", (ctx) => {
 		const result = manager.diagnostics()
-		if (JSON.stringify(result).includes(manager.token ?? "__missing__")) throw new ApiError("INTERNAL", "诊断输出包含敏感信息")
+		const serialized = JSON.stringify(result)
+		const leaksToken = typeof manager.hasTokenInText === "function"
+			? manager.hasTokenInText(serialized)
+			: Boolean(manager.token) && serialized.includes(manager.token)
+		if (leaksToken) throw new ApiError("INTERNAL", "诊断输出包含敏感信息")
 		return sendSuccess(ctx, result)
 	})
 }

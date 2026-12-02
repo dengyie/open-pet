@@ -37,6 +37,43 @@ const renameWithWindowsRetrySync = (sourcePath, targetPath, {
   }
 }
 
+const rmSyncWithWindowsRetry = (targetPath, {
+  recursive = true,
+  force = true,
+  platform = process.platform,
+  rmSync = fs.rmSync,
+  maxRetries = 6
+} = {}) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      rmSync(targetPath, { recursive, force })
+      return
+    } catch (error) {
+      if (platform !== 'win32' || attempt >= maxRetries || !WINDOWS_RENAME_RETRYABLE_CODES.has(error?.code)) {
+        throw error
+      }
+      Atomics.wait(WINDOWS_RENAME_WAIT_BUFFER, 0, 0, 15 * (attempt + 1))
+    }
+  }
+}
+
+const isPathInside = (rootPath, targetPath, { allowEqual = true, platform = process.platform } = {}) => {
+  const pathImpl = platform === 'win32' ? path.win32 : path.posix
+  const resolvedRoot = pathImpl.resolve(rootPath)
+  const resolvedTarget = pathImpl.resolve(targetPath)
+  const rel = pathImpl.relative(resolvedRoot, resolvedTarget)
+  if (rel === '') return allowEqual
+  if (rel === '..' || rel.startsWith(`..${pathImpl.sep}`) || pathImpl.isAbsolute(rel)) return false
+  if (platform === 'win32') {
+    const left = resolvedRoot.toLowerCase()
+    const right = resolvedTarget.toLowerCase()
+    const rootWithSep = left.endsWith(pathImpl.sep) ? left : `${left}${pathImpl.sep}`
+    return (allowEqual && right === left) || right.startsWith(rootWithSep)
+  }
+  const rootWithSep = resolvedRoot.endsWith(pathImpl.sep) ? resolvedRoot : `${resolvedRoot}${pathImpl.sep}`
+  return (allowEqual && resolvedTarget === resolvedRoot) || resolvedTarget.startsWith(rootWithSep)
+}
+
 /**
  * 原子写入 JSON 文件。
  *
@@ -63,5 +100,7 @@ const writeJsonAtomic = (filePath, value) => {
 
 module.exports = {
   renameWithWindowsRetrySync,
+  rmSyncWithWindowsRetry,
+  isPathInside,
   writeJsonAtomic
 }

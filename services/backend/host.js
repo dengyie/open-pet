@@ -3,7 +3,7 @@ import { createServer } from "node:http"
 import { chmod, mkdir, realpath, readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { extname, join, resolve, relative, sep } from "node:path"
+import { extname, isAbsolute, join, resolve, relative, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { backendToShellEnvelopeSchema, shellToBackendEnvelopeSchema } from "@openpet/contracts"
 
@@ -23,7 +23,7 @@ const MAX_WEB_LOGIN_BYTES = 16 * 1024
 const REQUEST_TYPES = new Set([
 	"pet.command.request", "plugin.production.request", "dialog.request",
 	"settings.apply.request", "settings.command.request", "secrets.persist.request",
-	"catalog.request", "pet-packs.request", "ai.talk.request", "actions.request",
+	"catalog.request", "pet-packs.request", "ai.talk.request", "ai.host.request", "actions.request", "creator.request",
 ])
 const shellRequestTimeoutMs = (body, fallback = 65_000) => (
 	body?.type === "creator.request" && new Set(["generate-character", "generate-action", "run-workflow", "retry-action", "retry-identity", "accept-identity", "accept-action-candidate"]).has(body.operation)
@@ -69,6 +69,41 @@ function contentType(filePath) {
 	}[extname(filePath).toLowerCase()] || "application/octet-stream"
 }
 
+const WINDOWS_RENAME_RETRYABLE_CODES = new Set(["EPERM", "EACCES", "EBUSY"])
+
+function isPathWithin(rootPath, candidatePath) {
+	const rel = relative(rootPath, candidatePath)
+	if (rel === "") return true
+	if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
+	if (process.platform === "win32") {
+		const left = rootPath.toLowerCase()
+		const right = candidatePath.toLowerCase()
+		return right === left || right.startsWith(`${left}${sep}`)
+	}
+	return candidatePath === rootPath || candidatePath.startsWith(`${rootPath}${sep}`)
+}
+
+function tokenMatches(expected, actual) {
+	if (typeof expected !== "string" || typeof actual !== "string") return false
+	const expectedBuf = Buffer.from(expected, "utf8")
+	const actualBuf = Buffer.from(actual, "utf8")
+	return expectedBuf.length > 0 && expectedBuf.length === actualBuf.length && timingSafeEqual(expectedBuf, actualBuf)
+}
+
+async function renameWithWindowsRetry(sourcePath, targetPath) {
+	for (let attempt = 0; ; attempt += 1) {
+		try {
+			await rename(sourcePath, targetPath)
+			return
+		} catch (error) {
+			if (process.platform !== "win32" || attempt >= 4 || !WINDOWS_RENAME_RETRYABLE_CODES.has(error?.code)) {
+				throw error
+			}
+			await new Promise((resolveWait) => setTimeout(resolveWait, 15 * (attempt + 1)))
+		}
+	}
+}
+
 function safeStaticPath(root, pathname) {
 	let decoded
 	try { decoded = decodeURIComponent(pathname) } catch { return null }
@@ -76,8 +111,7 @@ function safeStaticPath(root, pathname) {
 	if (!requested || requested.split("/").includes("..") || requested.includes("\\") || requested.includes("\0")) return null
 	const rootPath = resolve(root)
 	const candidate = resolve(rootPath, requested)
-	const rel = relative(rootPath, candidate)
-	if (rel === ".." || rel.startsWith(`..${sep}`) || candidate !== rootPath && !candidate.startsWith(`${rootPath}${sep}`)) return null
+	if (!isPathWithin(rootPath, candidate)) return null
 	return candidate
 }
 
@@ -153,6 +187,7 @@ function validateHostOptions(options) {
 		webPasswordFile,
 		webPassword: typeof options.webPassword === "string" ? options.webPassword : "",
 		webTokenTtlMs: options.webTokenTtlMs ?? DEFAULT_WEB_TOKEN_TTL_MS,
+		sessionSecret: typeof options.sessionSecret === "string" ? options.sessionSecret : (process.env.OPENPET_HOST_SESSION_TOKEN ?? ""),
 		residentBackend: options.residentBackend === true,
 		providerKeysFile,
 		fork: options.fork ?? nodeFork,
@@ -208,7 +243,7 @@ export function createBackendHost(options = {}) {
 		try {
 			await writeFile(temporary, JSON.stringify(current) + "\n", { mode: 0o600, flag: "wx" })
 			await chmod(temporary, 0o600)
-			await rename(temporary, config.providerKeysFile)
+			await renameWithWindowsRetry(temporary, config.providerKeysFile)
 		} finally {
 			if (existsSync(temporary)) {
 				try { await unlink(temporary) } catch {}
@@ -386,6 +421,9 @@ export function createBackendHost(options = {}) {
 		}
 		if (session) {
 			if (session.resident && !resident) {
+				if (session.desktopAttached && session.bridgeReady) {
+					return { status: 409, value: { ok: false, error: "a remote desktop bridge is already attached" } }
+				}
 				session.bridgeToken = body.bridgeToken
 				session.bridgeReady = true
 				session.desktopAttached = true
@@ -552,6 +590,18 @@ export function createBackendHost(options = {}) {
 			return true
 		}
 		if (request.method === "POST" && pathname === "/__openpet/session") {
+			if (request.headers.origin || String(request.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") {
+				sendJson(response, 403, { ok: false, error: "forbidden origin" })
+				return true
+			}
+			if (config.sessionSecret) {
+				const authHeader = typeof request.headers.authorization === "string" ? request.headers.authorization : ""
+				const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : ""
+				if (!tokenMatches(config.sessionSecret, provided)) {
+					sendJson(response, 401, { ok: false, error: "unauthorized" })
+					return true
+				}
+			}
 			let body
 			try { body = await readJson(request, MAX_SESSION_BYTES) } catch (error) {
 				sendJson(response, error.statusCode || 400, { ok: false, error: error.message })
@@ -722,8 +772,20 @@ export function createBackendHost(options = {}) {
 				response.end()
 				return
 			}
-			const { Readable } = await import("node:stream")
-			Readable.fromWeb(upstream.body).pipe(response)
+			const [{ Readable }, { pipeline }] = await Promise.all([import("node:stream"), import("node:stream/promises")])
+			if (upstream.body) {
+				try {
+					await pipeline(Readable.fromWeb(upstream.body), response)
+				} catch (error) {
+					if (!response.headersSent) {
+						sendJson(response, 502, { ok: false, error: "proxy stream failed" })
+					} else if (!response.destroyed) {
+						response.destroy(error)
+					}
+				}
+			} else {
+				response.end()
+			}
 		} catch (error) {
 			if (!response.headersSent) sendJson(response, 502, { ok: false, error: "remote Backend proxy failed" })
 			else response.destroy(error)
@@ -738,8 +800,7 @@ export function createBackendHost(options = {}) {
 		if (!filePath || !existsSync(filePath)) { sendJson(response, 404, { ok: false, error: "web control assets are unavailable" }); return true }
 		try {
 			const [rootRealPath, assetRealPath] = await Promise.all([realpath(config.webRoot), realpath(filePath)])
-			const assetRelativePath = relative(rootRealPath, assetRealPath)
-			if (assetRelativePath === ".." || assetRelativePath.startsWith(`..${sep}`) || assetRelativePath.startsWith(sep)) {
+			if (!isPathWithin(rootRealPath, assetRealPath)) {
 				sendJson(response, 404, { ok: false, error: "not found" })
 				return true
 			}
@@ -792,7 +853,8 @@ export function createBackendHost(options = {}) {
 		async listen() {
 			if (server) return Promise.reject(new Error("Backend host already listening"))
 			server = createServer((request, response) => { void handle(request, response) })
-			server.requestTimeout = 70_000
+			// SSE/long-running streams over proxy must not be terminated after 70s.
+			server.requestTimeout = 0
 			server.headersTimeout = 75_000
 			const address = await new Promise((resolveListen, rejectListen) => {
 				server.once("error", rejectListen)

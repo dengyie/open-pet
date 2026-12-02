@@ -54,8 +54,8 @@ export function createLocalHttpManager({ settings, logger, now = () => new Date(
 			next.enabled = patch.enabled
 		}
 		if (patch.token !== undefined) {
-			if (typeof patch.token !== "string" || patch.token.length === 0) throw new ApiError("VALIDATION_FAILED", "服务令牌无效")
-			next.token = patch.token
+			if (typeof patch.token !== "string") throw new ApiError("VALIDATION_FAILED", "服务令牌无效")
+			if (patch.token.length > 0) next.token = patch.token
 		}
 		return next
 	}
@@ -99,6 +99,7 @@ export function createLocalHttpManager({ settings, logger, now = () => new Date(
 		revokeMcpSessions: () => service.revokeMcpSessions(),
 		config: getConfig,
 		setConfig,
+		hasTokenInText: (text) => typeof text === "string" && typeof config.token === "string" && config.token.length > 0 && text.includes(config.token),
 		diagnostics,
 		getLogs: (filters) => service.getLogPage(filters),
 		exportLogs: (filters) => service.exportLogs(filters),

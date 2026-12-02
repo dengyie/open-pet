@@ -7,6 +7,7 @@ const { createServiceProcessTree } = require('./service-process-tree')
 const { normalizePluginManifest } = require('./plugins/manifest')
 const { coerceConfigValue, normalizeConfigSchema } = require('./plugins/config-schema')
 const { hasOwn, cloneJsonValue, getJsonByteSize } = require('./plugin-json-utils')
+const { isPathInside } = require('./json-file-utils')
 const { MAX_PLUGIN_LOG_ENTRIES, normalizePluginLog, filterLogs, exportLogs } = require('./plugin-log-store')
 const { normalizeNetworkRequest, readLimitedResponseText, requestPluginNetwork, connectPinnedHttps } = require('./plugin-network-client')
 const { LOCAL_PLUGIN_COMMAND_TIMEOUT_MS, runLocalPluginCommand } = require('./local-plugin-runner-client')
@@ -94,9 +95,14 @@ const IM_GATEWAY_HEALTH_MESSAGES = new Map([
   ['missing-token', 'Telegram token missing'],
   ['telegram-polling-conflict', 'Telegram polling conflict'],
   ['telegram-polling-failed', 'Telegram polling failed'],
+  ['telegram-update-state-failed', 'Telegram update state persistence failed'],
   ['telegram-handler-failed', 'Telegram message handler failed'],
   ['telegram-handler-overloaded', 'Telegram handler capacity exceeded'],
   ['allowlist-miss', 'Recent Telegram message blocked by allowlist'],
+  ['qq-missing-credentials', 'QQ Official credentials missing'],
+  ['qq-connection-failed', 'QQ Official connection failed'],
+  ['qq-handler-overloaded', 'QQ Official handler capacity exceeded'],
+  ['qq-handler-failed', 'QQ Official message handler failed'],
   ['wecom-access-token-failed', 'WeCom access token failed'],
   ['wecom-invalid-signature', 'WeCom callback signature invalid'],
   ['wecom-handler-failed', 'WeCom message handler failed'],
@@ -278,14 +284,45 @@ const createAgentAwarenessHealthDetails = (body) => {
   return details
 }
 
+const getImGatewayAdapterLabel = (id) => (
+  id === 'wecom' ? 'WeCom' : id === 'qq-official' ? 'QQ Official' : 'Telegram'
+)
+
+const isImGatewayWarningOnlyState = (id, value) => {
+  const status = String(value?.status || '').trim()
+  const errorCode = String(value?.lastErrorCode || '').trim()
+  const diagnosticCode = String(value?.lastDiagnosticCode || '').trim()
+  if ((errorCode === 'telegram-handler-failed' || errorCode === 'telegram-handler-overloaded') && (status === 'connected' || status === 'running')) {
+    return true
+  }
+  if ((id === 'wecom' || id === 'qq-official') && errorCode === 'handler-overloaded' && status === 'connected') {
+    return true
+  }
+  return !errorCode && diagnosticCode === 'allowlist-miss' && (status === 'connected' || status === 'running')
+}
+
+const getImGatewayAdapterPriority = (id, value) => {
+  if (!value || value.enabled !== true || value.status === 'disabled') return 0
+  const status = String(value.status || '').trim()
+  const errorCode = String(value.lastErrorCode || '').trim()
+  if (isImGatewayWarningOnlyState(id, value)) return 3
+  if (errorCode || ['missing-token', 'failed', 'stopped'].includes(status)) return 4
+  if (status === 'connected' || status === 'running') return 1
+  return 2
+}
+
 const summarizeImGatewayHealthBody = (body) => {
   if (!isImGatewayHealthBody(body)) return null
   const adapter = ['telegram', 'qq-official', 'wecom']
     .map((id) => ({ id, value: isRecord(body.adapters?.[id]) ? body.adapters[id] : null }))
     .filter(({ value }) => value)
-    .sort((left, right) => Number(right.value.enabled === true) - Number(left.value.enabled === true) || Number(['running', 'connected', 'connecting'].includes(right.value.status)) - Number(['running', 'connected', 'connecting'].includes(left.value.status)))[0]
+    .sort((left, right) => (
+      getImGatewayAdapterPriority(right.id, right.value) - getImGatewayAdapterPriority(left.id, left.value)
+      || Number(right.value.enabled === true) - Number(left.value.enabled === true)
+    ))[0]
   if (!adapter) return null
   const { id, value: telegram } = adapter
+  const adapterLabel = getImGatewayAdapterLabel(id)
 
   const enabled = telegram.enabled === true
   const status = String(telegram.status || '').trim()
@@ -293,7 +330,7 @@ const summarizeImGatewayHealthBody = (body) => {
   const diagnosticCode = String(telegram.lastDiagnosticCode || '').trim()
 
   if (!enabled || status === 'disabled') {
-    return { healthy: true, logLevel: 'info', message: `${id === 'wecom' ? 'WeCom' : 'Telegram'} disabled` }
+    return { healthy: true, logLevel: 'info', message: `${adapterLabel} disabled` }
   }
   if (
     (errorCode === 'telegram-handler-failed' || errorCode === 'telegram-handler-overloaded') &&
@@ -305,18 +342,20 @@ const summarizeImGatewayHealthBody = (body) => {
       message: IM_GATEWAY_HEALTH_MESSAGES.get(errorCode)
     }
   }
-  if (id === 'wecom' && errorCode === 'handler-overloaded' && status === 'connected') {
+  if ((id === 'wecom' || id === 'qq-official') && errorCode === 'handler-overloaded' && status === 'connected') {
     return {
       healthy: true,
       logLevel: 'warn',
-      message: IM_GATEWAY_HEALTH_MESSAGES.get(errorCode)
+      message: id === 'qq-official'
+        ? IM_GATEWAY_HEALTH_MESSAGES.get('qq-handler-overloaded')
+        : IM_GATEWAY_HEALTH_MESSAGES.get(errorCode)
     }
   }
   if (errorCode || ['missing-token', 'failed', 'stopped'].includes(status)) {
     return {
       healthy: false,
       logLevel: 'error',
-      message: IM_GATEWAY_HEALTH_MESSAGES.get(errorCode) || `${id === 'wecom' ? 'WeCom' : 'Telegram'} unavailable`
+      message: IM_GATEWAY_HEALTH_MESSAGES.get(errorCode) || `${adapterLabel} unavailable`
     }
   }
   if (diagnosticCode === 'allowlist-miss') {
@@ -327,9 +366,9 @@ const summarizeImGatewayHealthBody = (body) => {
     }
   }
   if (status === 'connected' || status === 'running') {
-    return { healthy: true, logLevel: 'info', message: `${id === 'wecom' ? 'WeCom' : 'Telegram'} connected` }
+    return { healthy: true, logLevel: 'info', message: `${adapterLabel} connected` }
   }
-  return { healthy: false, logLevel: 'error', message: `${id === 'wecom' ? 'WeCom' : 'Telegram'} unavailable` }
+  return { healthy: false, logLevel: 'error', message: `${adapterLabel} unavailable` }
 }
 
 const formatServiceHealthLogMessage = ({
@@ -584,13 +623,13 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     }
     const basePath = path.resolve(manifest.basePath)
     const targetPath = path.resolve(basePath, normalized)
-    if (targetPath !== basePath && !targetPath.startsWith(`${basePath}${path.sep}`)) {
+    if (!isPathInside(basePath, targetPath)) {
       throw new Error('Plugin asset path must stay inside the plugin directory')
     }
     if (!fs.existsSync(targetPath)) throw new Error('Plugin asset path does not exist')
     const realTargetPath = fs.realpathSync(targetPath)
     const realBasePath = fs.realpathSync(basePath)
-    if (realTargetPath !== realBasePath && !realTargetPath.startsWith(`${realBasePath}${path.sep}`)) {
+    if (!isPathInside(realBasePath, realTargetPath)) {
       throw new Error('Plugin asset path must stay inside the plugin directory')
     }
     if (!fs.statSync(realTargetPath).isDirectory()) throw new Error('Plugin asset path must be a folder')
@@ -614,13 +653,13 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     const { dataDir } = ensurePluginCreatorDirs(manifest)
     const basePath = path.resolve(dataDir)
     const targetPath = path.resolve(basePath, normalized)
-    if (targetPath !== basePath && !targetPath.startsWith(`${basePath}${path.sep}`)) {
+    if (!isPathInside(basePath, targetPath)) {
       throw new Error('Plugin data path must stay inside plugin data directory')
     }
     if (!fs.existsSync(targetPath)) throw new Error('Plugin data path does not exist')
     const realTargetPath = fs.realpathSync(targetPath)
     const realBasePath = fs.realpathSync(basePath)
-    if (realTargetPath !== realBasePath && !realTargetPath.startsWith(`${realBasePath}${path.sep}`)) {
+    if (!isPathInside(realBasePath, realTargetPath)) {
       throw new Error('Plugin data path must stay inside plugin data directory')
     }
     if (fs.statSync(realTargetPath).isDirectory()) assertDirectoryHasNoSymlinks(realTargetPath)
@@ -1788,6 +1827,14 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     commandRuntimeRegistry.stopPlugin(pluginId, options)
   }
 
+  const stopPluginRuntime = (pluginId, options = {}) => {
+    if (!pluginId) return { ok: true }
+    stopPluginCommands(pluginId, options)
+    stopPluginServices(pluginId, options)
+    stopPluginSetups(pluginId, options)
+    return { ok: true }
+  }
+
   let creatorApprovalEpoch = 0
   const captureCreatorApprovalGuard = (pluginId) => {
     if (pluginId !== CREATOR_STUDIO_PLUGIN_ID) return undefined
@@ -1829,6 +1876,10 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
       level: 'info',
       message: enabled ? 'Plugin enabled' : 'Plugin disabled'
     })
+    if (enabled && pluginId === AGENT_AWARENESS_PLUGIN_ID) {
+      ensureAgentAwarenessAutostartMonitor()
+      Promise.resolve().then(() => pollAgentAwarenessAutostart()).catch(() => {})
+    }
     return listPlugins().find((plugin) => plugin.id === pluginId)
   }
 
@@ -2808,6 +2859,8 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     }
   }
 
+  ensureAgentAwarenessAutostartMonitor()
+
   return {
     listPlugins,
     setEnabled,
@@ -2819,6 +2872,7 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     openDashboard,
     startService,
     stopService,
+    stopPluginRuntime,
     checkServiceHealth,
     stopAllServices,
     getLogs,

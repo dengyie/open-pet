@@ -96,13 +96,18 @@ const registerPluginIpc = ({
 
   ipcMainService.handle(IPC.PLUGINS_CLEAR_SELECTION, (_event, payload) => pluginInstallService.clearPendingSelection(payload?.selectionId))
   ipcMainService.handle(IPC.PLUGINS_INSTALL, (_event, payload) => createPluginMutationResult(pluginInstallService.installPlugin(payload.selectionId), pluginService.listPlugins()))
-  ipcMainService.handle(IPC.PLUGINS_UPDATE, (_event, payload) => createPluginMutationResult(pluginInstallService.updatePlugin(payload.selectionId), pluginService.listPlugins()))
-  ipcMainService.handle(IPC.PLUGINS_UNINSTALL, (_event, payload) => (
-    createPluginMutationResult(
+  ipcMainService.handle(IPC.PLUGINS_UPDATE, (_event, payload) => {
+    const pluginId = pluginInstallService.getPendingSelectionPluginId?.(payload.selectionId)
+    if (pluginId) pluginService.stopPluginRuntime?.(pluginId)
+    return createPluginMutationResult(pluginInstallService.updatePlugin(payload.selectionId), pluginService.listPlugins())
+  })
+  ipcMainService.handle(IPC.PLUGINS_UNINSTALL, (_event, payload) => {
+    if (payload?.pluginId) pluginService.stopPluginRuntime?.(payload.pluginId)
+    return createPluginMutationResult(
       pluginInstallService.uninstallPlugin(payload.pluginId, { removeStorage: Boolean(payload.removeStorage) }),
       pluginService.listPlugins()
     )
-  ))
+  })
 
   ipcMainService.handle(IPC.PLUGINS_GET_LOGS, (_event, filters) => pluginService.getLogPage(filters))
   ipcMainService.handle(IPC.PLUGINS_EXPORT_LOGS, (_event, filters) => pluginService.exportLogs(filters))

@@ -266,7 +266,13 @@ const normalizeGeneratedCanonicalOutput = async (filePath, {
     .composite([{ input: resized, left, top }])
     .png()
     .toFile(temporaryPath)
-  fs.renameSync(temporaryPath, source)
+  const retryWait = new Int32Array(new SharedArrayBuffer(4))
+  for (let attempt = 0; ; attempt += 1) {
+    try { fs.renameSync(temporaryPath, source); break } catch (error) {
+      if (process.platform !== 'win32' || attempt >= 4 || !new Set(['EPERM', 'EACCES', 'EBUSY']).has(error?.code)) throw error
+      Atomics.wait(retryWait, 0, 0, 15 * (attempt + 1))
+    }
+  }
   return {
     width,
     height,

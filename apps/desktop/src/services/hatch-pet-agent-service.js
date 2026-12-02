@@ -2,6 +2,7 @@ const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
 const { sanitizeLogText } = require('./log-safety')
+const { isPathInside, renameWithWindowsRetrySync } = require('./json-file-utils')
 const { VIEWER_SIDES, extractMorphologyHint } = require('../../../../examples/plugins/creator-studio/lib/creator-visual-intent')
 const {
   createHatchPetAgentPublicConfig,
@@ -687,7 +688,7 @@ const createHatchPetAgentService = ({
     const temporaryPath = `${ledgerPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
     try {
       fs.writeFileSync(temporaryPath, `${JSON.stringify(ledger, null, 2)}\n`)
-      fs.renameSync(temporaryPath, ledgerPath)
+      renameWithWindowsRetrySync(temporaryPath, ledgerPath)
     } finally {
       try {
         if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath)

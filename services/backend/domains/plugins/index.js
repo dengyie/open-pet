@@ -46,7 +46,12 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 	const settingsStore = settings ?? createSettingsStore({ file: path.join(userDataDir, "backend", "settings.json"), logger })
 	const registry = createPluginRegistry({ userDataDir, settings: settingsStore, mutationAuthority, logger })
 	const processLedger = injectedProcessLedger ?? createProcessLedger({ userDataDir, logger, now })
-	const processRuntime = injectedProcessRuntime ?? createPluginProcessRuntime({ logger, now, bridgeServer: runtimeBridgeServer })
+	const processRuntime = injectedProcessRuntime ?? createPluginProcessRuntime({
+		logger,
+		now,
+		bridgeServer: runtimeBridgeServer,
+		onProcessExit: (info) => lifecycle.handleProcessExit?.(info),
+	})
 	const logWriter = injectedLogWriter ?? createPluginLogWriter({ append: (entry) => logs.appendPlugin(entry), logger })
 	const publish = (name, payload) => {
 		if (!PLUGIN_EVENTS.has(name)) throw new TypeError(`Unknown plugin event: ${name}`)
@@ -174,7 +179,7 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		try { result = installer.updatePlugin(selectionId) } catch (error) { throw installError(error) }
 		const plugin = get(result.pluginId)
 		audit("info", "Plugin updated", { pluginId: result.pluginId })
-		publish("plugin.updated", { pluginId: result.pluginId, at: now() })
+		publish("plugin.installed", { pluginId: result.pluginId, at: now() })
 		return plugin
 	}
 	const install = async (source, context = {}) => {
