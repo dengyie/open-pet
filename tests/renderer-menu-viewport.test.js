@@ -368,7 +368,9 @@ test('old move replies and duration callbacks do not affect a restarted walk', a
     getMovementState: async () => ({ atLeft: true }),
     moveBy: () => staleMove.promise
   })
+  assert.equal(intervals.length, 0)
   callbacks.menuCommand({ command: 'walk' })
+  assert.equal(intervals.length, 1)
   await new Promise(setImmediate)
   const staleEnd = timers.find((timer) => timer.delay === 15000)
   assert.ok(staleEnd)

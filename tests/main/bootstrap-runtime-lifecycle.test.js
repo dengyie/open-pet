@@ -305,6 +305,8 @@ test('display lifecycle persists normalized home anchor through canonical backen
     setPosition: () => {},
     webContents: { send: () => {} }
   }
+  let bubbleSynced = 0
+  let chatReclamped = 0
   registerDisplayLifecycle({
     screen: { on: (name, handler) => screenHandlers.set(name, handler) },
     getPetWindow: () => petWindow,
@@ -316,10 +318,14 @@ test('display lifecycle persists normalized home anchor through canonical backen
       normalizeAnchorForDisplay: () => ({ displayId: 'new', x: 4, y: 5 })
     },
     createPetRendererSettings: (value) => value,
+    petBubbleChatWindowService: { syncToPetWindow: () => { bubbleSynced += 1 } },
+    petChatWindowService: { reclampToDisplay: () => { chatReclamped += 1 } },
     persistNormalization: async (input) => { persistCalls.push(input) }
   })
   await screenHandlers.get('display-added')()
   assert.equal(saveSettingsCalls.length, 0)
+  assert.equal(bubbleSynced, 1)
+  assert.equal(chatReclamped, 1)
   assert.deepEqual(persistCalls[0].settings.petBehavior.home.anchor, { displayId: 'new', x: 4, y: 5 })
 })
 

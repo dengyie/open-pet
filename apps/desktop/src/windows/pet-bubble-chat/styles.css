@@ -1,6 +1,6 @@
 :root {
   color-scheme: light;
-  font-family: "Nunito", "Avenir Next", sans-serif;
+  font-family: "Nunito", "Avenir Next", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   background: transparent;
   --bubble-text: #3d2719;
   --bubble-muted: rgba(88, 58, 37, 0.56);

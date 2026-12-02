@@ -38,6 +38,8 @@ namespace OpenPet
         private const uint SPI_SETCURSORS = 0x0057;
         private const uint SYNCHRONIZE = 0x00100000;
         private const uint INFINITE = 0xFFFFFFFF;
+        private const int LOGPIXELSX = 88;
+        private const int LOGPIXELSY = 90;
 
         private static readonly uint[] TargetCursorIds = new uint[]
         {
@@ -86,6 +88,18 @@ namespace OpenPet
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
 
         [DllImport("gdi32.dll", SetLastError = true)]
         private static extern bool DeleteObject(IntPtr hObject);
@@ -196,10 +210,32 @@ namespace OpenPet
             return config;
         }
 
+        private static void GetSystemDpiScale(out double dpiScaleX, out double dpiScaleY)
+        {
+            dpiScaleX = 1.0;
+            dpiScaleY = 1.0;
+            IntPtr hdc = GetDC(IntPtr.Zero);
+            if (hdc == IntPtr.Zero) return;
+            try
+            {
+                int dpiX = GetDeviceCaps(hdc, LOGPIXELSX);
+                int dpiY = GetDeviceCaps(hdc, LOGPIXELSY);
+                if (dpiX > 0) dpiScaleX = Math.Max(1.0, dpiX / 96.0);
+                if (dpiY > 0) dpiScaleY = Math.Max(1.0, dpiY / 96.0);
+            }
+            finally
+            {
+                ReleaseDC(IntPtr.Zero, hdc);
+            }
+        }
+
         private static IntPtr CreateCursorHandle(CursorConfig config)
         {
-            int targetWidth = Math.Max(16, Math.Min(256, (int)Math.Round(config.Width)));
-            int targetHeight = Math.Max(16, Math.Min(256, (int)Math.Round(config.Height)));
+            double dpiScaleX;
+            double dpiScaleY;
+            GetSystemDpiScale(out dpiScaleX, out dpiScaleY);
+            int targetWidth = Math.Max(16, Math.Min(256, (int)Math.Round(config.Width * dpiScaleX)));
+            int targetHeight = Math.Max(16, Math.Min(256, (int)Math.Round(config.Height * dpiScaleY)));
             double scaleX = targetWidth / config.Width;
             double scaleY = targetHeight / config.Height;
             int hotspotX = Math.Max(0, Math.Min(targetWidth - 1, (int)Math.Round(config.HotspotX * scaleX)));
@@ -338,6 +374,7 @@ namespace OpenPet
 
         public static int Main(string[] args)
         {
+            try { SetProcessDPIAware(); } catch { }
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
 

@@ -164,6 +164,9 @@ test('pet chat window opens next to the pet and saves moved bounds', () => {
 
   assert.equal(FakeChatWindow.instances.length, 1)
   assert.equal(chatWindow.options.frame, false)
+  assert.equal(chatWindow.options.maximizable, false)
+  assert.equal(chatWindow.options.minimizable, false)
+  assert.equal(chatWindow.options.fullscreenable, false)
   assert.equal(chatWindow.options.alwaysOnTop, true)
   assert.equal(chatWindow.options.title, 'OpenPet Extended Chat')
   assert.equal(chatWindow.options.x, 262)
@@ -438,4 +441,38 @@ test('pet chat window manager clears matching transient streaming state', () => 
 
   const cleared = manager.clearStreamState('chat-stream-1')
   assert.equal(cleared.streaming, null)
+})
+
+test('pet chat window reclampToDisplay clamps off-screen chat bounds back into active display work area', () => {
+  FakeChatWindow.instances = []
+  let activeWorkArea = { x: 0, y: 0, width: 1920, height: 1080 }
+  const screenStub = {
+    getPrimaryDisplay: () => ({ workArea: activeWorkArea }),
+    getDisplayMatching: () => ({ workArea: activeWorkArea })
+  }
+  const { createPetChatWindowManager } = loadPetChatWindowModule()
+  const settingsService = createSettingsServiceStub({
+    desktopChat: {
+      bounds: { x: 1500, y: 500, width: 392, height: 520 },
+      hasUserBounds: true,
+      alwaysOnTop: true
+    }
+  })
+  const manager = createPetChatWindowManager({
+    getPetWindow: () => ({ isDestroyed: () => false, getBounds: () => ({ x: 100, y: 100, width: 150, height: 150 }) }),
+    settingsService,
+    BrowserWindow: FakeChatWindow,
+    screen: screenStub,
+    app: createAppStub()
+  })
+
+  manager.open()
+  const chatWindow = FakeChatWindow.instances[0]
+  chatWindow.emit('ready-to-show')
+  assert.equal(chatWindow.getBounds().x, 1500)
+
+  activeWorkArea = { x: 0, y: 0, width: 1000, height: 800 }
+  manager.reclampToDisplay()
+  assert.equal(chatWindow.getBounds().x, 600)
+  assert.equal(chatWindow.getBounds().y, 272)
 })

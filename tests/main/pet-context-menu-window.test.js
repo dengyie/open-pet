@@ -526,3 +526,36 @@ test('pet context menu window reports submenu placement diagnostics when a subme
   assert.equal(details.leftCandidate.fitsHorizontally, false)
   assert.equal(details.leftCandidate.parentOverlapArea > 0, true)
 })
+
+test('pet context menu keeps session open when root blurs before submenu ready-to-show fires', async () => {
+  FakeMenuWindow.instances = []
+  const parentWindow = new EventEmitter()
+  const menuWindow = showPetContextMenuWindow({
+    BrowserWindow: FakeMenuWindow,
+    parentWindow,
+    items: [{
+      type: 'submenu',
+      label: '动作',
+      submenu: [{ type: 'action', label: '散步', onSelect: () => {} }]
+    }],
+    point: { x: 20, y: 30 },
+    size: { width: 112, height: 116 },
+    onSelect: () => {}
+  })
+  menuWindow.emit('ready-to-show')
+
+  menuWindow.webContents.emit('will-navigate', {
+    preventDefault: () => {}
+  }, 'openpet-menu://select/0')
+  const submenuWindow = parentWindow.contextMenuSession?.submenuWindow
+  assert.ok(submenuWindow)
+
+  // Root menu blurs while submenu is still loading data:text/html (before submenu ready-to-show)
+  menuWindow.blur()
+  await flushFocusDismissal()
+  assert.equal(menuWindow.isDestroyed(), false)
+  assert.equal(submenuWindow.isDestroyed(), false)
+
+  submenuWindow.emit('ready-to-show')
+  assert.equal(submenuWindow.isFocused(), true)
+})

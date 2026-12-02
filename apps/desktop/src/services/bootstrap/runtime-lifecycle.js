@@ -173,7 +173,9 @@ const normalizePetWindowForDisplayChange = async ({
   systemCursorService,
   petMovementPolicy,
   createPetRendererSettings,
-  persistNormalization
+  persistNormalization,
+  petBubbleChatWindowService,
+  petChatWindowService
 }) => {
   const activePetWindow = getPetWindow()
   if (!activePetWindow || activePetWindow.isDestroyed()) return
@@ -183,6 +185,8 @@ const normalizePetWindowForDisplayChange = async ({
     settings: currentSettings.petBehavior
   })
   activePetWindow.setPosition(next.x, next.y)
+  petBubbleChatWindowService?.syncToPetWindow?.()
+  petChatWindowService?.reclampToDisplay?.()
 
   const behavior = petMovementPolicy.normalizePetBehaviorSettings(currentSettings.petBehavior)
   if (!behavior.home.enabled || !behavior.home.anchor) return
@@ -228,7 +232,9 @@ const registerDisplayLifecycle = ({
   systemCursorService,
   petMovementPolicy,
   createPetRendererSettings,
-  persistNormalization
+  persistNormalization,
+  petBubbleChatWindowService,
+  petChatWindowService
 }) => {
   const normalizeForDisplayChange = () => normalizePetWindowForDisplayChange({
     getPetWindow,
@@ -236,7 +242,9 @@ const registerDisplayLifecycle = ({
     systemCursorService,
     petMovementPolicy,
     createPetRendererSettings,
-    persistNormalization
+    persistNormalization,
+    petBubbleChatWindowService,
+    petChatWindowService
   })
 
   screen?.on?.('display-metrics-changed', normalizeForDisplayChange)

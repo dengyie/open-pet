@@ -157,7 +157,7 @@ const maybeLogMouseDiagnostic = (event, diagnostic) => {
     previous.cursorOverlayVisible !== diagnostic.cursorOverlayVisible ||
     previous.dragging !== diagnostic.dragging ||
     previous.windowFocused !== diagnostic.windowFocused
-  if (!changed && now - state.lastMouseDiagnosticAt < 1000) return
+  if (!changed) return
   state.lastMouseDiagnosticAt = now
   state.lastMouseDiagnostic = diagnostic
   logPetEvent('pet.pointer.diagnostic', {
@@ -679,6 +679,10 @@ const stopWalk = () => {
   state.walkReady = false
   state.walkGeneration += 1
   window.clearTimeout(state.walkDurationTimer)
+  if (state.walkTimer) {
+    window.clearInterval?.(state.walkTimer)
+    state.walkTimer = 0
+  }
   if (wasWalking) refreshMouseStateFromLastPoint()
 }
 
@@ -714,6 +718,9 @@ const toggleWalk = async () => {
     stopWalk()
   } else {
     state.walking = true
+    if (!state.walkTimer) {
+      state.walkTimer = window.setInterval(tickWalk, 40)
+    }
     const generation = ++state.walkGeneration
     let ms
     try {
@@ -1001,8 +1008,6 @@ const start = async () => {
   }, { level: 'info', message: 'Pet renderer started' })
 
   if (!state.defaultAction) { say('没有找到动作图片'); return }
-
-  state.walkTimer = window.setInterval(tickWalk, 40)
 }
 
 start()
