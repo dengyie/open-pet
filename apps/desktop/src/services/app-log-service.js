@@ -162,7 +162,9 @@ const createAppLogService = ({ logDir, logFileName = 'openpet-app.jsonl', maxEnt
       fs.fsyncSync?.(descriptor)
       fs.closeSync(descriptor)
       descriptor = null
-      fs.renameSync(temporaryPath, logPath)
+      require('./json-file-utils').renameWithWindowsRetrySync(temporaryPath, logPath, {
+        renameSync: (src, dst) => fs.renameSync(src, dst)
+      })
     } finally {
       if (descriptor != null) {
         try { fs.closeSync(descriptor) } catch (_) {}
@@ -174,13 +176,20 @@ const createAppLogService = ({ logDir, logFileName = 'openpet-app.jsonl', maxEnt
     entryCount = entries.length
   }
 
+  const compactThreshold = maxEntries >= 20
+    ? maxEntries + Math.max(20, Math.floor(maxEntries * 0.25))
+    : maxEntries
+
   const record = (entry) => {
     const normalized = normalizeEntry({ entry, clock, idFactory })
     fs.mkdirSync(logDir, { recursive: true })
     if (entryCount == null) entryCount = fs.existsSync(logPath) ? read({ limit: maxEntries + 1 }).length : 0
     fs.appendFileSync(logPath, `${JSON.stringify(normalized)}\n`, 'utf-8')
     entryCount += 1
-    if (maxEntries > 0 && entryCount > maxEntries) compact()
+    if (maxEntries > 0 && entryCount > compactThreshold) {
+      compact()
+      entryCount = Math.min(entryCount, maxEntries)
+    }
     return normalized
   }
 

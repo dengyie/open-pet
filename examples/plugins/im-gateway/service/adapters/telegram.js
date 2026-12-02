@@ -142,6 +142,7 @@ const createTelegramAdapter = ({
     let claimed = true
     try {
       claimed = updateState.claim(message.updateId)
+      if (lastErrorCode === 'telegram-update-state-failed') lastErrorCode = ''
     } catch (_) {
       lastErrorCode = 'telegram-update-state-failed'
       logEvent({ level: 'error', event: 'telegram.update.state-failed', code: lastErrorCode })

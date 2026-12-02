@@ -1,10 +1,11 @@
 import fs from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
-import { extname, join, relative, resolve, dirname, sep } from "node:path"
+import { extname, isAbsolute, join, relative, resolve, dirname, sep } from "node:path"
 import { createRequire } from "node:module"
 import { ApiError } from "../../http/middleware.js"
 
 const require = createRequire(import.meta.url)
+const { renameWithWindowsRetrySync } = require("../../../../apps/desktop/src/services/json-file-utils.js")
 const { createImageGenerationModelService } = require("../../../../apps/desktop/src/services/image-generation-model-service.js")
 const { createVideoGenerationModelService } = require("../../../../apps/desktop/src/services/video-generation-model-service.js")
 
@@ -85,26 +86,66 @@ function resolveWebImageRoot(userDataDir) {
 	return fs.realpathSync.native(webRoot)
 }
 
-function settingsAdapter(settings, applyImageConfig) {
+function settingsAdapter(settings, { applyImageConfig, applyModelConfig, mutationCoordinator, emitSettingsChanged } = {}) {
 	let pending = Promise.resolve()
+	const runMutation = (task) => {
+		if (typeof mutationCoordinator?.runHttp === "function") return mutationCoordinator.runHttp(task)
+		const operation = pending.then(task, task)
+		pending = operation.catch(() => undefined)
+		return operation
+	}
+	const applySync = async ({ settingPath, capability, version, config }) => {
+		if (typeof applyModelConfig === "function") {
+			await applyModelConfig({ path: settingPath, capability, version, config })
+			return
+		}
+		if (capability === "imageGeneration" && typeof applyImageConfig === "function") {
+			await applyImageConfig({ version, config })
+		}
+	}
 	const saveCapability = (capability, next) => {
-		const operation = pending.then(async () => {
-			const current = settings.read()
-			const result = await settings.patch({ ifVersion: current.version, patch: { [`models.${capability}`]: next } })
-			if (capability === "imageGeneration") await applyImageConfig?.({ version: result.version, config: next })
+		const settingPath = `models.${capability}`
+		const operation = runMutation(async () => {
+			const before = settings.read()
+			const hadPrevious = Boolean(before?.values?.models && Object.hasOwn(before.values.models, capability))
+			const previousValue = hadPrevious ? structuredClone(before.values.models[capability]) : undefined
+			const deferEvents = typeof mutationCoordinator?.waitForTrusted === "function" && typeof emitSettingsChanged === "function"
+			const result = deferEvents
+				? await settings.patch({ ifVersion: before.version, patch: { [settingPath]: next } }, { publish: false })
+				: await settings.patch({ ifVersion: before.version, patch: { [settingPath]: next } })
+			try {
+				await applySync({ settingPath, capability, version: result.version, config: next })
+			} catch (error) {
+				if (deferEvents) await mutationCoordinator.waitForTrusted()
+				if (hadPrevious) {
+					try {
+						const current = settings.read()
+						await settings.patch({ ifVersion: current.version, patch: { [settingPath]: previousValue } }, deferEvents ? { publish: false } : undefined)
+					} catch {}
+				}
+				if (deferEvents) mutationCoordinator.consumeDeferredEvents?.()
+				throw error
+			}
+			if (deferEvents) {
+				await mutationCoordinator.waitForTrusted()
+				const settled = settings.read()
+				const deferred = mutationCoordinator.consumeDeferredEvents?.() ?? []
+				for (const [name, payload] of deferred) emitSettingsChanged(name, { ...payload, version: settled.version })
+				if (deferred.length === 0 && (result?.changedPaths?.length ?? 1) > 0) {
+					emitSettingsChanged("settings.changed", { paths: result.changedPaths ?? [settingPath], version: settled.version })
+				}
+			}
 			return result
 		})
-		const mapped = operation.catch((cause) => {
+		return operation.catch((cause) => {
 			if (cause instanceof ApiError) throw cause
 			throw new ApiError("BACKEND_UNAVAILABLE", "Shell model configuration persistence unavailable", { cause })
 		})
-		pending = mapped.catch(() => undefined)
-		return mapped
 	}
 	return {
 		get: () => settings.read().values,
-		save: (next) => saveCapability('imageGeneration', next.models?.imageGeneration ?? {}),
-		saveVideo: (next) => saveCapability('videoGeneration', next.models?.videoGeneration ?? next),
+		save: (next) => saveCapability("imageGeneration", next.models?.imageGeneration ?? {}),
+		saveVideo: (next) => saveCapability("videoGeneration", next.models?.videoGeneration ?? next),
 	}
 }
 
@@ -138,11 +179,22 @@ function secretAdapter(secrets) {
 	}
 }
 
+function isPathWithin(rootPath, candidatePath) {
+	const rel = relative(rootPath, candidatePath)
+	if (rel === "") return true
+	if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
+	if (process.platform === "win32") {
+		const left = rootPath.toLowerCase()
+		const right = candidatePath.toLowerCase()
+		return right === left || right.startsWith(`${left}${sep}`)
+	}
+	return candidatePath === rootPath || candidatePath.startsWith(`${rootPath}${sep}`)
+}
+
 function assertContained(root, candidate, message) {
 	const rootPath = resolve(root)
 	const candidatePath = resolve(candidate)
-	const within = candidatePath === rootPath || relative(rootPath, candidatePath).split(sep)[0] !== ".."
-	if (!within || candidatePath.startsWith(`${rootPath}${sep}`) === false && candidatePath !== rootPath) throw new Error(message)
+	if (!isPathWithin(rootPath, candidatePath)) throw new Error(message)
 }
 
 function realPathIfPresent(candidate) {
@@ -163,14 +215,14 @@ function assertRealContained(root, candidate, message) {
 	}
 	const realExisting = realPathIfPresent(current)
 	if (!realExisting) throw new Error(message)
-	if (relative(realRoot, realExisting).split(sep)[0] === ".." || realExisting !== realRoot && !realExisting.startsWith(`${realRoot}${sep}`)) throw new Error(message)
+	if (!isPathWithin(realRoot, realExisting)) throw new Error(message)
 	return realExisting
 }
 
-export function createAiService({ settings, secrets, fetchImpl, logger, userDataDir, applyImageConfig } = {}) {
+export function createAiService({ settings, secrets, fetchImpl, logger, userDataDir, applyImageConfig, applyModelConfig, mutationCoordinator, emitSettingsChanged } = {}) {
 	if (!settings?.read || !settings?.patch) throw new TypeError("AI domain requires settings")
 	if (!secrets?.get) throw new TypeError("AI domain requires secrets")
-	const settingsBridge = settingsAdapter(settings, applyImageConfig)
+	const settingsBridge = settingsAdapter(settings, { applyImageConfig, applyModelConfig, mutationCoordinator, emitSettingsChanged })
 	const secretsBridge = secretAdapter(secrets)
 	const provider = createImageGenerationModelService({
 		settingsService: settingsBridge,
@@ -344,6 +396,41 @@ export function createAiService({ settings, secrets, fetchImpl, logger, userData
 			referenceImages = [{ path: referencePath, fileName: referenceFileName, relativePath: referenceFileName }]
 			referenceDataDir = tmpDir
 		}
+		if (typeof userDataDir === "string" && userDataDir.length > 0) {
+			const resolvedUserData = resolve(userDataDir)
+			const resolvedTmpDir = resolve(tmpDir)
+			const isInsideAllowedRoot = (candidatePath) => {
+				for (const allowedRoot of [resolvedTmpDir, resolvedUserData]) {
+					if (!fs.existsSync(allowedRoot)) continue
+					try {
+						assertRealContained(allowedRoot, candidatePath, "Image generation path is invalid")
+						return true
+					} catch {}
+				}
+				return false
+			}
+			if (output?.dataDir) {
+				if (!fs.existsSync(resolvedUserData)) fs.mkdirSync(resolvedUserData, { recursive: true })
+				assertRealContained(resolvedUserData, resolve(String(output.dataDir)), "Image generation output path is invalid")
+			}
+			if (referenceDataDir) {
+				if (!isInsideAllowedRoot(resolve(String(referenceDataDir)))) {
+					throw new ApiError("PERMISSION_DENIED", "Image reference directory is outside the allowed data directory")
+				}
+			}
+			if (Array.isArray(referenceImages)) {
+				for (const entry of referenceImages) {
+					const rawRef = typeof entry === "string" ? entry : (entry && typeof entry === "object" ? entry.path : "")
+					if (!rawRef) continue
+					const resolvedRef = referenceDataDir && !isAbsolute(rawRef)
+						? resolve(String(referenceDataDir), rawRef)
+						: resolve(String(rawRef))
+					if (!isInsideAllowedRoot(resolvedRef)) {
+						throw new ApiError("PERMISSION_DENIED", "Image reference path is outside the allowed data directory")
+					}
+				}
+			}
+		}
 		const prepared = await provider.generateImage({
 			...input,
 			...(referenceImages === undefined ? {} : { referenceImages }),
@@ -487,7 +574,7 @@ export function createAiService({ settings, secrets, fetchImpl, logger, userData
 				fs.copyFileSync(realSource, staged)
 			}
 			if (fs.existsSync(targetDir)) throw new Error("Image generation output directory already exists")
-			fs.renameSync(stageDir, targetDir)
+			renameWithWindowsRetrySync(stageDir, targetDir, { maxRetries: 6 })
 		} catch (error) {
 			try { fs.rmSync(stageDir, { recursive: true, force: true }) } catch {}
 			throw error

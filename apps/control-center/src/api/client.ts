@@ -188,20 +188,19 @@ export function createApiClient(transport: Transport): ApiClient {
         ? JSON.stringify(v.parse(input.requestSchema, input.body))
         : undefined
       const timeoutMs = input.timeoutMs ?? (input.job ? JOB_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
-      const timeoutSignal = AbortSignal.timeout(timeoutMs)
-      const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal
-      const idempotent = input.retry !== false && (SAFE_METHODS.has(method) || headers.has(HEADER.idempotencyKey))
-
-      const request: RequestInput = {
-        path: input.path,
-        method,
-        headers,
-        body,
-        signal,
-        keepalive: input.keepalive,
-      }
+      const idempotent = input.retry !== false && (SAFE_METHODS.has(method) || Boolean(input.idempotencyKey))
 
       for (let attempt = 0; ; attempt += 1) {
+        const timeoutSignal = AbortSignal.timeout(timeoutMs)
+        const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal
+        const request: RequestInput = {
+          path: input.path,
+          method,
+          headers,
+          body,
+          signal,
+          keepalive: input.keepalive,
+        }
         try {
           const payload = await responsePayload(await transport.request<unknown>(request))
           return unpack(payload, input.responseSchema, requestId)

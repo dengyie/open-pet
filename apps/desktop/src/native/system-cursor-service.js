@@ -210,6 +210,7 @@ const createSystemCursorService = ({
       }
       settleProtocolWaiters(context, message)
     })
+    nextChild.stdin?.on?.('error', () => {})
     nextChild.stderr?.on?.('data', (chunk) => {
       context.stderrTail = `${context.stderrTail}${String(chunk || '')}`.slice(-MAX_STDERR_CHARS)
     })
@@ -385,7 +386,16 @@ const createSystemCursorService = ({
       const context = currentContext
       const updatePromise = waitForProtocol(context, 'updated', version)
       if (platform === 'win32') {
-        if (!context.child.stdin || context.child.stdin.destroyed || context.child.stdin.write('reload\n') === undefined) {
+        let notified = false
+        if (context.child.stdin && !context.child.stdin.destroyed) {
+          try {
+            context.child.stdin.write('reload\n')
+            notified = true
+          } catch (_) {
+            notified = false
+          }
+        }
+        if (!notified) {
           rejectProtocolWaiters(context, new Error('Failed to notify Windows system cursor helper about an update'))
           throw new Error('Failed to update whole-computer cursor')
         }
@@ -406,8 +416,10 @@ const createSystemCursorService = ({
 
     if (currentContext) await stopContext(currentContext, 'startup-retry', { recordDeactivation: false })
 
+    const helperDir = path.dirname(helperPath)
+    const spawnCwd = fs.existsSync(helperDir) ? helperDir : runtimeDir
     const nextChild = spawnProcess(helperPath, ['--config', configPath, '--parent-pid', String(parentPid)], {
-      cwd: projectRoot,
+      cwd: spawnCwd,
       stdio: [platform === 'win32' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: true
     })

@@ -472,6 +472,20 @@ const inspectRolloutFile = ({
   }
 }
 
+const MAX_SEEN_KEYS = 2_000
+const MAX_INSPECTION_CACHE_ENTRIES = 128
+
+const addBoundedKey = (set, key, limit = MAX_SEEN_KEYS) => {
+  if (set.has(key)) return false
+  set.add(key)
+  while (set.size > limit) {
+    const oldest = set.values().next().value
+    if (oldest === undefined) break
+    set.delete(oldest)
+  }
+  return true
+}
+
 const createCodexRolloutPoller = ({
   codexHome = resolveCodexHome(),
   scanIntervalMs = DEFAULT_SCAN_INTERVAL_MS,
@@ -499,6 +513,7 @@ const createCodexRolloutPoller = ({
   const seenIgnoredMetadata = new Set()
   const seenUnknown = new Set()
   const seenUnsupportedLifecycle = new Set()
+  const inspectionCache = new Map()
 
   const scanOnce = async () => {
     if (running) return { skipped: true, scanned: 0, emitted: 0 }
@@ -507,39 +522,71 @@ const createCodexRolloutPoller = ({
     lastScanAt = new Date(now()).toISOString()
     let scanned = 0
     let emitted = 0
+    const scanGitCache = new Map()
+    const cachedGitSummaryProvider = ({ cwd, record, sessionMeta }) => {
+      const cacheKey = String(cwd || '')
+      if (scanGitCache.has(cacheKey)) {
+        const entry = scanGitCache.get(cacheKey)
+        if (entry.error) throw entry.error
+        return entry.value
+      }
+      try {
+        const value = typeof gitSummaryProvider === 'function'
+          ? gitSummaryProvider({ cwd, record, sessionMeta })
+          : readGitSummary({ cwd })
+        scanGitCache.set(cacheKey, { value })
+        return value
+      } catch (error) {
+        scanGitCache.set(cacheKey, { error })
+        throw error
+      }
+    }
     try {
       for (const file of listRolloutFiles({ codexHome, maxFiles })) {
         scanned += 1
-        const inspection = inspectRolloutFile({ filePath: file.filePath, maxLines, gitSummaryProvider })
+        let fileStat = null
+        try {
+          fileStat = fs.statSync(file.filePath)
+        } catch (_) {
+          inspectionCache.delete(file.filePath)
+          continue
+        }
+        const cachedInspection = inspectionCache.get(file.filePath)
+        let inspection
+        if (cachedInspection && cachedInspection.mtimeMs === fileStat.mtimeMs && cachedInspection.size === fileStat.size) {
+          inspection = cachedInspection.inspection
+        } else {
+          inspection = inspectRolloutFile({ filePath: file.filePath, maxLines, gitSummaryProvider: cachedGitSummaryProvider })
+          inspectionCache.delete(file.filePath)
+          inspectionCache.set(file.filePath, {
+            mtimeMs: fileStat.mtimeMs,
+            size: fileStat.size,
+            inspection
+          })
+          while (inspectionCache.size > MAX_INSPECTION_CACHE_ENTRIES) {
+            const oldestPath = inspectionCache.keys().next().value
+            if (oldestPath === undefined) break
+            inspectionCache.delete(oldestPath)
+          }
+        }
         for (const malformedKey of inspection.malformedRecordKeys) {
-          if (seenMalformed.has(malformedKey)) continue
-          seenMalformed.add(malformedKey)
-          malformedRecordCount += 1
+          if (addBoundedKey(seenMalformed, malformedKey)) malformedRecordCount += 1
         }
         for (const ignoredContentKey of inspection.ignoredContentRecordKeys) {
-          if (seenIgnoredContent.has(ignoredContentKey)) continue
-          seenIgnoredContent.add(ignoredContentKey)
-          ignoredContentRecordCount += 1
+          if (addBoundedKey(seenIgnoredContent, ignoredContentKey)) ignoredContentRecordCount += 1
         }
         for (const ignoredMetadataKey of inspection.ignoredMetadataRecordKeys) {
-          if (seenIgnoredMetadata.has(ignoredMetadataKey)) continue
-          seenIgnoredMetadata.add(ignoredMetadataKey)
-          ignoredMetadataRecordCount += 1
+          if (addBoundedKey(seenIgnoredMetadata, ignoredMetadataKey)) ignoredMetadataRecordCount += 1
         }
         for (const unsupportedLifecycleKey of inspection.unsupportedLifecycleRecordKeys) {
-          if (seenUnsupportedLifecycle.has(unsupportedLifecycleKey)) continue
-          seenUnsupportedLifecycle.add(unsupportedLifecycleKey)
-          unsupportedLifecycleRecordCount += 1
+          if (addBoundedKey(seenUnsupportedLifecycle, unsupportedLifecycleKey)) unsupportedLifecycleRecordCount += 1
         }
         for (const unknownKey of inspection.unknownRecordKeys) {
-          if (seenUnknown.has(unknownKey)) continue
-          seenUnknown.add(unknownKey)
-          unknownRecordCount += 1
+          if (addBoundedKey(seenUnknown, unknownKey)) unknownRecordCount += 1
         }
         for (const [index, event] of inspection.events.entries()) {
           const key = `${file.filePath}:${inspection.eventRecordKeys[index] || `${event.type}:${event.timestamp}`}`
-          if (seen.has(key)) continue
-          seen.add(key)
+          if (!addBoundedKey(seen, key)) continue
           emitted += 1
           await onEvent(event, { initial, eventId: key })
         }

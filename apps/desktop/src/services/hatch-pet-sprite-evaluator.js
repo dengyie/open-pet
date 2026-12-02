@@ -2,6 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const sharp = require('./sharp-compat')
+const { isPathInside, renameWithWindowsRetrySync } = require('./json-file-utils')
 const { isWorkStateAction } = require('../../../../examples/plugins/creator-studio/lib/action-semantics')
 
 const EVALUATOR_TOOL_NAME = 'hatch_pet_sprite_evaluation'
@@ -647,12 +648,12 @@ const recordSpriteEvaluation = ({ dataDir, runId, scope, evidenceId = '', evalua
     relativePath = `${relativePath.slice(0, -5)}/${verdictHash}.json`
   }
   const targetPath = path.resolve(root, relativePath)
-  if (!targetPath.startsWith(`${root}${path.sep}`)) throw new Error('Sprite evaluation path escaped dataDir')
+  if (!isPathInside(root, targetPath, { allowEqual: false })) throw new Error('Sprite evaluation path escaped dataDir')
   fs.mkdirSync(path.dirname(targetPath), { recursive: true })
   const temporaryPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
   try {
     fs.writeFileSync(temporaryPath, serialized)
-    fs.renameSync(temporaryPath, targetPath)
+    renameWithWindowsRetrySync(temporaryPath, targetPath)
   } finally {
     try {
       if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath)

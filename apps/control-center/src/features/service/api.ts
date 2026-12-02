@@ -43,7 +43,11 @@ export function createServiceHttpApi(client: ApiClient = backendClient) {
         .map(([key, value]) => [key, String(value)]))
       return send('GET', `/service/logs${params.size ? `?${params}` : ''}`, serviceLogs)
     },
-    saveConfig: (config: Partial<ServiceStatusViewState['config']>) => send('PUT', '/service/config', serviceStatus, config),
+    saveConfig: (config: Partial<ServiceStatusViewState['config']>) => {
+      const payload = { ...config }
+      if (payload.token === '') delete payload.token
+      return send('PUT', '/service/config', serviceStatus, payload)
+    },
     rotateToken: () => send('POST', '/service/token/rotate', serviceStatus, {}),
     revokeMcpSessions: () => send('POST', '/service/token/revoke-sessions', serviceStatus, {}),
     clearLogs: () => send('DELETE', '/service/logs', v.array(serviceLogEntry)),
@@ -61,14 +65,16 @@ export function createServiceHttpApi(client: ApiClient = backendClient) {
 
 const httpApi = createServiceHttpApi()
 const useDemoApi = () => import.meta.env?.DEV === true && !Boolean((globalThis as { openpetBackend?: unknown }).openpetBackend)
+const useDesktopIpc = () => typeof (globalThis as { window?: { controlCenterAPI?: { getServiceStatus?: unknown } } }).window?.controlCenterAPI?.getServiceStatus === 'function'
+const useShellServiceApi = () => useDemoApi() || useDesktopIpc()
 
 export const serviceHttpApi = {
-  getServiceStatus: () => useDemoApi() ? controlCenterAPI.getServiceStatus() : httpApi.getStatus(),
-  getServiceLogs: (filters?: ServiceLogPageRequest) => useDemoApi() ? controlCenterAPI.getServiceLogs(filters) : httpApi.getLogs(filters),
-  saveServiceConfig: (config: Partial<ServiceStatusViewState['config']>) => useDemoApi() ? controlCenterAPI.saveServiceConfig(config) : httpApi.saveConfig(config),
-  rotateServiceToken: () => useDemoApi() ? controlCenterAPI.rotateServiceToken() : httpApi.rotateToken(),
+  getServiceStatus: () => useShellServiceApi() ? controlCenterAPI.getServiceStatus() : httpApi.getStatus(),
+  getServiceLogs: (filters?: ServiceLogPageRequest) => useShellServiceApi() ? controlCenterAPI.getServiceLogs(filters) : httpApi.getLogs(filters),
+  saveServiceConfig: (config: Partial<ServiceStatusViewState['config']>) => useShellServiceApi() ? controlCenterAPI.saveServiceConfig(config) : httpApi.saveConfig(config),
+  rotateServiceToken: () => useShellServiceApi() ? controlCenterAPI.rotateServiceToken() : httpApi.rotateToken(),
   revokeMcpSessions: () => useDemoApi() ? controlCenterAPI.revokeMcpSessions() : httpApi.revokeMcpSessions(),
-  clearServiceLogs: () => useDemoApi() ? controlCenterAPI.clearServiceLogs() : httpApi.clearLogs(),
-  exportServiceLogs: (filters?: ServiceLogPageRequest) => useDemoApi() ? controlCenterAPI.exportServiceLogs(filters) : httpApi.exportLogs(filters),
+  clearServiceLogs: () => useShellServiceApi() ? controlCenterAPI.clearServiceLogs() : httpApi.clearLogs(),
+  exportServiceLogs: (filters?: ServiceLogPageRequest) => useShellServiceApi() ? controlCenterAPI.exportServiceLogs(filters) : httpApi.exportLogs(filters),
 } satisfies Pick<ControlCenterApi, 'getServiceStatus' | 'getServiceLogs' | 'saveServiceConfig' | 'rotateServiceToken' | 'revokeMcpSessions' | 'clearServiceLogs' | 'exportServiceLogs'>
 

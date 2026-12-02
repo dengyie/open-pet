@@ -35,6 +35,32 @@ export function useServicePane() {
     return nextPage
   }
 
+  const mergeServiceStatus = (prev: ServiceStatusViewState, next: unknown, { tokenRotated = false } = {}): ServiceStatusViewState => {
+    const source = next && typeof next === 'object' ? (next as Record<string, unknown>) : {}
+    if ('config' in source || 'runtime' in source) {
+      return cloneServiceStatus(next as Partial<ServiceStatusViewState>)
+    }
+    const mcpPatch = source.mcp && typeof source.mcp === 'object' ? (source.mcp as Record<string, unknown>) : null
+    const host = typeof source.host === 'string' ? source.host : prev.config.host
+    const port = typeof source.port === 'number' ? source.port : prev.config.port
+    return cloneServiceStatus({
+      config: {
+        ...prev.config,
+        ...(typeof source.enabled === 'boolean' ? { enabled: source.enabled } : {}),
+        ...(typeof source.host === 'string' ? { host: source.host } : {}),
+        ...(typeof source.port === 'number' ? { port: source.port } : {}),
+        ...(tokenRotated && typeof source.token === 'string' && source.token ? { token: source.token } : {}),
+      },
+      runtime: {
+        ...prev.runtime,
+        ...(typeof source.enabled === 'boolean' ? { enabled: source.enabled } : {}),
+        host,
+        port,
+        ...(mcpPatch ? { mcp: { ...prev.runtime.mcp, ...mcpPatch } } : {}),
+      },
+    })
+  }
+
   useEffect(() => {
     let mounted = true
     Promise.all([
@@ -42,7 +68,7 @@ export function useServicePane() {
       api.getServiceLogs({ page: 1, pageSize: SERVICE_LOG_PAGE_SIZE })
     ]).then(([loadedStatus, loadedLogs]) => {
       if (!mounted) return
-      setServiceStatus(cloneServiceStatus(loadedStatus))
+      setServiceStatus((prev) => mergeServiceStatus(prev, loadedStatus))
       setLogsPage(loadedLogs)
       setLogs(cloneServiceLogs(loadedLogs.entries))
       setLoading(false)
@@ -58,7 +84,7 @@ export function useServicePane() {
     setSaving(true)
     setStatus('')
     try {
-      const nextStatus = cloneServiceStatus(await api.saveServiceConfig(serviceStatus.config))
+      const nextStatus = mergeServiceStatus(serviceStatus, await api.saveServiceConfig(serviceStatus.config))
       setServiceStatus(nextStatus)
       await loadLogsPage(logsPage.page)
       if (nextStatus.config.backendMode === 'remote') {
@@ -77,8 +103,14 @@ export function useServicePane() {
     setSaving(true)
     setStatus('')
     try {
-      const nextStatus = cloneServiceStatus(await api.rotateServiceToken())
-      setServiceStatus(nextStatus)
+      const rotated = await api.rotateServiceToken()
+      const rotatedObj = rotated && typeof rotated === 'object' ? (rotated as unknown as Record<string, unknown>) : {}
+      if ('config' in rotatedObj || 'runtime' in rotatedObj) {
+        setServiceStatus(cloneServiceStatus(rotated))
+      } else {
+        const refreshed = await api.getServiceStatus().catch(() => null)
+        setServiceStatus((prev) => mergeServiceStatus(prev, refreshed ?? rotated, { tokenRotated: true }))
+      }
       setStatus('访问令牌已轮换')
     } catch (error) {
       setStatus(messageFromError(error, '令牌轮换失败'))
@@ -91,8 +123,17 @@ export function useServicePane() {
     setSaving(true)
     setStatus('')
     try {
-      const nextStatus = cloneServiceStatus(await api.revokeMcpSessions())
-      setServiceStatus(nextStatus)
+      const revoked = await api.revokeMcpSessions()
+      const revokedObj = revoked && typeof revoked === 'object' ? (revoked as unknown as Record<string, unknown>) : {}
+      if ('config' in revokedObj || 'runtime' in revokedObj) {
+        setServiceStatus(cloneServiceStatus(revoked))
+      } else {
+        const refreshed = await api.getServiceStatus().catch(() => null)
+        const payload = refreshed && typeof refreshed === 'object'
+          ? { ...(refreshed as unknown as Record<string, unknown>), ...(revokedObj.mcp ? { mcp: revokedObj.mcp } : {}) }
+          : revokedObj
+        setServiceStatus((prev) => mergeServiceStatus(prev, payload))
+      }
       setStatus('MCP sessions 已撤销')
     } catch (error) {
       setStatus(messageFromError(error, 'MCP sessions 撤销失败'))

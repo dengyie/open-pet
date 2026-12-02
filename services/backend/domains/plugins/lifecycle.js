@@ -201,5 +201,16 @@ export function createPluginLifecycle({ registry, bridge, commandServer, process
 		})
 		return { ok: results.every((result) => result.status === "fulfilled"), results }
 	}
-	return { start, stop, status, command, runCreatorBackendCommand, stopAll, setEnabled, setNativeExecutionApproved, assertNativeApproval }
+	const handleProcessExit = ({ pluginId, pid, remainingCount = 0, code = null, signal = null } = {}) => {
+		if (!pluginId) return null
+		if (Number(pid) > 0) processLedger?.unregister?.(Number(pid))
+		const current = states.get(pluginId)
+		if (!current || current.status !== "running" || remainingCount > 0) return null
+		const error = code != null
+			? `Plugin process exited unexpectedly (code ${code})`
+			: `Plugin process exited unexpectedly (${signal || "unknown"})`
+		audit?.("warn", "Plugin process exited unexpectedly", { pluginId, pid: Number(pid) || null, code, signal })
+		return publish(pluginId, { ...current, status: "failed", stoppedAt: now(), error, pids: [] })
+	}
+	return { start, stop, status, command, runCreatorBackendCommand, stopAll, setEnabled, setNativeExecutionApproved, assertNativeApproval, handleProcessExit }
 }

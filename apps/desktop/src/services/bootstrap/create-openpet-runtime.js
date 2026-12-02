@@ -425,7 +425,8 @@ const createOpenPetRuntime = ({
     createPetBubbleChatWindowManager: factories.createPetBubbleChatWindowManager,
     petMovementPolicy,
     settingsService,
-    appLogService
+    appLogService,
+    companionAudioLeaseService
   })
   const systemTray = factories.createSystemTray?.({
     app,

@@ -14,6 +14,17 @@ const crypto = require('node:crypto')
 const { finalizePackageWithRepair, assertFinalPackageArtifacts } = require('../final-package-workflow')
 const { createBackendStatus, appendDiagnosticRunLog } = require('./identity-lifecycle')
 
+const WINDOWS_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const RETRY_WAIT = new Int32Array(new SharedArrayBuffer(4))
+const renameSyncWithWindowsRetry = (sourcePath, targetPath) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try { fs.renameSync(sourcePath, targetPath); return } catch (error) {
+      if (process.platform !== 'win32' || attempt >= 4 || !WINDOWS_RETRY_CODES.has(error?.code)) throw error
+      Atomics.wait(RETRY_WAIT, 0, 0, 15 * (attempt + 1))
+    }
+  }
+}
+
 const reconcileUnreportedRunningRows = async ({ dataDir, runId, runtime, canonical, profile, actionResults }) => {
   if (typeof runtime?.loadActionCheckpoint !== 'function') return []
   const runningRows = ['running-right', 'running-left']
@@ -328,7 +339,7 @@ const runQualityFirstActionRepair = async ({
       if (acceptedCheckpointBytes) {
         const temporary = `${checkpointFile}.restore-${process.pid}`
         fs.writeFileSync(temporary, acceptedCheckpointBytes)
-        fs.renameSync(temporary, checkpointFile)
+        renameSyncWithWindowsRetry(temporary, checkpointFile)
       }
       retainPreviousAction({ failureCode, message: `Replacement ${normalizedActionId} failed; previous action remains available` })
       appendDiagnosticRunLog({ dataDir, runId, level: 'warn', event: 'quality-first.action.replacement-retained',

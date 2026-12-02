@@ -15,6 +15,17 @@ const bounded = (value, pattern, fieldName) => {
   return normalized
 }
 
+const parseDurationMs = (durationMs) => {
+  if (typeof durationMs === 'boolean' || durationMs === null || durationMs === '') {
+    throw new TypeError('Companion audio durationMs is invalid')
+  }
+  const numeric = Number(durationMs)
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    throw new TypeError('Companion audio durationMs is invalid')
+  }
+  return Math.min(MAX_LEASE_MS, Math.max(MIN_LEASE_MS, Math.trunc(numeric)))
+}
+
 const createCompanionAudioLeaseService = ({
   now = () => Date.now(),
   getSettings = () => ({}),
@@ -72,8 +83,7 @@ const createCompanionAudioLeaseService = ({
     const normalizedSource = bounded(source, OWNER_PATTERN, 'source')
     const normalizedClipId = bounded(clipId, CLIP_PATTERN, 'clipId')
     const normalizedSignalId = bounded(signalId, SIGNAL_PATTERN, 'signalId')
-    const duration = Math.min(MAX_LEASE_MS, Math.max(MIN_LEASE_MS, Math.trunc(Number(durationMs))))
-    if (!Number.isFinite(duration)) throw new TypeError('Companion audio durationMs is invalid')
+    const duration = parseDurationMs(durationMs)
     expire()
     if (lease) {
       if (lease.signalId === normalizedSignalId) return { granted: false, reason: 'duplicate-signal', lease: snapshot() }
@@ -103,14 +113,19 @@ const createCompanionAudioLeaseService = ({
   }
 
   const heartbeat = ({ ownerId, signalId, durationMs = 5000 } = {}) => {
+    if (disposed) return { renewed: false, reason: 'disposed', lease: snapshot() }
     expire()
+    if (!isPlaybackAllowed()) {
+      lease = null
+      clearExpiryTimer()
+      return { renewed: false, reason: 'voice-disabled', lease: snapshot() }
+    }
     if (!lease) return { renewed: false, reason: 'no-lease', lease: snapshot() }
     if (lease.ownerId !== String(ownerId || '').trim() || lease.signalId !== String(signalId || '').trim()) {
       return { renewed: false, reason: 'owner-mismatch', lease: snapshot() }
     }
-    const duration = Number(durationMs)
-    if (!Number.isFinite(duration) || duration < MIN_LEASE_MS) throw new TypeError('Companion audio durationMs is invalid')
-    lease.expiresAt = now() + Math.min(MAX_LEASE_MS, Math.trunc(duration))
+    const duration = parseDurationMs(durationMs)
+    lease.expiresAt = now() + duration
     expire()
     return { renewed: true, reason: 'renewed', lease: snapshot() }
   }

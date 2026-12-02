@@ -53,13 +53,25 @@ const createEmptyStoreState = ({
 const ensureDirectory = (dirPath) => fs.mkdirSync(dirPath, { recursive: true })
 
 const writeStoreStateAtomically = ({ storePath, state }) => {
-  const tmpPath = `${storePath}.tmp`
+  const tmpPath = `${storePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`
   const serializedState = {
     ...state,
     sessions: Array.isArray(state.liveSessions) ? state.liveSessions : []
   }
   fs.writeFileSync(tmpPath, `${JSON.stringify(serializedState, null, 2)}\n`)
-  fs.renameSync(tmpPath, storePath)
+  const retryWait = new Int32Array(new SharedArrayBuffer(4))
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      fs.renameSync(tmpPath, storePath)
+      break
+    } catch (error) {
+      if (process.platform !== 'win32' || attempt >= 4 || !new Set(['EPERM', 'EACCES', 'EBUSY']).has(error?.code)) {
+        try { fs.rmSync(tmpPath, { force: true }) } catch (_) {}
+        throw error
+      }
+      Atomics.wait(retryWait, 0, 0, 15 * (attempt + 1))
+    }
+  }
 }
 
 const buildSessionSummaryFromLegacySession = (session = {}) => {

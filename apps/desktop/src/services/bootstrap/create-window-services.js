@@ -8,7 +8,8 @@ const createWindowServices = ({
   createPetBubbleChatWindowManager,
   petMovementPolicy,
   settingsService,
-  appLogService
+  appLogService,
+  companionAudioLeaseService = null
 }) => {
   let petChatWindowService = null
   let petBubbleChatWindowService = null
@@ -27,6 +28,7 @@ const createWindowServices = ({
     getPetWindow,
     settingsService,
     appLogService,
+    companionAudioLeaseService,
     BrowserWindow,
     screen,
     canShow: () => {

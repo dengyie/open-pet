@@ -203,7 +203,31 @@ const createPetChatWindowManager = ({
     chatWindow.webContents?.send?.(IPC.PET_CHAT_STATE_CHANGED, state)
   }
 
+  let pendingBoundsSaveTimer = null
+  let lastBoundsSaveAt = 0
+  const cancelPendingBoundsSave = () => {
+    if (!pendingBoundsSaveTimer) return
+    clearTimeout(pendingBoundsSaveTimer)
+    pendingBoundsSaveTimer = null
+  }
+  const scheduleSaveBounds = (options = {}) => {
+    const elapsed = Date.now() - lastBoundsSaveAt
+    if (!pendingBoundsSaveTimer && elapsed >= 150) {
+      saveBounds(options)
+      return
+    }
+    cancelPendingBoundsSave()
+    const waitMs = Math.max(16, 150 - Math.max(0, elapsed))
+    pendingBoundsSaveTimer = setTimeout(() => {
+      pendingBoundsSaveTimer = null
+      saveBounds(options)
+    }, waitMs)
+    pendingBoundsSaveTimer.unref?.()
+  }
+
   const saveBounds = ({ source = 'window-event' } = {}) => {
+    cancelPendingBoundsSave()
+    lastBoundsSaveAt = Date.now()
     if (!chatWindow || chatWindow.isDestroyed?.()) return getDesktopChatSettings()
     const bounds = normalizeBounds(chatWindow.getBounds?.())
     if (!bounds) return getDesktopChatSettings()
@@ -328,10 +352,13 @@ const createPetChatWindowManager = ({
     suppressWindowsSystemMenu(chatWindow)
     applyNavigationLock(chatWindow, PET_CHAT_ENTRY_PATH)
     chatWindow.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true })
-    chatWindow.on?.('move', () => saveBounds({ source: 'move' }))
-    chatWindow.on?.('resize', () => saveBounds({ source: 'resize' }))
+    chatWindow.on?.('move', () => scheduleSaveBounds({ source: 'move' }))
+    chatWindow.on?.('resize', () => scheduleSaveBounds({ source: 'resize' }))
     chatWindow.on?.('close', (event) => {
-      if (allowClose) return
+      if (allowClose) {
+        saveBounds({ source: 'window-close' })
+        return
+      }
       event?.preventDefault?.()
       hide({ source: 'window-close' })
     })

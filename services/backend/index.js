@@ -9,7 +9,7 @@ import { createServer } from "node:http"
 import { randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { dirname, join, relative, resolve, sep } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { EVENT_BACKEND_SHUTTING_DOWN, EVENT_PET_PACK_ACTIVATED, EVENT_SETTINGS_CHANGED, SETTINGS_CANONICAL_PATHS, SETTINGS_TRUSTED_PATHS } from "@openpet/contracts"
 
@@ -241,13 +241,24 @@ const getHatchAgent = () => {
 	return runtime.hatchAgent
 }
 
+function isSameOrInsidePath(root, target) {
+	const rel = relative(root, target)
+	if (rel === "") return true
+	if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
+	if (process.platform === "win32") {
+		const left = root.toLowerCase()
+		const right = target.toLowerCase()
+		return right === left || right.startsWith(`${left}${sep}`)
+	}
+	return target === root || target.startsWith(`${root}${sep}`)
+}
+
 function containedFile(root, candidate, label) {
 	const realRoot = fs.realpathSync.native(resolve(root))
 	const target = resolve(candidate)
 	if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new ApiError("VALIDATION_FAILED", `${label} is missing`)
 	const realTarget = fs.realpathSync.native(target)
-	const rel = relative(realRoot, realTarget)
-	if (!rel || rel.startsWith("..") || rel.split(sep)[0] === ".." || resolve(realRoot, rel) !== realTarget) {
+	if (!isSameOrInsidePath(realRoot, realTarget) || realTarget === realRoot) {
 		throw new ApiError("PERMISSION_DENIED", `${label} must stay inside the plugin data directory`)
 	}
 	return realTarget
@@ -266,7 +277,7 @@ function containedRelative(root, value, label) {
 }
 
 function pathIsOutside(root, target) {
-	return target !== root && !target.startsWith(`${root}${sep}`)
+	return !isSameOrInsidePath(root, target)
 }
 
 const initEnvelope = await initPromise.catch((error) => {
@@ -692,20 +703,44 @@ if (!runtime.degraded && runtime.jobs) {
 		fetchImpl: globalThis.fetch, logger,
 	})
 		runtime.ai = createAiService({
-			settings: runtime.settings, secrets: runtime.secrets, fetchImpl: globalThis.fetch, logger, userDataDir: runtime.userDataDir,
-			applyImageConfig: runtime.residentBackend ? undefined : async ({ version, config }) => {
+			settings: {
+				read: () => runtimeSettingsStore.read(),
+				patch: (request, options) => settingsMutationAuthority.patch(request, options),
+			},
+			secrets: runtime.secrets,
+			fetchImpl: globalThis.fetch,
+			logger,
+			userDataDir: runtime.userDataDir,
+			mutationCoordinator: settingsMutationCoordinator,
+			emitSettingsChanged: (name, payload) => {
+				eventHub.publish(name, payload)
+				if (name === "settings.changed") shell.send({ type: "settings.changed", paths: payload.paths, version: payload.version })
+			},
+			applyModelConfig: runtime.residentBackend ? undefined : async ({ path: settingPath, capability, version, config }) => {
+				const modelKey = capability === "videoGeneration" || settingPath === "models.videoGeneration"
+					? "videoGeneration"
+					: "imageGeneration"
 				const reply = await shell.request({
-					type: "settings.apply.request", paths: ["models.imageGeneration"], version,
-					values: { models: { imageGeneration: config } },
+					type: "settings.apply.request",
+					paths: [settingPath],
+					version,
+					values: { models: { [modelKey]: config } },
 				})
-				if (reply?.body?.ok !== true) throw new ApiError("BACKEND_UNAVAILABLE", "Shell could not apply image provider settings")
+				if (reply?.body?.ok !== true) throw new ApiError("BACKEND_UNAVAILABLE", "Shell could not apply model provider settings")
 			},
 		})
 		runtime.queue = createQueue({
 			repo: runtime.jobs,
 			logger,
 			emit: (name, payload) => eventHub.publish(name, payload),
-			onJobTerminal: (job) => {
+			onJobTerminal: (job, meta) => {
+				if (meta?.reason === "queue-timeout" && job?.id) {
+					const expiredInput = privateInputs.get(job.id)
+					privateInputs.delete(job.id)
+					if (job.kind === "actions.import-frames" && typeof expiredInput?.selectionId === "string") {
+						void runtime.actions?.clearSelection?.({ selectionId: expiredInput.selectionId })?.catch?.(() => {})
+					}
+				}
 				if (job?.kind?.startsWith("creator.") || job?.kind?.startsWith("sprite.")) {
 					runtime.creator?.forgetJobInput?.(job.id)
 				}
@@ -775,7 +810,7 @@ if (!runtime.degraded && runtime.jobs) {
 	})
 	// Recovery already persisted queued jobs. Enqueue by id so the queue does
 	// not attempt to insert an existing SQLite row a second time.
-	for (const job of runtime.jobs.list({ status: "queued", limit: 1_000 })) runtime.queue.enqueue(job.id)
+	for (const job of runtime.jobs.list({ status: "queued", limit: 1_000 }).slice().reverse()) runtime.queue.enqueue(job.id)
 	while (true) {
 		const next = runtime.queue.next()
 		if (!next) break

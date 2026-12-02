@@ -1,6 +1,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
+const { isPathInside } = require('./json-file-utils')
 
 const {
   createGrokVideoProvider,
@@ -34,8 +35,7 @@ const containedPath = ({ root, relativePath, label, mustExist = false } = {}) =>
     throw videoServiceError(`${label} must be a safe relative path`)
   }
   const target = path.resolve(rootPath, ...normalized.split('/'))
-  const relative = path.relative(rootPath, target)
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw videoServiceError(`${label} escaped data directory`)
+  if (!isPathInside(rootPath, target, { allowEqual: false })) throw videoServiceError(`${label} escaped data directory`)
   if (mustExist && (!fs.existsSync(target) || !fs.statSync(target).isFile())) throw videoServiceError(`${label} is missing`)
   return target
 }
@@ -48,7 +48,7 @@ const normalizeReference = ({ dataDir, reference } = {}) => {
     : containedPath({ root: dataDir, relativePath, label: 'video reference image', mustExist: true })
   const root = path.resolve(String(dataDir || ''))
   const relative = path.relative(root, filePath)
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+  if (!isPathInside(root, filePath, { allowEqual: false }) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
     throw videoServiceError('video reference image must stay inside Creator data directory')
   }
   return {
@@ -216,7 +216,12 @@ const createVideoGenerationModelService = ({
         const expected = `${dataRelativeDir}/${outputFileName}.task.json`
         if (resumeTask.receiptRelativePath !== expected || !SAFE_FILE_NAME.test(String(output.fileName || ''))) throw new Error('Receipt output mismatch')
         const receipt = containedPath({ root: dataDir, relativePath: expected, label: 'video receipt', mustExist: true })
-        if (fs.realpathSync(receipt) !== path.resolve(fs.realpathSync(dataDir), expected) || fs.lstatSync(receipt).isSymbolicLink()) throw new Error('Receipt path mismatch')
+        const realReceipt = fs.realpathSync(receipt)
+        const expectedRealReceipt = path.resolve(fs.realpathSync(dataDir), expected)
+        const matchesExpected = process.platform === 'win32'
+          ? realReceipt.toLowerCase() === expectedRealReceipt.toLowerCase()
+          : realReceipt === expectedRealReceipt
+        if (!matchesExpected || fs.lstatSync(receipt).isSymbolicLink()) throw new Error('Receipt path mismatch')
       } catch (_) {
         throw videoServiceError('Video resume receipt path is invalid', 'video_recovery_invalid', { retryable: false })
       }

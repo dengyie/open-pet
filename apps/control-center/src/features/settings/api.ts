@@ -291,6 +291,8 @@ export function createSettingsApi(client: ApiClient, fallback: SettingsApi = dem
         requestSchema: v.strictObject({}),
         responseSchema: settingsCursorImportResultSchema,
         body: {},
+        retry: false,
+        timeoutMs: 180_000,
       })
     },
     schema(): Promise<v.InferOutput<typeof settingsSchemaResponseSchema>> {

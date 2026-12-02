@@ -48,6 +48,10 @@ export function createEventHub({
 					client.onDrain = null
 					client.paused = false
 					flush(client)
+					if (!client.paused && client.dropped.size > 0 && client.queue.length < MAX_BUFFERED_FRAMES) {
+						reportDrops(client)
+						flush(client)
+					}
 				}
 				client.sink.once("drain", client.onDrain)
 			}
@@ -75,9 +79,12 @@ export function createEventHub({
 			const [dropped] = index >= 0 ? client.queue.splice(index, 1) : client.queue.splice(0, 1)
 			const topic = dropped?.topic ?? "system"
 			client.dropped.set(topic, (client.dropped.get(topic) ?? 0) + 1)
-			reportDrops(client)
 		}
 		flush(client)
+		if (!client.paused && client.dropped.size > 0 && client.queue.length < MAX_BUFFERED_FRAMES) {
+			reportDrops(client)
+			flush(client)
+		}
 	}
 
 	function publish(name, payload) {

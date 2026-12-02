@@ -126,14 +126,14 @@ export function createQueue({
 			if (!current || current.status !== "queued") return current
 			assertTransition(current.status, "canceled", { jobId: id })
 			const canceled = typeof repo.transition === "function" ? repo.transition(id, "canceled") : current
-			onJobTerminal(canceled)
+			onJobTerminal(canceled, { reason: "queued-cancel" })
 			return canceled
 		}
 		const current = repo.byId(id)
 		if (!current) return null
 		assertTransition(current.status, "canceled", { jobId: id })
 		const canceled = typeof repo.transition === "function" ? repo.transition(id, "canceled") : current
-		onJobTerminal(canceled)
+		onJobTerminal(canceled, { reason: "queued-cancel" })
 		try { emit("job.canceled", { jobId: canceled.id, reason: "queued-cancel" }) } catch {}
 		return canceled
 	}
@@ -147,7 +147,7 @@ export function createQueue({
 			const current = repo.byId(entry.id)
 			if (!current || current.status !== "queued") continue
 			const canceled = typeof repo.transition === "function" ? repo.transition(entry.id, "canceled") : current
-			onJobTerminal(canceled)
+			onJobTerminal(canceled, { reason: "queue-timeout" })
 			// runner.cancel publishes job.canceled; queue expiry must reach clients
 			// the same way, or the job silently flips to canceled with no event.
 			try { emit("job.canceled", { jobId: canceled.id, reason: "queue-timeout" }) } catch {}

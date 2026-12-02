@@ -5,6 +5,20 @@ const { createAiSidecarProxy } = require('../ai-sidecar-proxy')
 const { createPetIntentDispatcher } = require('../pet-service')
 const { createCompanionIntentBroker: createDefaultCompanionIntentBroker } = require('../companion-intent-broker-service')
 const { SETTINGS_CHANGED } = require('../settings-service')
+const { writeJsonAtomic } = require('../json-file-utils')
+const { getLegacyPetAnimations } = require('../../pet/pet-pack/loader')
+
+const isAsarOrPackagedPath = (app, targetPath) => Boolean(
+  app?.isPackaged === true ||
+  /(?:^|[\\/])[^\\/]+\.asar(?:$|[\\/])/i.test(String(targetPath || ''))
+)
+
+const isReadOnlyWriteError = (error) => (
+  error?.code === 'ENOTDIR' ||
+  error?.code === 'EROFS' ||
+  error?.code === 'EACCES' ||
+  error?.code === 'EPERM'
+)
 
 const createCoreServices = ({
   app,
@@ -50,18 +64,59 @@ const createCoreServices = ({
     ? createCompanionAudioLeaseService({ getSettings: () => settingsService.get() })
     : null
 
+  const userDataDir = app.getPath('userData')
+  const legacyOverlayRoot = path.join(userDataDir, 'legacy-cat')
+  const legacyOverlayCatDir = path.join(legacyOverlayRoot, 'cat_anime')
+  const bundledCatDir = path.join(projectRoot, 'cat_anime')
+  let forceOverlayRoot = isAsarOrPackagedPath(app, projectRoot) || fs.existsSync(path.join(legacyOverlayCatDir, 'animations.json'))
+  const ensureMutableLegacyCatDir = () => {
+    forceOverlayRoot = true
+    const targetAnimations = path.join(legacyOverlayCatDir, 'animations.json')
+    if (fs.existsSync(targetAnimations)) return legacyOverlayCatDir
+    fs.mkdirSync(legacyOverlayCatDir, { recursive: true })
+    if (fs.existsSync(path.join(bundledCatDir, 'animations.json'))) {
+      fs.cpSync(bundledCatDir, legacyOverlayCatDir, { recursive: true })
+    }
+    return legacyOverlayCatDir
+  }
+  const resolveLegacyRootPath = () => {
+    if (forceOverlayRoot || fs.existsSync(path.join(legacyOverlayCatDir, 'animations.json'))) {
+      return legacyOverlayRoot
+    }
+    return projectRoot
+  }
+
   let catalogService = null
   const petPackService = createPetPackService({
     settingsService,
-    userPacksDir: path.join(app.getPath('userData'), 'pet-packs'),
+    userPacksDir: path.join(userDataDir, 'pet-packs'),
     projectRoot,
+    resolveLegacyRootPath,
+    loadLegacyAnimations: () => {
+      const overlayConfig = path.join(legacyOverlayCatDir, 'animations.json')
+      if (forceOverlayRoot || fs.existsSync(overlayConfig)) {
+        return getLegacyPetAnimations({ configPath: overlayConfig })
+      }
+      return getLegacyPetAnimations({ configPath: path.join(bundledCatDir, 'animations.json') })
+    },
     getPetPackBlockStatus: (candidate) => catalogService?.getPetPackBlockStatus(candidate) || { blocked: false, reasons: [] }
   })
   const actionService = createActionService({
     petPackService,
     saveLegacyAnimations: (config) => {
-      const configPath = path.join(projectRoot, 'cat_anime', 'animations.json')
-      fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
+      if (forceOverlayRoot) {
+        ensureMutableLegacyCatDir()
+        writeJsonAtomic(path.join(legacyOverlayCatDir, 'animations.json'), config)
+        return config
+      }
+      const configPath = path.join(bundledCatDir, 'animations.json')
+      try {
+        writeJsonAtomic(configPath, config)
+      } catch (error) {
+        if (!isReadOnlyWriteError(error)) throw error
+        ensureMutableLegacyCatDir()
+        writeJsonAtomic(path.join(legacyOverlayCatDir, 'animations.json'), config)
+      }
       return config
     }
   })
@@ -155,11 +210,15 @@ const createCoreServices = ({
   })
   const localHttpService = createLocalHttpService({ petService, settingsService })
   const petMovementPolicy = createPetMovementPolicy({ screen })
-  const createLegacyActionImportService = () => createActionImportService({
-    framesRoot: path.join(projectRoot, 'cat_anime', 'flames'),
-    spritesDir: path.join(projectRoot, 'cat_anime', 'sprites'),
-    configPath: path.join(projectRoot, 'cat_anime', 'animations.json')
-  })
+  const createLegacyActionImportService = () => {
+    const useOverlay = forceOverlayRoot || fs.existsSync(path.join(legacyOverlayCatDir, 'animations.json'))
+    const legacyBase = useOverlay ? ensureMutableLegacyCatDir() : bundledCatDir
+    return createActionImportService({
+      framesRoot: path.join(legacyBase, 'flames'),
+      spritesDir: path.join(legacyBase, 'sprites'),
+      configPath: path.join(legacyBase, 'animations.json')
+    })
+  }
   const createActiveActionImportService = () => {
     const activePack = petPackService.getActivePetPack?.()
     if (!activePack) return createLegacyActionImportService()

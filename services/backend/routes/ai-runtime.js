@@ -125,14 +125,23 @@ export function registerAiRuntimeRoutes(router, { getDomain, getImageDomain, she
     const ai = domain()
     await ai.requirePack()
     if (ctx.query.conversationId !== undefined) return talk(ctx, "getConversation", [ctx.query.conversationId])
-    sendSuccess(ctx, Object.entries(ai.store.getState().conversations).map(([key, value]) => ({ ...value, key })))
+    return talk(ctx, "listConversations", [{
+      entrypoint: typeof ctx.query.entrypoint === "string" && ctx.query.entrypoint ? ctx.query.entrypoint : "control-center",
+      petPackId: typeof ctx.query.petPackId === "string" ? ctx.query.petPackId : "",
+    }])
   })
   router.get("/ai/conversations/:id", (ctx) => talk(ctx, "getConversation", [ctx.params.id]))
-  router.delete("/ai/conversations/:id", (ctx) => {
+  router.delete("/ai/conversations/:id", async (ctx) => {
     const ai = domain()
-    const cleared = ai.store.clearConversation(ctx.params.id)
-    ai.publishSnapshot()
-    sendSuccess(ctx, { cleared })
+    await ai.requirePack()
+    try {
+      const result = await ai.invokeTalk("deleteConversation", ctx.params.id)
+      ai.publishSnapshot()
+      sendSuccess(ctx, result && typeof result === "object" ? result : { deleted: true })
+    } catch (error) {
+      if (error?.code === "NOT_FOUND") throw new ApiError("NOT_FOUND", error.message)
+      throw error
+    }
   })
   router.get("/ai/traces", (ctx) => talk(ctx, "getLatestTraceSummary", [ctx.query]))
   router.post("/ai/traces/export", (ctx) => talk(ctx, "exportTrace", [object(ctx.body)]))

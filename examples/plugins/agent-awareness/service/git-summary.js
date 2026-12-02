@@ -63,7 +63,8 @@ const runGit = ({ cwd, args, spawnSync = childProcess.spawnSync }) => {
     cwd,
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 1500
+    timeout: 1500,
+    windowsHide: true
   })
   if (result.status !== 0) return ''
   return String(result.stdout || '').trim()

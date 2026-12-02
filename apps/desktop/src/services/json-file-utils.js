@@ -37,6 +37,40 @@ const renameWithWindowsRetrySync = (sourcePath, targetPath, {
   }
 }
 
+const rmSyncWithWindowsRetry = (targetPath, {
+  recursive = true,
+  force = true,
+  platform = process.platform,
+  rmSync = fs.rmSync,
+  maxRetries = 6
+} = {}) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      rmSync(targetPath, { recursive, force })
+      return
+    } catch (error) {
+      if (platform !== 'win32' || attempt >= maxRetries || !WINDOWS_RENAME_RETRYABLE_CODES.has(error?.code)) {
+        throw error
+      }
+      Atomics.wait(WINDOWS_RENAME_WAIT_BUFFER, 0, 0, 15 * (attempt + 1))
+    }
+  }
+}
+
+const isPathInside = (rootPath, targetPath, { allowEqual = true, platform = process.platform } = {}) => {
+  const resolvedRoot = path.resolve(rootPath)
+  const resolvedTarget = path.resolve(targetPath)
+  const rel = path.relative(resolvedRoot, resolvedTarget)
+  if (rel === '') return allowEqual
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false
+  if (platform === 'win32') {
+    const left = resolvedRoot.toLowerCase()
+    const right = resolvedTarget.toLowerCase()
+    return (allowEqual && right === left) || right.startsWith(`${left}${path.sep}`)
+  }
+  return (allowEqual && resolvedTarget === resolvedRoot) || resolvedTarget.startsWith(`${resolvedRoot}${path.sep}`)
+}
+
 /**
  * 原子写入 JSON 文件。
  *
@@ -63,5 +97,7 @@ const writeJsonAtomic = (filePath, value) => {
 
 module.exports = {
   renameWithWindowsRetrySync,
+  rmSyncWithWindowsRetry,
+  isPathInside,
   writeJsonAtomic
 }

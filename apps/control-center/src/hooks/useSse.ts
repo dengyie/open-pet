@@ -66,6 +66,8 @@ class SseManager {
   private nextListener = 1
   private state: SseState = 'idle'
   private lastEventId: string | null = null
+  private lastBackendKey: string | null = null
+  private hadDisconnection = false
   private running = false
   private enabled = false
   private controller: AbortController | null = null
@@ -74,7 +76,12 @@ class SseManager {
   private topicsKey = 'system'
 
   constructor() {
-    backendBridge()?.onChanged?.(() => {
+    backendBridge()?.onChanged?.((backend) => {
+      const nextKey = backend?.baseUrl && backend.sessionToken ? `${backend.baseUrl}|${backend.sessionToken}` : ''
+      if (this.lastBackendKey !== null && nextKey && nextKey !== this.lastBackendKey) {
+        this.lastEventId = null
+        this.hadDisconnection = true
+      }
       this.retryIndex = 0
       this.reconnect()
     })
@@ -142,11 +149,18 @@ class SseManager {
       while (this.enabled && this.listeners.size > 0) {
         const backend = this.runtime.getBackend()
         if (!backend) {
+          if (this.lastBackendKey !== null) this.hadDisconnection = true
           this.notifyState('unavailable')
           await this.delay(SSE_RECONNECT_BACKOFF_MS[Math.min(this.retryIndex, SSE_RECONNECT_BACKOFF_MS.length - 1)] ?? 10_000)
           this.retryIndex = Math.min(this.retryIndex + 1, SSE_RECONNECT_BACKOFF_MS.length - 1)
           continue
         }
+        const backendKey = `${backend.baseUrl}|${backend.sessionToken}`
+        if (this.lastBackendKey !== null && backendKey !== this.lastBackendKey) {
+          this.lastEventId = null
+          this.hadDisconnection = true
+        }
+        this.lastBackendKey = backendKey
         this.notifyState(this.retryIndex ? 'reconnecting' : 'connecting')
         const controller = new AbortController()
         this.controller = controller
@@ -167,6 +181,10 @@ class SseManager {
           if (!response.ok || !response.body) throw new Error(`SSE HTTP ${response.status}`)
           this.retryIndex = 0
           this.notifyState('open')
+          if (this.hadDisconnection) {
+            this.hadDisconnection = false
+            void queryClient.invalidateQueries()
+          }
           armSilence()
           const reader = response.body.getReader()
           const decoder = new TextDecoder()
@@ -194,6 +212,7 @@ class SseManager {
           }
         } catch {
           if (this.enabled && this.listeners.size > 0 && controller.signal.reason !== RECONNECT) {
+            this.hadDisconnection = true
             if (silenceTimer) (this.runtime.clearTimeout ?? clearTimeout)(silenceTimer)
             const delayMs = SSE_RECONNECT_BACKOFF_MS[Math.min(this.retryIndex, SSE_RECONNECT_BACKOFF_MS.length - 1)] ?? 10_000
             this.retryIndex = Math.min(this.retryIndex + 1, SSE_RECONNECT_BACKOFF_MS.length - 1)

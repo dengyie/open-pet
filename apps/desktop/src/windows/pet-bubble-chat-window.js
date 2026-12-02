@@ -2,6 +2,7 @@ const path = require('path')
 const electron = require('electron')
 const { IPC } = require('../shared/ipc-channels')
 const { PET_VIEWPORT, applyNavigationLock, suppressWindowsSystemMenu } = require('./window')
+const { isWithinQuietHours, normalizeCompanionSettings } = require('../services/companion-settings')
 
 const projectRoot = path.resolve(__dirname, '../../../..')
 const PET_BUBBLE_CHAT_ENTRY_PATH = path.join(projectRoot, 'apps', 'desktop', 'src', 'windows', 'pet-bubble-chat', 'index.html')
@@ -397,6 +398,7 @@ const createPetBubbleChatWindowManager = ({
   BrowserWindow = electron.BrowserWindow,
   screen = electron.screen,
   appLogService,
+  companionAudioLeaseService = null,
   canShow = () => true,
   onShow = () => {}
 } = {}) => {
@@ -410,6 +412,7 @@ const createPetBubbleChatWindowManager = ({
   let lastConversationMessages = []
   let lastPetBoundsSnapshot = null
   let syncingWindowBounds = false
+  let activeVoiceLease = null
   const dialogueVisibility = new Map()
   let state = {
     mode: 'speech',
@@ -419,6 +422,7 @@ const createPetBubbleChatWindowManager = ({
     autoPinned: false,
     interacting: false,
     message: null,
+    voiceUtterance: null,
     items: [],
     noticeItems: [],
     transientDialogueItems: [],
@@ -533,11 +537,50 @@ const createPetBubbleChatWindowManager = ({
     return getState()
   }
 
+  const releaseActiveVoiceLease = () => {
+    if (!activeVoiceLease) return
+    const current = activeVoiceLease
+    activeVoiceLease = null
+    try {
+      companionAudioLeaseService?.release?.(current)
+    } catch (_) {}
+  }
+
+  const resolveVoiceUtterance = (message, rawRequestId = '') => {
+    if (!message || message.role === 'user' || !message.text) return null
+    const companion = normalizeCompanionSettings(settingsService.get?.()?.companion)
+    if (!companion.enabled || !companion.voice?.enabled || isWithinQuietHours(companion)) return null
+    const text = String(message.text || '').trim().slice(0, 240)
+    if (!text) return null
+    const rawId = String(rawRequestId || message.id || `${Date.now()}`).replace(/[^a-zA-Z0-9:_-]/g, '-').slice(0, 110)
+    const signalId = `voice:${rawId || Date.now()}`
+    if (typeof companionAudioLeaseService?.request === 'function') {
+      releaseActiveVoiceLease()
+      const safeSource = String(message.source || 'pet-speech').replace(/[^a-zA-Z0-9:_-]/g, '-').slice(0, 63) || 'pet-speech'
+      try {
+        const decision = companionAudioLeaseService.request({
+          ownerId: 'pet-bubble-chat',
+          role: 'desktop-pet',
+          source: safeSource,
+          clipId: 'tts-utterance',
+          signalId,
+          durationMs: clamp(Math.max(2000, text.length * 160), 2000, 30000)
+        })
+        if (!decision?.granted) return null
+        activeVoiceLease = { ownerId: 'pet-bubble-chat', signalId }
+      } catch (_) {
+        return null
+      }
+    }
+    return { id: signalId, text }
+  }
+
   const hide = ({ source = 'pet-bubble-chat' } = {}) => {
     clearHideTimer('hide')
     clearHistoryTimer()
+    releaseActiveVoiceLease()
     if (bubbleWindow && !bubbleWindow.isDestroyed?.()) bubbleWindow.hide?.()
-    patchState({ visible: false, interacting: false, pinned: false, autoPinned: false, hitTestInteractive: false })
+    patchState({ visible: false, interacting: false, pinned: false, autoPinned: false, hitTestInteractive: false, voiceUtterance: null })
     applyHitTestMode(false)
     recordLog({
       level: 'info',
@@ -1165,12 +1208,14 @@ const createPetBubbleChatWindowManager = ({
     const win = ensureWindow()
     if (!state.visible) patchState({ anchorMode: BUBBLE_ANCHOR_MODE.ANCHORED, placement: '' })
     syncToPetWindow()
+    const voiceUtterance = resolveVoiceUtterance(message, payload?.requestId)
     patchState({
       message: {
         ...(state.message || {}),
         ...message,
         requestId: typeof payload?.requestId === 'string' ? payload.requestId.slice(0, 120) : (state.message?.requestId || '')
       },
+      voiceUtterance,
       visible: true
     })
     notifyShown(mode, message.source || 'pet-speech')

@@ -4,12 +4,30 @@ const path = require('path')
 const fs = require('fs')
 const { sha256File } = require('./generation-records')
 
+const WINDOWS_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const RETRY_WAIT = new Int32Array(new SharedArrayBuffer(4))
+const renameWithRetrySync = (src, dst) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try { fs.renameSync(src, dst); return } catch (error) {
+      if (process.platform !== 'win32' || attempt >= 4 || !WINDOWS_RETRY_CODES.has(error?.code)) throw error
+      Atomics.wait(RETRY_WAIT, 0, 0, 15 * (attempt + 1))
+    }
+  }
+}
+const isInsideRoot = (root, candidate) => {
+  const rel = path.relative(root, candidate)
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false
+  return process.platform === 'win32'
+    ? candidate.toLowerCase().startsWith(`${root.toLowerCase()}${path.sep}`)
+    : candidate.startsWith(`${root}${path.sep}`)
+}
+
 const createQualityFirstRecoveryBundle = async ({ dataDir, run, actionResults = {}, reason = 'idle_generation_failed' } = {}) => {
   const root = path.resolve(String(dataDir || ''))
   const runId = String(run?.runId || '').trim()
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(runId)) throw new Error('Quality-first recovery runId is invalid')
   const runDir = path.resolve(root, 'runs', runId)
-  if (!runDir.startsWith(`${root}${path.sep}`) || !fs.existsSync(runDir)) throw new Error('Quality-first recovery run does not exist')
+  if (!isInsideRoot(root, runDir) || !fs.existsSync(runDir)) throw new Error('Quality-first recovery run does not exist')
   const files = []
   const visit = (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -44,7 +62,7 @@ const createQualityFirstRecoveryBundle = async ({ dataDir, run, actionResults = 
   const temporaryPath = `${outputPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
   try {
     fs.writeFileSync(temporaryPath, `${JSON.stringify(manifest, null, 2)}\n`)
-    fs.renameSync(temporaryPath, outputPath)
+    renameWithRetrySync(temporaryPath, outputPath)
   } finally {
     try {
       if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath)
