@@ -2,6 +2,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const sharp = require('./sharp-compat')
+const { renameWithWindowsRetrySync } = require('./fs-utils')
 
 const { getSpriteLayout } = require('./action-sheet-layout')
 const { OFFICIAL_FULL_PET_ROWS } = require('./full-pet-row-contract')
@@ -181,7 +182,7 @@ const writeBoard = async ({ width, height, outputPath, rendered }) => {
     .composite(rendered.map((entry) => entry.composite))
     .png()
     .toFile(temporaryPath)
-  fs.renameSync(temporaryPath, resolvedOutputPath)
+  renameWithWindowsRetrySync(temporaryPath, resolvedOutputPath)
   const regions = rendered.map((entry) => entry.record)
   const metadataPath = resolvedOutputPath.replace(/\.png$/i, '.json')
   const metadata = { version: 1, width, height, sha256: sha256File(resolvedOutputPath), regions }

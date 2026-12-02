@@ -63,7 +63,8 @@ const createPluginProcessEnv = ({
   runAsNode = false
 } = {}) => {
   const nextEnv = {}
-  if (env.PATH) nextEnv.PATH = env.PATH
+  const pathValue = env.PATH ?? env.Path ?? env.path
+  if (pathValue) nextEnv.PATH = pathValue
   if (runAsNode) nextEnv.ELECTRON_RUN_AS_NODE = '1'
   const nodePathEntries = new Set()
   const rawNodePath = typeof env.NODE_PATH === 'string' ? env.NODE_PATH : ''

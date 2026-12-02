@@ -26,12 +26,18 @@ const isSafeRunId = (value) => SAFE_RUN_ID_PATTERN.test(normalizeText(value))
 
 const isSafePathSegment = (value) => SAFE_PATH_SEGMENT_PATTERN.test(normalizeText(value))
 
+const isRelativeInside = (rootPath, targetPath) => {
+  const left = process.platform === 'win32' ? rootPath.toLowerCase() : rootPath
+  const right = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath
+  const relative = path.relative(left, right)
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
 const isPathInsideDirectory = ({ rootPath, targetPath, requireExisting = false }) => {
   try {
     const root = path.resolve(rootPath)
     const target = path.resolve(targetPath)
-    const relative = path.relative(root, target)
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return false
+    if (!isRelativeInside(root, target)) return false
     if (!requireExisting) return true
     if (!fs.existsSync(root) || !fs.existsSync(target)) return false
     const rootStat = fs.lstatSync(root)
@@ -39,8 +45,7 @@ const isPathInsideDirectory = ({ rootPath, targetPath, requireExisting = false }
     if (rootStat.isSymbolicLink() || targetStat.isSymbolicLink()) return false
     const realRoot = fs.realpathSync.native(root)
     const realTarget = fs.realpathSync.native(target)
-    const realRelative = path.relative(realRoot, realTarget)
-    return realRelative !== '..' && !realRelative.startsWith(`..${path.sep}`) && !path.isAbsolute(realRelative)
+    return isRelativeInside(realRoot, realTarget)
   } catch (_) {
     return false
   }

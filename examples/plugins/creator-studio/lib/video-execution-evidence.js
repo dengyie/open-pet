@@ -1,6 +1,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
+const { renameWithWindowsRetrySync } = require('./fs-utils')
 
 const hashFile = target => crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex')
 const safeTaskId = value => /^[a-zA-Z0-9_-]{1,256}$/.test(String(value || '')) ? String(value) : ''
@@ -83,7 +84,7 @@ const createVideoExecutionEvidence = ({ dataDir, relativeDir, request, providerT
     }
     const temporaryPath = `${manifestPath}.tmp`
     fs.writeFileSync(temporaryPath, `${JSON.stringify(record, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-    fs.renameSync(temporaryPath, manifestPath)
+    renameWithWindowsRetrySync(temporaryPath, manifestPath)
   }
   const snapshot = () => ({
     promptRelativePath: relativePath(promptPath),

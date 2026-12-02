@@ -2475,9 +2475,10 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
           let forcedStop = false
           if (runtime.status === 'stopping') {
             forcedStop = /force kill/i.test(String(runtime.error || ''))
+            const windowsTaskkillExit = process.platform === 'win32' && Number(code) === 1 && !signal
             runtime.status = forcedStop
               ? 'failed'
-              : (Number.isFinite(Number(code)) && Number(code) !== 0 && !signal ? 'failed' : 'stopped')
+              : (Number.isFinite(Number(code)) && Number(code) !== 0 && !signal && !windowsTaskkillExit ? 'failed' : 'stopped')
           } else if (runtime.status === 'running') {
             runtime.status = code === 0 && !signal ? 'exited' : 'failed'
           }

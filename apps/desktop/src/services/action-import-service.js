@@ -1,12 +1,15 @@
 const fs = require('fs')
 const path = require('path')
+const { renameWithWindowsRetrySync, writeJsonAtomic } = require('./json-file-utils')
+
+const RM_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }
 
 const isSafeActionId = (actionId) => /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(actionId || '')
 
 const loadSpriteGenerator = () => require('./sprite-generator')
 
 const copyDirectory = (sourceDir, targetDir) => {
-  fs.rmSync(targetDir, { recursive: true, force: true })
+  fs.rmSync(targetDir, RM_OPTIONS)
   fs.mkdirSync(targetDir, { recursive: true })
   fs.cpSync(sourceDir, targetDir, { recursive: true })
 }
@@ -14,8 +17,8 @@ const copyDirectory = (sourceDir, targetDir) => {
 const moveIfExists = (sourcePath, targetPath) => {
   if (!fs.existsSync(sourcePath)) return false
   fs.mkdirSync(path.dirname(targetPath), { recursive: true })
-  fs.rmSync(targetPath, { recursive: true, force: true })
-  fs.renameSync(sourcePath, targetPath)
+  fs.rmSync(targetPath, RM_OPTIONS)
+  renameWithWindowsRetrySync(sourcePath, targetPath)
   return true
 }
 
@@ -30,8 +33,7 @@ const createActionImportService = ({
   const configRoot = path.dirname(configPath)
 
   const writeCurrentConfig = (config) => {
-    fs.mkdirSync(path.dirname(configPath), { recursive: true })
-    fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf-8')
+    writeJsonAtomic(configPath, config)
   }
 
   const readCurrentConfig = () => {
@@ -62,7 +64,9 @@ const createActionImportService = ({
     }
     const targetPath = path.resolve(configRoot, normalized)
     const rootPath = path.resolve(configRoot)
-    if (targetPath !== rootPath && !targetPath.startsWith(`${rootPath}${path.sep}`)) {
+    const compareTarget = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath
+    const compareRoot = process.platform === 'win32' ? rootPath.toLowerCase() : rootPath
+    if (compareTarget !== compareRoot && !compareTarget.startsWith(`${compareRoot}${path.sep}`)) {
       throw new Error(`${fieldName} must stay inside the pet pack directory`)
     }
     return targetPath
@@ -211,8 +215,8 @@ const createActionImportService = ({
         writeCurrentConfig({ ...currentConfig, ...config })
         return { ...config, importedAction }
       } catch (error) {
-        if (copiedFrames) fs.rmSync(targetDir, { recursive: true, force: true })
-        fs.rmSync(importedSpritePath, { recursive: true, force: true })
+        if (copiedFrames) fs.rmSync(targetDir, RM_OPTIONS)
+        fs.rmSync(importedSpritePath, RM_OPTIONS)
         throw error
       }
     }
@@ -272,12 +276,12 @@ const createActionImportService = ({
 
     try {
       const result = await regenerate()
-      fs.rmSync(backupRoot, { recursive: true, force: true })
+      fs.rmSync(backupRoot, RM_OPTIONS)
       return result
     } catch (error) {
       if (movedFrames) moveIfExists(backupFramesDir, targetDir)
       if (movedSprite) moveIfExists(backupSpritePath, spritePath)
-      fs.rmSync(backupRoot, { recursive: true, force: true })
+      fs.rmSync(backupRoot, RM_OPTIONS)
       throw error
     }
   }
@@ -319,12 +323,12 @@ const createActionImportService = ({
           : {})
       }
       writeCurrentConfig(nextConfig)
-      fs.rmSync(backupRoot, { recursive: true, force: true })
+      fs.rmSync(backupRoot, RM_OPTIONS)
       return toActionConfig(nextConfig)
     } catch (error) {
       if (movedFrames) moveIfExists(backupFramesDir, targetDir)
       if (movedSprite) moveIfExists(backupSpritePath, spritePath)
-      fs.rmSync(backupRoot, { recursive: true, force: true })
+      fs.rmSync(backupRoot, RM_OPTIONS)
       throw error
     }
   }

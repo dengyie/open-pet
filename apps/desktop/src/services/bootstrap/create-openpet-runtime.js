@@ -171,11 +171,20 @@ const createOpenPetRuntime = ({
     onCreatorRequest: async ({ operation, payload = {} }, { signal } = {}) => {
       switch (operation) {
         case 'pick-reference': {
-          const selected = await dialog.showOpenDialog({
+          const dialogOptions = {
             title: '选择 Creator 参考图片',
             properties: ['openFile'],
             filters: [{ name: 'Reference Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
-          })
+          }
+          const ownerWin = getPetWindow()?.settingsWindow
+          const hasNativeOwner = Boolean(
+            ownerWin &&
+            !ownerWin.isDestroyed?.() &&
+            typeof ownerWin.getNativeWindowHandle === 'function'
+          )
+          const selected = hasNativeOwner
+            ? await dialog.showOpenDialog(ownerWin, dialogOptions)
+            : await dialog.showOpenDialog(dialogOptions)
           if (selected?.canceled || !selected?.filePaths?.[0]) {
             return { canceled: true, referenceToken: '', fileName: '' }
           }

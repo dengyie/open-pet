@@ -416,6 +416,7 @@ export function createBackendHost(options = {}) {
 				env: { ...process.env, OPENPET_REMOTE_BACKEND: "1" },
 				stdio: ["ignore", "inherit", "inherit", "ipc"],
 				serialization: "advanced",
+				windowsHide: true,
 			})
 			active.child = child
 			let startupSettled = false

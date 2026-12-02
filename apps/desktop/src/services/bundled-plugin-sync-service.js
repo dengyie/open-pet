@@ -2,6 +2,10 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const { normalizePluginManifest } = require('./plugins/manifest')
+const { renameWithWindowsRetrySync } = require('./json-file-utils')
+
+const WINDOWS_SYNC_CONTENTION_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EEXIST', 'ENOTEMPTY'])
+const RM_OPTIONS = { recursive: true, force: true, maxRetries: 6, retryDelay: 40 }
 
 const ensureDirectory = (dirPath) => fs.mkdirSync(dirPath, { recursive: true })
 
@@ -69,30 +73,47 @@ const isRecoverableRecursiveCopyError = (error) => (
 )
 
 const copyDirectory = (sourceDir, targetDir) => {
-  fs.rmSync(targetDir, { recursive: true, force: true })
   ensureDirectory(path.dirname(targetDir))
+  const stagingDir = `${targetDir}.staging-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+  fs.rmSync(stagingDir, RM_OPTIONS)
   try {
-    fs.cpSync(sourceDir, targetDir, { recursive: true })
-  } catch (error) {
-    if (!isRecoverableRecursiveCopyError(error)) throw error
-    fs.rmSync(targetDir, { recursive: true, force: true })
-    copyDirectoryContents(sourceDir, targetDir)
+    try {
+      fs.cpSync(sourceDir, stagingDir, { recursive: true })
+    } catch (error) {
+      if (!isRecoverableRecursiveCopyError(error)) throw error
+      fs.rmSync(stagingDir, RM_OPTIONS)
+      copyDirectoryContents(sourceDir, stagingDir)
+    }
+    fs.rmSync(targetDir, RM_OPTIONS)
+    renameWithWindowsRetrySync(stagingDir, targetDir)
+  } finally {
+    try {
+      if (fs.existsSync(stagingDir)) fs.rmSync(stagingDir, RM_OPTIONS)
+    } catch (_) {}
   }
+}
+
+const sameResolvedPath = (leftPath, rightPath) => {
+  const left = path.resolve(leftPath)
+  const right = path.resolve(rightPath)
+  return process.platform === 'win32'
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right
 }
 
 const removeStaleCopies = ({ pluginDir, pluginId, targetDir }) => {
   if (!fs.existsSync(pluginDir)) return []
   const removed = []
   for (const entry of fs.readdirSync(pluginDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue
+    if (!entry.isDirectory() || entry.name.includes('.staging-')) continue
     const candidateDir = path.join(pluginDir, entry.name)
-    if (path.resolve(candidateDir) === path.resolve(targetDir)) continue
+    if (sameResolvedPath(candidateDir, targetDir)) continue
     const manifestPath = path.join(candidateDir, 'plugin.json')
     if (!fs.existsSync(manifestPath)) continue
     try {
       const manifest = readPluginManifest(candidateDir)
       if (manifest.id === pluginId) {
-        fs.rmSync(candidateDir, { recursive: true, force: true })
+        fs.rmSync(candidateDir, RM_OPTIONS)
         removed.push(candidateDir)
       }
     } catch (_) {
@@ -177,8 +198,18 @@ const syncBundledPlugins = ({ pluginDir, bundledPluginDirs = [], settingsService
     })
 
     if (sourceHash !== targetHash || removed.length) {
-      copyDirectory(bundledPluginDir, targetDir)
-      synced.push({ pluginId: manifest.id, targetDir, packageHash: sourceHash, removed })
+      try {
+        copyDirectory(bundledPluginDir, targetDir)
+        synced.push({ pluginId: manifest.id, targetDir, packageHash: sourceHash, removed })
+      } catch (error) {
+        let concurrentHash = ''
+        if (fs.existsSync(targetDir)) {
+          try { concurrentHash = getDirectoryPackageHash(targetDir) } catch (_) { concurrentHash = '' }
+        }
+        if (!WINDOWS_SYNC_CONTENTION_CODES.has(error?.code) || concurrentHash !== sourceHash) {
+          throw error
+        }
+      }
     }
     if (sourceHash !== targetHash || removed.length || metadataRefreshNeeded) {
       saveBundledPluginMetadata({ settingsService, manifest, pluginId: manifest.id, packageHash: sourceHash })
