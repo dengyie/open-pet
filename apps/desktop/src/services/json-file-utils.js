@@ -58,17 +58,20 @@ const rmSyncWithWindowsRetry = (targetPath, {
 }
 
 const isPathInside = (rootPath, targetPath, { allowEqual = true, platform = process.platform } = {}) => {
-  const resolvedRoot = path.resolve(rootPath)
-  const resolvedTarget = path.resolve(targetPath)
-  const rel = path.relative(resolvedRoot, resolvedTarget)
+  const pathImpl = platform === 'win32' ? path.win32 : path.posix
+  const resolvedRoot = pathImpl.resolve(rootPath)
+  const resolvedTarget = pathImpl.resolve(targetPath)
+  const rel = pathImpl.relative(resolvedRoot, resolvedTarget)
   if (rel === '') return allowEqual
-  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false
+  if (rel === '..' || rel.startsWith(`..${pathImpl.sep}`) || pathImpl.isAbsolute(rel)) return false
   if (platform === 'win32') {
     const left = resolvedRoot.toLowerCase()
     const right = resolvedTarget.toLowerCase()
-    return (allowEqual && right === left) || right.startsWith(`${left}${path.sep}`)
+    const rootWithSep = left.endsWith(pathImpl.sep) ? left : `${left}${pathImpl.sep}`
+    return (allowEqual && right === left) || right.startsWith(rootWithSep)
   }
-  return (allowEqual && resolvedTarget === resolvedRoot) || resolvedTarget.startsWith(`${resolvedRoot}${path.sep}`)
+  const rootWithSep = resolvedRoot.endsWith(pathImpl.sep) ? resolvedRoot : `${resolvedRoot}${pathImpl.sep}`
+  return (allowEqual && resolvedTarget === resolvedRoot) || resolvedTarget.startsWith(rootWithSep)
 }
 
 /**
