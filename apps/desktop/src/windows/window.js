@@ -210,6 +210,17 @@ const applyNavigationLock = (win, allowedEntryPath) => {
   return win
 }
 
+const WM_INITMENU = 0x0116
+
+const suppressWindowsSystemMenu = (win, platform = process.platform) => {
+  if (platform !== 'win32' || typeof win?.hookWindowMessage !== 'function') return win
+  win.hookWindowMessage(WM_INITMENU, () => {
+    win.setEnabled?.(false)
+    win.setEnabled?.(true)
+  })
+  return win
+}
+
 const createWindow = ({ load = true, BrowserWindow = electron.BrowserWindow, screen = electron.screen, homeAnchor } = {}) => {
   const placement = getPetPlacement(screen, homeAnchor)
   const petWindow = new BrowserWindow({
@@ -217,6 +228,9 @@ const createWindow = ({ load = true, BrowserWindow = electron.BrowserWindow, scr
     frame: false,
     transparent: true,
     resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
     hasShadow: false,
     alwaysOnTop: true,
     skipTaskbar: true,
@@ -231,6 +245,7 @@ const createWindow = ({ load = true, BrowserWindow = electron.BrowserWindow, scr
   petWindow[PET_SCREEN] = screen
   petWindow[RESIZE_ANCHOR] = placement.anchor
   petWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  suppressWindowsSystemMenu(petWindow)
   applyNavigationLock(petWindow, PET_ENTRY_PATH)
   if (load) loadPetWindow(petWindow)
 
@@ -254,7 +269,10 @@ const createSettingsWindow = (petWindow, { BrowserWindow = electron.BrowserWindo
     alwaysOnTop: false,
     backgroundColor: '#f5f5f5',
     hasShadow: true,
-    ...(process.platform === 'win32' ? { icon: path.join(projectRoot, 'build', 'icon.ico') } : {}),
+    ...(process.platform === 'win32' ? {
+      icon: path.join(projectRoot, 'build', 'icon.ico'),
+      autoHideMenuBar: true
+    } : {}),
     title: 'OpenPet Control Center',
     webPreferences: {
       preload: path.join(projectRoot, 'apps', 'desktop', 'control-center-preload.js'),
@@ -262,6 +280,10 @@ const createSettingsWindow = (petWindow, { BrowserWindow = electron.BrowserWindo
       nodeIntegration: false
     }
   })
+  if (process.platform === 'win32') {
+    settingsWindow.setMenuBarVisibility?.(false)
+    settingsWindow.removeMenu?.()
+  }
 
   const petBounds = petWindow.getBounds()
   const [petX, petY] = petWindow.getPosition()
@@ -280,6 +302,9 @@ const createSettingsWindow = (petWindow, { BrowserWindow = electron.BrowserWindo
   )
   settingsWindow.setPosition(Math.round(settingsX), Math.round(settingsY))
   applyNavigationLock(settingsWindow, CONTROL_CENTER_ENTRY_PATH)
+  settingsWindow.once?.('ready-to-show', () => {
+    if (!settingsWindow.isDestroyed?.()) bringWindowToFront(settingsWindow, app)
+  })
   settingsWindow.loadFile(CONTROL_CENTER_ENTRY_PATH).catch((error) => {
     settingsWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>OpenPet Control Center</title><body style="font-family: system-ui; padding: 24px;"><h1>Control Center build missing</h1><p>${error.message}</p></body>`)}`)
   })
@@ -288,4 +313,4 @@ const createSettingsWindow = (petWindow, { BrowserWindow = electron.BrowserWindo
   return settingsWindow
 }
 
-module.exports = { BASE_WIDTH, BASE_HEIGHT, PET_BASE_SCALE, PET_VIEWPORT, applyPetViewport, applyWindowScale, applyNavigationLock, createWindow, createSettingsWindow, loadPetWindow, restorePetPlacement }
+module.exports = { BASE_WIDTH, BASE_HEIGHT, PET_BASE_SCALE, PET_VIEWPORT, applyPetViewport, applyWindowScale, applyNavigationLock, createWindow, createSettingsWindow, loadPetWindow, restorePetPlacement, suppressWindowsSystemMenu }

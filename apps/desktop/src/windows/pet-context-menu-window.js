@@ -1,4 +1,5 @@
 const electron = require('electron')
+const { suppressWindowsSystemMenu } = require('./window')
 const {
   MENU_METRICS,
   constrainPetContextMenuSize,
@@ -36,7 +37,7 @@ const createMenuHtml = (items, { scrollable = false } = {}) => {
       margin: 0;
       overflow: hidden;
       background: transparent;
-      font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     .menu {
       width: 100%;
@@ -161,6 +162,7 @@ const createMenuSession = ({
     rootMenuWindow: null,
     submenuWindow: null,
     submenuKey: null,
+    openingRootMenu: false,
     openingSubmenu: false,
     dismissTask: null,
     closing: false,
@@ -170,6 +172,7 @@ const createMenuSession = ({
       session.dismissTask = null
     },
     isMenuFocused() {
+      if (session.openingRootMenu && isLiveWindow(session.rootMenuWindow)) return true
       if (session.openingSubmenu && isLiveWindow(session.submenuWindow)) return true
       return [session.rootMenuWindow, session.submenuWindow]
         .some((menuWindow) => isLiveWindow(menuWindow) && menuWindow.isFocused?.())
@@ -223,6 +226,7 @@ const createMenuSession = ({
       session.rootMenuWindow = null
       session.submenuWindow = null
       session.submenuKey = null
+      session.openingRootMenu = false
       session.openingSubmenu = false
       session.detachHostListeners()
       session.clearHostReferences()
@@ -264,6 +268,9 @@ const openMenuWindow = ({ session, items, layout, submenuKey = null }) => {
     frame: false,
     transparent: true,
     resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
     movable: false,
     show: false,
     alwaysOnTop: true,
@@ -277,6 +284,8 @@ const openMenuWindow = ({ session, items, layout, submenuKey = null }) => {
       sandbox: true
     }
   })
+  suppressWindowsSystemMenu(menuWindow)
+  menuWindow.setAlwaysOnTop?.(true, 'pop-up-menu')
 
   if (submenuKey) {
     session.submenuWindow = menuWindow
@@ -284,6 +293,7 @@ const openMenuWindow = ({ session, items, layout, submenuKey = null }) => {
     session.openingSubmenu = true
   } else {
     session.rootMenuWindow = menuWindow
+    session.openingRootMenu = true
     if (parentWindow) parentWindow.contextMenuWindow = menuWindow
   }
 
@@ -294,6 +304,11 @@ const openMenuWindow = ({ session, items, layout, submenuKey = null }) => {
 
   menuWindow.webContents.on('will-navigate', (event, url) => {
     event.preventDefault()
+    if (submenuKey && session.submenuWindow === menuWindow) {
+      session.openingSubmenu = false
+    } else if (!submenuKey && session.rootMenuWindow === menuWindow) {
+      session.openingRootMenu = false
+    }
     if (!url.startsWith('openpet-menu://')) return
     if (!url.startsWith('openpet-menu://select/')) {
       session.closeAll()
@@ -371,6 +386,11 @@ const openMenuWindow = ({ session, items, layout, submenuKey = null }) => {
   menuWindow.on('blur', () => {
     if (submenuKey && session.submenuWindow === menuWindow) {
       session.openingSubmenu = false
+      if (!session.rootMenuWindow?.isFocused?.()) {
+        session.openingRootMenu = false
+      }
+    } else if (!submenuKey && session.rootMenuWindow === menuWindow) {
+      session.openingRootMenu = false
     }
     session.scheduleDismissIfUnfocused()
   })
@@ -378,9 +398,12 @@ const openMenuWindow = ({ session, items, layout, submenuKey = null }) => {
   menuWindow.once('ready-to-show', () => {
     if (submenuKey && session.submenuWindow === menuWindow) {
       session.openingSubmenu = false
+    } else if (!submenuKey && session.rootMenuWindow === menuWindow) {
+      session.openingRootMenu = false
     }
     if (!menuWindow.isDestroyed()) {
       menuWindow.show()
+      menuWindow.moveTop?.()
       menuWindow.focus()
     }
   })

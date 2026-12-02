@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
-const { applyNavigationLock } = require('../../apps/desktop/src/windows/window')
+const { applyNavigationLock, suppressWindowsSystemMenu } = require('../../apps/desktop/src/windows/window')
 
 // Minimal stand-in for a BrowserWindow's webContents. applyNavigationLock
 // registers handlers we can then invoke with crafted URLs to assert which
@@ -120,4 +120,22 @@ test('every main-process window applies navigation hardening', () => {
   }).map(({ name }) => name)
 
   assert.deepEqual(unhardened, [])
+})
+
+test('suppressWindowsSystemMenu hooks WM_INITMENU (0x0116) on win32 frameless windows', () => {
+  const hooked = []
+  const enabledTransitions = []
+  const mockWin = {
+    hookWindowMessage: (msg, handler) => hooked.push({ msg, handler }),
+    setEnabled: (val) => enabledTransitions.push(val)
+  }
+
+  suppressWindowsSystemMenu(mockWin, 'darwin')
+  assert.equal(hooked.length, 0)
+
+  suppressWindowsSystemMenu(mockWin, 'win32')
+  assert.equal(hooked.length, 1)
+  assert.equal(hooked[0].msg, 0x0116)
+  hooked[0].handler()
+  assert.deepEqual(enabledTransitions, [false, true])
 })

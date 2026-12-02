@@ -30,7 +30,7 @@
         body {
             display: grid;
             place-items: center;
-            font-family: Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+            font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
         }
 
         /* #pet 是拖拽、点击、右键菜单的事件承载层，尺寸等于整个 Electron 窗口。 */
@@ -63,6 +63,7 @@
             background-position: left bottom;
             transform: scaleX(var(--cat-direction));
             transform-origin: center bottom;
+            will-change: background-position, transform;
             filter: drop-shadow(0 12px 14px rgba(0, 0, 0, 0.22));
             pointer-events: none;
             z-index: 1;

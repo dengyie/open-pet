@@ -1,7 +1,7 @@
 const path = require('path')
 const electron = require('electron')
 const { IPC } = require('../shared/ipc-channels')
-const { PET_VIEWPORT, applyNavigationLock } = require('./window')
+const { PET_VIEWPORT, applyNavigationLock, suppressWindowsSystemMenu } = require('./window')
 
 const projectRoot = path.resolve(__dirname, '../../../..')
 const PET_BUBBLE_CHAT_ENTRY_PATH = path.join(projectRoot, 'apps', 'desktop', 'src', 'windows', 'pet-bubble-chat', 'index.html')
@@ -859,6 +859,9 @@ const createPetBubbleChatWindowManager = ({
       frame: false,
       transparent: true,
       resizable: false,
+      maximizable: false,
+      minimizable: false,
+      fullscreenable: false,
       movable: true,
       show: false,
       alwaysOnTop: true,
@@ -874,6 +877,7 @@ const createPetBubbleChatWindowManager = ({
       }
     })
     // 气泡窗同样挂着 preload 桥：不锁导航，一次渲染进程注入就能把窗口导到远端页面并接管桥。
+    suppressWindowsSystemMenu(bubbleWindow)
     applyNavigationLock(bubbleWindow, PET_BUBBLE_CHAT_ENTRY_PATH)
     bubbleWindow.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true })
     bubbleWindow.setAlwaysOnTop?.(true, BUBBLE_ALWAYS_ON_TOP_LEVEL)

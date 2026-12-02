@@ -1,7 +1,7 @@
 const path = require('path')
 const electron = require('electron')
 const { IPC } = require('../shared/ipc-channels')
-const { applyNavigationLock } = require('./window')
+const { applyNavigationLock, suppressWindowsSystemMenu } = require('./window')
 
 const projectRoot = path.resolve(__dirname, '../../../..')
 const PET_CHAT_ENTRY_PATH = path.join(projectRoot, 'apps', 'desktop', 'src', 'windows', 'pet-chat', 'index.html')
@@ -301,6 +301,9 @@ const createPetChatWindowManager = ({
         frame: false,
         transparent: false,
         resizable: true,
+        maximizable: false,
+        minimizable: false,
+        fullscreenable: false,
         movable: true,
         show: false,
         alwaysOnTop: desktopChat.alwaysOnTop,
@@ -322,6 +325,7 @@ const createPetChatWindowManager = ({
     const openingWindow = chatWindow
 
     // 扩展聊天窗挂着 preload 桥：不锁导航，一次渲染进程注入就能把窗口导到远端页面并接管桥。
+    suppressWindowsSystemMenu(chatWindow)
     applyNavigationLock(chatWindow, PET_CHAT_ENTRY_PATH)
     chatWindow.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true })
     chatWindow.on?.('move', () => saveBounds({ source: 'move' }))
@@ -432,6 +436,17 @@ const createPetChatWindowManager = ({
     return state
   }
 
+  const reclampToDisplay = () => {
+    if (!chatWindow || chatWindow.isDestroyed?.()) return getState()
+    const currentBounds = normalizeBounds(chatWindow.getBounds?.())
+    if (!currentBounds) return getState()
+    const workArea = getWorkAreaForBounds(screen, currentBounds)
+    const nextBounds = clampBoundsToWorkArea(currentBounds, workArea)
+    chatWindow.setBounds?.(nextBounds)
+    saveBounds({ source: 'display-change' })
+    return getState()
+  }
+
   app?.on?.('before-quit', () => {
     allowClose = true
     saveBounds({ source: 'before-quit' })
@@ -444,6 +459,7 @@ const createPetChatWindowManager = ({
     openSettings,
     applyStreamState,
     clearStreamState,
+    reclampToDisplay,
     saveBounds,
     sendStateChanged,
     setAlwaysOnTop

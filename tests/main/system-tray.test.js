@@ -36,12 +36,18 @@ test('system tray registers Windows notification icon, menu actions, and idempot
     destroy() { this.destroyed = true }
   }
 
+  let petVisible = false
+  let petHidden = 0
+  let positionReset = 0
+  const visibilityChanges = []
+
   const petWindow = {
     isDestroyed: () => false,
     isMinimized: () => true,
     restore: () => { petShown += 1 },
-    isVisible: () => false,
-    show: () => { petShown += 1 },
+    isVisible: () => petVisible,
+    show: () => { petShown += 1; petVisible = true },
+    hide: () => { petHidden += 1; petVisible = false },
     moveTop: () => {},
     focus: () => { petFocused += 1 }
   }
@@ -65,7 +71,9 @@ test('system tray registers Windows notification icon, menu actions, and idempot
     projectRoot: path.resolve(__dirname, '../..'),
     getPetWindow: () => petWindow,
     openControlCenter: () => { controlCenterOpened += 1 },
-    openPetChat: async () => { chatOpened += 1 }
+    openPetChat: async () => { chatOpened += 1 },
+    resetPetPosition: () => { positionReset += 1 },
+    onPetVisibilityChanged: (visible) => { visibilityChanges.push(visible) }
   })
 
   assert.equal(tray.supported, true)
@@ -77,13 +85,28 @@ test('system tray registers Windows notification icon, menu actions, and idempot
   createdTray.emit('click')
   assert.equal(petShown, 2)
   assert.equal(petFocused, 1)
+  assert.equal(petVisible, true)
+  assert.deepEqual(visibilityChanges, [true])
 
   createdTray.emit('double-click')
   assert.equal(controlCenterOpened, 1)
 
-  await menuTemplate[1].click()
-  menuTemplate[2].click()
-  menuTemplate[4].click()
+  const findItem = (label) => menuTemplate.find((entry) => entry.label === label)
+  findItem('隐藏 / 恢复桌面宠物').click()
+  assert.equal(petHidden, 1)
+  assert.equal(petVisible, false)
+  assert.equal(visibilityChanges.at(-1), false)
+
+  findItem('隐藏 / 恢复桌面宠物').click()
+  assert.equal(petVisible, true)
+  assert.equal(visibilityChanges.at(-1), true)
+
+  findItem('重置宠物位置').click()
+  assert.equal(positionReset, 1)
+
+  await findItem('打开对话窗口').click()
+  findItem('打开控制中心').click()
+  findItem('退出 OpenPet').click()
   assert.equal(chatOpened, 1)
   assert.equal(controlCenterOpened, 2)
   assert.equal(quitCalled, 1)

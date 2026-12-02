@@ -429,6 +429,20 @@ const createOpenPetRuntime = ({
       }
     },
     openPetChat: (options) => petChatWindowService?.open?.(options),
+    resetPetPosition: () => {
+      const currentPetWindow = getPetWindow()
+      if (currentPetWindow && !currentPetWindow.isDestroyed?.()) {
+        restorePetPlacement(currentPetWindow, getSavedHomeAnchor(petService.getSettings()))
+        petBubbleChatWindowService?.syncToPetWindow?.()
+      }
+    },
+    onPetVisibilityChanged: (visible) => {
+      if (!visible) {
+        petBubbleChatWindowService?.hide?.({ source: 'system-tray-hide-pet' })
+      } else {
+        petBubbleChatWindowService?.syncToPetWindow?.()
+      }
+    },
     appLogService
   }) || null
 
@@ -625,6 +639,8 @@ const createOpenPetRuntime = ({
     systemCursorService,
     petMovementPolicy,
     createPetRendererSettings,
+    petBubbleChatWindowService,
+    petChatWindowService,
     persistNormalization: async (input) => {
       return persistSettingsWhenBackendReady(input)
     }

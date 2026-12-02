@@ -103,9 +103,10 @@
   --op-line-height-relaxed: 1.65;
 
   /* ── 字体族 ─────────────────────────────────── */
-  --op-font-family: -apple-system, BlinkMacSystemFont, "PingFang SC",
-    "Microsoft YaHei", "Segoe UI", sans-serif;
-  --op-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  --op-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text",
+    "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --op-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, "Cascadia Mono",
+    Consolas, monospace;
 
   /* ── 布局 ───────────────────────────────────── */
   --op-sidebar-width: 188px;

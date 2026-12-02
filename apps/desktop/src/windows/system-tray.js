@@ -34,6 +34,8 @@ const createSystemTray = ({
   getPetWindow = () => null,
   openControlCenter = () => {},
   openPetChat = () => {},
+  resetPetPosition = null,
+  onPetVisibilityChanged = null,
   appLogService = null
 } = {}) => {
   if (platform !== 'win32' || typeof Tray !== 'function' || typeof Menu?.buildFromTemplate !== 'function') {
@@ -71,9 +73,34 @@ const createSystemTray = ({
       {
         label: '显示 / 定位宠物',
         click: () => {
-          bringPetWindowToFront(getPetWindow(), app)
+          if (bringPetWindowToFront(getPetWindow(), app)) {
+            onPetVisibilityChanged?.(true)
+          }
         }
       },
+      {
+        label: '隐藏 / 恢复桌面宠物',
+        click: () => {
+          const petWindow = getPetWindow()
+          if (!petWindow || petWindow.isDestroyed?.()) return
+          if (petWindow.isVisible?.()) {
+            petWindow.hide?.()
+            onPetVisibilityChanged?.(false)
+          } else if (bringPetWindowToFront(petWindow, app)) {
+            onPetVisibilityChanged?.(true)
+          }
+        }
+      },
+      {
+        label: '重置宠物位置',
+        click: () => {
+          resetPetPosition?.()
+          if (bringPetWindowToFront(getPetWindow(), app)) {
+            onPetVisibilityChanged?.(true)
+          }
+        }
+      },
+      { type: 'separator' },
       {
         label: '打开对话窗口',
         click: () => {
@@ -96,7 +123,9 @@ const createSystemTray = ({
     ])
     tray.setContextMenu?.(contextMenu)
     tray.on?.('click', () => {
-      bringPetWindowToFront(getPetWindow(), app)
+      if (bringPetWindowToFront(getPetWindow(), app)) {
+        onPetVisibilityChanged?.(true)
+      }
     })
     tray.on?.('double-click', () => {
       openControlCenter()
