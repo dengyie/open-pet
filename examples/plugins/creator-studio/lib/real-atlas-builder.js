@@ -1,7 +1,7 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { removeOpaqueEdgeBackground, sanitizeNearTransparentPixels } = require('./edge-background-cutout')
 const { createBasicActionCoverage } = require('./full-pet-basic-actions')
 const { composeOfficialFullPetAtlas } = require('./full-pet-atlas-composer')

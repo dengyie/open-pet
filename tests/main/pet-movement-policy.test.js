@@ -150,3 +150,25 @@ test('display recovery clamps stale home anchors back into the current work area
   assert.equal(next.x <= 1130, true)
   assert.equal(next.y, 760)
 })
+
+test('odd-width Windows windows do not drift horizontally during vertical jump ticks and grounded jump lifts cleanly', () => {
+  const policy = createPetMovementPolicy({
+    screen: createFakeScreen({
+      workArea: { x: 0, y: 0, width: 1920, height: 1040, id: 1 }
+    })
+  })
+  let bounds = { x: 500, y: 863, width: 137, height: 137 }
+  const settings = createPetBehaviorSettings({ grounded: true })
+
+  for (const dy of [-20, -25, -15, 15, 25, 20]) {
+    const moved = policy.clampMoveBy({
+      windowBounds: bounds,
+      delta: { x: 0, y: dy, motion: 'jump' },
+      settings
+    })
+    bounds = { ...bounds, x: moved.x, y: moved.y }
+  }
+
+  assert.equal(bounds.x, 500)
+  assert.equal(bounds.y, 1040 - 137 - policy.getGroundInset())
+})

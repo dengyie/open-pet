@@ -1,7 +1,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 
 const { callBridge } = require('./bridge-client')
 const { attachVideoFailureEvidence, createVideoExecutionEvidence } = require('./video-execution-evidence')

@@ -1,6 +1,6 @@
 const fs = require('fs')
 const path = require('path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { OFFICIAL_FULL_PET_ROWS } = require('./full-pet-row-contract')
 
 const CELL_WIDTH = 192

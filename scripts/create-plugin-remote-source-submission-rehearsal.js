@@ -19,6 +19,7 @@ const {
   assertSafeRehearsalOutputDir,
   zipPluginDirectory
 } = require('./create-plugin-author-rehearsal')
+const { extractZipArchiveSync } = require('../apps/desktop/src/services/zip-archive-utils')
 
 const DEFAULT_OUTPUT_ROOT = path.join('docs', 'release-evidence', 'plugin-remote-source-submission-rehearsal')
 const SAFE_ARCHIVE_ENTRY_PATTERN = /^[^/\\\0][^\\\0]*$/
@@ -223,14 +224,19 @@ const downloadHttpsArchive = ({ archiveUrl, archivePath, execFile = execFileSync
   }
 }
 
-const extractArchiveToTemp = ({ archivePath, execFile = execFileSync, fsImpl = fs }) => {
-  const entries = String(execFile('unzip', ['-Z1', archivePath], { encoding: 'utf-8' }))
-    .split(/\r?\n/)
-    .filter(Boolean)
-  entries.forEach(assertSafeArchiveEntry)
+const extractArchiveToTemp = ({ archivePath, fsImpl = fs }) => {
   const extractRoot = fsImpl.mkdtempSync(path.join(os.tmpdir(), 'openpet-plugin-remote-source-'))
-  execFile('unzip', ['-qq', archivePath, '-d', extractRoot])
-  return { extractRoot, entries }
+  try {
+    const entries = extractZipArchiveSync(archivePath, extractRoot, {
+      subject: 'Remote archive',
+      fsImpl,
+      validateEntry: assertSafeArchiveEntry
+    })
+    return { extractRoot, entries }
+  } catch (error) {
+    fsImpl.rmSync(extractRoot, { recursive: true, force: true })
+    throw error
+  }
 }
 
 const findPluginDirectory = ({ extractRoot, entries, pluginPath, fsImpl = fs }) => {

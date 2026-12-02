@@ -370,7 +370,7 @@ test('registered subtle jumping reduces the rendered motion while retaining its 
 test('support rig rejects escaped input/output and symlinked ancestors', async () => {
   const f = await fixture()
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-rig-outside-'))
-  fs.symlinkSync(outside, path.join(f.dataDir, 'escape'))
+  fs.symlinkSync(outside, path.join(f.dataDir, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
   await assert.rejects(renderCanonicalSupportRig({ ...f, outputRelativeDir: '../escape' }), /inside|relative|escaped/i)
   await assert.rejects(renderCanonicalSupportRig({ ...f, outputRelativeDir: 'escape/output' }), /inside|escaped/i)
   fs.copyFileSync(path.join(f.dataDir, 'canonical.png'), path.join(outside, 'canonical.png'))

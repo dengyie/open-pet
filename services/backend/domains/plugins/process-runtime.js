@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { randomBytes } from "node:crypto"
 import { spawn } from "node:child_process"
 import { createRequire } from "node:module"
@@ -16,6 +17,7 @@ const {
 const { createServiceProcessTree } = require("../../../../apps/desktop/src/services/service-process-tree.js")
 
 const STOP_GRACE_MS = 1_500
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..")
 
 function serviceEntries(definition) {
 	return definition?.manifest?.entries?.services ?? []
@@ -96,6 +98,7 @@ export function createPluginProcessRuntime({
 						OPENPET_DATA_DIR: dirs.dataDir,
 						OPENPET_CACHE_DIR: dirs.cacheDir,
 						OPENPET_LOG_DIR: dirs.logDir,
+						...(plugin?.id === "openpet.creator-studio" ? { OPENPET_APP_ROOT: PROJECT_ROOT } : {}),
 						...(bridge ? {
 							OPENPET_SERVICE_BRIDGE_URL: bridge.url,
 							OPENPET_SERVICE_BRIDGE_TOKEN: bridge.token,

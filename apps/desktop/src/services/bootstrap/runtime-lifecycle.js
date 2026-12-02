@@ -14,6 +14,7 @@ const registerRuntimeAppLifecycle = ({
   aiTalkService,
   petService,
   systemCursorService,
+  systemTray,
   sidecarRuntimeCoordinator,
   getPluginService,
   shutdownTimeoutMs = PLUGIN_SHUTDOWN_TIMEOUT_MS
@@ -27,6 +28,7 @@ const registerRuntimeAppLifecycle = ({
       if (pluginShutdownInFlight) return
       pluginShutdownInFlight = true
       event?.preventDefault?.()
+      systemTray?.dispose?.()
 
       try {
         triggerRuleRuntimeService?.stop?.()

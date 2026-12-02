@@ -56,7 +56,7 @@ for (const status of ['approved', 'imported']) {
 }
 
 for (const location of ['outside-data', 'other-run', 'symlink-outside-run', 'directory']) {
-  test(`approved export refuses a bundle at ${location}`, () => {
+  test(`approved export refuses a bundle at ${location}`, (t) => {
     const f = fixture()
     const external = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-export-other-')), 'other.zip')
     fs.writeFileSync(external, 'another bundle')
@@ -69,7 +69,15 @@ for (const location of ['outside-data', 'other-run', 'symlink-outside-run', 'dir
     }
     if (location === 'symlink-outside-run') {
       const link = path.join(f.runDir, 'output', 'linked.zip')
-      fs.symlinkSync(external, link)
+      try {
+        fs.symlinkSync(external, link)
+      } catch (error) {
+        if (process.platform === 'win32' && error?.code === 'EPERM') {
+          t.skip('Windows file symlinks require Developer Mode')
+          return
+        }
+        throw error
+      }
       f.run.artifacts.bundle = link
     }
     if (location === 'directory') f.run.artifacts.bundle = path.dirname(f.bundle)

@@ -7,8 +7,19 @@ const path = require('node:path')
 async function setup(t) {
   const { openDatabase } = await import('../../services/backend/store/db.js')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-db-recovery-'))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  return { openDatabase, root, file: path.join(root, 'probe.db') }
+  const handles = []
+  const trackedOpenDatabase = async (options) => {
+    const handle = await openDatabase(options)
+    handles.push(handle)
+    return handle
+  }
+  t.after(() => {
+    for (const handle of handles.reverse()) {
+      try { handle.close() } catch (_) {}
+    }
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  return { openDatabase: trackedOpenDatabase, root, file: path.join(root, 'probe.db') }
 }
 
 test('driver recovers its transaction depth after deferred COMMIT failure', async (t) => {

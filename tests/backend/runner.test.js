@@ -53,6 +53,8 @@ async function withRunner(handlers, run, options = {}) {
 			emit: options.emit,
 			shutdownGraceMs: options.shutdownGraceMs ?? 1,
 			forgetPrivateInput: options.forgetPrivateInput,
+			tmpRoot: options.tmpRoot,
+			progress: options.progress,
 		})
 		return await run({ queue, repo, runner })
 	} finally {
@@ -65,6 +67,46 @@ function enqueue(queue, id, kind, input = {}) {
 }
 
 describe("Job runner · finalizing and cancellation", () => {
+	it("fails a temp-directory setup error and releases its concurrency slot for the next job", async () => {
+		const fs = require("node:fs")
+		const os = require("node:os")
+		const path = require("node:path")
+		const folder = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-runner-setup-"))
+		const blocker = path.join(folder, "blocked-root")
+		fs.writeFileSync(blocker, "not a directory", "utf8")
+		const forgotten = []
+		const events = []
+		let handlerCalls = 0
+		try {
+			await withRunner({ "image.generate": async () => { handlerCalls++; return {} } }, async ({ queue, repo, runner }) => {
+				enqueue(queue, "setup-failed", "image.generate")
+				enqueue(queue, "setup-next", "image.generate")
+				let error
+				try { await runner.run() } catch (cause) { error = cause }
+				assert.equal(repo.byId("setup-failed").status, "failed", error?.message)
+				await eventually(() => repo.byId("setup-next").status === "failed")
+				assert.equal(queue.stats().running, 0)
+				assert.equal(queue.stats().queued, 0)
+				assert.equal(handlerCalls, 0)
+				assert.deepEqual(forgotten.sort(), ["setup-failed", "setup-next"])
+				assert.equal(events.filter(([name]) => name === "job.failed").length, 2)
+			}, { tmpRoot: blocker, forgetPrivateInput: (id) => forgotten.push(id), emit: (...event) => events.push(event) })
+		} finally {
+			fs.rmSync(folder, { recursive: true, force: true })
+		}
+	})
+
+	it("cleans the active record when progress initialization fails", async () => {
+		const forgotten = []
+		await withRunner({ "image.generate": async () => ({}) }, async ({ queue, repo, runner }) => {
+			enqueue(queue, "progress-setup-failed", "image.generate")
+			try { await runner.run() } catch {}
+			assert.equal(repo.byId("progress-setup-failed").status, "failed")
+			assert.equal(queue.stats().running, 0)
+			assert.deepEqual(forgotten, ["progress-setup-failed"])
+		}, { progress: () => { throw new Error("progress setup failed") }, forgetPrivateInput: (id) => forgotten.push(id) })
+	})
+
 	it("marks finalizing before the writer and rejects cancellation with 423", async () => {
 		const writer = deferred()
 		await withRunner({

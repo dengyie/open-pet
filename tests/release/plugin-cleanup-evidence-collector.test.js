@@ -112,7 +112,8 @@ test('createCollector embeds the actual report path so custom output locations s
     generatedAt: new Date('2026-06-18T12:30:00.000Z')
   })
 
-  assert.equal(collector.includes(`REPORT_PATH="\${REPORT_PATH:-${reportPath}}"`), true)
+  const expectedEscapedReportPath = path.resolve(reportPath).replace(/(["\\$`])/g, '\\$1')
+  assert.equal(collector.includes(`REPORT_PATH="\${REPORT_PATH:-${expectedEscapedReportPath}}"`), true)
   assert.equal(collector.includes('$SCRIPT_DIR/plugin-cleanup-evidence-report.json'), false)
 })
 

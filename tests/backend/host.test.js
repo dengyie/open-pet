@@ -241,7 +241,9 @@ test('resident host keeps Backend online across desktop session end and persists
     assert.equal(keyReply.body.type, 'secrets.persist.result')
     assert.equal(keyReply.body.ok, true)
     assert.deepEqual(JSON.parse(await readFile(providerKeysFile, 'utf8')), { 'ai.default': 'rotated-provider-secret' })
-    assert.equal((await stat(providerKeysFile)).mode & 0o777, 0o600)
+    if (process.platform !== 'win32') {
+      assert.equal((await stat(providerKeysFile)).mode & 0o777, 0o600)
+    }
 
 		child.emit('message', {
 			v: 1,
@@ -278,7 +280,7 @@ test('resident host keeps Backend online across desktop session end and persists
   }
 })
 
-test('resident host rejects provider key files with group or world permissions', async () => {
+test('resident host rejects provider key files with group or world permissions', { skip: process.platform === 'win32' }, async () => {
   const { createBackendHost } = await hostModule
   const root = await mkdtemp(path.join(os.tmpdir(), 'openpet-resident-insecure-'))
   const dataDir = path.join(root, 'data')

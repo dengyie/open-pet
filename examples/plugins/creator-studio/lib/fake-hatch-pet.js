@@ -1,8 +1,8 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
-const { execFileSync } = require('child_process')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
+const { writeZipFromDirectorySync } = require('./zip-writer')
 const { getRunDir, readRun, writeRun } = require('./run-store')
 const { buildActionFramesFromGeneratedImage } = require('./action-frame-builder')
 
@@ -20,8 +20,7 @@ const createMinimalWebp = ({ width = DEFAULT_ATLAS_WIDTH, height = DEFAULT_ATLAS
 const sha256 = (filePath) => crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
 
 const writeZip = (sourceDir, outputPath) => {
-  fs.rmSync(outputPath, { force: true })
-  execFileSync('zip', ['-qr', outputPath, '.'], { cwd: sourceDir })
+  writeZipFromDirectorySync(sourceDir, outputPath)
 }
 
 const createCreatorStudioMetadata = (run) => {

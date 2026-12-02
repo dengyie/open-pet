@@ -254,6 +254,7 @@ const createSettingsWindow = (petWindow, { BrowserWindow = electron.BrowserWindo
     alwaysOnTop: false,
     backgroundColor: '#f5f5f5',
     hasShadow: true,
+    ...(process.platform === 'win32' ? { icon: path.join(projectRoot, 'build', 'icon.ico') } : {}),
     title: 'OpenPet Control Center',
     webPreferences: {
       preload: path.join(projectRoot, 'apps', 'desktop', 'control-center-preload.js'),

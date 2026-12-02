@@ -182,7 +182,7 @@ test('reference resolver rejects anchor paths that escape through bare parent se
   assert.equal(references[0].relativePath, 'runs/run-anchor/inputs/references/canonical-reference.png')
 })
 
-test('reference resolver rejects anchor symlinks that escape the data directory', () => {
+test('reference resolver rejects anchor symlinks that escape the data directory', (t) => {
   const dataDir = makeDataDir()
   const run = createRunWithAnchors(dataDir)
   const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-host-anchor-outside-'))
@@ -192,7 +192,15 @@ test('reference resolver rejects anchor symlinks that escape the data directory'
   const escapedPath = path.join(dataDir, escapedRelativePath)
   fs.unlinkSync(path.join(dataDir, run.artifacts.anchorReferences.finalActionBoards[0].relativePath))
   fs.unlinkSync(path.join(dataDir, run.artifacts.anchorReferences.actionAnchors[0].relativePath))
-  fs.symlinkSync(outsidePath, escapedPath)
+  try {
+    fs.symlinkSync(outsidePath, escapedPath)
+  } catch (error) {
+    if (process.platform === 'win32' && error?.code === 'EPERM') {
+      t.skip('Windows file symlinks require Developer Mode')
+      return
+    }
+    throw error
+  }
   run.artifacts.anchorReferences.actionAnchors[0].relativePath = escapedRelativePath
 
   const references = resolveRunReferenceImages({

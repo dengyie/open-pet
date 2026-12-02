@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 
 const net = require('node:net')
+const os = require('node:os')
 const { spawn } = require('node:child_process')
+const {
+  chromiumRevision,
+  resolveBrowserRoot,
+  resolveDefaultCacheDirectories
+} = require('./run-full-node-tests')
 
 const DEFAULT_HOST = '127.0.0.1'
 const findAvailablePort = async (host = DEFAULT_HOST) => new Promise((resolve, reject) => {
@@ -32,13 +38,25 @@ const main = async () => {
     throw new Error(`Invalid OPENPET_CONTROL_CENTER_PORT: ${process.env.OPENPET_CONTROL_CENTER_PORT || ''}`)
   }
 
+  const { defaultCacheDirectory, fallbackCacheDirectory } = resolveDefaultCacheDirectories()
+  const browserRoot = resolveBrowserRoot({
+    revision: chromiumRevision,
+    explicit: process.env.PLAYWRIGHT_BROWSERS_PATH,
+    tempDirectory: os.tmpdir(),
+    defaultCacheDirectory,
+    fallbackCacheDirectory
+  })
+
+  const playwrightCli = require.resolve('@playwright/test/cli')
   const child = spawn(
-    process.platform === 'win32' ? 'npx.cmd' : 'npx',
-    ['playwright', 'test', ...process.argv.slice(2)],
+    process.execPath,
+    [playwrightCli, 'test', ...process.argv.slice(2)],
     {
       stdio: 'inherit',
+      windowsHide: true,
       env: {
         ...process.env,
+        ...(browserRoot ? { PLAYWRIGHT_BROWSERS_PATH: browserRoot } : {}),
         OPENPET_CONTROL_CENTER_PORT: String(port)
       }
     }

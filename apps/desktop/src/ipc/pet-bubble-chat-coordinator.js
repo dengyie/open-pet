@@ -42,9 +42,12 @@ const createPetBubbleChatCoordinator = ({
     }
   }
 
-  const getBubbleChatState = () => petBubbleChatWindowService?.getState?.() || { visible: false, hasWindow: false }
+  const getBubbleChatState = () => petBubbleChatWindowService?.getState?.() || { mode: 'speech', visible: false, hasWindow: false }
 
-  const openBubbleChat = () => petBubbleChatWindowService?.open?.({ source: 'pet-renderer', focus: true }) || { visible: false, hasWindow: false }
+  const openBubbleChat = () => {
+    refreshBubbleChatItems({ reason: 'manual-open' })
+    return petBubbleChatWindowService?.open?.({ source: 'pet-renderer', focus: true }) || { mode: 'chat', visible: false, hasWindow: false }
+  }
 
   const showLocalBubbleChatMessage = (payload = {}) => {
     const text = normalizeMessageText(payload?.text)

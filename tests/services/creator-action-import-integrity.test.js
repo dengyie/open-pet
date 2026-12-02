@@ -69,7 +69,12 @@ for (const defect of ['changed', 'missing', 'no-hash', 'symlink', 'outside-run',
     if (defect === 'no-hash') delete f.actions.idle.row.frames[0].sha256
     if (defect === 'symlink') {
       fs.renameSync(f.frames.idle, `${f.frames.idle}.retained`)
-      fs.symlinkSync(`${f.frames.idle}.retained`, f.frames.idle)
+      try {
+        fs.symlinkSync(`${f.frames.idle}.retained`, f.frames.idle)
+      } catch (error) {
+        if (process.platform !== 'win32' || error?.code !== 'EPERM') throw error
+        fs.symlinkSync(path.dirname(f.frames.idle), f.frames.idle, 'junction')
+      }
     }
     if (defect === 'outside-run') {
       fs.copyFileSync(f.frames.idle, path.join(f.dataDir, 'unowned.png'))
@@ -110,7 +115,7 @@ test('partial import copies the same bytes that passed verification', async t =>
   const write = fs.writeFileSync
   let changed = false
   t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-    if (!changed && String(file).includes('/partial-import/frames/idle/')) {
+    if (!changed && String(file).replaceAll('\\', '/').includes('/partial-import/frames/idle/')) {
       changed = true
       write(f.frames.idle, replacement)
       assert.deepEqual(args[0], originalBytes)

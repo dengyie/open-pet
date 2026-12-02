@@ -1,7 +1,7 @@
 const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { sanitizeLogText } = require('./log-safety')
 const { readBoundedResponseBuffer } = require('./bounded-response-body')
 const { normalizeProviderResponseLimits } = require('./provider-response-limits')

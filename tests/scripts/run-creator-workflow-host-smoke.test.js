@@ -737,7 +737,7 @@ test('runCreatorWorkflowHostSmoke writes a structured report with injected scena
   assert.equal(report.scenarios[1].verification.ok, true)
   assert.equal(report.scenarios[0].conditioningVerification.ok, true)
   assert.match(report.scenarios[0].conditioningVerification.message, /conditioning verified/)
-  assert.equal(report.scenarios[0].conditioningVerification.artifactPaths.referenceInput, path.join('scenarios', 'new-character', 'run-reference.png'))
+  assert.equal(report.scenarios[0].conditioningVerification.artifactPaths.referenceInput, 'scenarios/new-character/run-reference.png')
   assert.equal(report.scenarios[0].result.reference.assetPath, 'scenarios/new-character/user-data/creator-references/reference.png')
   assert.equal(report.scenarios[0].result.reference.assetUrl, undefined)
   assert.equal(report.scenarios[0].result.activePet.rootPath, 'scenarios/new-character/user-data/pet-packs/smoke-mango-cat')

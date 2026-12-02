@@ -223,6 +223,44 @@ button[aria-pressed="true"] {
   background: linear-gradient(180deg, rgba(255, 249, 239, 0.9), rgba(255, 241, 220, 0.78));
 }
 
+.bubble-shell[data-mode="speech"] .bubble-card {
+  gap: 0;
+  padding: 8px 10px;
+}
+
+.bubble-shell[data-mode="speech"] .bubble-stream {
+  flex: 0 1 auto;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  padding: 0;
+  mask-image: none;
+}
+
+.bubble-shell[data-mode="speech"] .bubble-items {
+  gap: 0;
+  padding: 0;
+}
+
+.bubble-shell[data-mode="speech"] .bubble-item {
+  max-width: 100%;
+  padding: 10px 14px;
+  cursor: default;
+}
+
+.bubble-shell[data-mode="speech"] .bubble-item-source,
+.bubble-shell[data-mode="speech"] .bubble-item-meta,
+.bubble-shell[data-mode="speech"] .cancel-stream-button {
+  display: none;
+}
+
+.bubble-shell[data-mode="speech"] .bubble-detail-button,
+.bubble-shell[data-mode="speech"] .new-message-button,
+.bubble-shell[data-mode="speech"] .last-user-message,
+.bubble-shell[data-mode="speech"] .error-message,
+.bubble-shell[data-mode="speech"] .mini-input-form {
+  display: none;
+}
+
 .bubble-item-source {
   font-size: 10px;
   font-weight: 900;

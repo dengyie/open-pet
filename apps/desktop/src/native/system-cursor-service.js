@@ -4,7 +4,8 @@ const path = require('path')
 const readline = require('readline')
 const { spawn } = require('child_process')
 const { fileURLToPath } = require('url')
-const sharp = require('sharp')
+let sharp
+try { sharp = require('../services/sharp-compat') } catch (_) { sharp = require('sharp') }
 
 const HELPER_NAME = 'OpenPetSystemCursor'
 const DEFAULT_PROTOCOL_TIMEOUT_MS = 4000
@@ -13,6 +14,16 @@ const MAX_STDERR_CHARS = 4096
 
 const buildMacosSystemCursorHelper = (options) => (
   require('../../../../scripts/build-macos-system-cursor-helper.js').buildMacosSystemCursorHelper(options)
+)
+
+const buildWindowsSystemCursorHelper = (options) => (
+  require('../../../../scripts/build-windows-system-cursor-helper.js').buildWindowsSystemCursorHelper(options)
+)
+
+const buildPlatformSystemCursorHelper = (options = {}) => (
+  options.platform === 'win32'
+    ? buildWindowsSystemCursorHelper(options)
+    : buildMacosSystemCursorHelper(options)
 )
 
 const normalizePositiveNumber = (value, fallback = 0) => {
@@ -59,18 +70,39 @@ const materializeSystemCursorAsset = async ({ cursor, outputDir }) => {
   return outputPath
 }
 
-const resolveDefaultHelperPath = ({ projectRoot, arch }) => {
+const resolveDefaultHelperPath = ({ projectRoot, arch, platform = process.platform }) => {
   const root = String(projectRoot || '')
   const unpackedRoot = root.includes('app.asar') ? root.replace('app.asar', 'app.asar.unpacked') : root
-  return path.join(unpackedRoot, 'build', 'native', arch, HELPER_NAME)
+  const binaryName = platform === 'win32' ? `${HELPER_NAME}.exe` : HELPER_NAME
+  return path.join(unpackedRoot, 'build', 'native', arch, binaryName)
 }
 
-const writeJsonAtomic = (targetPath, value) => {
+const WINDOWS_RENAME_RETRYABLE_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const WINDOWS_RENAME_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4))
+
+const writeJsonAtomic = (targetPath, value, platform = process.platform) => {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true })
-  const temporaryPath = `${targetPath}.${process.pid}.tmp`
-  fs.writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  fs.renameSync(temporaryPath, targetPath)
-  fs.chmodSync(targetPath, 0o600)
+  const temporaryPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`
+  try {
+    fs.writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(temporaryPath, targetPath)
+        break
+      } catch (error) {
+        if (platform !== 'win32' || attempt >= 4 || !WINDOWS_RENAME_RETRYABLE_CODES.has(error?.code)) {
+          throw error
+        }
+        Atomics.wait(WINDOWS_RENAME_WAIT_BUFFER, 0, 0, 15 * (attempt + 1))
+      }
+    }
+    if (platform !== 'win32') fs.chmodSync(targetPath, 0o600)
+  } catch (error) {
+    try {
+      fs.rmSync(temporaryPath, { force: true })
+    } catch (_) {}
+    throw error
+  }
 }
 
 const createSystemCursorService = ({
@@ -80,7 +112,7 @@ const createSystemCursorService = ({
   userDataPath,
   appLogService,
   spawnProcess = spawn,
-  buildHelper = buildMacosSystemCursorHelper,
+  buildHelper = buildPlatformSystemCursorHelper,
   resolveHelperPath = resolveDefaultHelperPath,
   prepareCursorAsset = materializeSystemCursorAsset,
   versionFactory = () => `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
@@ -89,7 +121,7 @@ const createSystemCursorService = ({
   protocolTimeoutMs = DEFAULT_PROTOCOL_TIMEOUT_MS,
   stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS
 }) => {
-  const supported = platform === 'darwin'
+  const supported = platform === 'darwin' || platform === 'win32'
   const runtimeDir = path.join(userDataPath || projectRoot || process.cwd(), 'system-cursor-runtime')
   const configPath = path.join(runtimeDir, 'config.json')
   const assetDir = path.join(runtimeDir, 'assets')
@@ -246,13 +278,15 @@ const createSystemCursorService = ({
   }
 
   const ensureHelper = async () => {
-    let helperPath = resolveHelperPath({ projectRoot, arch })
+    let helperPath = resolveHelperPath({ projectRoot, arch, platform })
     if (!fs.existsSync(helperPath)) {
       await Promise.resolve(buildHelper({ platform, arch, projectRoot }))
-      helperPath = resolveHelperPath({ projectRoot, arch })
+      helperPath = resolveHelperPath({ projectRoot, arch, platform })
     }
-    if (!fs.existsSync(helperPath)) throw new Error(`macOS system cursor helper is unavailable: ${helperPath}`)
-    fs.accessSync(helperPath, fs.constants.X_OK)
+    if (!fs.existsSync(helperPath)) throw new Error(`${platform === 'win32' ? 'Windows' : 'macOS'} system cursor helper is unavailable: ${helperPath}`)
+    if (platform !== 'win32') {
+      fs.accessSync(helperPath, fs.constants.X_OK)
+    }
     return helperPath
   }
 
@@ -274,10 +308,19 @@ const createSystemCursorService = ({
     }
     let terminateSent = false
     let terminateError = null
-    try {
-      terminateSent = targetChild.kill('SIGTERM')
-    } catch (error) {
-      terminateError = error
+    if (platform === 'win32' && targetChild.stdin && !targetChild.stdin.destroyed) {
+      try {
+        targetChild.stdin.end('stop\n')
+        terminateSent = true
+      } catch (error) {
+        terminateError = error
+      }
+    } else {
+      try {
+        terminateSent = targetChild.kill('SIGTERM')
+      } catch (error) {
+        terminateError = error
+      }
     }
     const stopped = await waitForExit()
     if (!stopped) {
@@ -292,11 +335,20 @@ const createSystemCursorService = ({
       if (!forceStopped) {
         expectedChildren.delete(targetChild)
         if (!forceSent) {
-          const stopError = new Error('Failed to force-stop macOS system cursor helper')
+          const stopError = new Error(`Failed to force-stop ${platform === 'win32' ? 'Windows' : 'macOS'} system cursor helper`)
           stopError.cause = forceError || terminateError || (!terminateSent ? new Error('SIGTERM was not sent') : undefined)
           throw stopError
         }
-        throw new Error('macOS system cursor helper did not exit after force-stop')
+        throw new Error(`${platform === 'win32' ? 'Windows' : 'macOS'} system cursor helper did not exit after force-stop`)
+      }
+      if (platform === 'win32' && spawnProcess === spawn) {
+        try {
+          const helperPath = resolveHelperPath({ projectRoot, arch, platform })
+          if (fs.existsSync(helperPath)) {
+            const restoreChild = spawn(helperPath, ['--restore'], { stdio: 'ignore', windowsHide: true })
+            restoreChild.unref?.()
+          }
+        } catch (_) {}
       }
     }
     if (currentContext === context) currentContext = null
@@ -314,7 +366,7 @@ const createSystemCursorService = ({
   const stopChild = async (reason) => stopContext(currentContext, reason)
 
   const applyInternal = async (cursor) => {
-    if (!supported) throw new Error('Whole-computer cursor mode is only supported on macOS')
+    if (!supported) throw new Error('Whole-computer cursor mode is only supported on macOS and Windows')
     if (disposed) throw new Error('System cursor service is disposed')
     const helperPath = await ensureHelper()
     const imagePath = await prepareCursorAsset({ cursor, outputDir: assetDir })
@@ -327,17 +379,22 @@ const createSystemCursorService = ({
       hotspotX: Math.round(normalizePositiveNumber(cursor.hotspotX, 0)),
       hotspotY: Math.round(normalizePositiveNumber(cursor.hotspotY, 0))
     }
-    writeJsonAtomic(configPath, config)
+    writeJsonAtomic(configPath, config, platform)
 
     if (currentContext?.child && currentContext.ready) {
       const context = currentContext
       const updatePromise = waitForProtocol(context, 'updated', version)
-      if (!context.child.kill('SIGHUP')) {
+      if (platform === 'win32') {
+        if (!context.child.stdin || context.child.stdin.destroyed || context.child.stdin.write('reload\n') === undefined) {
+          rejectProtocolWaiters(context, new Error('Failed to notify Windows system cursor helper about an update'))
+          throw new Error('Failed to update whole-computer cursor')
+        }
+      } else if (!context.child.kill('SIGHUP')) {
         rejectProtocolWaiters(context, new Error('Failed to notify macOS system cursor helper about an update'))
         throw new Error('Failed to update whole-computer cursor')
       }
       await updatePromise
-      if (currentContext !== context || context.exited) throw new Error('macOS system cursor helper changed during update')
+      if (currentContext !== context || context.exited) throw new Error('System cursor helper changed during update')
       record({
         level: 'info',
         event: 'system-cursor.updated',
@@ -351,7 +408,7 @@ const createSystemCursorService = ({
 
     const nextChild = spawnProcess(helperPath, ['--config', configPath, '--parent-pid', String(parentPid)], {
       cwd: projectRoot,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [platform === 'win32' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: true
     })
     const context = attachChild(nextChild)

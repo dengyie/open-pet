@@ -7,6 +7,7 @@ const os = require('os')
 const { sessionIdFromDate } = require('./create-plugin-remote-source-submission-rehearsal')
 const { validatePluginPackage } = require('./validate-plugin-package')
 const { assertSafeRehearsalOutputDir } = require('./create-plugin-author-rehearsal')
+const { extractZipArchiveSync } = require('../apps/desktop/src/services/zip-archive-utils')
 
 const DEFAULT_OUTPUT_ROOT = path.join('docs', 'release-evidence', 'plugin-community-source-intake-report')
 
@@ -203,14 +204,19 @@ const downloadHttpsArchive = ({ archiveUrl, archivePath, execFile = execFileSync
   }
 }
 
-const extractArchiveToTemp = ({ archivePath, execFile = execFileSync, fsImpl = fs }) => {
-  const entries = String(execFile('unzip', ['-Z1', archivePath], { encoding: 'utf-8' }))
-    .split(/\r?\n/)
-    .filter(Boolean)
-  entries.forEach(assertSafeArchiveEntry)
+const extractArchiveToTemp = ({ archivePath, fsImpl = fs }) => {
   const extractRoot = fsImpl.mkdtempSync(path.join(os.tmpdir(), 'openpet-plugin-community-intake-'))
-  execFile('unzip', ['-qq', archivePath, '-d', extractRoot])
-  return { extractRoot, entries }
+  try {
+    const entries = extractZipArchiveSync(archivePath, extractRoot, {
+      subject: 'Community archive',
+      fsImpl,
+      validateEntry: assertSafeArchiveEntry
+    })
+    return { extractRoot, entries }
+  } catch (error) {
+    fsImpl.rmSync(extractRoot, { recursive: true, force: true })
+    throw error
+  }
 }
 
 const commandList = ({

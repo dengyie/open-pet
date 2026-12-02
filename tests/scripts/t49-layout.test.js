@@ -52,7 +52,7 @@ test("package and Vite contracts point at the relocated applications", () => {
   assert.equal(packageJson.main, "apps/desktop/main.js")
   assert.match(packageJson.scripts["dev:control-center"], /apps\/control-center\/vite\.config\.js/)
   assert.match(packageJson.scripts["build:control-center"], /apps\/control-center\/vite\.config\.js/)
-  assert.match(packageJson.scripts["check:node"], /find apps scripts services tests examples/)
+  assert.match(packageJson.scripts["check:node"], /scripts\/check-node-syntax\.js|find apps scripts services tests examples/)
   assert.ok(build.files.includes("apps/desktop/main.js"))
   assert.ok(build.files.includes("apps/desktop/index.html"))
   assert.ok(build.files.includes("apps/**/*"))

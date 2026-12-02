@@ -84,7 +84,7 @@ const createPetChatStateController = ({
 
   const getState = () => {
     const windowState = petChatWindowService?.getState?.() || {}
-    const bubbleChatState = petBubbleChatWindowService?.getState?.() || { visible: false, hasWindow: false }
+    const bubbleChatState = petBubbleChatWindowService?.getState?.() || { mode: 'speech', visible: false, hasWindow: false }
     const config = aiService?.getConfig?.() || {}
     let profile = {}
     let messages = []
@@ -126,6 +126,7 @@ const createPetChatStateController = ({
       },
       bubble: getLastBubble(),
       bubbleChat: {
+        mode: bubbleChatState.mode === 'chat' ? 'chat' : 'speech',
         visible: Boolean(bubbleChatState.visible),
         hasWindow: Boolean(bubbleChatState.hasWindow),
         pinned: Boolean(bubbleChatState.pinned),

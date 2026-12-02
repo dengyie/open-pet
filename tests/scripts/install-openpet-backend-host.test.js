@@ -8,7 +8,22 @@ const { DatabaseSync } = require('node:sqlite')
 
 const installerPath = path.resolve(__dirname, '../../scripts/install-openpet-backend-host.sh')
 
-test('backend host installer rejects environment overrides for privileged filesystem paths', () => {
+const resolveBashExecutable = () => {
+  if (process.platform !== 'win32') return 'bash'
+  const candidates = [
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Git', 'bin', 'bash.exe')
+  ]
+  return candidates.find((candidate) => fs.existsSync(candidate)) || null
+}
+
+test('backend host installer rejects environment overrides for privileged filesystem paths', (t) => {
+  const bashExecutable = resolveBashExecutable()
+  if (!bashExecutable) {
+    t.skip('GNU bash is unavailable on this Windows host')
+    return
+  }
+  const scriptArg = process.platform === 'win32' ? installerPath.replace(/\\/g, '/') : installerPath
   for (const [name, value] of [
     ['APP_ROOT', '/etc'],
     ['NODE_ROOT', '/usr/local'],
@@ -17,7 +32,7 @@ test('backend host installer rejects environment overrides for privileged filesy
     ['NODE_VERSION', 'v99.0.0'],
     ['NODE_ARCH', 'linux-arm64']
   ]) {
-    const result = spawnSync('bash', [installerPath], {
+    const result = spawnSync(bashExecutable, [scriptArg], {
       encoding: 'utf8',
       env: { ...process.env, [name]: value }
     })

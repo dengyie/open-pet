@@ -6,7 +6,9 @@ const os = require("node:os")
 const path = require("node:path")
 const { test } = require("node:test")
 
-const { createAiService } = require("../../services/backend/domains/ai/image-generation.js")
+const { createAiService, toDiskWebRelativePath } = require("../../services/backend/domains/ai/image-generation.js")
+
+const dirSymlinkType = process.platform === "win32" ? "junction" : "dir"
 
 function tempDir(prefix) {
 	return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -128,8 +130,15 @@ test("web image preview only reads generated files under creator-web", async () 
 		fs.mkdirSync(path.dirname(privatePath), { recursive: true })
 		fs.writeFileSync(privatePath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
 		const linkedPath = path.join(dataDir, "creator-web", "runs", "job-1", "linked.png")
-		fs.symlinkSync(privatePath, linkedPath)
-		assert.throws(() => ai.previewGeneratedImage("creator-web/runs/job-1/linked.png"), /preview path is invalid/)
+		try {
+			fs.symlinkSync(privatePath, linkedPath)
+			assert.throws(() => ai.previewGeneratedImage("creator-web/runs/job-1/linked.png"), /preview path is invalid/)
+		} catch (error) {
+			if (process.platform !== "win32" || error?.code !== "EPERM") throw error
+			const linkedDir = path.join(dataDir, "creator-web", "runs", "linked-dir")
+			fs.symlinkSync(path.dirname(privatePath), linkedDir, "junction")
+			assert.throws(() => ai.previewGeneratedImage("creator-web/runs/linked-dir/secret.png"), /preview path is invalid/)
+		}
 	} finally {
 		fs.rmSync(dataDir, { recursive: true, force: true })
 	}
@@ -140,7 +149,7 @@ test("web generated image handoff checks the run path, image signature, and cont
 	const runId = "image-generate:123e4567-e89b-12d3-a456-426614174000"
 	const relativePath = `creator-web/runs/${runId}/0001.png`
 	const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])
-	const outputPath = path.join(dataDir, relativePath)
+	const outputPath = path.join(dataDir, toDiskWebRelativePath(relativePath))
 	fs.mkdirSync(path.dirname(outputPath), { recursive: true })
 	fs.writeFileSync(outputPath, bytes)
 	const ai = createAiService({
@@ -156,7 +165,12 @@ test("web generated image handoff checks the run path, image signature, and cont
 		assert.throws(() => ai.readWebGeneratedReference(relativePath, "0".repeat(64)), /changed after preview/)
 		assert.throws(() => ai.readWebGeneratedReference("creator-web/runs/job-1/0001.png", sha256), /reference is invalid/)
 		const linkedPath = path.join(path.dirname(outputPath), "linked.png")
-		fs.symlinkSync(outputPath, linkedPath)
+		try {
+			fs.symlinkSync(outputPath, linkedPath)
+		} catch (error) {
+			if (process.platform !== "win32" || error?.code !== "EPERM") throw error
+			fs.symlinkSync(path.dirname(outputPath), linkedPath, "junction")
+		}
 		assert.throws(() => ai.readWebGeneratedReference(`${path.posix.dirname(relativePath)}/linked.png`, sha256), /Generated image not found/)
 	} finally {
 		fs.rmSync(dataDir, { recursive: true, force: true })
@@ -179,8 +193,9 @@ test("web candidate cleanup prunes expired unreferenced images and preserves ado
 	const unusedJob = "image-generate:123e4567-e89b-42d3-a456-426614174001"
 	const freshJob = "image-generate:123e4567-e89b-42d3-a456-426614174002"
 	const invalidJob = "image-generate:123e4567-e89b-12d3-a456-426614174003"
+	const toDiskRunName = (jobId) => process.platform === "win32" ? jobId.replaceAll(":", "%3A") : jobId
 	const makeFile = (jobId, name, bytes, mtime = oldTime) => {
-		const directory = path.join(runsDir, jobId)
+		const directory = path.join(runsDir, toDiskRunName(jobId))
 		fs.mkdirSync(directory, { recursive: true })
 		const file = path.join(directory, name)
 		fs.writeFileSync(file, bytes)
@@ -196,11 +211,11 @@ test("web candidate cleanup prunes expired unreferenced images and preserves ado
 	const invalid = makeFile(invalidJob, "0001.png", unusedBytes)
 	const unrelated = makeFile("creator.workflow:123e4567-e89b-42d3-a456-426614174004", "0001.png", unusedBytes)
 	const outsideDir = tempDir("openpet-web-image-cleanup-outside-")
-	const linkedJobPath = path.join(runsDir, "image-generate:123e4567-e89b-42d3-a456-426614174005")
+	const linkedJobPath = path.join(runsDir, toDiskRunName("image-generate:123e4567-e89b-42d3-a456-426614174005"))
 	fs.mkdirSync(outsideDir, { recursive: true })
 	const outsideImage = path.join(outsideDir, "0001.png")
 	fs.writeFileSync(outsideImage, unusedBytes)
-	fs.symlinkSync(outsideDir, linkedJobPath, "dir")
+	fs.symlinkSync(outsideDir, linkedJobPath, dirSymlinkType)
 
 	try {
 		const cleaned = ai.cleanupExpiredWebImageCandidates({ retainedContentHashes: [adoptedHash] })
@@ -454,7 +469,7 @@ test("T46 image commit rejects symlink escapes and rolls back partial multi-file
 		)
 		assert.equal(fs.existsSync(path.join(root, "images")), false)
 
-		fs.symlinkSync(outside, path.join(root, "escaped"), "dir")
+		fs.symlinkSync(outside, path.join(root, "escaped"), dirSymlinkType)
 		await assert.rejects(
 			ai.commitGeneratedImage({ tmpDir: tmp, destination: { dataDir: root, dataRelativeDir: "escaped" }, result: { outputs: [{ dataRelativePath: "outputs/one.png" }] } }),
 		)
@@ -476,7 +491,7 @@ test("T46 image commit creates missing nested output parents before staging", as
 	})
 	const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 	const relativeDir = "creator-web/runs/image-generate:job-1"
-	const outputPath = path.join(root, relativeDir, "0001.png")
+	const outputPath = path.join(root, toDiskWebRelativePath(relativeDir), "0001.png")
 	try {
 		fs.mkdirSync(path.join(tmp, "outputs"), { recursive: true })
 		fs.writeFileSync(path.join(tmp, "outputs", "0001.png"), bytes)

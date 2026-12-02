@@ -12,14 +12,19 @@ function browserInstallPath(root, name, revision, platform = process.platform, a
   const platformDirectory = {
     darwin: architecture === 'arm64' ? 'chrome-mac-arm64' : 'chrome-mac',
     linux: 'chrome-linux',
-    win32: 'chrome-win'
+    win32: 'chrome-win64'
   }[platform]
   if (!platformDirectory) return null
   if (name === 'chromium') {
     const executable = platform === 'darwin'
       ? path.join('Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing')
       : platform === 'win32' ? 'chrome.exe' : 'chrome'
-    return path.join(root, `chromium-${revision}`, platformDirectory, executable)
+    const candidate = path.join(root, `chromium-${revision}`, platformDirectory, executable)
+    if (platform === 'win32' && !fs.existsSync(candidate)) {
+      const legacyCandidate = path.join(root, `chromium-${revision}`, 'chrome-win', executable)
+      if (fs.existsSync(legacyCandidate)) return legacyCandidate
+    }
+    return candidate
   }
   const shellPlatformDirectory = platform === 'darwin'
     ? architecture === 'arm64' ? 'chrome-headless-shell-mac-arm64' : 'chrome-headless-shell-mac'
@@ -50,13 +55,27 @@ function resolveBrowserRoot({ revision, explicit, tempDirectory, defaultCacheDir
     .find((root) => hasRequiredBrowserInstalls(root, revision, platform, architecture))
 }
 
+function resolveDefaultCacheDirectories(platform = process.platform, env = process.env) {
+  if (platform === 'win32') {
+    return {
+      defaultCacheDirectory: path.join(env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'ms-playwright'),
+      fallbackCacheDirectory: path.join(os.homedir(), '.cache', 'ms-playwright')
+    }
+  }
+  return {
+    defaultCacheDirectory: path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
+    fallbackCacheDirectory: path.join(os.homedir(), '.cache', 'ms-playwright')
+  }
+}
+
 function main() {
+  const { defaultCacheDirectory, fallbackCacheDirectory } = resolveDefaultCacheDirectories()
   const browserRoot = resolveBrowserRoot({
     revision: chromiumRevision,
     explicit: process.env.PLAYWRIGHT_BROWSERS_PATH,
     tempDirectory: os.tmpdir(),
-    defaultCacheDirectory: path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
-    fallbackCacheDirectory: path.join(os.homedir(), '.cache', 'ms-playwright')
+    defaultCacheDirectory,
+    fallbackCacheDirectory
   })
   if (browserRoot) process.env.PLAYWRIGHT_BROWSERS_PATH = browserRoot
 
@@ -75,4 +94,11 @@ function main() {
 
 if (require.main === module) main()
 
-module.exports = { browserInstallPath, candidateDirectories, hasRequiredBrowserInstalls, resolveBrowserRoot }
+module.exports = {
+  browserInstallPath,
+  candidateDirectories,
+  chromiumRevision,
+  hasRequiredBrowserInstalls,
+  resolveBrowserRoot,
+  resolveDefaultCacheDirectories
+}

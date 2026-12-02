@@ -1,7 +1,7 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { removeOpaqueEdgeBackground } = require('./edge-background-cutout')
 const { getActionSheetLayout } = require('./action-sheet-layout')
 const { inferAnimationType } = require('./action-semantics')

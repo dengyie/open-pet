@@ -496,6 +496,7 @@ const createAiTalkStore = ({ storePath, repository = null, now = () => new Date(
       }
     }
     const created = !state.conversations[conversationKey]
+    let identityChanged = created
     if (created) {
       state.conversations[conversationKey] = {
         id: normalizedConversationId,
@@ -513,19 +514,30 @@ const createAiTalkStore = ({ storePath, repository = null, now = () => new Date(
       }
       state.messages[conversationKey] = []
     } else if (personaHash && state.conversations[conversationKey].personaHash !== personaHash) {
+      identityChanged = true
       state.conversations[conversationKey] = {
         ...state.conversations[conversationKey],
         personaHash,
         updatedAt: timestamp
       }
     }
-    state.sessions[sessionId] = {
-      ...state.sessions[sessionId],
-      activeConversationId: normalizedConversationId,
-      updatedAt: timestamp
+    const previousSession = state.sessions[sessionId]
+    // Control-center reads call ensureMainConversation on every poll; rewriting
+    // the session row and committing each time is pure write amplification.
+    const activeConversationChanged = previousSession?.activeConversationId !== normalizedConversationId
+    if (activeConversationChanged) {
+      state.sessions[sessionId] = {
+        ...state.sessions[sessionId],
+        activeConversationId: normalizedConversationId,
+        updatedAt: timestamp
+      }
     }
     if (created) pruneExternalConversations()
-    persist(created ? undefined : { sessions: [sessionId], conversations: [conversationKey] })
+    if (created) {
+      persist(undefined)
+    } else if (identityChanged || activeConversationChanged) {
+      persist({ sessions: [sessionId], conversations: [conversationKey] })
+    }
     return {
       sessionId,
       conversationId: normalizedConversationId,

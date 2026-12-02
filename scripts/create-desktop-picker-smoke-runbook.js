@@ -81,7 +81,10 @@ const createRunbook = ({ report, reportPath, generatedAt = new Date() }) => {
     throw new Error(`Cannot create desktop picker smoke runbook from an invalid report: ${validation.errors.join('; ')}`)
   }
 
-  const reportCommandPath = reportPath ? path.relative(process.cwd(), path.resolve(reportPath)) || path.basename(reportPath) : '<report.json>'
+  const rawRelativeReportPath = reportPath ? path.relative(process.cwd(), path.resolve(reportPath)).replace(/\\/g, '/') : ''
+  const reportCommandPath = reportPath
+    ? (rawRelativeReportPath && !/^[A-Za-z]:\//.test(rawRelativeReportPath) ? rawRelativeReportPath : path.resolve(reportPath).replace(/\\/g, '/')) || path.basename(reportPath)
+    : '<report.json>'
   const lines = []
 
   lines.push('# OpenPet Desktop Native Picker Smoke Runbook')

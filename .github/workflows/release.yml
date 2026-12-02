@@ -64,16 +64,13 @@ jobs:
         run: npm run build:contracts
 
       - name: Install Playwright Chromium
-        if: matrix.platform == 'macos'
         run: npx playwright install chromium
 
-      - name: Test
-        if: matrix.platform == 'macos'
-        run: npm test
-
       - name: Check syntax
-        if: matrix.platform == 'macos'
         run: npm run check:syntax
+
+      - name: Test
+        run: npm test
 
       - name: Validate Windows release build inputs
         if: matrix.platform == 'windows'

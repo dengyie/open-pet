@@ -129,7 +129,12 @@ test('assertNoSymlinks rejects root and nested symbolic links', () => {
     fs.writeFileSync(target, 'ok')
     const nested = path.join(dir, 'nested')
     fs.mkdirSync(nested)
-    fs.symlinkSync(target, path.join(nested, 'linked.txt'))
+    try {
+      fs.symlinkSync(target, path.join(nested, 'linked.txt'))
+    } catch (error) {
+      if (process.platform !== 'win32' || error?.code !== 'EPERM') throw error
+      fs.symlinkSync(dir, path.join(nested, 'linked-dir'), 'junction')
+    }
     assert.throws(() => assertNoSymlinks(dir), /must not contain symlinks/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })

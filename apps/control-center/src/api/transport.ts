@@ -57,10 +57,12 @@ type QueuedRequest = {
   input: RequestInput
   resolve: (value: unknown) => void
   reject: (reason?: unknown) => void
+  signal?: AbortSignal
+  onAbort?: () => void
 }
 
-function unavailableError() {
-  return new TransportError(new Error("BACKEND_UNAVAILABLE"), false)
+function unavailableError(cause: unknown = new Error("BACKEND_UNAVAILABLE")) {
+  return new TransportError(cause, false)
 }
 
 function requestPath(input: RequestInput) {
@@ -97,13 +99,21 @@ function createQueueTransport(
     timeoutTimer = null
   }
 
+  const detachAbort = (item: QueuedRequest) => {
+    if (item.signal && item.onAbort) item.signal.removeEventListener("abort", item.onAbort)
+    item.onAbort = undefined
+  }
+
   const rejectQueue = () => {
     clearQueueTimer()
     const pending = queue
     queue = []
     mode = "unavailable"
     const error = unavailableError()
-    for (const item of pending) item.reject(error)
+    for (const item of pending) {
+      detachAbort(item)
+      item.reject(error)
+    }
   }
 
   const startQueueTimer = () => {
@@ -118,6 +128,11 @@ function createQueueTransport(
     mode = "ready"
     // The loop starts requests FIFO while allowing their responses to settle independently.
     for (const item of pending) {
+      detachAbort(item)
+      if (item.signal?.aborted) {
+        item.reject(unavailableError(item.signal.reason))
+        continue
+      }
       send(next, item.input).then(item.resolve, item.reject)
     }
   }
@@ -134,14 +149,41 @@ function createQueueTransport(
   onBackendChanged?.(changed)
 
   const request = <T>(input: RequestInput) => {
+    const requestSignal = requestInit(input).signal ?? undefined
+    if (requestSignal?.aborted) return Promise.reject(unavailableError(requestSignal.reason))
     const current = getBackend()
     if (current !== backend) changed(current)
     if (backend) return send(backend, input) as Promise<T>
     if (mode === "unavailable") return Promise.reject(unavailableError())
-    if (queue.length >= MAX_QUEUE) queue.shift()?.reject(unavailableError())
-
     const promise = new Promise<T>((resolve, reject) => {
-      queue.push({ input, resolve: resolve as (value: unknown) => void, reject })
+      const item: QueuedRequest = { input, resolve: resolve as (value: unknown) => void, reject, signal: requestSignal }
+      if (requestSignal) {
+        item.onAbort = () => {
+          const index = queue.indexOf(item)
+          if (index < 0) return
+          queue.splice(index, 1)
+          detachAbort(item)
+          reject(unavailableError(requestSignal.reason))
+          if (queue.length === 0) {
+            clearQueueTimer()
+            if (mode !== "unavailable") mode = "pending"
+          }
+        }
+        requestSignal.addEventListener("abort", item.onAbort, { once: true })
+        if (requestSignal.aborted) {
+          detachAbort(item)
+          reject(unavailableError(requestSignal.reason))
+          return
+        }
+      }
+      queue.push(item)
+      if (queue.length > MAX_QUEUE) {
+        const evicted = queue.shift()
+        if (evicted) {
+          detachAbort(evicted)
+          evicted.reject(unavailableError())
+        }
+      }
     })
     startQueueTimer()
     return promise

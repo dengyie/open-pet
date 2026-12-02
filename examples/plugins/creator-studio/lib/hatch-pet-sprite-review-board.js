@@ -1,7 +1,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 
 const { getSpriteLayout } = require('./action-sheet-layout')
 const { OFFICIAL_FULL_PET_ROWS } = require('./full-pet-row-contract')

@@ -352,7 +352,9 @@ export function PetPane({
                 <div className="field-label">作用范围</div>
                 <div className="field-note">
                   {systemCursorAvailable
-                    ? '开启后会在 macOS 全电脑范围显示当前指针；关闭后只影响宠物交互区域。'
+                    ? settings.systemCursorStatus?.platform === 'win32'
+                      ? '开启后会在 Windows 全电脑范围显示当前指针；关闭后只影响宠物交互区域。'
+                      : '开启后会在 macOS 全电脑范围显示当前指针；关闭后只影响宠物交互区域。'
                     : '当前平台暂不支持全电脑指针，仍可使用仅 OpenPet 模式。'}
                 </div>
               </div>

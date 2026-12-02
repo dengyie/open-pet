@@ -79,7 +79,7 @@ test("T27 command child is registered in and removed from the process ledger", a
 			pluginId: "ledger-demo",
 			commandId: "complete",
 			startedAt: events[0][2].startedAt,
-			processName: "node",
+			processName: process.platform === "win32" ? "OpenPetJobRunner.exe" : "node",
 		})
 		assert.deepEqual(events[1], ["unregister", events[0][1]])
 	} finally {
@@ -883,10 +883,12 @@ test("T27 stopPlugin and close return only after reparented command descendants 
 	for (const operation of ["stopPlugin", "close"]) {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), `openpet-t27-${operation}-descendants-`))
 		const parentPidFile = path.join(root, "parent.pid")
+		const intermediatePidFile = path.join(root, "intermediate.pid")
 		const grandchildPidFile = path.join(root, "grandchild.pid")
 		fs.writeFileSync(path.join(root, "intermediate.js"), [
 			"const { spawn } = require('node:child_process')",
 			"const fs = require('node:fs')",
+			"fs.writeFileSync('intermediate.pid', String(process.pid))",
 			"const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })",
 			"fs.writeFileSync('grandchild.pid', String(child.pid))",
 			"child.unref()",
@@ -912,10 +914,19 @@ test("T27 stopPlugin and close return only after reparented command descendants 
 		try {
 			const executing = server.execute("tree-demo", "run")
 			const rejected = assert.rejects(executing)
-			await eventually(() => fs.existsSync(parentPidFile) && fs.existsSync(grandchildPidFile))
+			await eventually(() => fs.existsSync(parentPidFile) && fs.existsSync(intermediatePidFile) && fs.existsSync(grandchildPidFile))
 			parentPid = Number(fs.readFileSync(parentPidFile, "utf8"))
+			const intermediatePid = Number(fs.readFileSync(intermediatePidFile, "utf8"))
 			grandchildPid = Number(fs.readFileSync(grandchildPidFile, "utf8"))
 			await eventually(() => {
+				if (process.platform === "win32") {
+					try {
+						process.kill(intermediatePid, 0)
+						return false
+					} catch (error) {
+						return error?.code === "ESRCH"
+					}
+				}
 				const output = spawnSync("ps", ["-o", "ppid=", "-p", String(grandchildPid)], { encoding: "utf8" }).stdout.trim()
 				return output && Number(output) !== parentPid
 			})
@@ -1234,13 +1245,17 @@ test("T27 route to Job handler executes in the backend and cancellation removes 
 		pid = Number(fs.readFileSync(pidFile, "utf8"))
 		assert.equal(jobs.byId(job.id).kind, "plugin.command")
 		assert.equal(jobs.byId(job.id).status, "running")
-		assert.match(spawnSync("ps", ["-p", String(pid), "-o", "pid="], { encoding: "utf8" }).stdout, new RegExp(String(pid)))
+		assert.doesNotThrow(() => process.kill(pid, 0))
 
 		const canceled = await runner.cancel(job.id)
 		assert.equal(canceled.status, "canceled")
 		await eventually(() => {
-			const result = spawnSync("ps", ["-p", String(pid), "-o", "pid="], { encoding: "utf8" })
-			return result.status !== 0 || !String(result.stdout).trim()
+			try {
+				process.kill(pid, 0)
+				return false
+			} catch (error) {
+				return error?.code === "ESRCH"
+			}
 		})
 		assert.throws(() => process.kill(pid, 0), (error) => error.code === "ESRCH")
 	} finally {

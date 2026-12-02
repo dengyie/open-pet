@@ -13,7 +13,7 @@ const {
 
 test('plugin process support parses quoted commands and escapes', () => {
   assert.deepEqual(
-    parsePluginProcessCommand('node "scripts/run task.js" --name "Open Pet" path\\ with\\ spaces'),
+    parsePluginProcessCommand('node "scripts/run task.js" --name "Open Pet" path\\ with\\ spaces', { platform: 'darwin' }),
     {
       file: 'node',
       args: ['scripts/run task.js', '--name', 'Open Pet', 'path with spaces']
@@ -72,7 +72,10 @@ test('plugin process support creates minimal process env per platform', () => {
         PATH: 'C:\\Windows\\System32',
         SystemRoot: 'C:\\Windows',
         WINDIR: 'C:\\Windows',
-        TEMP: 'C:\\Temp'
+        COMSPEC: 'C:\\Windows\\System32\\cmd.exe',
+        PATHEXT: '.COM;.EXE;.BAT;.CMD',
+        TEMP: 'C:\\Temp',
+        OPENAI_API_KEY: 'must-not-leak'
       },
       platform: 'win32',
       modulePaths: ['C:\\repo\\node_modules'],
@@ -82,7 +85,10 @@ test('plugin process support creates minimal process env per platform', () => {
       PATH: 'C:\\Windows\\System32',
       NODE_PATH: 'C:\\repo\\node_modules',
       SystemRoot: 'C:\\Windows',
-      WINDIR: 'C:\\Windows'
+      WINDIR: 'C:\\Windows',
+      COMSPEC: 'C:\\Windows\\System32\\cmd.exe',
+      PATHEXT: '.COM;.EXE;.BAT;.CMD',
+      TEMP: 'C:\\Temp'
     }
   )
 })
@@ -128,6 +134,6 @@ test('plugin process support resolves cwd inside plugin directory and rejects es
   assert.throws(() => resolveCwd(manifest, '../outside', 'command'), /Plugin command cwd must stay inside the plugin directory/)
 
   const linkPath = path.join(pluginDir, 'command-link')
-  fs.symlinkSync(outsideDir, linkPath)
+  fs.symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
   assert.throws(() => resolveCwd(manifest, 'command-link', 'command'), /Plugin command cwd must stay inside the plugin directory/)
 })

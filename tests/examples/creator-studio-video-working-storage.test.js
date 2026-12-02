@@ -335,7 +335,17 @@ for (const problem of ['raw-changed', 'active', 'symlink']) test(`working-frame 
     const file = path.join(f.directory, 'execution.json'), m = JSON.parse(fs.readFileSync(file))
     m.state = 'downloaded'; fs.writeFileSync(file, JSON.stringify(m))
   }
-  if (problem === 'symlink') fs.symlinkSync(path.join(f.directory, 'inputs/first-frame.png'), path.join(f.directory, 'decoded/jumping/link.png'))
+  if (problem === 'symlink') {
+    try {
+      fs.symlinkSync(path.join(f.directory, 'inputs/first-frame.png'), path.join(f.directory, 'decoded/jumping/link.png'))
+    } catch (error) {
+      if (process.platform === 'win32' && error?.code === 'EPERM') {
+        fs.symlinkSync(path.join(f.directory, 'inputs'), path.join(f.directory, 'decoded/jumping/link.png'), 'junction')
+      } else {
+        throw error
+      }
+    }
+  }
   assert.throws(() => cleanupVideoWorkingFrames(f), /cleanup refused/)
   assert.equal(fs.existsSync(path.join(f.directory, 'decoded/jumping/0001.png')), true)
 })

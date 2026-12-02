@@ -714,7 +714,8 @@ const createPetPackService = ({
     if (!outputDir) throw new Error('Pet pack export output directory is required')
     const pack = loadInstalledPack(packId)
     ensureDirectory(outputDir)
-    const fileName = `${pack.manifest.id}-${pack.manifest.version}.openpet-pet.zip`
+    const safeVersion = String(pack.manifest.version || '1.0.0').replace(/[^a-zA-Z0-9+._-]/g, '_')
+    const fileName = `${pack.manifest.id}-${safeVersion}.openpet-pet.zip`
     const outputPath = path.join(outputDir, fileName)
     const exportRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-pet-pack-export-'))
     try {

@@ -81,11 +81,16 @@ function launch(options) {
 		}
 
 		const timer = setTimeout(() => {
-			if (logger) logger.error("sidecar 在 " + READY_TIMEOUT_MS + "ms 内没有发出 ready")
-			child.kill("SIGKILL")
-			const error = new Error("SIDECAR_READY_TIMEOUT")
-			error.code = "SIDECAR_READY_TIMEOUT"
-			finish(reject, error)
+			// A busy Shell can return with both an elapsed timer and ready IPC
+			// pending. Drain I/O before deciding the child failed to become ready.
+			setImmediate(() => {
+				if (settled) return
+				if (logger) logger.error("sidecar 在 " + READY_TIMEOUT_MS + "ms 内没有发出 ready")
+				child.kill("SIGKILL")
+				const error = new Error("SIDECAR_READY_TIMEOUT")
+				error.code = "SIDECAR_READY_TIMEOUT"
+				finish(reject, error)
+			})
 		}, READY_TIMEOUT_MS)
 		if (timer.unref) timer.unref()
 

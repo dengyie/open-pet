@@ -161,6 +161,7 @@ const createMenuSession = ({
     rootMenuWindow: null,
     submenuWindow: null,
     submenuKey: null,
+    openingSubmenu: false,
     dismissTask: null,
     closing: false,
     cancelPendingDismiss() {
@@ -169,6 +170,7 @@ const createMenuSession = ({
       session.dismissTask = null
     },
     isMenuFocused() {
+      if (session.openingSubmenu && isLiveWindow(session.submenuWindow)) return true
       return [session.rootMenuWindow, session.submenuWindow]
         .some((menuWindow) => isLiveWindow(menuWindow) && menuWindow.isFocused?.())
     },
@@ -208,6 +210,7 @@ const createMenuSession = ({
       const submenuWindow = session.submenuWindow
       session.submenuWindow = null
       session.submenuKey = null
+      session.openingSubmenu = false
       closeMenuWindow(submenuWindow)
       session.clearHostReferences()
     },
@@ -220,6 +223,7 @@ const createMenuSession = ({
       session.rootMenuWindow = null
       session.submenuWindow = null
       session.submenuKey = null
+      session.openingSubmenu = false
       session.detachHostListeners()
       session.clearHostReferences()
       closeMenuWindow(submenuWindow)
@@ -264,7 +268,7 @@ const openMenuWindow = ({ session, items, layout, submenuKey = null }) => {
     show: false,
     alwaysOnTop: true,
     skipTaskbar: true,
-    hasShadow: true,
+    hasShadow: process.platform !== 'win32',
     backgroundColor: '#00000000',
     parent: parentWindow,
     webPreferences: {
@@ -277,6 +281,7 @@ const openMenuWindow = ({ session, items, layout, submenuKey = null }) => {
   if (submenuKey) {
     session.submenuWindow = menuWindow
     session.submenuKey = submenuKey
+    session.openingSubmenu = true
   } else {
     session.rootMenuWindow = menuWindow
     if (parentWindow) parentWindow.contextMenuWindow = menuWindow
@@ -363,9 +368,17 @@ const openMenuWindow = ({ session, items, layout, submenuKey = null }) => {
     session.closeAll()
     if (item) session.onSelect?.(item)
   })
-  menuWindow.on('blur', () => session.scheduleDismissIfUnfocused())
+  menuWindow.on('blur', () => {
+    if (submenuKey && session.submenuWindow === menuWindow) {
+      session.openingSubmenu = false
+    }
+    session.scheduleDismissIfUnfocused()
+  })
   menuWindow.once('closed', () => session.handleWindowClosed(menuWindow))
   menuWindow.once('ready-to-show', () => {
+    if (submenuKey && session.submenuWindow === menuWindow) {
+      session.openingSubmenu = false
+    }
     if (!menuWindow.isDestroyed()) {
       menuWindow.show()
       menuWindow.focus()

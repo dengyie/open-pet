@@ -1,7 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { isWorkStateAction } = require('../../../../examples/plugins/creator-studio/lib/action-semantics')
 
 const EVALUATOR_TOOL_NAME = 'hatch_pet_sprite_evaluation'

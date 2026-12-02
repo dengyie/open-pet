@@ -82,13 +82,15 @@ const normalizeOptionalPositiveInt = (value, label) => {
 }
 
 const defaultAppDataDir = ({ platform = process.platform, env = process.env, homedir = os.homedir } = {}) => {
-  if (platform === 'darwin') return path.join(homedir(), 'Library', 'Application Support')
-  if (platform === 'win32') return env.APPDATA || path.join(homedir(), 'AppData', 'Roaming')
-  return env.XDG_CONFIG_HOME || path.join(homedir(), '.config')
+  if (platform === 'darwin') return path.posix.join(String(homedir() || '').replace(/\\/g, '/'), 'Library', 'Application Support')
+  if (platform === 'win32') return env.APPDATA || path.win32.join(String(homedir() || ''), 'AppData', 'Roaming')
+  return env.XDG_CONFIG_HOME || path.posix.join(String(homedir() || '').replace(/\\/g, '/'), '.config')
 }
 
 const defaultUserDataDir = ({ appDataDir = defaultAppDataDir(), legacyDirName = LEGACY_USER_DATA_DIR_NAME } = {}) => (
-  path.join(path.resolve(appDataDir), legacyDirName)
+  String(appDataDir || '').startsWith('/')
+    ? path.posix.join(path.posix.normalize(String(appDataDir)), legacyDirName)
+    : path.join(path.resolve(appDataDir), legacyDirName)
 )
 
 const createSessionId = (date) => date.toISOString().replace(/[:.]/g, '-')

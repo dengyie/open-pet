@@ -188,14 +188,14 @@ const createHarness = async () => {
   }
 }
 
-test('pet chat renderer can hand off back to bubble chat and hide the full window', async () => {
+test('pet chat renderer can hand off back to bubble chat and let main peer exclusion hide the full window', async () => {
   const harness = await createHarness()
   const { apiCalls, elements } = harness
 
   await dispatch(elements['bubble-chat-button'], 'click')
 
   assert.deepEqual(apiCalls.openBubbleChat, [true])
-  assert.deepEqual(apiCalls.hide, [true])
+  assert.deepEqual(apiCalls.hide, [])
 })
 
 test('pet chat renderer keeps the full window open when bubble chat handoff fails', async () => {

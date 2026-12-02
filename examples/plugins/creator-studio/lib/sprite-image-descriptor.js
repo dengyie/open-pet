@@ -1,5 +1,5 @@
 const fs = require('node:fs')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 
 const round = (value, digits = 6) => Number(Number(value || 0).toFixed(digits))
 const luminance = (r, g, b, alpha) => ((0.2126 * r) + (0.7152 * g) + (0.0722 * b)) * (alpha / 255)

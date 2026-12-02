@@ -149,9 +149,20 @@ export function registerAiRuntimeRoutes(router, { getDomain, getImageDomain, she
   router.patch("/ai/behavior", (ctx) => saveBehavior(ctx, object(ctx.body)))
   router.get("/ai/behavior/rules", (ctx) => sendSuccess(ctx, domain().behavior.getConfig().rules))
   router.post("/ai/behavior/rules", (ctx) => {
-    const rule = { ...object(ctx.body), id: ctx.body.id || randomUUID() }
+    // Rule payloads pass through normalizeRule at the orchestrator layer, but
+    // arbitrary extra fields would still be spread into settings.ai.behavior
+    // verbatim, so only forward the known rule shape.
+    const body = object(ctx.body)
+    const rule = {
+      enabled: body.enabled,
+      priority: body.priority,
+      when: body.when,
+      then: body.then,
+      id: body.id || randomUUID()
+    }
     const rules = domain().behavior.getConfig().rules
     if (rules.some(({ id }) => id === rule.id)) throw new ApiError("CONFLICT", "Behavior rule already exists")
+    if (rules.length >= 50) throw new ApiError("VALIDATION_FAILED", "Behavior rule limit reached")
     saveBehavior(ctx, { rules: [...rules, rule] })
   })
   router.patch("/ai/behavior/rules/:id", (ctx) => {

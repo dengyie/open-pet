@@ -713,12 +713,12 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 					if (typeof creatorDataDir !== "function") throw new Error("Creator data directory unavailable")
 					const root = fs.realpathSync.native(path.resolve(creatorDataDir("openpet.creator-studio")))
 					const runDir = path.resolve(root, "runs", runId)
-					const relativeToRoot = path.relative(root, runDir)
+					const relativeToRoot = path.relative(root, runDir).replaceAll("\\", "/")
 					if (!relativeToRoot || relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot) || fs.lstatSync(runDir).isSymbolicLink()) {
 						throw new Error("Creator run directory is invalid")
 					}
 					const realRunDir = fs.realpathSync.native(runDir)
-					const runRelative = path.relative(root, realRunDir)
+					const runRelative = path.relative(root, realRunDir).replaceAll("\\", "/")
 					if (!runRelative.startsWith(`runs/${runId}/`) && runRelative !== `runs/${runId}`) throw new Error("Creator run directory escaped its data root")
 					const persistedRun = JSON.parse(fs.readFileSync(path.join(realRunDir, "run.json"), "utf8"))
 					const relativePath = safePath(persistedRun?.qualityFirst?.recovery?.relativePath)
@@ -727,12 +727,12 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 						throw new Error("Creator recovery bundle metadata is invalid")
 					}
 					const bundlePath = path.resolve(root, relativePath)
-					const bundleRelative = path.relative(realRunDir, bundlePath)
+					const bundleRelative = path.relative(realRunDir, bundlePath).replaceAll("\\", "/")
 					if (!bundleRelative || bundleRelative.startsWith("..") || path.isAbsolute(bundleRelative) || fs.lstatSync(bundlePath).isSymbolicLink()) {
 						throw new Error("Creator recovery bundle escaped its run")
 					}
 					const realBundlePath = fs.realpathSync.native(bundlePath)
-					const realBundleRelative = path.relative(realRunDir, realBundlePath)
+					const realBundleRelative = path.relative(realRunDir, realBundlePath).replaceAll("\\", "/")
 					if (!realBundleRelative || realBundleRelative.startsWith("..") || path.isAbsolute(realBundleRelative)) {
 						throw new Error("Creator recovery bundle escaped its run")
 					}

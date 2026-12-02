@@ -1,6 +1,6 @@
 // Inspect and prepare generated identity/keyframe images using technical image invariants.
 
-const sharp = require('sharp')
+const sharp = require('../sharp-compat')
 const { createIdentityDescriptor } = require('../identity-descriptor')
 const { removeOpaqueEdgeBackground, sanitizeNearTransparentPixels } = require('../edge-background-cutout')
 const fs = require('fs')

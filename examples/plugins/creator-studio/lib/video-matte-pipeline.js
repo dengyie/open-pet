@@ -1,7 +1,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const sharp = require('sharp')
+const sharp = require('./sharp-compat')
 const { createVisibleFeatureMask } = require('./visible-feature-mask')
 const { readChromaPolicy, canKeyColor, isReferenceChromaColor } = require('./chroma-color-policy')
 

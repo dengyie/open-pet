@@ -79,10 +79,35 @@ const createPluginProcessEnv = ({
     nextEnv.NODE_PATH = Array.from(nodePathEntries).join(pathDelimiter)
   }
   if (platform === 'win32') {
-    if (env.SystemRoot) nextEnv.SystemRoot = env.SystemRoot
-    if (env.WINDIR) nextEnv.WINDIR = env.WINDIR
+    const WINDOWS_SAFE_ENV_KEYS = [
+      'SystemRoot',
+      'WINDIR',
+      'SystemDrive',
+      'COMSPEC',
+      'PATHEXT',
+      'TEMP',
+      'TMP',
+      'USERPROFILE',
+      'APPDATA',
+      'LOCALAPPDATA',
+      'HOMEDRIVE',
+      'HOMEPATH',
+      'ProgramData',
+      'ProgramFiles',
+      'ProgramFiles(x86)'
+    ]
+    for (const key of WINDOWS_SAFE_ENV_KEYS) {
+      if (env[key]) nextEnv[key] = env[key]
+    }
   }
   return nextEnv
+}
+
+const isContainedPath = (basePath, candidatePath, platform = process.platform) => {
+  const normalizedBase = platform === 'win32' ? basePath.toLowerCase() : basePath
+  const normalizedCandidate = platform === 'win32' ? candidatePath.toLowerCase() : candidatePath
+  const sep = platform === 'win32' ? '\\' : path.sep
+  return normalizedCandidate === normalizedBase || normalizedCandidate.startsWith(`${normalizedBase}${sep}`)
 }
 
 const resolvePluginProcessLaunch = (command, {
@@ -102,19 +127,20 @@ const resolvePluginProcessLaunch = (command, {
 const createPluginEntryCwdResolver = ({
   existsSync = fs.existsSync,
   realpathSync = fs.realpathSync,
-  resolvePath = path.resolve
+  resolvePath = path.resolve,
+  platform = process.platform
 } = {}) => {
   return (manifest, cwd, label) => {
     if (!manifest.basePath) throw new Error('Plugin services require a local plugin directory')
     const basePath = resolvePath(manifest.basePath)
     const targetPath = resolvePath(basePath, cwd || '.')
-    if (targetPath !== basePath && !targetPath.startsWith(`${basePath}${path.sep}`)) {
+    if (!isContainedPath(basePath, targetPath, platform)) {
       throw new Error(`Plugin ${label} cwd must stay inside the plugin directory`)
     }
     if (!existsSync(targetPath)) throw new Error(`Plugin ${label} cwd does not exist`)
     const realTargetPath = realpathSync(targetPath)
     const realBasePath = realpathSync(basePath)
-    if (realTargetPath !== realBasePath && !realTargetPath.startsWith(`${realBasePath}${path.sep}`)) {
+    if (!isContainedPath(realBasePath, realTargetPath, platform)) {
       throw new Error(`Plugin ${label} cwd must stay inside the plugin directory`)
     }
     return realTargetPath

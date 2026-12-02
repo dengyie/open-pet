@@ -68,6 +68,70 @@ describe("T20 transport constants", () => {
 })
 
 describe("HTTP transport readiness gate", () => {
+	it("rejects an aborted queued write immediately and never dispatches it after ready", async () => {
+		const shell = createShell()
+		const clock = createClock()
+		const calls = []
+		const controller = new AbortController()
+		const http = transport.createHttpTransport({
+			getBackend: shell.getBackend,
+			onBackendChanged: shell.onBackendChanged,
+			setTimeout: clock.setTimeout,
+			clearTimeout: clock.clearTimeout,
+			fetchImpl: async (url) => { calls.push(url); return { ok: true } },
+		})
+		let rejected = false
+		const request = http.request({ path: "/commands/run", method: "POST", signal: controller.signal })
+		const observed = request.catch((error) => { rejected = true; return error })
+		controller.abort()
+		await Promise.resolve()
+		const settledBeforeReady = rejected
+		shell.setBackend({ baseUrl: "http://backend.test/api/v1", sessionToken: "token" })
+		const error = await observed
+		assert.equal(settledBeforeReady, true, "cancellation must not wait for readiness or the 10s queue deadline")
+		assert.equal(error.dispatched, false)
+		assert.equal(error.cause?.name, "AbortError")
+		assert.deepEqual(calls, [])
+	})
+
+	it("does not let already-aborted requests evict live queued work", async () => {
+		const shell = createShell()
+		const clock = createClock()
+		const calls = []
+		const http = transport.createHttpTransport({
+			getBackend: shell.getBackend,
+			onBackendChanged: shell.onBackendChanged,
+			setTimeout: clock.setTimeout,
+			clearTimeout: clock.clearTimeout,
+			fetchImpl: async (url) => { calls.push(url); return url },
+		})
+		const live = http.request({ path: "/live" }).catch((error) => error)
+		const signal = AbortSignal.abort(new DOMException("Request expired", "TimeoutError"))
+		const abandoned = Array.from({ length: transport.MAX_QUEUE + 1 }, () => http.request({ path: "/abandoned", signal }).catch((error) => error))
+		shell.setBackend({ baseUrl: "http://backend.test", sessionToken: "token" })
+		const results = await Promise.all(abandoned)
+		assert.equal(await live, "http://backend.test/live")
+		assert.ok(results.every((error) => error.dispatched === false && error.cause?.name === "TimeoutError"))
+		assert.deepEqual(calls, ["http://backend.test/live"])
+	})
+
+	it("honors nested init.signal=null overriding an aborted outer signal", async () => {
+		const shell = createShell()
+		const clock = createClock()
+		const signals = []
+		const http = transport.createHttpTransport({
+			getBackend: shell.getBackend,
+			onBackendChanged: shell.onBackendChanged,
+			setTimeout: clock.setTimeout,
+			clearTimeout: clock.clearTimeout,
+			fetchImpl: async (_url, init) => { signals.push(init.signal); return { ok: true } },
+		})
+		const request = http.request({ path: "/live", signal: AbortSignal.abort(), init: { signal: null } })
+		shell.setBackend({ baseUrl: "http://backend.test", sessionToken: "token" })
+		assert.deepEqual(await request, { ok: true })
+		assert.deepEqual(signals, [null])
+	})
+
 	it("queues while backend is null and flushes FIFO after ready", async () => {
 		const clock = createClock()
 		const shell = createShell()

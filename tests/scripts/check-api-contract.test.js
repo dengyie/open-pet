@@ -53,7 +53,11 @@ const createFixture = (t) => {
 		fs.mkdirSync(path.dirname(targetPath), { recursive: true })
 		fs.copyFileSync(path.join(repoRoot, relativePath), targetPath)
 	}
-	fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(fixtureRoot, 'node_modules'), 'dir')
+	fs.symlinkSync(
+		path.join(repoRoot, 'node_modules'),
+		path.join(fixtureRoot, 'node_modules'),
+		process.platform === 'win32' ? 'junction' : 'dir'
+	)
 
 	return fixtureRoot
 }

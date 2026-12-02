@@ -106,7 +106,7 @@ async function connectRemoteBackend({
 	]
 	let ssh
 	try {
-		ssh = spawnImpl("ssh", args, { stdio: ["ignore", "ignore", "ignore"], shell: false })
+		ssh = spawnImpl("ssh", args, { stdio: ["ignore", "ignore", "ignore"], shell: false, windowsHide: true })
 	} catch (error) {
 		await bridge.close()
 		throw error

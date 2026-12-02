@@ -46,7 +46,7 @@ test('accepted receipt without a candidate is retained and blocks a new dispatch
     assert.equal(error.code, 'video_recovery_required')
     assert.equal(error.taskId, f.accepted.taskId)
     assert.equal(error.candidateId, f.candidateId)
-    assert.equal(error.receiptRelativePath, path.relative(f.dataDir, f.receiptPath))
+    assert.equal(error.receiptRelativePath, path.relative(f.dataDir, f.receiptPath).replace(/\\/g, '/'))
     assert.ok(error.message.includes(f.accepted.taskId))
     return true
   })
@@ -120,8 +120,8 @@ for (const { provider, code } of [
   const proofPath = path.join(f.videoDir, 'legacy-download-reconciliation.json')
   fs.writeFileSync(proofPath, JSON.stringify({ schemaVersion: 1, decision: 'completed-local-rejection',
     runId: f.runId, actionId: f.actionId, candidateId: f.candidateId, model: 'muse-video', failureCodes: [code],
-    candidateRecordRelativePath: path.relative(f.dataDir, recordPath), candidateRecordSha256: hashFile(recordPath),
-    rawVideoRelativePath: path.relative(f.dataDir, f.rawPath), rawVideoSha256: hashFile(f.rawPath) }))
+    candidateRecordRelativePath: path.relative(f.dataDir, recordPath).replace(/\\/g, '/'), candidateRecordSha256: hashFile(recordPath),
+    rawVideoRelativePath: path.relative(f.dataDir, f.rawPath).replace(/\\/g, '/'), rawVideoSha256: hashFile(f.rawPath) }))
   assert.doesNotThrow(() => assertVideoDispatchesRecorded(f.options))
   const proof = JSON.parse(fs.readFileSync(proofPath, 'utf8'))
   assert.equal(proof.candidateId, f.candidateId)
@@ -133,7 +133,7 @@ for (const { provider, code } of [
 })
 
 for (const mutation of ['unknown-code', 'pending', 'evaluation', 'record-hash', 'raw-hash', 'scope', 'late-receipt', 'execution', 'symlink', 'path-escape']) {
-  test(`explicit legacy reconciliation refuses invalid evidence: ${mutation}`, () => {
+  test(`explicit legacy reconciliation refuses invalid evidence: ${mutation}`, (t) => {
     const f = fixture({ raw: true, receipt: false })
     const code = mutation === 'unknown-code' ? 'unregistered-local-failure' : 'video_source_clipped'
     const saved = f.save({ provider: 'mango-api', requestId: '', technicalEligible: false, technicalFailureCodes: [code], artifacts: [],
@@ -145,7 +145,7 @@ for (const mutation of ['unknown-code', 'pending', 'evaluation', 'record-hash', 
     const proof = { schemaVersion: 1, decision: 'completed-local-rejection', runId: f.runId, actionId: f.actionId,
       candidateId: f.candidateId, model: 'muse-video', failureCodes: [code],
       candidateRecordRelativePath: saved.relativePath, candidateRecordSha256: hashFile(recordPath),
-      rawVideoRelativePath: path.relative(f.dataDir, f.rawPath), rawVideoSha256: hashFile(f.rawPath) }
+      rawVideoRelativePath: path.relative(f.dataDir, f.rawPath).replace(/\\/g, '/'), rawVideoSha256: hashFile(f.rawPath) }
     if (mutation === 'record-hash') proof.candidateRecordSha256 = '0'.repeat(64)
     if (mutation === 'raw-hash') proof.rawVideoSha256 = '0'.repeat(64)
     if (mutation === 'scope') proof.actionId = 'jumping'
@@ -155,7 +155,15 @@ for (const mutation of ['unknown-code', 'pending', 'evaluation', 'record-hash', 
     if (mutation === 'execution') fs.copyFileSync(`${f.manifestPath}.preserved`, f.manifestPath)
     if (mutation === 'symlink') {
       fs.renameSync(recordPath, `${recordPath}.preserved`)
-      fs.symlinkSync(`${recordPath}.preserved`, recordPath)
+      try {
+        fs.symlinkSync(`${recordPath}.preserved`, recordPath)
+      } catch (error) {
+        if (process.platform === 'win32' && error?.code === 'EPERM') {
+          t.skip('Windows file symlinks require Developer Mode')
+          return
+        }
+        throw error
+      }
     }
     blocked(f, 'downloaded-video')
   })
@@ -281,7 +289,7 @@ test('a bound recovery terminal outage settles an old uncertain task', () => {
   const saved = f.save({ technicalFailureCodes: ['video_provider_unavailable'] })
   const file = path.join(f.dataDir, saved.relativePath)
   const record = JSON.parse(fs.readFileSync(file, 'utf8'))
-  record.candidate.artifacts.push({ role: 'video-recovery-manifest', relativePath: path.relative(f.dataDir, recovery), sha256: hashFile(recovery) })
+  record.candidate.artifacts.push({ role: 'video-recovery-manifest', relativePath: path.relative(f.dataDir, recovery).replace(/\\/g, '/'), sha256: hashFile(recovery) })
   fs.writeFileSync(file, JSON.stringify(record))
   assert.doesNotThrow(() => assertVideoDispatchesRecorded(f.options))
   fs.writeFileSync(recovery, JSON.stringify({ ...original, taskId: 'another-task' }))
@@ -484,12 +492,20 @@ for (const fileName of ['execution.json', 'raw/waving.mp4.task.json']) test(`cor
   blocked(f)
 })
 
-test('symlinked raw output cannot bypass task reconciliation', () => {
+test('symlinked raw output cannot bypass task reconciliation', (t) => {
   const f = fixture({ raw: true })
   f.save()
   const retained = `${f.rawPath}.preserved`
   fs.renameSync(f.rawPath, retained)
-  fs.symlinkSync(retained, f.rawPath)
+  try {
+    fs.symlinkSync(retained, f.rawPath)
+  } catch (error) {
+    if (process.platform === 'win32' && error?.code === 'EPERM') {
+      t.skip('Windows file symlinks require Developer Mode')
+      return
+    }
+    throw error
+  }
   blocked(f, 'downloaded-video')
 })
 
@@ -498,7 +514,7 @@ test('symlinked candidate scope fails closed without reading the linked receipt'
   const scope = path.dirname(path.dirname(f.videoDir))
   const retained = `${scope}-preserved`
   fs.renameSync(scope, retained)
-  fs.symlinkSync(retained, scope)
+  fs.symlinkSync(retained, scope, process.platform === 'win32' ? 'junction' : 'dir')
   blocked(f, null)
 })
 

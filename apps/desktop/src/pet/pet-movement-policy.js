@@ -40,7 +40,9 @@ const getDisplayWorkAreaBounds = (display) => ({
 })
 
 const getLandingPoint = (windowBounds) => ({
-  x: Math.round(windowBounds.x + (windowBounds.width / 2)),
+  // Keep half-pixel centers for odd native widths; rounding here adds one
+  // pixel on every zero-x movement when converting back to the top-left.
+  x: windowBounds.x + (windowBounds.width / 2),
   y: Math.round(windowBounds.y + windowBounds.height)
 })
 
@@ -69,9 +71,11 @@ const createPetMovementPolicy = ({ screen }) => {
     }
   }
 
-  const clampLandingY = (y, bounds, grounded) => (
-    grounded ? bounds.groundY : Math.min(Math.max(y, bounds.minLandingY), bounds.maxLandingY)
-  )
+  const clampLandingY = (y, bounds, grounded, allowJumpLift = false) => {
+    if (grounded && !allowJumpLift) return bounds.groundY
+    const maxLandingY = grounded ? bounds.groundY : bounds.maxLandingY
+    return Math.min(Math.max(y, bounds.minLandingY), maxLandingY)
+  }
 
   const getAllowedRange = (radius, anchorX) => ({
     min: Math.round(anchorX - HOME_RADIUS_PX[normalizePetHomeRadius(radius)]),
@@ -105,7 +109,7 @@ const createPetMovementPolicy = ({ screen }) => {
     })
     const bounds = getAllowedLandingBounds(display, windowBounds)
     const requestedLanding = {
-      x: Math.round(requestedTopLeft.x + (windowBounds.width / 2)),
+      x: requestedTopLeft.x + (windowBounds.width / 2),
       y: Math.round(requestedTopLeft.y + windowBounds.height)
     }
 
@@ -117,7 +121,7 @@ const createPetMovementPolicy = ({ screen }) => {
       ...next,
       hitX: requestedLanding.x !== clampedLandingX,
       hitY: requestedLanding.y !== clampedLandingY,
-      landingX: clampedLandingX,
+      landingX: Math.round(clampedLandingX),
       landingY: clampedLandingY,
       displayId: String(display.id)
     }
@@ -128,9 +132,10 @@ const createPetMovementPolicy = ({ screen }) => {
     const display = resolveDisplayForWindow(windowBounds)
     const currentLanding = getLandingPoint(windowBounds)
     const bounds = getAllowedLandingBounds(display, windowBounds)
+    const isJumpMotion = delta?.motion === 'jump'
     const requestedLanding = {
-      x: Math.round(currentLanding.x + (Number(delta?.x) || 0)),
-      y: normalizedSettings.grounded && delta?.motion !== 'jump' ? bounds.groundY : Math.round(currentLanding.y + (Number(delta?.y) || 0))
+      x: currentLanding.x + (Number(delta?.x) || 0),
+      y: normalizedSettings.grounded && !isJumpMotion ? bounds.groundY : Math.round(currentLanding.y + (Number(delta?.y) || 0))
     }
 
     let minLandingX = bounds.minLandingX
@@ -148,14 +153,14 @@ const createPetMovementPolicy = ({ screen }) => {
     }
 
     const clampedLandingX = Math.min(Math.max(requestedLanding.x, minLandingX), maxLandingX)
-    const clampedLandingY = clampLandingY(requestedLanding.y, bounds, normalizedSettings.grounded)
+    const clampedLandingY = clampLandingY(requestedLanding.y, bounds, normalizedSettings.grounded, isJumpMotion)
     const next = getTopLeftForLandingPoint({ x: clampedLandingX, y: clampedLandingY }, windowBounds)
 
     return {
       ...next,
       hitX: requestedLanding.x !== clampedLandingX,
       hitY: requestedLanding.y !== clampedLandingY,
-      landingX: clampedLandingX,
+      landingX: Math.round(clampedLandingX),
       landingY: clampedLandingY,
       displayId: String(display.id)
     }
@@ -187,7 +192,7 @@ const createPetMovementPolicy = ({ screen }) => {
 
     return {
       ...getTopLeftForLandingPoint(nextLanding, windowBounds),
-      landingX: nextLanding.x,
+      landingX: Math.round(nextLanding.x),
       landingY: nextLanding.y,
       displayId: String(display.id)
     }

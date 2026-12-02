@@ -4,7 +4,7 @@ const assert = require("node:assert/strict")
 const { EventEmitter } = require("node:events")
 const { describe, it } = require("node:test")
 
-const { launch, spawnSidecar, stopSidecar } = require("../../apps/desktop/src/sidecar/spawn.js")
+const { launch, spawnSidecar, stopSidecar, READY_TIMEOUT_MS } = require("../../apps/desktop/src/sidecar/spawn.js")
 
 function childHarness() {
 	const child = new EventEmitter()
@@ -34,6 +34,29 @@ function readyEnvelope(overrides = {}) {
 }
 
 describe("sidecar spawn lifecycle", () => {
+	it("drains a buffered ready message before enforcing an elapsed startup timer", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] })
+		const child = childHarness()
+		const promise = launch({ entry: "/tmp/backend.js", forkImpl: () => child })
+		// A busy Shell can return to the event loop with both the timer and IPC
+		// already pending. Give the pending I/O turn a chance to deliver ready.
+		setImmediate(() => child.emit("message", readyEnvelope()))
+		t.mock.timers.tick(READY_TIMEOUT_MS)
+		const result = await promise
+		assert.equal(result.ready.apiVersion, "v1")
+		assert.equal(child.killed, false)
+	})
+
+	it("still kills an unresponsive sidecar after the pending I/O turn", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] })
+		const child = childHarness()
+		const promise = launch({ entry: "/tmp/backend.js", forkImpl: () => child })
+		const rejected = assert.rejects(promise, (error) => error.code === "SIDECAR_READY_TIMEOUT")
+		t.mock.timers.tick(READY_TIMEOUT_MS)
+		await rejected
+		assert.equal(child.killSignal, "SIGKILL")
+	})
+
 	it("sends init before accepting a complete ready envelope", async () => {
 		const child = childHarness()
 		const promise = launch({ entry: "/tmp/backend.js", initBody: { userDataDir: "/tmp/user" }, forkImpl: () => child })

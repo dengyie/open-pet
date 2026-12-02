@@ -16,7 +16,7 @@
   "scripts": {
     "start": "node scripts/cleanup-dev-instances.js && npm run build:system-cursor && npm run build:control-center && electron .",
     "dev:control-center": "vite --config apps/control-center/vite.config.js --host 127.0.0.1",
-    "build:system-cursor": "node scripts/build-macos-system-cursor-helper.js",
+    "build:system-cursor": "node scripts/build-macos-system-cursor-helper.js && node scripts/build-windows-system-cursor-helper.js && node scripts/build-windows-job-runner.js",
     "build:control-center": "npm run build:browser-contracts && vite build --config apps/control-center/vite.config.js",
     "build:web-control": "vite build --config apps/web-control/vite.config.js",
     "configure:web-control": "bash scripts/configure-openpet-web-control.sh",
@@ -97,7 +97,7 @@
     "check:docs-drift": "node scripts/check-docs-drift.js",
     "check:channel-retirement": "node scripts/check-channel-retirement.mjs",
     "check:api-contract": "node scripts/check-api-contract.mjs",
-    "check:node": "find apps scripts services tests examples -name '*.js' -type f -print0 | xargs -0 -n 1 node --check",
+    "check:node": "node scripts/check-node-syntax.js",
     "typecheck": "tsc --noEmit",
     "check:syntax": "npm run check:node && npm run typecheck && npm run build:system-cursor && npm run build:control-center",
     "test": "node --test \"tests/**/*.test.js\"",

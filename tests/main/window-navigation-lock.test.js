@@ -1,5 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 
 const { applyNavigationLock } = require('../../apps/desktop/src/windows/window')
 
@@ -19,9 +21,11 @@ const createMockWebContents = () => {
 
 test('navigation lock only allows the configured entry document', () => {
   const wc = createMockWebContents()
+  const entryPath = path.resolve('/app/dist/control-center/index.html')
+  const entryHref = pathToFileURL(entryPath).href
   applyNavigationLock(
     { webContents: wc },
-    '/app/dist/control-center/index.html'
+    entryPath
   )
 
   const blocked = []
@@ -29,8 +33,8 @@ test('navigation lock only allows the configured entry document', () => {
     'http://evil.example.com/',
     'https://evil.example.com/x',
     'javascript:alert(1)',
-    'file:///tmp/attacker-controlled.html',
-    'file:///app/index.html'
+    pathToFileURL(path.resolve('/tmp/attacker-controlled.html')).href,
+    pathToFileURL(path.resolve('/app/index.html')).href
   ]
   for (const url of blockedUrls) {
     const event = { preventDefault: () => blocked.push(url) }
@@ -40,8 +44,8 @@ test('navigation lock only allows the configured entry document', () => {
 
   const allowed = []
   for (const url of [
-    'file:///app/dist/control-center/index.html',
-    'file:///app/dist/control-center/index.html?tab=ai#provider'
+    entryHref,
+    `${entryHref}?tab=ai#provider`
   ]) {
     wc.emit('will-navigate', { preventDefault: () => allowed.push(url) }, url)
   }

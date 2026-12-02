@@ -107,7 +107,7 @@ const createSafeProjectPath = (targetPath, fallback) => {
   return isSafeRelativePath(relative) ? relative : fallback
 }
 
-const createSafeOutputDirPath = (outputDir) => createSafeProjectPath(outputDir, DEFAULT_OUTPUT_ROOT)
+const createSafeOutputDirPath = (outputDir) => createSafeProjectPath(outputDir, toPosixPath(DEFAULT_OUTPUT_ROOT))
 
 const createSafeOutputFilePath = ({ filePath, outputDir, fallback }) => {
   const relative = toPosixPath(path.relative(outputDir, String(filePath || '').trim()))

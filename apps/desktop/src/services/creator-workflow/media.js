@@ -81,7 +81,7 @@ const createAssetPreviewDataUrl = async (absolutePath) => {
   const inline = fileToPreviewDataUrl(absolutePath)
   if (inline) return inline
   try {
-    const sharp = require('sharp')
+    const sharp = require('../sharp-compat')
     const render = async ({ width, quality }) => sharp(absolutePath, {
       animated: false,
       limitInputPixels: 40_000_000

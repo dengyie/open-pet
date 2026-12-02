@@ -1,7 +1,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { spawn } from "node:child_process"
+import fs from "node:fs"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
+import { fileURLToPath } from "node:url"
 import path from "node:path"
 
 import { ApiError } from "../http/middleware.js"
@@ -19,6 +21,23 @@ const {
 } = require("../../../apps/desktop/src/services/plugin-runtime-safety.js")
 
 const HOST = "127.0.0.1"
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
+
+function resolveWindowsJobRunner() {
+	try {
+		const { ensureWindowsJobRunner } = require("../../../scripts/build-windows-job-runner.js")
+		if (typeof ensureWindowsJobRunner === "function") return ensureWindowsJobRunner()
+	} catch (error) {
+		if (error?.code !== "MODULE_NOT_FOUND") throw error
+	}
+	const candidates = [
+		process.resourcesPath ? path.join(process.resourcesPath, "app.asar.unpacked", "build", "native", process.arch, "OpenPetJobRunner.exe") : "",
+		path.join(PROJECT_ROOT, "build", "native", process.arch, "OpenPetJobRunner.exe"),
+	].filter(Boolean)
+	const found = candidates.find((candidate) => fs.existsSync(candidate))
+	if (found) return found
+	throw new Error("OpenPet Windows job runner binary is unavailable")
+}
 const MAX_BODY_BYTES = 1024 * 1024
 const MAX_OUTPUT_BYTES = 64 * 1024
 const MAX_CREATOR_RESULT_BYTES = 1024 * 1024
@@ -134,14 +153,26 @@ function killProcessTree(child) {
 	}
 }
 
+function processExists(pid) {
+	if (!Number.isInteger(Number(pid)) || Number(pid) <= 0) return false
+	try { process.kill(Number(pid), 0); return true } catch (error) { return error?.code !== "ESRCH" }
+}
+
 function processGroupExists(pid) {
 	if (process.platform === "win32" || !Number.isInteger(Number(pid)) || Number(pid) <= 0) return false
 	try { process.kill(-Number(pid), 0); return true } catch (error) { return error?.code !== "ESRCH" }
 }
 
 async function waitForProcessBoundary(child, maxMs = 2_000) {
-	if (process.platform === "win32") return
 	const deadline = Date.now() + maxMs
+	if (process.platform === "win32") {
+		while (processExists(child?.pid) && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		// Allow Windows Job Object kernel APC termination of reparented descendants to complete.
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		return
+	}
 	while (processGroupExists(child?.pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
 }
 
@@ -327,6 +358,14 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 		return value
 	}
 
+	// Jobs canceled while queued or expired by the queue never reach the
+	// plugin.command handler, so takeInput is never called for them and their
+	// full args stay in transientInputs forever. The queue's onJobTerminal
+	// hook calls this for every terminal state as the cleanup backstop.
+	function forgetInput(jobId) {
+		transientInputs.delete(jobId)
+	}
+
 	async function execute(pluginId, command, args = {}, context = {}) {
 		if (context.signal?.aborted) throw context.signal.reason ?? new Error("Job canceled")
 		if (closed || closing) throw new ApiError("BACKEND_UNAVAILABLE", "Plugin command server is closed")
@@ -374,7 +413,13 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 			: null
 		const actionImageRetry = retryScope && openActionImageRetry?.(retryScope)
 		const actionEvaluatorRetry = retryScope && openActionEvaluatorRetry?.(retryScope)
-		const child = spawn(launch.file, launch.args, {
+		let spawnFile = launch.file
+		let spawnArgs = launch.args
+		if (process.platform === "win32") {
+			spawnFile = resolveWindowsJobRunner()
+			spawnArgs = [launch.file, ...launch.args]
+		}
+		const child = spawn(spawnFile, spawnArgs, {
 			cwd,
 			detached: process.platform !== "win32",
 			env: {
@@ -382,6 +427,7 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 				OPENPET_DATA_DIR: dirs.dataDir,
 				OPENPET_CACHE_DIR: dirs.cacheDir,
 				OPENPET_LOG_DIR: dirs.logDir,
+				...(normalizedPluginId === "openpet.creator-studio" ? { OPENPET_APP_ROOT: PROJECT_ROOT } : {}),
 				OPENPET_BRIDGE_URL: `${address.url}/commands/${encodeURIComponent(normalizedPluginId)}/${encodeURIComponent(normalizedCommand)}/${runId}`,
 				OPENPET_BRIDGE_TOKEN: bridgeToken,
 			},
@@ -396,7 +442,7 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 					pluginId: normalizedPluginId,
 					commandId: normalizedCommand,
 					startedAt: now(),
-					processName: path.basename(launch.file),
+					processName: path.basename(spawnFile),
 				})
 				ledgerRegistered = true
 			}
@@ -512,5 +558,5 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 		return execution
 	}
 
-	return { listen, close, stopPlugin, dispatch, takeInput, execute }
+	return { listen, close, stopPlugin, dispatch, takeInput, forgetInput, execute }
 }

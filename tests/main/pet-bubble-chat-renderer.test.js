@@ -118,6 +118,8 @@ const createHarness = async ({ initialState, deferAnimationFrames = false } = {}
     { id: 'n1', kind: 'notice', role: 'system', text: '天气提醒', source: 'plugin:weather', createdAt: '2026-06-24T00:00:02.000Z' }
   ]
   const baseState = () => ({
+    mode: 'chat',
+    visible: true,
     message: initialItems.at(-1),
     items: initialItems,
     sending: false,
@@ -128,6 +130,7 @@ const createHarness = async ({ initialState, deferAnimationFrames = false } = {}
   let latestState = initialState ? { ...baseState(), ...initialState } : baseState()
   const apiStateListeners = []
   const documentListeners = {}
+  const windowListeners = {}
   const elements = {
     'bubble-shell': createElement('bubble-shell'),
     'bubble-card': createElement('bubble-card'),
@@ -160,7 +163,10 @@ const createHarness = async ({ initialState, deferAnimationFrames = false } = {}
     setTimeout,
     clearTimeout,
     window: {
-      addEventListener() {},
+      addEventListener(eventName, callback) {
+        windowListeners[eventName] ||= []
+        windowListeners[eventName].push(callback)
+      },
       setTimeout,
       clearTimeout,
       requestAnimationFrame: (callback) => {
@@ -266,6 +272,7 @@ const createHarness = async ({ initialState, deferAnimationFrames = false } = {}
     apiCalls,
     apiStateListeners,
     documentListeners,
+    windowListeners,
     elements,
     focusState,
     selection,
@@ -289,6 +296,136 @@ test('bubble chat renderer renders user, pet and notice items as a mini dialogue
   assert.match(items[0].textContent, /你好/)
   assert.match(items[1].textContent, /我在/)
   assert.match(items[2].textContent, /天气提醒/)
+})
+
+test('speech mode shows only the latest pet line and hides chat controls', async () => {
+  const latestMessage = {
+    id: 'speech-2',
+    kind: 'notice',
+    role: 'pet',
+    text: '只显示这一句',
+    source: 'pet-renderer',
+    createdAt: '2026-11-23T00:00:02.000Z'
+  }
+  const h = await createHarness({
+    initialState: {
+      mode: 'speech',
+      message: latestMessage,
+      items: [
+        { id: 'old-user', kind: 'dialogue', role: 'user', text: '之前的问题', source: 'user' },
+        { id: 'old-pet', kind: 'dialogue', role: 'pet', text: '之前的回答', source: 'ai' },
+        latestMessage
+      ]
+    }
+  })
+
+  assert.deepEqual(h.elements['bubble-items'].children.map((item) => item.textContent), ['只显示这一句'])
+  assert.equal(h.elements['mini-input-form'].hidden, true)
+  assert.equal(h.elements['codex-details-button'].hidden, true)
+})
+
+test('dialog isolation: speech renders its current utterance rather than older transcript items', async () => {
+  const h = await createHarness({
+    initialState: {
+      mode: 'speech',
+      message: { id: 'current-speech', role: 'pet', text: '现在这一句', source: 'pet-renderer' },
+      items: [{ id: 'old-answer', kind: 'dialogue', role: 'pet', text: '历史回答', source: 'ai' }]
+    }
+  })
+
+  assert.deepEqual(h.elements['bubble-items'].children.map((item) => item.textContent), ['现在这一句'])
+})
+
+test('dialog isolation: a passive notice stays visible without leaking older pet dialogue', async () => {
+  const notice = { id: 'current-notice', kind: 'notice', role: 'system', text: '天气提醒', source: 'plugin:weather' }
+  const h = await createHarness({
+    initialState: {
+      mode: 'speech',
+      message: notice,
+      items: [{ id: 'old-answer', kind: 'dialogue', role: 'pet', text: '历史回答', source: 'ai' }, notice]
+    }
+  })
+
+  assert.deepEqual(h.elements['bubble-items'].children.map((item) => item.textContent), ['天气提醒'])
+  assert.equal(h.elements['mini-input-form'].hidden, true)
+})
+
+test('dialog isolation: a retained draft does not hold a hidden chat window interactive', async () => {
+  const h = await createHarness()
+  h.elements['mini-input'].value = '保留草稿'
+  await dispatch(h.elements['mini-input'], 'input')
+  h.apiStateListeners[0]({ visible: false, interacting: false, autoPinned: false })
+
+  await dispatchDocument(h.windowListeners, 'blur')
+
+  assert.equal(h.apiCalls.setInteracting.at(-1), false)
+  assert.equal(h.apiCalls.setHitTestMode.at(-1).interactive, false)
+  assert.equal(h.elements['mini-input'].value, '保留草稿')
+})
+
+test('dialog isolation: a chat draft stays dormant while passive speech is visible', async () => {
+  const h = await createHarness()
+  h.elements['mini-input'].value = '保留草稿'
+  await dispatch(h.elements['mini-input'], 'input')
+  h.apiStateListeners[0]({
+    mode: 'speech', visible: true, interacting: false, autoPinned: false,
+    message: { id: 'passive', role: 'pet', text: '只说一句', source: 'pet-renderer' }
+  })
+
+  await dispatchDocument(h.windowListeners, 'blur')
+
+  assert.equal(h.apiCalls.setInteracting.at(-1), false)
+  assert.equal(h.elements['mini-input-form'].hidden, true)
+  assert.equal(h.elements['mini-input'].value, '保留草稿')
+})
+
+test('dialog isolation: passive speech cannot submit the hidden chat composer', async () => {
+  const h = await createHarness({ initialState: { mode: 'speech' } })
+  h.elements['mini-input'].value = '保留草稿'
+
+  await h.elements['mini-input-form'].requestSubmit()
+
+  assert.deepEqual(h.apiCalls.sendMessage, [])
+  assert.equal(h.elements['mini-input'].value, '保留草稿')
+})
+
+test('dialog isolation: closing passive speech with Escape preserves the input-chat draft', async () => {
+  const h = await createHarness({ initialState: { mode: 'speech' } })
+  h.elements['mini-input'].value = '保留草稿'
+
+  await dispatchDocument(h.documentListeners, 'keydown', { key: 'Escape' })
+
+  assert.equal(h.elements['mini-input'].value, '保留草稿')
+  assert.deepEqual(h.apiCalls.hide, [true])
+})
+
+test('chat mode restores the transcript and composer after speech mode', async () => {
+  const h = await createHarness({ initialState: { mode: 'speech' } })
+
+  h.apiStateListeners[0]({ mode: 'chat' })
+
+  assert.equal(h.elements['bubble-items'].children.length, 3)
+  assert.equal(h.elements['mini-input-form'].hidden, false)
+})
+
+test('leaving a window with an empty focused composer releases interaction but retains drafts', async () => {
+  const h = await createHarness()
+  await dispatch(h.elements['bubble-card'], 'mouseenter')
+  h.focusState.activeElement = h.elements['mini-input']
+  await dispatch(h.elements['mini-input'], 'focus')
+  await dispatchDocument(h.windowListeners, 'blur')
+  assert.equal(h.apiCalls.setInteracting.at(-1), false)
+  h.elements['mini-input'].value = 'unsent draft'
+  await dispatchDocument(h.windowListeners, 'blur')
+  assert.equal(h.apiCalls.setInteracting.at(-1), true)
+  assert.equal(h.elements['mini-input'].value, 'unsent draft')
+})
+
+test('an error does not masquerade as continuous user interaction after the pointer leaves', async () => {
+  const h = await createHarness({ initialState: { error: 'provider unavailable' } })
+  await dispatch(h.elements['bubble-card'], 'mouseenter')
+  await dispatch(h.elements['bubble-card'], 'mouseleave')
+  assert.equal(h.apiCalls.setInteracting.at(-1), false)
 })
 
 test('bubble chat renderer displays streaming partial reply and cancels by request id', async () => {
@@ -573,6 +710,25 @@ test('bubble chat renderer preserves the current scroll position when state chan
 
   assert.equal(elements['bubble-stream'].scrollTop, 42)
   assert.deepEqual(elements['bubble-items'].children, originalNodes)
+})
+
+test('bubble chat renderer preserves history after wheel interaction ends and the pointer leaves', async () => {
+  const { apiStateListeners, elements } = await createHarness()
+  const stream = elements['bubble-stream']
+  stream.scrollHeight = 680
+  stream.scrollTop = 100
+  await dispatch(stream, 'wheel', { deltaY: -40 })
+  await dispatch(elements['bubble-card'], 'mouseleave')
+  await new Promise((resolve) => setTimeout(resolve, 220))
+  assert.equal(stream.scrollTop, 60)
+
+  apiStateListeners[0]({ interacting: false, pinned: false })
+  assert.equal(stream.scrollTop, 60)
+  apiStateListeners[0]({
+    streaming: { requestId: 'reply-1', status: 'streaming', partialReply: '新的回复' }
+  })
+  assert.equal(stream.scrollTop, 60)
+  assert.equal(elements['new-message-button'].hidden, false)
 })
 
 test('bubble chat renderer enables hit-test interaction while hovered and focused', async () => {

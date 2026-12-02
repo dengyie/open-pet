@@ -181,12 +181,20 @@ for (const stage of ['regenerate', 'review']) test(`original evidence changed du
   assert.notEqual(outcome.status, 'accepted')
 })
 
-test('symlinked rejection evidence cannot authorize repair outside the data directory', async () => {
+test('symlinked rejection evidence cannot authorize repair outside the data directory', async (t) => {
   const f = fixture()
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-pose-repair-outside-'))
   const externalBoard = path.join(outside, 'board.png')
   fs.renameSync(f.boardPath, externalBoard)
-  fs.symlinkSync(externalBoard, f.boardPath)
+  try {
+    fs.symlinkSync(externalBoard, f.boardPath)
+  } catch (error) {
+    if (process.platform === 'win32' && error?.code === 'EPERM') {
+      t.skip('Windows file symlinks require Developer Mode')
+      return
+    }
+    throw error
+  }
   await assert.rejects(reviewPreparedPoseWithRepair({ ...f.options, review: async () => { throw f.refusal },
     regenerate: async () => assert.fail('no dispatch through escaped evidence') }), { code: 'action_pose_repair_evidence_invalid' })
   assert.equal(fs.existsSync(f.reservationPath), false)
@@ -195,7 +203,7 @@ test('symlinked rejection evidence cannot authorize repair outside the data dire
 test('symlinked reservation directory cannot dispatch or write outside the data directory', async () => {
   const f = fixture()
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-pose-reservation-outside-'))
-  fs.symlinkSync(outside, path.join(f.dataDir, 'runs', f.run.runId, 'prepared-pose-repairs'))
+  fs.symlinkSync(outside, path.join(f.dataDir, 'runs', f.run.runId, 'prepared-pose-repairs'), process.platform === 'win32' ? 'junction' : 'dir')
   await assert.rejects(reviewPreparedPoseWithRepair({ ...f.options, review: async () => { throw f.refusal },
     regenerate: async () => assert.fail('no dispatch through escaped reservation') }), { code: 'action_pose_repair_evidence_invalid' })
   assert.deepEqual(fs.readdirSync(outside), [])

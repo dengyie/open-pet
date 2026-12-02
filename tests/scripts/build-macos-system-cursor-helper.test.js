@@ -47,7 +47,9 @@ test('macOS system cursor helper build compiles the current architecture into bu
   assert.equal(calls[0].command, 'xcrun')
   assert.equal(calls[0].args.includes('swiftc'), true)
   assert.equal(calls[0].args.includes('arm64-apple-macos12.0'), true)
-  assert.equal(fs.statSync(result.outputPath).mode & 0o111, 0o111)
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(result.outputPath).mode & 0o111, 0o111)
+  }
 })
 
 test('resolveSwiftTarget rejects unsupported build architectures', () => {
