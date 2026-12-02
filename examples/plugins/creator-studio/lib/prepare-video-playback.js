@@ -3,6 +3,7 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const { buildNativeVideoPet, resolveRetainedVideoSources } = require('./native-video-pet-builder')
 const { acquireNativePlaybackLock } = require('./native-playback-lock')
+const { isPathInsideRoot, renameWithWindowsRetrySync, rmWithWindowsRetrySync } = require('./fs-utils')
 
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 const inFlight = new Map()
@@ -21,7 +22,7 @@ const prepareVideoPlayback = async ({ dataDir, run, playbackFormat, build = buil
   const runRoot = path.join(root, 'runs', run.runId)
   const checked = file => {
     const real = fs.realpathSync(file)
-    if (!real.startsWith(runRoot + path.sep) || !fs.statSync(real).isFile()) throw new Error('Native playback artifact must be a file owned by this run')
+    if (!isPathInsideRoot(runRoot, real) || !fs.statSync(real).isFile()) throw new Error('Native playback artifact must be a file owned by this run')
     return real
   }
   const manifest = JSON.parse(fs.readFileSync(checked(run.artifacts?.petJson), 'utf8'))
@@ -64,9 +65,9 @@ const prepareVideoPlayback = async ({ dataDir, run, playbackFormat, build = buil
   const work = (async () => {
     const lockPath = `${index}.lock`
     const releaseLock = acquireNativePlaybackLock(lockPath)
-    const outputRelativeDir = `runs/${run.runId}/native/playback-${fingerprint}-${crypto.randomUUID()}`
+    const outputRelativeDir = `runs/${run.runId}/native/pb-${fingerprint.slice(0, 12)}-${crypto.randomUUID().slice(0, 8)}`
     const outputDir = path.join(root, outputRelativeDir)
-    const temporary = `${index}.tmp-${crypto.randomUUID()}`
+    const temporary = `${index}.tmp-${crypto.randomUUID().slice(0, 8)}`
     try {
       const completed = readCache()
       if (completed) return completed
@@ -75,15 +76,15 @@ const prepareVideoPlayback = async ({ dataDir, run, playbackFormat, build = buil
       const assetHashes = Object.fromEntries(fs.readdirSync(result.packageDir).map(name => [name, hash(checked(path.join(result.packageDir, name)))]))
       const cached = { ...result, fingerprint, assetHashes, playbackFormat: 'openpet-video-native-v1' }
       fs.writeFileSync(temporary, JSON.stringify(cached, null, 2) + '\n')
-      fs.renameSync(temporary, index)
+      renameWithWindowsRetrySync(temporary, index)
       return cached
     } catch (error) {
       // Only this attempt's newly allocated conversion is disposable. Paid
       // videos, accepted frames and previous published caches stay outside it.
       try {
-        if (fs.existsSync(outputDir) && fs.realpathSync(outputDir) === outputDir && fs.lstatSync(outputDir).isDirectory()) {
+        if (fs.existsSync(outputDir) && isPathInsideRoot(cacheDir, fs.realpathSync(outputDir)) && fs.lstatSync(outputDir).isDirectory()) {
           console.error('Removing incomplete native playback output:', outputDir, '(regenerable conversion only)')
-          fs.rmSync(outputDir, { recursive: true })
+          rmWithWindowsRetrySync(outputDir, { recursive: true, force: false })
         }
         if (fs.existsSync(temporary)) fs.unlinkSync(temporary)
       } catch (cleanupError) {

@@ -2,6 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { normalizeRigProvenance } = require('./canonical-support-rig')
+const { isPathInsideRoot, renameWithWindowsRetrySync } = require('./fs-utils')
 
 const CHECKPOINT_VERSION = 1
 const RUNNING_PAIR_ATLAS_FAILURE = 'running_pair_atlas_qa_failed'
@@ -19,16 +20,17 @@ const readJson = (filePath, fallback) => {
 }
 
 const ensureDataRelativePath = (dataDir, filePath) => {
-  const absolute = path.resolve(dataDir, filePath)
-  const relative = path.relative(path.resolve(dataDir), absolute)
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+  const root = path.resolve(dataDir)
+  const absolute = path.resolve(root, filePath)
+  if (!isPathInsideRoot(root, absolute)) {
     throw new Error(`Action checkpoint frame path escapes Creator Studio data directory: ${filePath}`)
   }
-  const realRoot = fs.realpathSync.native(dataDir)
+  const realRoot = fs.realpathSync.native(root)
   const realFile = fs.realpathSync.native(absolute)
-  if (!realFile.startsWith(`${realRoot}${path.sep}`)) {
+  if (!isPathInsideRoot(realRoot, realFile)) {
     throw new Error(`Action checkpoint frame symlink escapes Creator Studio data directory: ${filePath}`)
   }
+  const relative = path.relative(root, absolute)
   return { absolute, relative: relative.split(path.sep).join('/') }
 }
 
@@ -107,7 +109,7 @@ const writeCheckpointFile = ({ dataDir, runId, checkpoints, now = () => new Date
   }
   const temporaryPath = `${filePath}.tmp-${process.pid}`
   fs.writeFileSync(temporaryPath, `${JSON.stringify(next, null, 2)}\n`)
-  fs.renameSync(temporaryPath, filePath)
+  renameWithWindowsRetrySync(temporaryPath, filePath)
   return next
 }
 

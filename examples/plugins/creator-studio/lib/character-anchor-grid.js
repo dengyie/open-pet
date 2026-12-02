@@ -2,15 +2,16 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const sharp = require('./sharp-compat')
+const { isPathInsideRoot, renameWithWindowsRetrySync } = require('./fs-utils')
 
 const sha256File = (filePath) => crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
 
 const ensureInside = ({ dataDir, targetPath, label, requireFile = false }) => {
   const root = path.resolve(dataDir)
   const target = path.resolve(targetPath)
-  const relative = path.relative(root, target)
-  if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error(`${label} must stay inside the Creator Studio data directory`)
+  if (!isPathInsideRoot(root, target)) throw new Error(`${label} must stay inside the Creator Studio data directory`)
   if (requireFile && (!fs.existsSync(target) || !fs.statSync(target).isFile())) throw new Error(`${label} must be a file`)
+  const relative = path.relative(root, target)
   return { absolute: target, relative: relative.replace(/\\/g, '/') }
 }
 
@@ -18,7 +19,7 @@ const writeAtomicImage = async (pipeline, outputPath) => {
   fs.mkdirSync(path.dirname(outputPath), { recursive: true })
   const temporaryPath = `${outputPath}.tmp-${process.pid}-${Date.now()}.png`
   await pipeline.png().toFile(temporaryPath)
-  fs.renameSync(temporaryPath, outputPath)
+  renameWithWindowsRetrySync(temporaryPath, outputPath)
 }
 
 const createCharacterAnchorGrid = async ({ masterPath, layout, outputPath, dataDir, planRevision = 1 }) => {

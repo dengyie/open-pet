@@ -2,15 +2,16 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const sharp = require('./sharp-compat')
+const { isPathInsideRoot, renameWithWindowsRetrySync } = require('./fs-utils')
 
 const sha256File = (filePath) => crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
 
 const resolveInside = ({ dataDir, targetPath, label, requireFile = false }) => {
   const root = path.resolve(dataDir)
   const target = path.resolve(targetPath)
-  const relative = path.relative(root, target)
-  if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error(`${label} must stay inside the Creator Studio data directory`)
+  if (!isPathInsideRoot(root, target)) throw new Error(`${label} must stay inside the Creator Studio data directory`)
   if (requireFile && (!fs.existsSync(target) || !fs.statSync(target).isFile())) throw new Error(`${label} must be a file`)
+  const relative = path.relative(root, target)
   return { absolute: target, relative: relative.replace(/\\/g, '/') }
 }
 
@@ -45,7 +46,7 @@ const createActionReferenceBoard = async ({ anchorGridPath, sourceDetailPath, ou
     ])
     .png()
     .toFile(temporaryPath)
-  fs.renameSync(temporaryPath, output.absolute)
+  renameWithWindowsRetrySync(temporaryPath, output.absolute)
   const regions = canonicalPrimary ? [
     { regionId: 'source-detail', role: 'source-detail', x: 0, y: 0, width: 1024, height: 1024, fitMode: 'contain', sourceSha256: sha256File(source.absolute) },
     { regionId: 'anchor-grid', role: 'anchor-grid', x: 1024, y: 256, width: 512, height: 512, fitMode: 'contain', sourceSha256: sha256File(anchor.absolute) }
@@ -98,7 +99,7 @@ const createWorkReferenceBoard = async ({ dataDir, canonicalPath, contactPath, l
   const temporaryPath = `${output.absolute}.tmp-${process.pid}-${Date.now()}.png`
   await sharp({ create: { width: 1536, height: 1024, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
     .composite(composites).png().toFile(temporaryPath)
-  fs.renameSync(temporaryPath, output.absolute)
+  renameWithWindowsRetrySync(temporaryPath, output.absolute)
   const metadataPath = output.absolute.replace(/\.png$/i, '.json')
   fs.writeFileSync(metadataPath, `${JSON.stringify({ version: 1, role: 'quality-first-action-reference-board', width: 1536,
     height: 1024, actionId: String(metadata.actionId || '').slice(0, 80), referenceLayout: liftPath ? `canonical-with-${motionKind}-motion` : `canonical-with-${motionKind}-contact`, regions }, null, 2)}\n`)

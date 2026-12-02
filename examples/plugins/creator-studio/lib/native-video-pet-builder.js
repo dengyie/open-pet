@@ -7,32 +7,44 @@ const sharp = require('./sharp-compat')
 const { extractVideoFrames } = require('./video-decoder')
 const { processFrameSequence } = require('./video-matte-pipeline')
 const { VIDEO_MOTION_POLICY, createRuntimeJumpTrajectory } = require('./video-motion-contract')
+const { isPathInsideRoot, resolveMediaBinary, rmWithWindowsRetrySync } = require('./fs-utils')
+const { writeZipFromDirectorySync } = require('./zip-writer')
 const resolveAppModule = relativePath => {
   const candidates = [
     path.resolve(__dirname, '../../../../', relativePath),
-    process.env.OPENPET_APP_ROOT ? path.resolve(process.env.OPENPET_APP_ROOT, relativePath) : ''
+    process.env.OPENPET_APP_ROOT ? path.resolve(process.env.OPENPET_APP_ROOT, relativePath) : '',
+    process.env.OPENPET_APP_ROOT && process.env.OPENPET_APP_ROOT.includes('app.asar')
+      ? path.resolve(process.env.OPENPET_APP_ROOT.replace('app.asar', 'app.asar.unpacked'), relativePath)
+      : ''
   ].filter(Boolean)
   const modulePath = candidates.find(file => fs.existsSync(file))
   if (!modulePath) throw new Error('OpenPet shared pet-pack module is unavailable')
   return require(modulePath)
 }
-const { writeZipFromDirectory } = resolveAppModule('apps/desktop/src/services/zip-archive-utils.js')
+const writeZipFromDirectory = async (sourceDir, outputPath) => {
+  try {
+    const mod = resolveAppModule('apps/desktop/src/services/zip-archive-utils.js')
+    return await mod.writeZipFromDirectory(sourceDir, outputPath)
+  } catch (_) {
+    writeZipFromDirectorySync(sourceDir, outputPath)
+  }
+}
 const { normalizePetPackManifest } = resolveAppModule('apps/desktop/src/pet/pet-pack/schema.js')
 
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 const safeId = value => /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(value || '')
 const inside = (root, relative) => {
   const target = path.resolve(root, String(relative || ''))
-  const rel = path.relative(path.resolve(root), target)
-  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Native video path must remain inside its data directory')
+  if (!isPathInsideRoot(root, target)) throw new Error('Native video path must remain inside its data directory')
   let ancestor = target
   while (!fs.existsSync(ancestor)) ancestor = path.dirname(ancestor)
   const realRoot = fs.realpathSync(root), realAncestor = fs.realpathSync(ancestor)
-  if (realAncestor !== realRoot && !realAncestor.startsWith(realRoot + path.sep)) throw new Error('Native video path escaped through a symbolic link')
+  if (!isPathInsideRoot(realRoot, realAncestor, { allowEqual: true })) throw new Error('Native video path escaped through a symbolic link')
   return target
 }
 const probeVideo = async videoPath => {
-  const { stdout } = await promisify(execFile)('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', videoPath])
+  const ffprobeBin = resolveMediaBinary('ffprobe', 'OPENPET_FFPROBE_PATH')
+  const { stdout } = await promisify(execFile)(ffprobeBin, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', videoPath], { windowsHide: true, timeout: 15000 })
   const durationMs = Math.round(Number(JSON.parse(stdout).format?.duration) * 1000)
   if (!Number.isFinite(durationMs) || durationMs <= 0 || durationMs > 60000) throw new Error('Retained video duration is invalid')
   return { durationMs }
@@ -41,7 +53,7 @@ const cleanupOwnedWorkingDirectory = (target, packageRoot) => {
   const real = fs.realpathSync(target), parent = fs.realpathSync(packageRoot)
   if (path.dirname(real) !== parent || !path.basename(real).startsWith('.working-')) throw new Error('Refusing uncertain video working-directory cleanup')
   console.error('Removing regenerable video working directory:', real, '(source video and final atlas retained)')
-  fs.rmSync(real, { recursive: true })
+  rmWithWindowsRetrySync(real, { recursive: true, force: false })
   if (fs.existsSync(real)) throw new Error('Video working-directory cleanup failed')
 }
 const makeDurations = (count, totalMs) => Array.from({ length: count }, (_, i) => Math.round((i + 1) * totalMs / count) - Math.round(i * totalMs / count))

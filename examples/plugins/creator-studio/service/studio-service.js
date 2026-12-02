@@ -1,6 +1,8 @@
 const http = require('http')
 const fs = require('fs')
 const path = require('path')
+const { pipeline } = require('stream')
+const { isPathInsideRoot } = require('../lib/fs-utils')
 const { appendRunLog, listRuns, readRun, readRunLogs, recoverStaleGeneratingRuns, updateRunStatus } = require('../lib/run-store')
 const { runGenerationStep } = require('../lib/backend-runner')
 const { callBridge } = require('../lib/bridge-client')
@@ -23,20 +25,16 @@ const sendJson = (response, statusCode, body) => {
   response.end(JSON.stringify(body))
 }
 
-const sendPng = (response, filePath) => {
-  response.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' })
-  fs.createReadStream(filePath).pipe(response)
+const streamFile = (response, contentType, filePath) => {
+  response.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store' })
+  pipeline(fs.createReadStream(filePath), response, () => {})
 }
 
-const sendWebp = (response, filePath) => {
-  response.writeHead(200, { 'Content-Type': 'image/webp', 'Cache-Control': 'no-store' })
-  fs.createReadStream(filePath).pipe(response)
-}
+const sendPng = (response, filePath) => streamFile(response, 'image/png', filePath)
 
-const sendGif = (response, filePath) => {
-  response.writeHead(200, { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' })
-  fs.createReadStream(filePath).pipe(response)
-}
+const sendWebp = (response, filePath) => streamFile(response, 'image/webp', filePath)
+
+const sendGif = (response, filePath) => streamFile(response, 'image/gif', filePath)
 
 const sendHtml = (response, dashboardPath) => {
   response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
@@ -86,14 +84,12 @@ const sendError = (response, error, { dataDir } = {}) => {
 const assertPathInsideDataDir = ({ dataDir, targetPath, label }) => {
   const root = path.resolve(String(dataDir || ''))
   const target = path.resolve(String(targetPath || ''))
-  const relative = path.relative(root, target)
-  if (!root || !relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+  if (!root || !isPathInsideRoot(root, target)) {
     throw new Error(`${label} must stay inside the Creator Studio data directory`)
   }
   const realRoot = fs.realpathSync.native(root)
   const realTarget = fs.realpathSync.native(fs.existsSync(target) ? target : path.dirname(target))
-  const realRelative = path.relative(realRoot, realTarget)
-  if (realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
+  if (!isPathInsideRoot(realRoot, realTarget, { allowEqual: true })) {
     throw new Error(`${label} must stay inside the Creator Studio data directory`)
   }
   return target
@@ -104,10 +100,12 @@ const toDataRelativePath = ({ dataDir, targetPath }) => {
   const root = path.resolve(String(dataDir))
   const rawTarget = String(targetPath)
   const target = path.isAbsolute(rawTarget) ? path.resolve(rawTarget) : path.resolve(root, rawTarget)
+  if (!isPathInsideRoot(root, target)) return ''
   const relative = path.relative(root, target)
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return ''
   return relative.split(path.sep).join('/')
 }
+
+const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 const toPublicLogString = ({ dataDir, value }) => {
   const text = String(value || '')
@@ -118,8 +116,9 @@ const toPublicLogString = ({ dataDir, value }) => {
   }
   const normalizedRoot = path.resolve(String(dataDir)).split(path.sep).join('/')
   const normalizedText = text.replace(/\\/g, '/')
-  return normalizedText.includes(normalizedRoot)
-    ? normalizedText.split(normalizedRoot).join('OPENPET_DATA_DIR')
+  const rootPattern = new RegExp(escapeRegExp(normalizedRoot), process.platform === 'win32' ? 'gi' : 'g')
+  return rootPattern.test(normalizedText)
+    ? normalizedText.replace(rootPattern, 'OPENPET_DATA_DIR')
     : text
 }
 
@@ -2272,6 +2271,10 @@ const startCreatorStudioService = () => {
   const server = createCreatorStudioServer({
     dataDir: process.env.OPENPET_DATA_DIR || '',
     dashboardPath
+  })
+  server.on('error', (error) => {
+    console.error(`Creator Studio server error: ${error?.message || error}`)
+    process.exitCode = 1
   })
   server.listen(port, '127.0.0.1', () => {
     console.log(`Creator Studio dashboard listening on http://127.0.0.1:${port}`)

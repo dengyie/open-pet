@@ -110,6 +110,7 @@ export function useCreatorPane(active: boolean) {
   const { job: creatorJob } = useJob(creatorJobRequest?.jobId || null)
   const [copiedPromptKey, setCopiedPromptKey] = useState('')
   const previewCacheRef = useRef(new Map<string, string>())
+  const pickingReferenceRef = useRef(false)
   const hasLoadedRef = useRef(false)
 
   const refreshCreatorState = async () => {
@@ -186,6 +187,7 @@ export function useCreatorPane(active: boolean) {
   }, [active, running, creatorJobRequest])
 
   const syncAfterWorkflow = async (nextResult: CreatorWorkflowResult) => {
+    previewCacheRef.current.clear()
     setResult((current) => {
       const cancelledRetry = nextResult.state === 'cancelled' &&
         nextResult.code === 'native_execution_revoked' &&
@@ -242,6 +244,7 @@ export function useCreatorPane(active: boolean) {
       return true
     }
     if (kind === 'export') {
+      setRunning(false)
       const exported = resolution.result
       if ('byteSize' in exported) {
         setStatus(exported.ok
@@ -429,7 +432,7 @@ export function useCreatorPane(active: boolean) {
     setStatus('')
     try {
       const nextResult = await creatorApi.retryAction({ runId, actionId, ...(retainedCandidateId ? { retainedCandidateId } : {}) })
-      await submitCreatorJob(nextResult, 'workflow')
+      await submitCreatorJob(nextResult, 'workflow', runId)
     } catch (error) {
       setStatus(messageFromError(error, `动作 ${actionId} 修复失败`))
       setRunning(false)
@@ -490,12 +493,14 @@ export function useCreatorPane(active: boolean) {
   const onExportCreatorRecoveryBundle = async () => {
     const runId = String(result?.run?.runId || creatorState.lastRun?.runId || '').trim()
     if (!runId || running) return
+    setRunning(true)
     setStatus('正在验证资产恢复包…')
     try {
       const exported = await creatorApi.exportRecoveryBundle({ runId })
-      await submitCreatorJob(exported, 'export')
+      await submitCreatorJob(exported, 'export', runId)
     } catch (error) {
       setStatus(messageFromError(error, '资产恢复包导出失败'))
+      setRunning(false)
     }
   }
 
@@ -547,20 +552,21 @@ export function useCreatorPane(active: boolean) {
       setStatus('资源路径为空，无法加载预览')
       return ''
     }
-    const cached = previewCacheRef.current.get(safePath)
-    if (cached) return cached
     const runId = String(result?.run?.runId || creatorState.lastRun?.runId || '').trim()
     if (!runId) {
       setStatus('当前没有 run，无法加载资源预览')
       return ''
     }
+    const cacheKey = `${runId}:${safePath}`
+    const cached = previewCacheRef.current.get(cacheKey)
+    if (cached) return cached
     try {
       const preview = await creatorApi.getAssetPreview({ runId, relativePath: safePath })
       if (!preview?.ok || !preview.previewDataUrl) {
         setStatus(preview?.message || '资源预览加载失败')
         return ''
       }
-      previewCacheRef.current.set(safePath, preview.previewDataUrl)
+      previewCacheRef.current.set(cacheKey, preview.previewDataUrl)
       return preview.previewDataUrl
     } catch (error) {
       setStatus(messageFromError(error, '资源预览加载失败'))
@@ -602,6 +608,8 @@ export function useCreatorPane(active: boolean) {
   const canGenerateExistingAction = existingActionBlockers.length === 0
 
   const selectReference = async (applyDraft: (draft: SelectedReferenceDraft) => void, errorFallback: string) => {
+    if (pickingReferenceRef.current || running) return
+    pickingReferenceRef.current = true
     try {
       const picked = await creatorApi.pickReferenceImage()
       if (picked.canceled) return
@@ -612,6 +620,8 @@ export function useCreatorPane(active: boolean) {
       setStatus('')
     } catch (error) {
       setStatus(messageFromError(error, errorFallback))
+    } finally {
+      pickingReferenceRef.current = false
     }
   }
 

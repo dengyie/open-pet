@@ -10,7 +10,8 @@ const getRealPath = (targetPath) => fs.realpathSync(targetPath)
 
 const createLocalPluginRunnerEnv = () => {
   const env = {}
-  if (process.env.PATH) env.PATH = process.env.PATH
+  const pathValue = process.env.PATH ?? process.env.Path ?? process.env.path
+  if (pathValue) env.PATH = pathValue
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot
   if (process.env.WINDIR) env.WINDIR = process.env.WINDIR
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
@@ -29,7 +30,8 @@ const createLocalPluginRunnerOptions = (mainPath) => {
     ],
     env: createLocalPluginRunnerEnv(),
     serialization: 'json',
-    silent: true
+    silent: true,
+    windowsHide: true
   }
 }
 

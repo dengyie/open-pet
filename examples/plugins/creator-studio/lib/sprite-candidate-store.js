@@ -2,6 +2,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { normalizeRigProvenance, readCanonicalRigManifest } = require('./canonical-support-rig')
+const { isPathInsideRoot, renameWithWindowsRetrySync, rmWithWindowsRetrySync } = require('./fs-utils')
 
 const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/
 const sha256File = (filePath) => crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
@@ -16,16 +17,16 @@ const resolveInsideDataDir = ({ dataDir, filePath }) => {
   if (!fs.existsSync(root) || !fs.existsSync(target)) throw new Error('Candidate asset does not exist')
   const realRoot = fs.realpathSync.native(root)
   const realTarget = fs.realpathSync.native(target)
+  if (!isPathInsideRoot(realRoot, realTarget)) throw new Error('Candidate asset path escaped Creator Studio data directory')
   const relative = path.relative(realRoot, realTarget)
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Candidate asset path escaped Creator Studio data directory')
   return { absolute: realTarget, relative: relative.split(path.sep).join('/') }
 }
 const writeAtomic = (filePath, value) => {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const temporaryPath = `${filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+  const temporaryPath = `${filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`
   try {
     fs.writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`)
-    fs.renameSync(temporaryPath, filePath)
+    renameWithWindowsRetrySync(temporaryPath, filePath)
   } finally {
     try {
       if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath)
@@ -228,7 +229,7 @@ const archiveCandidateRevision = ({ dataDir, runId, scope, reason = 'repair', no
   const revision = archivedAt.replace(/[^a-zA-Z0-9.-]/g, '-')
   const archiveRelative = path.join('runs', normalizedRunId, 'candidate-archives', normalizedScope, revision)
   const archivePath = path.resolve(dataDir, archiveRelative)
-  const stagingPath = `${archivePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+  const stagingPath = `${archivePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2, 6)}`
   fs.mkdirSync(path.dirname(archivePath), { recursive: true })
   try {
     fs.cpSync(currentPath, stagingPath, { recursive: true, errorOnExist: true, force: false })
@@ -258,11 +259,11 @@ const archiveCandidateRevision = ({ dataDir, runId, scope, reason = 'repair', no
       reason: String(reason || 'repair').slice(0, 160),
       archivedAt
     })
-    fs.renameSync(stagingPath, archivePath)
-    fs.rmSync(currentPath, { recursive: true })
+    renameWithWindowsRetrySync(stagingPath, archivePath)
+    rmWithWindowsRetrySync(currentPath, { recursive: true, force: false })
   } finally {
     try {
-      if (fs.existsSync(stagingPath)) fs.rmSync(stagingPath, { recursive: true, force: true })
+      if (fs.existsSync(stagingPath)) rmWithWindowsRetrySync(stagingPath, { recursive: true, force: true })
     } catch (_) {}
   }
   return archiveRelative.replace(/\\/g, '/')

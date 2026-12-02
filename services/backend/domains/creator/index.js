@@ -40,6 +40,9 @@ const CREATOR_EXECUTION_TIMEOUT_MS = 43_560_000
 const CREATOR_LONG_OPERATIONS = new Set(["generate-character", "generate-action", "run-workflow", "retry-action", "retry-identity", "accept-identity", "accept-action-candidate"])
 
 const SENSITIVE_KEY = /api.?key|password|secret|token|credential|authorization|cookie/i
+const NUMERIC_TOKEN_COUNT_KEY = /(?:tokens|token_?count)$/i
+const POSIX_HOST_PATH_PREFIX = /^\/(?:Users|home|root|var|tmp|private|Volumes|opt|etc|usr|srv|mnt|Applications|Library|System|bin|sbin|lib(?:64)?|run|dev|proc|sys)(?:\/|$)/
+const WINDOWS_OR_FILE_HOST_PATH = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+|file:\/\/)/i
 
 function object(value, field = "body") {
 	if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -81,9 +84,10 @@ function safeJson(value, fallback = {}) {
 
 function redact(value, key = "", options = {}) {
 	if (options.allowReferenceTokens && (key === "referenceToken" || key === "referenceImageToken")) return value
+	if (typeof value === "number" && NUMERIC_TOKEN_COUNT_KEY.test(key)) return value
 	if (SENSITIVE_KEY.test(key)) return "[redacted]"
 	if (typeof value === "string") {
-		if (value.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith("file://")) return "[path-redacted]"
+		if (POSIX_HOST_PATH_PREFIX.test(value) || WINDOWS_OR_FILE_HOST_PATH.test(value)) return "[path-redacted]"
 		return value.length > 8_000 ? value.slice(0, 8_000) : value
 	}
 	if (Array.isArray(value)) return value.map((entry) => redact(entry, "", options))
@@ -579,11 +583,19 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 		} else {
 			fs.mkdirSync(incomingDir, { mode: 0o700 })
 		}
-		if (fs.realpathSync.native(incomingDir) !== incomingDir) throw new ApiError("PERMISSION_DENIED", "Creator reference staging directory is invalid")
+		const realIncomingDir = fs.realpathSync.native(incomingDir)
+		const sameIncomingDir = process.platform === "win32"
+			? realIncomingDir.toLowerCase() === incomingDir.toLowerCase()
+			: realIncomingDir === incomingDir
+		if (!sameIncomingDir) throw new ApiError("PERMISSION_DENIED", "Creator reference staging directory is invalid")
 		const fileName = `web-${randomUUID()}.${extension}`
 		const relativePath = `incoming/${fileName}`
 		const target = path.resolve(incomingDir, fileName)
-		if (path.dirname(target) !== incomingDir) throw new ApiError("PERMISSION_DENIED", "Creator reference path is invalid")
+		const targetParent = path.dirname(target)
+		const sameTargetDir = process.platform === "win32"
+			? targetParent.toLowerCase() === incomingDir.toLowerCase()
+			: targetParent === incomingDir
+		if (!sameTargetDir) throw new ApiError("PERMISSION_DENIED", "Creator reference path is invalid")
 		fs.writeFileSync(target, bytes, { mode: 0o600, flag: "wx" })
 		return { relativePath, fileName: String(source.fileName || `reference.${extension}`).slice(0, 256), contentHash: createHash("sha256").update(bytes).digest("hex"), width: 0, height: 0 }
 	}

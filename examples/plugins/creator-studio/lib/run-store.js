@@ -3,6 +3,7 @@ const path = require('path')
 const crypto = require('crypto')
 const { normalizeGenerationTask } = require('./generation-task')
 const { FIXTURE_BACKEND, normalizeCreatorBackend } = require('./backend-mode')
+const { isPathInsideRoot, renameWithWindowsRetrySync } = require('./fs-utils')
 const {
   FULL_PET_COMMAND_TIMEOUT_MS,
   GENERATION_COMMAND_TERMINATED_REASON,
@@ -57,8 +58,7 @@ const assertExistingRunDirectory = ({ dataDir, runId }) => {
   }
   const realRunsDir = fs.realpathSync.native(runsDir)
   const realRunDir = fs.realpathSync.native(runDir)
-  const relative = path.relative(realRunsDir, realRunDir)
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+  if (!isPathInsideRoot(realRunsDir, realRunDir)) {
     throw new Error(`Creator Studio run directory escaped the data boundary: ${runId}`)
   }
   return runDir
@@ -67,7 +67,7 @@ const assertExistingRunDirectory = ({ dataDir, runId }) => {
 const writeJsonAtomic = (filePath, value) => {
   ensureDirectory(path.dirname(filePath))
   const serialized = `${JSON.stringify(value, null, 2)}\n`
-  const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
   let fileDescriptor = null
   try {
     fileDescriptor = fs.openSync(tempPath, 'w')
@@ -75,7 +75,7 @@ const writeJsonAtomic = (filePath, value) => {
     fs.fsyncSync(fileDescriptor)
     fs.closeSync(fileDescriptor)
     fileDescriptor = null
-    fs.renameSync(tempPath, filePath)
+    renameWithWindowsRetrySync(tempPath, filePath)
   } finally {
     if (fileDescriptor != null) {
       try { fs.closeSync(fileDescriptor) } catch (_) {}
@@ -120,7 +120,7 @@ const preserveCorruptRunFile = ({ dataDir, runId, timestamp }) => {
   const runPath = getRunPath({ dataDir, runId })
   if (!fs.existsSync(runPath)) return ''
   const corruptPath = createCorruptRunPath({ dataDir, runId, timestamp })
-  fs.renameSync(runPath, corruptPath)
+  renameWithWindowsRetrySync(runPath, corruptPath)
   return corruptPath
 }
 

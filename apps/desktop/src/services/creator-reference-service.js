@@ -3,6 +3,11 @@ const fs = require('fs')
 const path = require('path')
 const sharp = require('./sharp-compat')
 const { pathToFileURL } = require('url')
+const { writeJsonAtomic } = require('./json-file-utils')
+
+const RM_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }
+const RM_FILE_OPTIONS = { force: true, maxRetries: 5, retryDelay: 40 }
+const encodeTargetDirSegment = (targetId) => String(targetId || '').replace(/:/g, '%3A')
 
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9:_-]*$/
 const ALLOWED_TARGET_TYPES = new Set(['editable-action-host', 'pet-pack'])
@@ -92,7 +97,7 @@ const createView = (record) => {
   }
 }
 
-const writeJson = (filePath, value) => fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`)
+const writeJson = (filePath, value) => writeJsonAtomic(filePath, value)
 
 const isBlankLikePixel = ({ data, offset }) => {
   const alpha = data[offset + 3]
@@ -235,25 +240,26 @@ const createCreatorReferenceService = ({
 
   const normalizeReferenceToken = (value) => String(value || '').trim()
 
-  const approveSourcePath = (sourcePath, { cleanup = false } = {}) => {
+  const approveSourcePath = (sourcePath, { cleanup = false, originalFileName = '' } = {}) => {
     const resolvedSourcePath = normalizeSourcePath(sourcePath)
     if (!resolvedSourcePath) {
       throw new Error('Creator reference source image is required')
     }
+    const displayFileName = String(originalFileName || '').trim() || path.basename(resolvedSourcePath)
     const referenceToken = crypto.randomUUID()
-    const approved = { sourcePath: resolvedSourcePath, cleanup, timer: null }
+    const approved = { sourcePath: resolvedSourcePath, cleanup, originalFileName: displayFileName, timer: null }
     approved.timer = setTimeout(() => {
       if (approvedReferenceTokens.get(referenceToken) !== approved) return
       approvedReferenceTokens.delete(referenceToken)
       if (approved.cleanup) {
-        try { fs.rmSync(approved.sourcePath, { force: true }) } catch (_) {}
+        try { fs.rmSync(approved.sourcePath, RM_FILE_OPTIONS) } catch (_) {}
       }
     }, APPROVED_REFERENCE_TTL_MS)
     approved.timer.unref?.()
     approvedReferenceTokens.set(referenceToken, approved)
     return {
       referenceToken,
-      fileName: path.basename(resolvedSourcePath)
+      fileName: displayFileName
     }
   }
 
@@ -325,9 +331,9 @@ const createCreatorReferenceService = ({
     const tempPath = path.join(tempDir, `${crypto.randomUUID()}-${safeBaseName}${extension}`)
     fs.writeFileSync(tempPath, data, { mode: 0o600 })
     try {
-      return approveSourcePath(tempPath, { cleanup: true })
+      return approveSourcePath(tempPath, { cleanup: true, originalFileName: safeName })
     } catch (error) {
-      fs.rmSync(tempPath, { force: true })
+      fs.rmSync(tempPath, RM_FILE_OPTIONS)
       throw error
     }
   }
@@ -344,15 +350,16 @@ const createCreatorReferenceService = ({
     const stat = fs.statSync(resolvedSourcePath)
     if (!stat.isFile()) throw new Error('Creator reference source image must be a file')
 
-    const inspection = await inspectSourceImage(resolvedSourcePath, path.basename(resolvedSourcePath))
+    const sourceFileName = approved.originalFileName || path.basename(resolvedSourcePath)
+    const inspection = await inspectSourceImage(resolvedSourcePath, sourceFileName)
     const width = inspection.width
     const height = inspection.height
 
     const previous = getReferenceRecord({ targetType: normalizedTargetType, targetId: normalizedTargetId })
     const timestamp = now()
     const extension = path.extname(resolvedSourcePath).toLowerCase() || '.png'
-    const fileName = createSafeFileName(path.basename(resolvedSourcePath), `reference${extension}`)
-    const targetDir = path.join(referenceRoot, normalizedTargetType, normalizedTargetId)
+    const fileName = createSafeFileName(sourceFileName, `reference${extension}`)
+    const targetDir = path.join(referenceRoot, normalizedTargetType, encodeTargetDirSegment(normalizedTargetId))
     ensureDirectory(targetDir)
     const assetPath = path.join(targetDir, fileName)
     fs.copyFileSync(resolvedSourcePath, assetPath)
@@ -374,7 +381,7 @@ const createCreatorReferenceService = ({
     saveSettingsReferences(settingsService, references)
     writeJson(path.join(targetDir, 'reference.json'), record)
     if (previous?.assetPath && previous.assetPath !== assetPath && fs.existsSync(previous.assetPath)) {
-      fs.rmSync(previous.assetPath, { force: true })
+      fs.rmSync(previous.assetPath, RM_FILE_OPTIONS)
     }
 
     return {
@@ -383,7 +390,7 @@ const createCreatorReferenceService = ({
     }
     } finally {
       if (approved.cleanup) {
-        try { fs.rmSync(resolvedSourcePath, { force: true }) } catch (_) {}
+        try { fs.rmSync(resolvedSourcePath, RM_FILE_OPTIONS) } catch (_) {}
       }
     }
   }
@@ -398,7 +405,7 @@ const createCreatorReferenceService = ({
     if (!resolvedSourcePath) {
       throw new Error('Creator reference source image was not approved by the main picker')
     }
-    return inspectSourceImage(resolvedSourcePath, path.basename(resolvedSourcePath))
+    return inspectSourceImage(resolvedSourcePath, approved.originalFileName || path.basename(resolvedSourcePath))
   }
 
   const inspectReference = async ({ targetType, targetId }) => {
@@ -416,8 +423,8 @@ const createCreatorReferenceService = ({
     if (!record) return { deleted: false, targetType: normalizedTargetType, targetId: normalizedTargetId }
     delete references[key]
     saveSettingsReferences(settingsService, references)
-    const targetDir = path.join(referenceRoot, normalizedTargetType, normalizedTargetId)
-    fs.rmSync(targetDir, { recursive: true, force: true })
+    const targetDir = path.join(referenceRoot, normalizedTargetType, encodeTargetDirSegment(normalizedTargetId))
+    fs.rmSync(targetDir, RM_OPTIONS)
     return { deleted: true, targetType: normalizedTargetType, targetId: normalizedTargetId }
   }
 

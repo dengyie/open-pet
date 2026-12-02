@@ -69,6 +69,7 @@ function launch(options) {
 			stdio: ["ignore", "pipe", "pipe", "ipc"],
 			// advanced:结构化克隆而不是 JSON,Date / Map / Buffer 能原样过去。
 			serialization: "advanced",
+			windowsHide: true,
 		})
 
 		let settled = false

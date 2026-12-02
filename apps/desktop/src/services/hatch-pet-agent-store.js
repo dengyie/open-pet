@@ -1,5 +1,6 @@
 const fs = require('fs')
 const path = require('path')
+const { renameWithWindowsRetrySync } = require('./json-file-utils')
 
 const SAFE_RUN_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/
 const SAFE_ARTIFACT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/
@@ -23,7 +24,9 @@ const isPlainObject = (value) => value && typeof value === 'object' && !Array.is
 const resolveInside = (dataDir, relativePath) => {
   const root = path.resolve(dataDir)
   const target = path.resolve(root, relativePath)
-  if (target !== root && !target.startsWith(`${root}${path.sep}`)) {
+  const compareRoot = process.platform === 'win32' ? root.toLowerCase() : root
+  const compareTarget = process.platform === 'win32' ? target.toLowerCase() : target
+  if (compareTarget !== compareRoot && !compareTarget.startsWith(`${compareRoot}${path.sep}`)) {
     throw new Error('Hatch-pet agent path escaped the Creator Studio data directory')
   }
   return target
@@ -132,7 +135,7 @@ const createHatchPetAgentStore = ({
     const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
     try {
       fsImpl.writeFileSync(tempPath, `${JSON.stringify(sanitizeAgentArtifact(value), null, 2)}\n`)
-      fsImpl.renameSync(tempPath, filePath)
+      renameWithWindowsRetrySync(tempPath, filePath, { renameSync: fsImpl.renameSync.bind(fsImpl) })
     } finally {
       try {
         if (fsImpl.existsSync(tempPath)) fsImpl.unlinkSync(tempPath)

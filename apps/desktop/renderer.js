@@ -604,6 +604,21 @@ const setAction = (action, options = {}) => {
   })
 }
 
+const formatSpriteCssUrl = (rawUrl) => String(rawUrl || '')
+  .replace(/\(/g, '%28')
+  .replace(/\)/g, '%29')
+  .replace(/'/g, '%27')
+  .replace(/"/g, '%22')
+  .replace(/\s/g, (ch) => encodeURIComponent(ch))
+
+const withFileSpriteRevision = (rawUrl, revision) => {
+  const value = String(rawUrl || '')
+  if (!value.startsWith('file:')) return value
+  const clean = value.replace(/([?&])r=\d+(&|$)/, (_, sep, tail) => (tail ? sep : ''))
+  const separator = clean.includes('?') ? '&' : '?'
+  return `${clean}${separator}r=${revision}`
+}
+
 const applyLoadedAction = (action, a, options) => {
   const previousAction = state.action
   state.action = action
@@ -614,7 +629,7 @@ const applyLoadedAction = (action, a, options) => {
   const dims = getDisplayDimensions(a)
   applyActionLayout(a, dims)
   applySpriteGeometry(a, dims)
-  catEl.style.backgroundImage = 'url(' + a.sprite + ')'
+  catEl.style.backgroundImage = 'url(' + formatSpriteCssUrl(a.sprite) + ')'
   frameColumn = a.frameColumn || 0
   frameRow = a.frameRow || 0
   frameCount = a.frameCount
@@ -861,11 +876,17 @@ const onPointerUp = (event) => {
 
 const applyAnimationsConfig = ({ actions, defaultAction, clickAction }) => {
   state.spriteRequest += 1
+  const spriteRevision = state.spriteRequest
   state.spritePending = false
   state.loadedSprites.clear()
   state.defaultAction = defaultAction
   state.clickAction = clickAction
-  state.animations = Object.fromEntries(actions.map((a) => [a.id, a]))
+  state.animations = Object.fromEntries(actions.map((a) => [
+    a.id,
+    typeof a?.sprite === 'string' && a.sprite.startsWith('file:')
+      ? { ...a, sprite: formatSpriteCssUrl(withFileSpriteRevision(a.sprite, spriteRevision)) }
+      : a
+  ]))
   if (state.defaultAction) setAction(state.defaultAction)
 }
 

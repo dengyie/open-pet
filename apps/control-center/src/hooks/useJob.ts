@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Job, JobProgress } from '@openpet/contracts'
+import { shouldRefreshOnSseState } from '../features/jobs/policy.ts'
 import { requestBackend, useSse } from './useSse.ts'
 
 export function useJob(jobId: string | null): { job: Job | null; progress: JobProgress | null; cancel: () => void } {
@@ -8,6 +9,7 @@ export function useJob(jobId: string | null): { job: Job | null; progress: JobPr
   const activeJobId = useRef(jobId)
   activeJobId.current = jobId
   const events = useSse(jobId ? ['jobs'] : [])
+  const previousSseState = useRef(events.state)
   const refresh = useCallback(async () => {
     const generation = ++refreshGeneration.current
     if (!jobId) { setJob(null); return }
@@ -21,6 +23,11 @@ export function useJob(jobId: string | null): { job: Job | null; progress: JobPr
 
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => { if (events.lastEventId) void refresh() }, [events.lastEventId, refresh])
+  useEffect(() => {
+    const previous = previousSseState.current
+    previousSseState.current = events.state
+    if (shouldRefreshOnSseState(previous, events.state)) void refresh()
+  }, [events.state, refresh])
 
   const cancel = useCallback(() => {
     if (jobId) void requestBackend(`/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' }).then(refresh).catch(() => {})

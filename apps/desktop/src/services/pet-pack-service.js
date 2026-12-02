@@ -5,7 +5,7 @@ const crypto = require('crypto')
 const { pathToFileURL } = require('url')
 const { isDeepStrictEqual } = require('util')
 const zipArchiveUtils = require('./zip-archive-utils')
-const { writeJsonAtomic } = require('./json-file-utils')
+const { renameWithWindowsRetrySync, writeJsonAtomic } = require('./json-file-utils')
 const { getLegacyPetAnimations, loadLegacyPetPack, loadPetPackFromDirectory } = require('../pet/pet-pack/loader')
 const { normalizePetPackManifest } = require('../pet/pet-pack/schema')
 const { assertCompleteSprite, inspectSprite } = require('../pet/pet-pack/sprite-image')
@@ -153,7 +153,9 @@ const listBundledPackRoots = (bundledPacksDir) => {
 const assertInsideDirectory = (rootPath, targetPath, fieldName) => {
   const rootRealPath = fs.realpathSync(rootPath)
   const targetRealPath = fs.realpathSync(targetPath)
-  if (targetRealPath !== rootRealPath && !targetRealPath.startsWith(`${rootRealPath}${path.sep}`)) {
+  const left = process.platform === 'win32' ? rootRealPath.toLowerCase() : rootRealPath
+  const right = process.platform === 'win32' ? targetRealPath.toLowerCase() : targetRealPath
+  if (right !== left && !right.startsWith(`${left}${path.sep}`)) {
     throw new Error(`Pet pack ${fieldName} must stay inside the pet pack directory`)
   }
 }
@@ -272,7 +274,7 @@ const createPackSummary = (pack, { active = false, installedAt = '', updatedAt =
 
 const removeImportDirectory = (dirPath) => {
   try {
-    fs.rmSync(dirPath, { recursive: true, force: true })
+    fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 })
   } catch (error) {
     console.warn('Failed to clean up pet pack import:', error.message)
   }
@@ -613,7 +615,9 @@ const createPetPackService = ({
     const targetParentRealPath = fs.realpathSync(userPacksDir)
     const targetDir = path.join(targetParentRealPath, packId)
     const sourceRealPath = fs.realpathSync(selection.sourceDir)
-    if (sourceRealPath === targetDir || sourceRealPath.startsWith(`${targetDir}${path.sep}`)) {
+    const compareSource = process.platform === 'win32' ? sourceRealPath.toLowerCase() : sourceRealPath
+    const compareTarget = process.platform === 'win32' ? targetDir.toLowerCase() : targetDir
+    if (compareSource === compareTarget || compareSource.startsWith(`${compareTarget}${path.sep}`)) {
       throw new Error('Cannot import a pet pack from its install target')
     }
 
@@ -663,10 +667,10 @@ const createPetPackService = ({
         metadata: { packageHash: contentPackageHash, sourcePackageHash: downloadedPackageHash, provenance }
       })
       if (installedDirectory) {
-        fs.renameSync(targetDir, backupDir)
+        renameWithWindowsRetrySync(targetDir, backupDir, { maxRetries: 6 })
         backedUp = true
       }
-      fs.renameSync(stagedDir, targetDir)
+      renameWithWindowsRetrySync(stagedDir, targetDir, { maxRetries: 6 })
       swapped = true
       previousSettings = current
       const nextSettings = savePetPackSettings({
@@ -689,9 +693,9 @@ const createPetPackService = ({
       return { pack: summary, petPacks: nextSettings }
     } catch (error) {
       try {
-        if (swapped) fs.renameSync(targetDir, stagedDir)
+        if (swapped) renameWithWindowsRetrySync(targetDir, stagedDir, { maxRetries: 6 })
         if (backedUp) {
-          fs.renameSync(backupDir, targetDir)
+          renameWithWindowsRetrySync(backupDir, targetDir, { maxRetries: 6 })
           backedUp = false
         }
         if (previousSettings && !isDeepStrictEqual(getSettings(), previousSettings)) {
@@ -723,7 +727,7 @@ const createPetPackService = ({
       writePackManifest(exportRoot, pack)
       await zipArchiveUtils.writeZipFromDirectory(exportRoot, outputPath)
     } finally {
-      fs.rmSync(exportRoot, { recursive: true, force: true })
+      fs.rmSync(exportRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 })
     }
     return {
       packId,
@@ -938,9 +942,11 @@ const createPetPackService = ({
       if (protectedRoots.some((root) => {
         if (!fs.existsSync(root)) return false
         const realRoot = fs.realpathSync(root)
-        return realRoot === targetDir || realRoot.startsWith(`${targetDir}${path.sep}`)
+        const compareRoot = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot
+        const compareTarget = process.platform === 'win32' ? targetDir.toLowerCase() : targetDir
+        return compareRoot === compareTarget || compareRoot.startsWith(`${compareTarget}${path.sep}`)
       })) throw new Error('Cannot remove the built-in pet pack')
-      fs.rmSync(targetDir, { recursive: true, force: true })
+      fs.rmSync(targetDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 })
     }
     const nextInstalled = { ...current.installed }
     delete nextInstalled[packId]
