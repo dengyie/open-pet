@@ -1,745 +1,71 @@
-import { createRequire } from "node:module"
-const require = createRequire(import.meta.url)
-
-const crypto = require('crypto')
-const { sanitizeLogText } = require('../../../../packages/shared/runtime/log-safety.cjs')
-const { readBoundedResponseBuffer, cancelResponseBodyQuietly } = require('../../../../packages/shared/runtime/bounded-response-body.cjs')
-const { normalizeProviderResponseLimits } = require('../../../../packages/shared/runtime/provider-response-limits.cjs')
-const {
-  createSavedProviderModelCatalog,
-  getScopedProviderModelCatalog,
-  uniqueModelIds
-} = require('../../../../packages/shared/runtime/provider-model-catalog.cjs')
-const {
-  assertProviderConfigPayload,
-  createProviderOperationDetails,
-  findOwnerFieldOverrides,
-  getCapabilitySecretRef,
-  sanitizeProviderBaseUrlForDisplay: sanitizeBaseUrlForDisplay,
-  validateProviderConfigInput
-} = require('../../../../packages/shared/runtime/provider-owner-policy.cjs')
-const {
+import { createRequire } from 'node:module'
+import {
+  DEFAULT_AI_CONFIG,
   DEFAULT_HATCH_PET_AGENT_CONFIG,
+  DEFAULT_MAX_CONVERSATIONS,
+  DEFAULT_MAX_HISTORY_MESSAGES,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  MAX_CONVERSATION_ID_CHARS,
+  MAX_USER_MESSAGE_CHARS,
+  StructuredToolArgumentsError,
+  assertProviderByteLimit,
+  assertProviderConfigPayload,
+  buildEffectiveVisionConfig,
+  classifyConnectionError,
   createHatchPetAgentPublicConfig,
-  normalizeHatchPetAgentConfig
-} = require('../../../../packages/shared/runtime/hatch-pet-agent-contracts.cjs')
+  createLinkedAbortSignal,
+  createProviderError,
+  createProviderOperationDetails,
+  createProviderResponseParseError,
+  createTimeoutError,
+  findOwnerFieldOverrides,
+  getBehaviorToolDefinition,
+  getCapabilitySecretRef,
+  getConfigLogDetails,
+  getScopedProviderModelCatalog,
+  isOptionalModelsProbeStatus,
+  isPlainObject,
+  isStreamingUnsupportedProviderResponse,
+  joinUrl,
+  mergeHatchPetConfigWithoutDisplayDowngrade,
+  normalizeCompletionConfig,
+  normalizeConfig,
+  normalizeEndpointForLog,
+  normalizeHatchPetAgentConfig,
+  normalizeVisionConfig,
+  providerErrorDiagnostic,
+  raceWithLinkedAbort,
+  resolveRuntimeProviderConfig,
+  safeTransportDiagnostic,
+  sanitizeBaseUrlForDisplay,
+  sanitizeDiagnosticText,
+  validateProviderConfigInput
+} from './provider/config-helpers.js'
+import {
+  classifyProviderResponse,
+  consumeOpenAiSseStream,
+  extractDiscoveredModelIds,
+  hasReadableStreamBody,
+  normalizeProviderResponseLimits,
+  parseChatResult,
+  parseNamedToolCall,
+  readJsonBody,
+  readSniffedJsonBody,
+  readStreamTextChunks,
+  replayPrefetchedTextChunks,
+  sniffProviderResponseBody,
+  validateStructuredToolDefinition
+} from './provider/stream-parser.js'
+import {
+  assertValidConversationId,
+  createHistoryStore,
+  normalizeConversationId,
+  normalizeConversationStore
+} from './provider/history-store.js'
 
-const DEFAULT_AI_CONFIG = {
-  enabled: false,
-  provider: 'openai-compatible',
-  baseUrl: 'https://api.openai.com/v1',
-  model: 'gpt-4o-mini',
-  apiKeyRef: getCapabilitySecretRef('chat'),
-  systemPrompt: 'You are a friendly desktop pet companion.',
-  memory: {
-    enabled: false
-  },
-  behavior: {
-    enabled: false,
-    useTools: true,
-    cooldownMs: 1500,
-    rules: [],
-    decisions: []
-  },
-  vision: {
-    mode: 'follow-chat',
-    provider: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    apiKeyRef: getCapabilitySecretRef('vision')
-  },
-  hatchPet: DEFAULT_HATCH_PET_AGENT_CONFIG
-}
-
-const DEFAULT_REQUEST_TIMEOUT_MS = 30000
-const DEFAULT_MAX_HISTORY_MESSAGES = 20
-const DEFAULT_MAX_CONVERSATIONS = 20
-const MAX_CONVERSATION_ID_CHARS = 160
-const MAX_STORED_MESSAGE_CHARS = 8000
-const MAX_USER_MESSAGE_CHARS = 4000
-const BEHAVIOR_TOOL_NAME = 'openpet_behavior'
-const LEGACY_BEHAVIOR_TOOL_NAME = 'ibot_behavior'
-const DISPLAY_MODES = Object.freeze(['none', 'bubble', 'action', 'event'])
-
-const HISTORY_ROLES = new Set(['user', 'assistant'])
-
-const isPlainObject = (value) => value && typeof value === 'object' && !Array.isArray(value)
-
-const normalizeActionCandidates = (actions = []) => (
-  (Array.isArray(actions) ? actions : [])
-    .map((action) => {
-      const id = typeof action?.id === 'string' ? action.id.trim() : ''
-      if (!id) return null
-      return {
-        id,
-        label: typeof action.label === 'string' && action.label.trim() ? action.label.trim() : id,
-        kind: typeof action.kind === 'string' && action.kind.trim() ? action.kind.trim() : 'custom'
-      }
-    })
-    .filter(Boolean)
-    .slice(0, 80)
-)
-
-const normalizeBehaviorConfig = (behavior = {}) => ({
-  ...DEFAULT_AI_CONFIG.behavior,
-  ...(isPlainObject(behavior) ? behavior : {}),
-  enabled: Boolean(behavior?.enabled),
-  useTools: behavior?.useTools !== false,
-  cooldownMs: Math.max(0, Number(behavior?.cooldownMs ?? DEFAULT_AI_CONFIG.behavior.cooldownMs) || 0),
-  rules: Array.isArray(behavior?.rules) ? behavior.rules : [],
-  decisions: Array.isArray(behavior?.decisions) ? behavior.decisions : []
-})
-
-const normalizeMemoryConfig = (memory = {}) => ({
-  ...DEFAULT_AI_CONFIG.memory,
-  ...(isPlainObject(memory) ? memory : {}),
-  enabled: Boolean(memory?.enabled)
-})
-
-const normalizeVisionMode = (value) => (value === 'override' ? 'override' : 'follow-chat')
-
-const normalizeVisionConfig = (vision = {}) => ({
-  mode: normalizeVisionMode(vision?.mode),
-  provider: vision?.provider || DEFAULT_AI_CONFIG.vision.provider,
-  baseUrl: String(vision?.baseUrl || DEFAULT_AI_CONFIG.vision.baseUrl).replace(/\/+$/, ''),
-  model: vision?.model || DEFAULT_AI_CONFIG.vision.model,
-  apiKeyRef: getCapabilitySecretRef('vision')
-})
-
-const normalizeConfig = (config = {}) => ({
-  provider: config.provider || DEFAULT_AI_CONFIG.provider,
-  baseUrl: String(config.baseUrl || DEFAULT_AI_CONFIG.baseUrl).replace(/\/+$/, ''),
-  model: config.model || DEFAULT_AI_CONFIG.model,
-  apiKeyRef: getCapabilitySecretRef('chat'),
-  systemPrompt: config.systemPrompt ?? DEFAULT_AI_CONFIG.systemPrompt,
-  enabled: Boolean(config.enabled),
-  memory: normalizeMemoryConfig(config.memory),
-  behavior: normalizeBehaviorConfig(config.behavior),
-  vision: normalizeVisionConfig(config.vision),
-  hatchPet: normalizeHatchPetAgentConfig(config.hatchPet)
-})
-
-const normalizeCompletionConfig = (config = {}) => ({
-  provider: config.provider || DEFAULT_AI_CONFIG.provider,
-  baseUrl: String(config.baseUrl || DEFAULT_AI_CONFIG.baseUrl).replace(/\/+$/, ''),
-  model: config.model || DEFAULT_AI_CONFIG.model,
-  apiKeyRef: config.apiKeyRef || getCapabilitySecretRef('chat')
-})
-
-const parseBehaviorToolArguments = (value) => {
-  if (!value || typeof value !== 'string') return null
-  try {
-    const parsed = JSON.parse(value)
-    if (!isPlainObject(parsed)) return null
-    const intent = {
-      intent: typeof parsed.intent === 'string' ? parsed.intent : '',
-      actionId: typeof parsed.actionId === 'string' ? parsed.actionId : '',
-      confidence: Number.isFinite(Number(parsed.confidence)) ? Number(parsed.confidence) : 0,
-      bubbleText: typeof parsed.bubbleText === 'string' ? parsed.bubbleText : ''
-    }
-    if (typeof parsed.reason === 'string') intent.reason = parsed.reason
-    if (DISPLAY_MODES.includes(parsed.displayMode)) intent.displayMode = parsed.displayMode
-    return intent
-  } catch (_) {
-    return null
-  }
-}
-
-const parseBehaviorIntent = (message = {}) => {
-  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : []
-  for (const toolCall of toolCalls) {
-    if (![BEHAVIOR_TOOL_NAME, LEGACY_BEHAVIOR_TOOL_NAME].includes(toolCall?.function?.name)) continue
-    const intent = parseBehaviorToolArguments(toolCall.function.arguments)
-    if (intent) return intent
-  }
-  return null
-}
-
-const parseChatResult = (data) => {
-  const message = data?.choices?.[0]?.message || {}
-  const behaviorIntent = parseBehaviorIntent(message)
-  const reply = typeof message.content === 'string' ? message.content.trim() : ''
-  const fallbackReply = behaviorIntent?.bubbleText?.trim() || ''
-  if (!reply && !fallbackReply) {
-    throw new Error('AI provider returned an empty response')
-  }
-  return {
-    reply: reply || fallbackReply,
-    behaviorIntent
-  }
-}
-
-export class StructuredToolArgumentsError extends Error {}
-
-const parseNamedToolCall = (data, toolName) => {
-  const message = data?.choices?.[0]?.message || {}
-  const calls = Array.isArray(message.tool_calls) ? message.tool_calls : []
-  const match = calls.find((call) => call?.function?.name === toolName)
-  if (!match) throw new StructuredToolArgumentsError(`AI provider did not return required tool call: ${toolName}`)
-  try {
-    const parsed = JSON.parse(String(match.function.arguments || ''))
-    if (!isPlainObject(parsed)) throw new Error('arguments must be an object')
-    return parsed
-  } catch (_) {
-    throw new StructuredToolArgumentsError(`AI provider returned invalid tool arguments for ${toolName}`)
-  }
-}
-
-const getBehaviorToolDefinition = ({ actions = [] } = {}) => {
-  const candidates = normalizeActionCandidates(actions)
-  const actionDescription = candidates.length
-    ? `Optional action id. Choose only from the current pet actions: ${candidates.map((action) => `${action.id}: ${action.label} (${action.kind})`).join('; ')}. Leave empty when no action fits.`
-    : 'Optional action id. Leave empty unless the current pet has a matching action.'
-  return {
-    type: 'function',
-    function: {
-      name: BEHAVIOR_TOOL_NAME,
-      description: 'Choose a safe OpenPet behavior for this assistant reply.',
-      parameters: {
-        type: 'object',
-        properties: {
-          intent: { type: 'string', description: 'Short behavior intent, such as greet, celebrate, rest, or focus.' },
-          actionId: {
-            type: 'string',
-            description: actionDescription,
-            ...(candidates.length ? { enum: candidates.map((action) => action.id) } : {})
-          },
-          confidence: { type: 'number', description: 'Confidence from 0 to 1 that this behavior fits the reply.' },
-          bubbleText: { type: 'string', description: 'Short pet bubble line. Keep it concise and user-facing.' },
-          reason: { type: 'string', description: 'Short non-secret reason for the selected behavior.' },
-          displayMode: {
-            type: 'string',
-            enum: DISPLAY_MODES,
-            description: 'How OpenPet should present the behavior: none, bubble, action, or event.'
-          }
-        },
-        required: ['intent', 'confidence']
-      }
-    }
-  }
-}
-
-const trimHistory = (messages, maxHistoryMessages) => {
-  if (messages.length <= maxHistoryMessages) return messages
-  return messages.slice(messages.length - maxHistoryMessages)
-}
-
-const normalizeConversationId = (conversationId) => {
-  if (typeof conversationId !== 'string') return ''
-  return conversationId.trim()
-}
-
-const assertValidConversationId = (conversationId) => {
-  if (conversationId.length > MAX_CONVERSATION_ID_CHARS) {
-    throw new Error('AI conversation id is too long')
-  }
-  return conversationId
-}
-
-const normalizeStoredConversationId = (conversationId) => {
-  const normalizedId = normalizeConversationId(conversationId)
-  return normalizedId.length <= MAX_CONVERSATION_ID_CHARS ? normalizedId : ''
-}
-
-const normalizeHistoryMessage = (message) => {
-  if (!isPlainObject(message) || !HISTORY_ROLES.has(message.role)) return null
-  if (typeof message.content !== 'string') return null
-  const content = message.content.trim().slice(0, MAX_STORED_MESSAGE_CHARS)
-  if (!content) return null
-  return { role: message.role, content }
-}
-
-const normalizeHistory = (messages, maxHistoryMessages) => {
-  if (!Array.isArray(messages)) return []
-  return trimHistory(messages.map(normalizeHistoryMessage).filter(Boolean), maxHistoryMessages)
-}
-
-const cloneHistory = (messages, maxHistoryMessages) => normalizeHistory(messages, maxHistoryMessages)
-
-const normalizeConversationStore = (store, maxHistoryMessages) => {
-  if (!isPlainObject(store)) return {}
-  return Object.fromEntries(
-    Object.entries(store)
-      .map(([conversationId, messages]) => [normalizeStoredConversationId(conversationId), normalizeHistory(messages, maxHistoryMessages)])
-      .filter(([conversationId, messages]) => conversationId && messages.length)
-  )
-}
-
-const createTimeoutController = (timeoutMs) => {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  return {
-    signal: controller.signal,
-    clear: () => clearTimeout(timer)
-  }
-}
-
-const createTimeoutError = () => {
-  const error = new Error('AI provider request timed out')
-  error.name = 'TimeoutError'
-  return error
-}
-
-const mergeHatchPetConfigWithoutDisplayDowngrade = (currentConfig = {}, partialConfig = {}) => {
-  const current = isPlainObject(currentConfig) ? currentConfig : {}
-  const partial = isPlainObject(partialConfig) ? partialConfig : {}
-  const next = {
-    ...current,
-    ...partial,
-    budgets: {
-      ...(isPlainObject(current.budgets) ? current.budgets : {}),
-      ...(isPlainObject(partial.budgets) ? partial.budgets : {})
-    }
-  }
-  const currentBaseUrl = typeof current.baseUrl === 'string' ? current.baseUrl : ''
-  const nextBaseUrl = typeof partial.baseUrl === 'string' ? partial.baseUrl : ''
-  if (
-    currentBaseUrl &&
-    nextBaseUrl &&
-    sanitizeBaseUrlForDisplay(currentBaseUrl) === nextBaseUrl &&
-    currentBaseUrl !== nextBaseUrl
-  ) {
-    next.baseUrl = currentBaseUrl
-  }
-  return next
-}
-
-const normalizeEndpointForLog = (baseUrl) => {
-  try {
-    const url = new URL(String(baseUrl || ''))
-    return `${url.origin}${url.pathname.replace(/\/$/, '')}/chat/completions`
-  } catch (_) {
-    return 'invalid-ai-base-url'
-  }
-}
-
-const sanitizeDiagnosticText = (value) => sanitizeLogText(value, { maxChars: 240 })
-const providerErrorDiagnostic = error => {
-  if (error?.providerStatus) return 'AI provider returned an error response'
-  if (error?.providerCode === 'response_parse_failed') return 'AI provider response body could not be parsed'
-  if (error?.providerCode === 'response_too_large') return 'AI provider response exceeded the configured limit'
-  if (error?.name === 'TimeoutError') return 'AI provider request timed out'
-  if (error?.name === 'AbortError') return 'AI provider request canceled'
-  if (error instanceof StructuredToolArgumentsError) return 'AI provider returned invalid tool arguments'
-  return 'AI provider request failed'
-}
-const safeTransportDiagnostic = (value) => {
-  const normalized = String(value || '').trim()
-  return /^[A-Za-z0-9_.:-]{1,80}$/.test(normalized) ? normalized : ''
-}
-
-const resolveRuntimeProviderConfig = (config, label = 'AI') => {
-  const normalized = normalizeCompletionConfig(config)
-  return {
-    ...normalized,
-    ...validateProviderConfigInput({
-      provider: normalized.provider,
-      baseUrl: normalized.baseUrl,
-      model: normalized.model,
-      label
-    })
-  }
-}
-
-const buildEffectiveVisionConfig = ({ config, secretService, storedState }) => {
-  const normalizedVision = normalizeVisionConfig(config?.vision)
-  if (normalizedVision.mode !== 'override') {
-    const chatApiKey = secretService.getSecretValue(config.apiKeyRef)
-    return {
-      ...normalizedVision,
-      provider: config.provider,
-      baseUrl: config.baseUrl,
-      model: config.model,
-      apiKeyRef: config.apiKeyRef,
-      hasApiKey: Boolean(chatApiKey),
-      modelCatalog: getScopedProviderModelCatalog({
-        capability: 'chat',
-        provider: config.provider,
-        baseUrl: config.baseUrl,
-        catalog: storedState?.modelCatalog,
-        secrets: [chatApiKey]
-      }),
-      effectiveProvider: config.provider,
-      effectiveBaseUrl: sanitizeBaseUrlForDisplay(config.baseUrl),
-      effectiveModel: config.model,
-      effectiveHasApiKey: Boolean(chatApiKey)
-    }
-  }
-  const visionApiKey = secretService.getSecretValue(normalizedVision.apiKeyRef)
-  return {
-    ...normalizedVision,
-    hasApiKey: Boolean(visionApiKey),
-    modelCatalog: getScopedProviderModelCatalog({
-      capability: 'vision',
-      provider: normalizedVision.provider,
-      baseUrl: normalizedVision.baseUrl,
-      catalog: storedState?.visionModelCatalog,
-      secrets: [visionApiKey]
-    }),
-    effectiveProvider: normalizedVision.provider,
-    effectiveBaseUrl: sanitizeBaseUrlForDisplay(normalizedVision.baseUrl),
-    effectiveModel: normalizedVision.model,
-    effectiveHasApiKey: Boolean(visionApiKey)
-  }
-}
-
-const getSafeProviderErrorMessage = (status, code) => {
-  const normalizedStatus = Number(status) || 0
-  if (normalizedStatus === 401 || normalizedStatus === 403) return 'AI provider authentication failed'
-  if (normalizedStatus === 404) return 'AI provider endpoint or model was not found'
-  if (normalizedStatus === 429) return 'AI provider rate limit exceeded'
-  if (normalizedStatus >= 500) return 'AI provider is temporarily unavailable'
-  if (normalizedStatus >= 400) return 'AI provider returned an error response'
-  if (code) return `AI provider request failed: ${String(code).slice(0, 64)}`
-  return 'AI provider request failed'
-}
-
-const createProviderError = ({ status, code }) => {
-  const safeCode = sanitizeDiagnosticText(code)
-  const error = new Error(getSafeProviderErrorMessage(status, safeCode))
-  error.providerStatus = status
-  error.providerCode = safeCode
-  return error
-}
-
-const isStreamingUnsupportedProviderResponse = ({ code, message } = {}) => {
-  const details = `${String(code || '')} ${String(message || '')}`.toLowerCase()
-  const unsupported = '(?:unsupported|not[_\\s-]?supported|does\\s+not\\s+support)'
-  return new RegExp(`(?:stream.{0,32}${unsupported}|${unsupported}.{0,32}stream)`).test(details)
-}
-
-const getProviderResponseContentType = (response) => (
-  String(response?.headers?.get?.('content-type') || '').trim().toLowerCase()
-)
-
-const PROVIDER_RESPONSE_SNIFF_CHAR_LIMIT = 8192
-
-const hasReadableStreamBody = (body) => Boolean(
-  body && (
-    typeof body.getReader === 'function' ||
-    typeof body[Symbol.asyncIterator] === 'function'
-  )
-)
-
-const classifyProviderResponse = (response) => {
-  const contentType = getProviderResponseContentType(response)
-  if (contentType.includes('text/event-stream')) return 'sse'
-  if (contentType || !hasReadableStreamBody(response?.body)) return 'json'
-  return 'sse'
-}
-
-const createLinkedAbortSignal = (externalSignal, timeoutMs) => {
-  const timeout = createTimeoutController(timeoutMs)
-  const controller = new AbortController()
-  let abortReason = ''
-  const abortFromExternal = () => {
-    if (!abortReason) abortReason = 'external'
-    controller.abort()
-  }
-  const abortFromTimeout = () => {
-    if (!abortReason) abortReason = 'timeout'
-    controller.abort()
-  }
-  if (externalSignal?.aborted) abortFromExternal()
-  else if (timeout.signal.aborted) abortFromTimeout()
-  externalSignal?.addEventListener?.('abort', abortFromExternal, { once: true })
-  timeout.signal.addEventListener?.('abort', abortFromTimeout, { once: true })
-  return {
-    signal: controller.signal,
-    isTimeout: () => abortReason === 'timeout',
-    abort: (reason) => {
-      if (!abortReason) abortReason = 'internal'
-      controller.abort(reason)
-    },
-    clear: () => {
-      externalSignal?.removeEventListener?.('abort', abortFromExternal)
-      timeout.signal.removeEventListener?.('abort', abortFromTimeout)
-      timeout.clear()
-    }
-  }
-}
-
-const createAbortError = (linkedSignal) => {
-  if (linkedSignal?.isTimeout?.()) return createTimeoutError()
-  if (linkedSignal?.signal?.reason?.code === 'RESPONSE_BODY_TOO_LARGE') return createProviderResponseTooLargeError()
-  if (linkedSignal?.signal?.reason?.name === 'ProviderResponseTooLargeError') return linkedSignal.signal.reason
-  const error = new Error('AI provider request aborted')
-  error.name = 'AbortError'
-  return error
-}
-
-const raceWithLinkedAbort = async (operation, linkedSignal) => {
-  const pendingOperation = Promise.resolve(operation)
-  if (!linkedSignal?.signal) return await pendingOperation
-  if (linkedSignal.signal.aborted) {
-    pendingOperation.catch(() => {})
-    throw createAbortError(linkedSignal)
-  }
-  let abortHandler
-  const aborted = new Promise((_, reject) => {
-    abortHandler = () => reject(createAbortError(linkedSignal))
-    linkedSignal.signal.addEventListener('abort', abortHandler, { once: true })
-  })
-  try {
-    return await Promise.race([pendingOperation, aborted])
-  } finally {
-    linkedSignal.signal.removeEventListener('abort', abortHandler)
-  }
-}
-
-const createProviderResponseTooLargeError = () => {
-  const error = new Error('AI provider response exceeded the configured byte limit')
-  error.name = 'ProviderResponseTooLargeError'
-  error.providerCode = 'response_too_large'
-  return error
-}
-
-const assertProviderByteLimit = (currentBytes, maxBytes, linkedSignal) => {
-  if (currentBytes <= maxBytes) return
-  const error = createProviderResponseTooLargeError()
-  linkedSignal?.abort?.(error)
-  throw error
-}
-
-const readStreamTextChunks = async function * (body, linkedSignal = null, maxBytes = Infinity) {
-  if (!body) return
-  let totalBytes = 0
-  if (typeof body.getReader === 'function') {
-    const reader = body.getReader()
-    const decoder = new TextDecoder()
-    let reachedEnd = false
-    try {
-      while (true) {
-        const { done, value } = await raceWithLinkedAbort(reader.read(), linkedSignal)
-        if (done) {
-          reachedEnd = true
-          break
-        }
-        totalBytes += value?.byteLength || 0
-        assertProviderByteLimit(totalBytes, maxBytes, linkedSignal)
-        yield decoder.decode(value, { stream: true })
-      }
-      const tail = decoder.decode()
-      if (tail) yield tail
-    } finally {
-      if (!reachedEnd) {
-        try {
-          Promise.resolve(reader.cancel()).catch(() => {})
-        } catch (_) {
-          // Preserve the original stream result or failure when cleanup is already complete.
-        }
-      }
-      reader.releaseLock?.()
-    }
-    return
-  }
-  const iterator = body[Symbol.asyncIterator]?.()
-  if (!iterator) return
-  let reachedEnd = false
-  // Hoisted decoder: a per-chunk TextDecoder/toString treats every chunk as a fresh
-  // stream, so a multi-byte UTF-8 character split across two chunks mojibakes.
-  const decoder = new TextDecoder()
-  try {
-    while (true) {
-      const { done, value: chunk } = await raceWithLinkedAbort(iterator.next(), linkedSignal)
-      if (done) {
-        reachedEnd = true
-        break
-      }
-      if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) {
-        totalBytes += chunk.byteLength
-        assertProviderByteLimit(totalBytes, maxBytes, linkedSignal)
-        yield decoder.decode(chunk, { stream: true })
-      } else {
-        const text = String(chunk || '')
-        totalBytes += Buffer.byteLength(text, 'utf8')
-        assertProviderByteLimit(totalBytes, maxBytes, linkedSignal)
-        yield text
-      }
-    }
-    const tail = decoder.decode()
-    if (tail) yield tail
-  } finally {
-    if (!reachedEnd) {
-      try {
-        Promise.resolve(iterator.return?.()).catch(() => {})
-      } catch (_) {
-        // Preserve the original stream result or failure when cleanup is already complete.
-      }
-    }
-  }
-}
-
-const parseOpenAiStreamLine = (line) => {
-  const trimmed = String(line || '').trim()
-  if (!trimmed || !trimmed.startsWith('data:')) return null
-  const payload = trimmed.slice(5).trim()
-  if (!payload || payload === '[DONE]') return { done: true }
-  let parsed
-  try {
-    parsed = JSON.parse(payload)
-  } catch (_) {
-    // A malformed data frame means the streamed reply is incomplete. Treating
-    // it as an ignorable line would let later frames finalize a reply with
-    // silently missing content.
-    throw createProviderResponseParseError()
-  }
-  const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : null
-  return {
-    delta: typeof choice?.delta?.content === 'string' ? choice.delta.content : '',
-    finishReason: typeof choice?.finish_reason === 'string' ? choice.finish_reason : ''
-  }
-}
-
-const isOptionalModelsProbeStatus = (status) => [404, 405, 501].includes(Number(status))
-
-const extractDiscoveredModelIds = (body, { secrets = [], sort = true } = {}) => {
-  const entries = Array.isArray(body?.data) ? body.data : []
-  return uniqueModelIds(
-    entries.map((entry) => (typeof entry?.id === 'string' ? entry.id : '')),
-    { secrets, sort }
-  )
-}
-
-const readJsonBody = async (response, linkedSignal = null, maxBytes = Infinity) => {
-  if (!response) {
-    return { ok: false, body: {} }
-  }
-  try {
-    const buffer = await raceWithLinkedAbort(readBoundedResponseBuffer(response, {
-      maxBytes,
-      sizeErrorMessage: 'AI provider response exceeded the configured byte limit',
-      controller: linkedSignal
-    }), linkedSignal)
-    return { ok: true, body: JSON.parse(buffer.toString('utf8').replace(/^\uFEFF/, '')) }
-  } catch (error) {
-    if (
-      error?.code === 'RESPONSE_BODY_TOO_LARGE' ||
-      error?.providerCode === 'response_too_large' ||
-      error?.name === 'ProviderResponseTooLargeError'
-    ) {
-      throw createProviderResponseTooLargeError()
-    }
-    if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error
-    return { ok: false, body: {} }
-  } finally {
-    // Bounded reads that end early leave the socket body unconsumed; cancel it
-    // so the underlying connection is released instead of lingering.
-    if (typeof response?.body?.cancel === 'function') cancelResponseBodyQuietly(response)
-  }
-}
-
-const createProviderResponseParseError = () => {
-  const error = new Error('AI provider response body could not be parsed')
-  error.name = 'ProviderResponseParseError'
-  error.providerCode = 'response_parse_failed'
-  return error
-}
-
-const sniffProviderResponseBody = async (body, linkedSignal, fallbackMode, maxBytes) => {
-  const iterator = readStreamTextChunks(body, linkedSignal, maxBytes)[Symbol.asyncIterator]()
-  const prefetchedChunks = []
-  let prefix = ''
-  let reachedEnd = false
-
-  while (prefix.length < PROVIDER_RESPONSE_SNIFF_CHAR_LIMIT) {
-    const next = await iterator.next()
-    if (next.done) {
-      reachedEnd = true
-      break
-    }
-    const chunk = String(next.value || '')
-    prefetchedChunks.push(chunk)
-    prefix += chunk
-    const firstContent = prefix.replace(/^\uFEFF/, '').trimStart()
-    if (firstContent) {
-      let mode = fallbackMode
-      if (firstContent.startsWith('{') || firstContent.startsWith('[')) mode = 'json'
-      else if (/^(?::|(?:data|event|id|retry)\s*:)/i.test(firstContent)) mode = 'sse'
-      return {
-        mode,
-        prefetchedChunks,
-        iterator,
-        reachedEnd
-      }
-    }
-  }
-
-  return { mode: fallbackMode, prefetchedChunks, iterator, reachedEnd }
-}
-
-const readSniffedJsonBody = async ({ prefetchedChunks, iterator, reachedEnd }, linkedSignal) => {
-  let text = prefetchedChunks.join('')
-  try {
-    while (!reachedEnd) {
-      const next = await raceWithLinkedAbort(iterator.next(), linkedSignal)
-      if (next.done) {
-        reachedEnd = true
-        break
-      }
-      text += String(next.value || '')
-    }
-    return JSON.parse(text.replace(/^\uFEFF/, ''))
-  } catch (error) {
-    if (error?.name === 'ProviderResponseTooLargeError') throw error
-    if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error
-    throw createProviderResponseParseError()
-  }
-}
-
-const replayPrefetchedTextChunks = async function * ({ prefetchedChunks, iterator, reachedEnd }) {
-  let exhausted = reachedEnd
-  try {
-    for (const chunk of prefetchedChunks) yield chunk
-    while (!exhausted) {
-      const next = await iterator.next()
-      if (next.done) {
-        exhausted = true
-        break
-      }
-      yield next.value
-    }
-  } finally {
-    if (!exhausted) {
-      try {
-        await iterator.return?.()
-      } catch (_) {
-        // Preserve the original stream result or failure during cleanup.
-      }
-    }
-  }
-}
-
-const classifyConnectionError = (error) => {
-  if (error?.message === 'AI API key is not configured') {
-    return { code: 'missing_api_key', message: 'AI API key is not configured' }
-  }
-  if (/^Unsupported AI provider:/.test(error?.message || '')) {
-    return { code: 'unsupported_provider', message: 'Unsupported AI provider' }
-  }
-  if (error?.message === 'fetch is not available') {
-    return { code: 'fetch_unavailable', message: 'Fetch is not available' }
-  }
-  if (error?.providerCode === 'response_too_large') {
-    return { code: 'response_too_large', message: 'AI provider response exceeded the configured byte limit' }
-  }
-  if (error?.name === 'AbortError' || error?.message === 'AI provider request timed out') {
-    return { code: 'timeout', message: 'AI provider request timed out' }
-  }
-  if (error?.providerStatus) {
-    const status = Number(error.providerStatus) || 0
-    if (status === 401 || status === 403) return { code: 'auth_failed', message: 'AI provider rejected the API key' }
-    if (status === 404) return { code: 'model_or_endpoint_not_found', message: 'AI provider endpoint or model was not found' }
-    if (status === 408 || status === 504) return { code: 'timeout', message: 'AI provider request timed out' }
-    if (status === 429) return { code: 'rate_limited', message: 'AI provider rate limit exceeded' }
-    if (status >= 500) return { code: 'provider_unavailable', message: 'AI provider is temporarily unavailable' }
-    return { code: 'provider_http_error', message: `AI provider request failed with status ${status}` }
-  }
-  if (error?.message === 'AI provider returned an empty response') {
-    return { code: 'empty_response', message: 'AI provider returned an empty response' }
-  }
-  return { code: 'network_error', message: 'AI provider request failed' }
-}
+const require = createRequire(import.meta.url)
+const crypto = require('crypto')
+const { createSavedProviderModelCatalog } = require('../../../../packages/shared/runtime/provider-model-catalog.cjs')
 
 const probeAvailableModels = async ({ config, fetchImpl, apiKey, requestTimeoutMs, responseLimits }) => {
   if (config.provider !== 'openai-compatible') {
@@ -760,7 +86,7 @@ const probeAvailableModels = async ({ config, fetchImpl, apiKey, requestTimeoutM
   let response
   const linkedSignal = createLinkedAbortSignal(null, requestTimeoutMs)
   try {
-    response = await raceWithLinkedAbort(fetchImpl(`${config.baseUrl}/models`, {
+    response = await raceWithLinkedAbort(fetchImpl(joinUrl(config.baseUrl, '/models'), {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -859,7 +185,13 @@ const createAiService = ({
   const historyLimit = Math.max(0, Number(maxHistoryMessages) || 0)
   const conversationLimit = Math.max(0, Number(maxConversations) || 0)
   const responseLimits = normalizeProviderResponseLimits(providerResponseLimits)
-  const conversationQueues = new Map()
+  const historyStore = createHistoryStore({
+    settingsService,
+    conversationStore,
+    historyLimit,
+    conversationLimit
+  })
+
   const createRequestId = (value = '') => {
     const requested = String(value || '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 120)
     if (requested) return requested
@@ -879,19 +211,6 @@ const createAiService = ({
     })
   )
 
-  const getConfigLogDetails = (config) => ({
-    provider: config.provider,
-    model: config.model,
-    endpoint: normalizeEndpointForLog(config.baseUrl),
-    enabled: config.enabled === true,
-    memoryEnabled: config.memory?.enabled === true,
-    behaviorEnabled: config.behavior?.enabled === true,
-    hatchPetEnabled: config.hatchPet?.enabled === true,
-    hatchPetExecutionMode: config.hatchPet?.executionMode || 'shadow',
-    hatchPetConfigMode: config.hatchPet?.configMode || 'follow-chat',
-    hasSystemPrompt: Boolean(String(config.systemPrompt || '').trim())
-  })
-
   const recordLog = (entry) => {
     try {
       appLogService?.record?.({
@@ -902,38 +221,6 @@ const createAiService = ({
     } catch (_) {
       // Diagnostics must never break AI chat.
     }
-  }
-
-  const enqueueConversation = (conversationId, task) => {
-    if (!conversationId) return task()
-    const previous = conversationQueues.get(conversationId) || Promise.resolve()
-    const queued = previous.catch(() => {}).then(task)
-    const marker = queued.catch(() => {}).finally(() => {
-      if (conversationQueues.get(conversationId) === marker) conversationQueues.delete(conversationId)
-    })
-    conversationQueues.set(conversationId, marker)
-    return queued
-  }
-
-  const getStoredConversations = () => normalizeConversationStore(conversationStore ? conversationStore.load() : settingsService.get().ai?.conversations, historyLimit)
-
-  const persistConversations = (conversations) => {
-    if (conversationStore) return conversationStore.save(conversations)
-    // Atomic update: read the freshest settings at write-time so a concurrent
-    // writer to a different ai.* field (e.g. behavior decisions) is not clobbered
-    // by a stale snapshot captured before an await.
-    settingsService.update((settings) => {
-      const currentAi = isPlainObject(settings.ai) ? settings.ai : {}
-      return {
-        ...settings,
-        ai: {
-          ...normalizeConfig(currentAi),
-          conversations,
-          modelCatalog: currentAi.modelCatalog,
-          visionModelCatalog: currentAi.visionModelCatalog
-        }
-      }
-    })
   }
 
   const persistModelCatalog = (config, models) => {
@@ -1250,40 +537,8 @@ const createAiService = ({
     return buildEffectiveVisionConfig({ config, secretService, storedState })
   }
 
-  const rememberConversation = (conversationId, messages) => {
-    if (!conversationId || conversationLimit <= 0) return []
-    const conversations = getStoredConversations()
-    const nextConversations = { ...conversations }
-    const history = normalizeHistory(messages, historyLimit)
-    if (Object.hasOwn(nextConversations, conversationId)) delete nextConversations[conversationId]
-    if (!history.length) {
-      persistConversations(nextConversations)
-      return []
-    }
-    while (Object.keys(nextConversations).length >= conversationLimit) {
-      delete nextConversations[Object.keys(nextConversations)[0]]
-    }
-    nextConversations[conversationId] = history
-    persistConversations(nextConversations)
-    return cloneHistory(history, historyLimit)
-  }
-
-  const getConversation = (conversationId) => {
-    const normalizedId = assertValidConversationId(normalizeConversationId(conversationId))
-    if (!normalizedId) return []
-    return cloneHistory(getStoredConversations()[normalizedId], historyLimit)
-  }
-
-  const clearConversation = (conversationId) => {
-    const normalizedId = assertValidConversationId(normalizeConversationId(conversationId))
-    if (!normalizedId) return []
-    const conversations = getStoredConversations()
-    if (Object.hasOwn(conversations, normalizedId)) {
-      delete conversations[normalizedId]
-      persistConversations(conversations)
-    }
-    return []
-  }
+  const getConversation = (conversationId) => historyStore.getConversation(conversationId)
+  const clearConversation = (conversationId) => historyStore.clearConversation(conversationId)
 
   const completeWithConfig = async ({
     messages,
@@ -1332,7 +587,7 @@ const createAiService = ({
       if (tools.length) body.tools = tools
 
       try {
-        response = await raceWithLinkedAbort(fetchImpl(`${runtimeConfig.baseUrl}/chat/completions`, {
+        response = await raceWithLinkedAbort(fetchImpl(joinUrl(runtimeConfig.baseUrl, '/chat/completions'), {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${apiKey}`,
@@ -1514,10 +769,12 @@ const createAiService = ({
 
     let response
     let linkedSignal = null
-    let reply = ''
-    let replyBytes = 0
-    let chunkCount = 0
-    let finishReason = ''
+    const streamState = {
+      reply: '',
+      replyBytes: 0,
+      chunkCount: 0,
+      finishReason: ''
+    }
     try {
       const runtimeConfig = resolveRuntimeProviderConfig(config, 'AI')
       if (!apiKey) throw new Error('AI API key is not configured')
@@ -1525,7 +782,7 @@ const createAiService = ({
 
       linkedSignal = createLinkedAbortSignal(signal, requestTimeoutMs)
       try {
-        response = await raceWithLinkedAbort(fetchImpl(`${runtimeConfig.baseUrl}/chat/completions`, {
+        response = await raceWithLinkedAbort(fetchImpl(joinUrl(runtimeConfig.baseUrl, '/chat/completions'), {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${apiKey}`,
@@ -1641,45 +898,16 @@ const createAiService = ({
         }
       }
 
-      let buffer = ''
-      let done = false
-      const consumeLine = (line) => {
-        const event = parseOpenAiStreamLine(line)
-        if (!event) return false
-        if (event.done) return true
-        if (event.finishReason) finishReason = event.finishReason
-        if (!event.delta) return false
-        const deltaBytes = Buffer.byteLength(event.delta, 'utf8')
-        assertProviderByteLimit(replyBytes + deltaBytes, responseLimits.replyBytes, linkedSignal)
-        replyBytes += deltaBytes
-        chunkCount += 1
-        reply += event.delta
-        if (typeof onDelta === 'function') onDelta(event.delta)
-        return false
-      }
       const streamChunks = sniffedResponse
         ? replayPrefetchedTextChunks(sniffedResponse)
         : readStreamTextChunks(response.body, linkedSignal, responseLimits.streamBytes)
-      for await (const textChunk of streamChunks) {
-        if (linkedSignal.signal.aborted) {
-          if (linkedSignal.isTimeout()) throw createTimeoutError()
-          const abortError = new Error('AI provider stream aborted')
-          abortError.name = 'AbortError'
-          throw abortError
-        }
-        buffer += textChunk
-        const lines = buffer.split(/\r?\n/)
-        buffer = lines.pop() || ''
-        for (const line of lines) {
-          if (consumeLine(line)) {
-            done = true
-            break
-          }
-        }
-        if (done) break
-      }
-      if (!done && buffer) consumeLine(buffer)
-      if (!reply.trim()) throw new Error('AI provider returned an empty response')
+      const { reply, chunkCount, finishReason } = await consumeOpenAiSseStream({
+        streamChunks,
+        linkedSignal,
+        replyBytesLimit: responseLimits.replyBytes,
+        onDelta,
+        state: streamState
+      })
 
       recordLog({
         level: 'info',
@@ -1721,8 +949,8 @@ const createAiService = ({
           providerCode: reportedError?.providerCode || '',
           durationMs: Date.now() - startedAt,
           elapsedMs: Date.now() - startedAt,
-          chunkCount,
-          partialReplyChars: reply.length,
+          chunkCount: streamState.chunkCount,
+          partialReplyChars: streamState.reply.length,
           errorName: sanitizeDiagnosticText(reportedError?.name || 'Error'),
           errorMessage: providerErrorDiagnostic(reportedError)
         }
@@ -1741,13 +969,7 @@ const createAiService = ({
     timeoutMs = requestTimeoutMs
   } = {}) => {
     const normalizedMessages = Array.isArray(messages) ? messages : []
-    if (!isPlainObject(tool) || tool.type !== 'function' || !isPlainObject(tool.function)) {
-      throw new Error('Structured AI completion requires one function tool')
-    }
-    const toolName = typeof tool.function.name === 'string' ? tool.function.name.trim() : ''
-    if (!toolName || !/^[a-zA-Z0-9_-]{1,80}$/.test(toolName)) {
-      throw new Error('Structured AI completion tool name is invalid')
-    }
+    const toolName = validateStructuredToolDefinition(tool)
     const config = normalizeCompletionConfig(configOverride || getRawConfig())
     const apiKey = secretService.getSecretValue(config.apiKeyRef)
     const effectiveTimeoutMs = Math.min(120000, Math.max(1000, Number(timeoutMs) || requestTimeoutMs))
@@ -1783,7 +1005,7 @@ const createAiService = ({
       const linkedSignal = createLinkedAbortSignal(signal, effectiveTimeoutMs)
       let data = {}
       try {
-        response = await raceWithLinkedAbort(fetchImpl(`${runtimeConfig.baseUrl}/chat/completions`, {
+        response = await raceWithLinkedAbort(fetchImpl(joinUrl(runtimeConfig.baseUrl, '/chat/completions'), {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${apiKey}`,
@@ -1858,7 +1080,7 @@ const createAiService = ({
 
   const chat = async ({ message, conversationId }) => {
     const normalizedConversationId = assertValidConversationId(normalizeConversationId(conversationId))
-    return enqueueConversation(normalizedConversationId, async () => {
+    return historyStore.enqueueConversation(normalizedConversationId, async () => {
       const config = getRawConfig()
       if (!config.enabled) throw new Error('AI chat is disabled')
       const history = normalizedConversationId ? getConversation(normalizedConversationId) : []
@@ -1873,7 +1095,7 @@ const createAiService = ({
       const result = await complete({ messages, tools })
       let nextMessages
       if (normalizedConversationId) {
-        nextMessages = rememberConversation(normalizedConversationId, [...history, userMessage, { role: 'assistant', content: result.reply }])
+        nextMessages = historyStore.rememberConversation(normalizedConversationId, [...history, userMessage, { role: 'assistant', content: result.reply }])
       }
       return { conversationId: normalizedConversationId || undefined, reply: result.reply, behaviorIntent: result.behaviorIntent || undefined, messages: nextMessages }
     })
@@ -2060,7 +1282,7 @@ const createAiService = ({
       }
 
       linkedSignal = createLinkedAbortSignal(null, requestTimeoutMs)
-      response = await raceWithLinkedAbort(fetchImpl(`${config.baseUrl}/models`, {
+      response = await raceWithLinkedAbort(fetchImpl(joinUrl(config.baseUrl, '/models'), {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${apiKey}`,
@@ -2234,7 +1456,7 @@ const createAiService = ({
         })
       }
       linkedSignal = createLinkedAbortSignal(null, requestTimeoutMs)
-      response = await raceWithLinkedAbort(fetchImpl(`${visionConfig.baseUrl}/models`, {
+      response = await raceWithLinkedAbort(fetchImpl(joinUrl(visionConfig.baseUrl, '/models'), {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${apiKey}`,
@@ -2317,6 +1539,7 @@ export {
   DEFAULT_REQUEST_TIMEOUT_MS,
   MAX_CONVERSATION_ID_CHARS,
   MAX_USER_MESSAGE_CHARS,
+  StructuredToolArgumentsError,
   getBehaviorToolDefinition,
   parseNamedToolCall,
   parseChatResult,
