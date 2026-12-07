@@ -6,6 +6,8 @@ function assertBrowserModules(modules) {
   if (forbiddenZod.length) throw new Error(`Production browser graph contains zod:\n${forbiddenZod.join('\n')}`)
   const forbiddenDemo = normalized.filter((id) => /(?:^|\/)demo-control-center-api(?:\.[cm]?[jt]s)?$/.test(id))
   if (forbiddenDemo.length) throw new Error(`Production browser graph contains demo-control-center-api:\n${forbiddenDemo.join('\n')}`)
+  const forbiddenApiDemo = normalized.filter((id) => /(?:^|\/)api\/demo\//.test(id))
+  if (forbiddenApiDemo.length) throw new Error(`Production browser graph contains api/demo/:\n${forbiddenApiDemo.join('\n')}`)
 }
 
 function browserDependencyGate() {

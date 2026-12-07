@@ -80,3 +80,21 @@ test('browser dependency gate rejects demo-control-center-api paths', () => {
     () => assertBrowserModules(['/app/apps/control-center/src/api/control-center-api.ts'])
   )
 })
+
+test('browser dependency gate rejects api/demo/ subpath modules on POSIX and Windows paths', () => {
+  assert.throws(
+    () => assertBrowserModules(['/app/apps/control-center/src/api/demo/ai-fixtures.ts']),
+    /contains api\/demo\//
+  )
+  assert.throws(
+    () => assertBrowserModules(['E:\\code\\open-pet\\apps\\control-center\\src\\api\\demo\\ai-fixtures.ts']),
+    /contains api\/demo\//
+  )
+  assert.throws(
+    () => assertBrowserModules(['api/demo/ai-fixtures.ts']),
+    /contains api\/demo\//
+  )
+  assert.doesNotThrow(
+    () => assertBrowserModules(['/app/apps/control-center/src/api/ai-fixtures.ts'])
+  )
+})

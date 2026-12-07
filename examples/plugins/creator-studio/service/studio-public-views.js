@@ -1,53 +1,27 @@
-const fs = require('fs')
-const path = require('path')
 const { assertRunActionFrameQaPassed } = require('../lib/action-frame-qa')
-const { sanitizeCreativeBrief } = require('../lib/openpet-prompt-builder')
 const { FIXTURE_BACKEND, normalizeCreatorBackend, usesHostProviderBackend } = require('../lib/backend-mode')
 const { createPlaybackDiagnostics } = require('../lib/action-frame-playback')
-const { OFFICIAL_FULL_PET_ACTION_IDS } = require('../lib/full-pet-row-contract')
-const { canResumeRunningMirrorPackaging, hasRejectedRunningPair, readActionCheckpoints } = require('../lib/full-pet-action-checkpoints')
 const {
-  assertPathInsideDataDir,
-  normalizeRelativeArtifactPath,
   readJsonArtifact,
-  resolveDataRelativeArtifactPath,
   toDataRelativePath
 } = require('./studio-http-helpers')
-
-const OFFICIAL_FULL_PET_ACTION_ID_SET = new Set(OFFICIAL_FULL_PET_ACTION_IDS)
-
-const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-const toPublicLogString = ({ dataDir, value }) => {
-  const text = String(value || '')
-  if (!dataDir || !text) return text
-  if (path.isAbsolute(text)) {
-    const relative = toDataRelativePath({ dataDir, targetPath: text })
-    if (relative) return relative
-  }
-  const normalizedRoot = path.resolve(String(dataDir)).split(path.sep).join('/')
-  const normalizedText = text.replace(/\\/g, '/')
-  const rootPattern = new RegExp(escapeRegExp(normalizedRoot), process.platform === 'win32' ? 'gi' : 'g')
-  return rootPattern.test(normalizedText)
-    ? normalizedText.replace(rootPattern, 'OPENPET_DATA_DIR')
-    : text
-}
-
-const createPublicText = ({ dataDir, value }) => sanitizeCreativeBrief(toPublicLogString({ dataDir, value }))
-
-const createPublicLogValue = ({ dataDir, value }) => {
-  if (typeof value === 'string') return createPublicText({ dataDir, value })
-  if (Array.isArray(value)) return value.map((entry) => createPublicLogValue({ dataDir, value: entry }))
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [
-      key,
-      createPublicLogValue({ dataDir, value: entry })
-    ]))
-  }
-  return value
-}
-
-const createPublicLogEntry = ({ dataDir, entry }) => createPublicLogValue({ dataDir, value: entry })
+const {
+  toPublicLogString,
+  createPublicText,
+  createPublicLogValue,
+  createPublicLogEntry,
+  createPublicTextList,
+  isDeveloperMode
+} = require('./studio-public-text')
+const {
+  OFFICIAL_FULL_PET_ACTION_ID_SET,
+  readFullPetAtlasValidation,
+  readFullPetRowValidation,
+  createFullPetReviewGate,
+  createFullPetVisualReview,
+  createFullPetRepairCoverage,
+  createFullPetReview
+} = require('./studio-full-pet-review')
 
 const normalizeEstimatedCostUsd = (value) => {
   const numeric = Number(value)
@@ -292,128 +266,11 @@ const createWizardSteps = (phase) => {
   }))
 }
 
-const readActionFrameQa = ({ dataDir, actionFrames }) => {
-  if (!actionFrames?.qa) return null
-  try {
-    const qaPath = assertPathInsideDataDir({
-      dataDir,
-      targetPath: actionFrames.qa,
-      label: 'Action frame QA'
-    })
-    if (!fs.existsSync(qaPath)) return null
-    return JSON.parse(fs.readFileSync(qaPath, 'utf-8'))
-  } catch (_) {
-    return null
-  }
-}
-
-const readFullPetAtlasValidation = ({ dataDir, run }) => readJsonArtifact({
+const readActionFrameQa = ({ dataDir, actionFrames }) => readJsonArtifact({
   dataDir,
-  targetPath: run.artifacts?.qa,
-  label: 'Full-pet atlas QA'
+  targetPath: actionFrames?.qa,
+  label: 'Action frame QA'
 })
-
-const readFullPetRowValidation = ({ dataDir, run }) => {
-  const atlasQaPath = run.artifacts?.qa
-  if (!atlasQaPath) return null
-  try {
-    const safeAtlasQaPath = assertPathInsideDataDir({
-      dataDir,
-      targetPath: atlasQaPath,
-      label: 'Full-pet atlas QA'
-    })
-    return readJsonArtifact({
-      dataDir,
-      targetPath: path.join(path.dirname(safeAtlasQaPath), 'full-pet-row-validation.json'),
-      label: 'Full-pet row QA'
-    })
-  } catch (_) {
-    return null
-  }
-}
-
-function createFullPetReviewGate ({ dataDir, run }) {
-  if (run.artifacts?.actionFrames) {
-    return {
-      requiresCurrentSourceMatch: false,
-      currentSourceImage: '',
-      qaSourceImage: '',
-      sourceImageMatchesCurrent: true,
-      sourceImageValidation: null,
-      reviewGate: {
-        status: 'ready',
-        ready: true,
-        reason: ''
-      }
-    }
-  }
-
-  const hasFullPetArtifacts = Boolean(
-    run.artifacts?.spritesheet ||
-    run.artifacts?.petJson ||
-    run.artifacts?.outputDir ||
-    run.importedPackId ||
-    run.activatedPackId
-  )
-
-  if (run.generationTask?.mode !== 'full-pet' && !hasFullPetArtifacts) {
-    return {
-      requiresCurrentSourceMatch: false,
-      currentSourceImage: '',
-      qaSourceImage: '',
-      sourceImageMatchesCurrent: true,
-      sourceImageValidation: null,
-      reviewGate: {
-        status: 'ready',
-        ready: true,
-        reason: ''
-      }
-    }
-  }
-
-  const artifacts = run.artifacts || {}
-  const requiresCurrentSourceMatch = usesHostProviderBackend(run.backend || run.input?.backend)
-  const sourceImageValidation = readJsonArtifact({
-    dataDir,
-    targetPath: artifacts.sourceImageQa,
-    label: 'Full-pet source image QA'
-  })
-  const currentSourceImage = createPublicText({
-    dataDir,
-    value: artifacts.generatedImage?.outputs?.[0]?.dataRelativePath || ''
-  })
-  const qaSourceImage = createPublicText({
-    dataDir,
-    value: sourceImageValidation?.sourceRelativePath || ''
-  })
-  const normalizedCurrentSourceImage = normalizeRelativeArtifactPath(currentSourceImage)
-  const normalizedQaSourceImage = normalizeRelativeArtifactPath(qaSourceImage)
-  const sourceImageMatchesCurrent = !requiresCurrentSourceMatch || Boolean(
-    normalizedCurrentSourceImage &&
-    normalizedQaSourceImage &&
-    normalizedCurrentSourceImage === normalizedQaSourceImage
-  )
-  const reviewGate = sourceImageMatchesCurrent
-    ? {
-        status: 'ready',
-        ready: true,
-        reason: 'Full-pet review artifacts match the current generated image. You can approve the run when QA looks correct.'
-      }
-    : {
-        status: 'blocked',
-        ready: false,
-        reason: 'QA source image does not match the current generated image. Retry generation on this same run before approval or import.'
-      }
-
-  return {
-    requiresCurrentSourceMatch,
-    currentSourceImage,
-    qaSourceImage,
-    sourceImageMatchesCurrent,
-    sourceImageValidation,
-    reviewGate
-  }
-}
 
 function createActionFrameReviewGate ({ dataDir, run }) {
   if (!run.artifacts?.actionFrames) {
@@ -622,12 +479,6 @@ const createWizardState = ({ dataDir, run }) => {
     }
   }
 }
-
-const createPublicTextList = ({ dataDir, values = [] }) => (
-  Array.isArray(values)
-    ? values.map((value) => createPublicText({ dataDir, value })).filter(Boolean)
-    : []
-)
 
 const createProviderSmokeCommandGuidance = ({ dataDir, usesProviderRun }) => {
   const command = 'npm run smoke:ai-provider -- --base-url <url> --api-key-env OPENPET_AI_PROVIDER_API_KEY --chat-model <chat-model> --image-model <image-model> --include-image --json'
@@ -1230,8 +1081,6 @@ const createPublicArtifacts = ({ dataDir, artifacts = {} }) => {
   return publicArtifacts
 }
 
-const isDeveloperMode = (url) => String(url?.searchParams?.get('developer') || '').trim() === '1'
-
 const createPromptProvenance = ({ dataDir, run, developerMode = false }) => {
   const generatedImage = run?.artifacts?.generatedImage
   const promptBuilder = generatedImage?.promptBuilder
@@ -1470,57 +1319,6 @@ const createPublicRun = ({ dataDir, run, developerMode = false }) => {
   }
 }
 
-const createFullPetVisualReview = ({ dataDir, run, atlasValidation }) => {
-  const visualReview = atlasValidation?.visualReview
-  if (!visualReview || typeof visualReview !== 'object') return null
-  const contactSheet = normalizeRelativeArtifactPath(visualReview.contactSheet)
-  if (!contactSheet) return null
-
-  try {
-    resolveDataRelativeArtifactPath({
-      dataDir,
-      relativePath: contactSheet,
-      label: 'Full-pet visual review contact sheet',
-      expectedExtension: '.png'
-    })
-  } catch (_) {
-    return null
-  }
-
-  const previews = Array.isArray(visualReview.previews)
-    ? visualReview.previews.flatMap((preview) => {
-      const actionId = String(preview?.actionId || '').trim()
-      const previewPath = normalizeRelativeArtifactPath(preview?.path)
-      if (!OFFICIAL_FULL_PET_ACTION_ID_SET.has(actionId) || !previewPath) return []
-      try {
-        resolveDataRelativeArtifactPath({
-          dataDir,
-          relativePath: previewPath,
-          label: 'Full-pet visual review preview',
-          expectedExtension: '.gif'
-        })
-      } catch (_) {
-        return []
-      }
-      return [{
-        actionId,
-        path: previewPath,
-        previewUrl: `/api/runs/${encodeURIComponent(run.runId)}/full-pet/previews/${encodeURIComponent(actionId)}.gif`,
-        frameCount: Number.isFinite(Number(preview?.frameCount)) ? Number(preview.frameCount) : 0,
-        durations: Array.isArray(preview?.durations)
-          ? preview.durations.map((duration) => Number(duration)).filter((duration) => Number.isFinite(duration) && duration > 0)
-          : []
-      }]
-    })
-    : []
-
-  return {
-    contactSheet,
-    contactSheetUrl: `/api/runs/${encodeURIComponent(run.runId)}/full-pet/contact-sheet.png`,
-    previews
-  }
-}
-
 const createActionReview = ({ dataDir, run }) => {
   const actionFrames = run.artifacts?.actionFrames
   const action = Array.isArray(run.generationTask?.actions) ? run.generationTask.actions[0] : null
@@ -1563,121 +1361,6 @@ const createActionReview = ({ dataDir, run }) => {
     previewFrames,
     triggerProposal: createPublicLogValue({ dataDir, value: actionFrames.triggerProposal || action?.triggerProposal || { type: 'unbound' } }),
     importStatus: run.importStatus || 'not-imported'
-  }
-}
-
-const createFullPetRepairCoverage = ({ dataDir, run }) => {
-  const qualityFirst = run.qualityFirst
-  if (!['cancelled', 'failed', 'ready_for_review', 'recovery-required'].includes(run.status) ||
-    run.generationTask?.mode !== 'full-pet' || run.generationTask.pipeline !== 'quality-first-v1' ||
-    !qualityFirst?.acceptedCanonical?.candidateId || !qualityFirst.acceptedCanonical.sha256) return null
-  const runDir = path.join(dataDir, 'runs', run.runId)
-  const plan = readJsonArtifact({ dataDir, targetPath: path.join(runDir, 'sprite-plan.json'), label: 'Sprite plan' })
-  const profile = readJsonArtifact({ dataDir, targetPath: path.join(runDir, 'character-scale-profile.json'), label: 'Scale profile' })
-  const checkpoints = readActionCheckpoints({ dataDir, runId: run.runId }).actions
-  const actions = qualityFirst.actionResults || {}
-  const right = checkpoints?.['running-right']
-  const hasAcceptedCheckpoint = (checkpoint) => Boolean(plan?.hash && profile?.hash &&
-    checkpoint?.ok === true && checkpoint.row?.frames?.length &&
-    checkpoint.bindings?.planHash === plan.hash && checkpoint.bindings?.profileHash === profile.hash &&
-    checkpoint.bindings?.canonicalHash === qualityFirst.acceptedCanonical.sha256)
-  const rejectedRunningPair = hasRejectedRunningPair(run)
-  const canRecoverRunningLeft = Boolean(!rejectedRunningPair && hasAcceptedCheckpoint(right) &&
-    actions['running-left']?.ok !== true && checkpoints?.['running-left']?.ok !== true)
-  const canResumeRunningLeftPackage = hasAcceptedCheckpoint(right) && hasAcceptedCheckpoint(checkpoints?.['running-left']) &&
-    canResumeRunningMirrorPackaging({ run, checkpoints })
-  if (run.status !== 'cancelled' && !rejectedRunningPair && !canRecoverRunningLeft && !canResumeRunningLeftPackage) return null
-  const availableActionIds = OFFICIAL_FULL_PET_ACTION_IDS.filter((actionId) =>
-    actions[actionId]?.ok === true || (actionId === 'running-right' && canRecoverRunningLeft) ||
-    (['running-left', 'running-right'].includes(actionId) && canResumeRunningLeftPackage))
-  const omittedActionIds = OFFICIAL_FULL_PET_ACTION_IDS.filter((actionId) => !availableActionIds.includes(actionId))
-  return {
-    availableActionIds,
-    omittedActionIds,
-    canRecoverRunningLeft,
-    canResumeRunningLeftPackage,
-    rejectedRunningPair,
-    retryActionIds: plan ? omittedActionIds.filter((actionId) => actionId !== 'running-left' && (actionId === 'idle' || profile?.hash)) : [],
-    canRetryIdentity: Boolean(plan),
-    actionAvailability: Object.fromEntries(omittedActionIds.map((actionId) => [
-      actionId, { reason: actions[actionId]?.failureCode || 'not-generated' }
-    ]))
-  }
-}
-
-const createFullPetReview = ({ dataDir, run }) => {
-  if (run.artifacts?.actionFrames) return null
-  const hasFullPetArtifacts = Boolean(
-    run.artifacts?.spritesheet ||
-    run.artifacts?.petJson ||
-    run.artifacts?.outputDir ||
-    run.importedPackId ||
-    run.activatedPackId
-  )
-  if (run.generationTask?.mode !== 'full-pet' && !hasFullPetArtifacts) return null
-  const artifacts = run.artifacts || {}
-  const reviewState = createFullPetReviewGate({ dataDir, run })
-  const importedPhase = run.status === 'imported'
-  const atlasValidation = readFullPetAtlasValidation({ dataDir, run })
-  const rowValidation = readFullPetRowValidation({ dataDir, run })
-  const visualReview = createFullPetVisualReview({ dataDir, run, atlasValidation })
-  const publicSourceImageValidation = importedPhase && reviewState.sourceImageValidation
-    ? {
-        ...reviewState.sourceImageValidation,
-        sourceRelativePath: ''
-      }
-    : reviewState.sourceImageValidation
-  const publicReviewState = importedPhase
-    ? {
-        currentSourceImage: '',
-        qaSourceImage: '',
-        requiresCurrentSourceMatch: false,
-        sourceImageMatchesCurrent: true,
-        reviewGate: {
-          status: 'ready',
-          ready: true,
-          reason: ''
-        }
-      }
-    : reviewState
-  const sourceImage = importedPhase
-    ? reviewState.currentSourceImage
-    : (reviewState.currentSourceImage || reviewState.qaSourceImage)
-  return {
-    petId: createPublicText({ dataDir, value: run.petId || '' }),
-    displayName: createPublicText({ dataDir, value: run.input?.petName || run.petId || '' }),
-    outputDir: toDataRelativePath({ dataDir, targetPath: artifacts.outputDir }),
-    petJson: toDataRelativePath({ dataDir, targetPath: artifacts.petJson }),
-    spritesheet: toDataRelativePath({ dataDir, targetPath: artifacts.spritesheet }),
-    bundle: toDataRelativePath({ dataDir, targetPath: artifacts.bundle }),
-    qa: toDataRelativePath({ dataDir, targetPath: artifacts.qa }),
-    sourceImageQa: toDataRelativePath({ dataDir, targetPath: artifacts.sourceImageQa }),
-    actionTaskQa: toDataRelativePath({ dataDir, targetPath: artifacts.actionTaskQa }),
-    sourceImage,
-    currentSourceImage: publicReviewState.currentSourceImage,
-    qaSourceImage: publicReviewState.qaSourceImage,
-    requiresCurrentSourceMatch: publicReviewState.requiresCurrentSourceMatch,
-    sourceImageMatchesCurrent: publicReviewState.sourceImageMatchesCurrent,
-    reviewGate: publicReviewState.reviewGate,
-    sourceImageValidation: createPublicLogValue({ dataDir, value: publicSourceImageValidation }),
-    atlasValidation: createPublicLogValue({ dataDir, value: atlasValidation }),
-    repairCoverage: createPublicLogValue({ dataDir, value: createFullPetRepairCoverage({ dataDir, run }) }),
-    rowValidation: createPublicLogValue({ dataDir, value: rowValidation }),
-    artReadiness: createPublicLogValue({
-      dataDir,
-      value: run.artifacts?.generatedImage?.artReadiness || {
-        level: 'technical-chain-ready',
-        approved: false,
-        reason: 'no-matching-human-art-approval'
-      }
-    }),
-    visualReview,
-    spritesheetUrl: artifacts.spritesheet
-      ? `/api/runs/${encodeURIComponent(run.runId)}/spritesheet.webp`
-      : '',
-    sourceImageUrl: sourceImage
-      ? `/api/runs/${encodeURIComponent(run.runId)}/source-image.png`
-      : ''
   }
 }
 

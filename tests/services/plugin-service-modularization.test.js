@@ -54,6 +54,27 @@ const {
   createPluginHealthMonitor
 } = require('../../apps/desktop/src/services/plugin-health-monitor')
 
+const {
+  STORAGE_KEY_PATTERN,
+  MAX_PLUGIN_STORAGE_BYTES,
+  MAX_PLUGIN_STORAGE_VALUE_BYTES,
+  assertStorageKey,
+  assertStorageValueSize,
+  assertStorageSize,
+  createPluginStorageStore
+} = require('../../apps/desktop/src/services/plugin-storage-store')
+
+const {
+  CREATOR_STUDIO_PLUGIN_ID,
+  isLoopbackDashboardHost,
+  findPluginDashboardEntry,
+  normalizeDashboardQuery,
+  validateDashboardUrl,
+  buildDashboardUrl,
+  buildDashboardLaunchDescriptor,
+  createPluginDashboardLauncher
+} = require('../../apps/desktop/src/services/plugin-dashboard-launcher')
+
 const createTempDir = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 
 const createMemorySecretService = ({ failOnId = '' } = {}) => {
@@ -397,4 +418,163 @@ test('Health monitor sanitizes health details, validates URLs, probes endpoints,
   assert.equal(stoppedCheck.health.status, 'unhealthy')
   assert.equal(stoppedCheck.health.message, 'Service is not running')
   assert.equal(logs[0].level, 'error')
+})
+
+test('Plugin storage store validates keys, enforces 16KB value and 64KB total quotas, and reports stats/clear', async () => {
+  assert.equal(MAX_PLUGIN_STORAGE_BYTES, 64 * 1024)
+  assert.equal(MAX_PLUGIN_STORAGE_VALUE_BYTES, 16 * 1024)
+  assert.equal(STORAGE_KEY_PATTERN.test('valid_key.1:2-3'), true)
+
+  assert.doesNotThrow(() => assertStorageKey('valid_key.1:2-3'))
+  assert.throws(() => assertStorageKey(''), /Plugin storage key must be/)
+  assert.throws(() => assertStorageKey('../bad'), /Plugin storage key must be/)
+  assert.throws(() => assertStorageKey('a'.repeat(129)), /Plugin storage key must be/)
+  assert.throws(() => assertStorageKey(123), /Plugin storage key must be/)
+
+  assert.throws(() => assertStorageValueSize('x'.repeat(MAX_PLUGIN_STORAGE_VALUE_BYTES + 1)), /Plugin storage value exceeds/)
+  assert.throws(() => assertStorageSize({ blob: 'x'.repeat(MAX_PLUGIN_STORAGE_BYTES + 1) }), /Plugin storage exceeds/)
+
+  let persistedSettings = { plugins: { storage: { 'plugin.a': { count: 1 } } } }
+  const settingsService = {
+    get: () => persistedSettings,
+    save: (next) => { persistedSettings = next }
+  }
+  const logs = []
+  const store = createPluginStorageStore({
+    settingsService,
+    getPluginDefinition: (id) => (id === 'plugin.a' ? { manifest: { id } } : null),
+    listPlugins: () => [{ id: 'plugin.a', storage: store.getPluginStorageStats('plugin.a') }],
+    appendLog: (entry) => logs.push(entry)
+  })
+
+  assert.equal(store.getStorageValue('plugin.a', 'count'), 1)
+  assert.equal(store.getStorageValue('plugin.a', 'missing', 'fallback'), 'fallback')
+  assert.deepEqual(store.setStorageValue('plugin.a', 'meta', { ok: true }), { ok: true })
+  assert.equal(store.getPluginStorageStats('plugin.a').keyCount, 2)
+  assert.equal(store.getPluginStorageStats('plugin.a').valid, true)
+
+  assert.throws(() => store.setStorageValue('plugin.a', 'tooBig', 'x'.repeat(17 * 1024)), /Plugin storage value exceeds/)
+
+  // Fill close to 64KB using valid <=16KB chunks, then verify next write exceeds quota without mutating state
+  for (let idx = 0; idx < 4; idx += 1) {
+    store.setStorageValue('plugin.a', `chunk_${idx}`, 'a'.repeat(15 * 1024))
+  }
+  assert.throws(() => store.setStorageValue('plugin.a', 'chunk_overflow', 'a'.repeat(8 * 1024)), /Plugin storage exceeds/)
+
+  assert.equal(store.removeStorageValue('plugin.a', 'count'), true)
+  assert.equal(store.getStorageValue('plugin.a', 'count', 'gone'), 'gone')
+
+  const sdkStorage = store.createSdkStorage(
+    { id: 'plugin.a', permissions: ['storage'] },
+    (manifest, perm) => {
+      if (!manifest.permissions.includes(perm)) throw new Error(`Missing ${perm}`)
+    }
+  )
+  await sdkStorage.set('sdkKey', 'hello')
+  assert.equal(await sdkStorage.get('sdkKey'), 'hello')
+  await sdkStorage.clear()
+  assert.deepEqual(await sdkStorage.get(), {})
+
+  store.setStorageValue('plugin.a', 'beforeClear', 42)
+  const clearedPlugin = store.clearStorage('plugin.a')
+  assert.deepEqual(clearedPlugin.storage, { keyCount: 0, byteSize: 2, valid: true })
+  assert.equal(logs.at(-1).message, 'Plugin storage cleared')
+  assert.throws(() => store.clearStorage('missing.plugin'), /Plugin not found: missing\.plugin/)
+
+  const cyclic = {}
+  cyclic.self = cyclic
+  persistedSettings = { plugins: { storage: { 'plugin.a': cyclic } } }
+  assert.equal(store.getPluginStorageStats('plugin.a').valid, false)
+  assert.match(store.getPluginStorageStats('plugin.a').error, /JSON serializable/)
+})
+
+test('Plugin dashboard launcher resolves entries, builds safe loopback URLs, and rejects unsafe targets', async () => {
+  const plugin = {
+    manifest: {
+      id: 'weather.plugin',
+      entries: {
+        dashboards: [{ id: 'main', title: 'Main', url: 'http://127.0.0.1:8787' }]
+      }
+    }
+  }
+  assert.equal(findPluginDashboardEntry(plugin, 'main').url, 'http://127.0.0.1:8787')
+  assert.throws(() => findPluginDashboardEntry(plugin, 'missing'), /Plugin dashboard not found: missing/)
+
+  assert.equal(isLoopbackDashboardHost('127.0.0.1'), true)
+  assert.equal(isLoopbackDashboardHost('localhost'), true)
+  assert.equal(isLoopbackDashboardHost('::1'), true)
+  assert.equal(isLoopbackDashboardHost('[::1]'), true)
+  assert.equal(isLoopbackDashboardHost('example.com'), false)
+
+  assert.deepEqual(normalizeDashboardQuery({ runId: ' run 1 ', empty: '   ', tab: 'review' }), [
+    ['runId', 'run 1'],
+    ['tab', 'review']
+  ])
+  assert.equal(
+    buildDashboardUrl('http://127.0.0.1:8787', { query: { runId: 'run 1', tab: 'review' } }).toString(),
+    'http://127.0.0.1:8787/?runId=run+1&tab=review'
+  )
+
+  assert.throws(() => validateDashboardUrl('not-a-url'), /Plugin dashboard URL is invalid/)
+  assert.throws(() => validateDashboardUrl('file:///tmp/index.html'), /Plugin dashboard URL must use HTTP or HTTPS/)
+  assert.throws(() => validateDashboardUrl('javascript:alert(1)'), /Plugin dashboard URL must use HTTP or HTTPS/)
+  assert.throws(() => validateDashboardUrl('http://user:pass@127.0.0.1:8787'), /must not include credentials/)
+  assert.throws(() => validateDashboardUrl('https://example.com/dashboard'), /must use a loopback host/)
+
+  const descriptor = buildDashboardLaunchDescriptor({
+    pluginId: CREATOR_STUDIO_PLUGIN_ID,
+    dashboardId: 'main',
+    dashboard: { id: 'main', url: 'http://127.0.0.1:8794' },
+    options: { query: { runId: 'run-42' } },
+    getCreatorStudioRepairToken: () => 'secret-repair-token'
+  })
+  assert.equal(descriptor.publicUrl, 'http://127.0.0.1:8794/?runId=run-42')
+  assert.equal(descriptor.launchUrl, 'http://127.0.0.1:8794/?runId=run-42#openpet-repair-token=secret-repair-token')
+  assert.equal(descriptor.isCreatorStudioRepair, true)
+
+  const opened = []
+  const logs = []
+  let failOpen = false
+  const launcher = createPluginDashboardLauncher({
+    getPluginDefinition: (id) => {
+      if (id === 'weather.plugin') return plugin
+      if (id === 'remote.plugin') {
+        return {
+          manifest: {
+            id: 'remote.plugin',
+            entries: { dashboards: [{ id: 'main', url: 'https://evil.example.com/dash' }] }
+          }
+        }
+      }
+      if (id === CREATOR_STUDIO_PLUGIN_ID) {
+        return {
+          manifest: {
+            id: CREATOR_STUDIO_PLUGIN_ID,
+            entries: { dashboards: [{ id: 'main', url: 'http://127.0.0.1:8794' }] }
+          }
+        }
+      }
+      return null
+    },
+    isPluginEnabled: (id) => id !== 'disabled.plugin',
+    openExternal: async (url) => {
+      if (failOpen) throw new Error('openExternal failed with secret')
+      opened.push(url)
+    },
+    getCreatorStudioRepairToken: () => 'tok-123',
+    appendLog: (entry) => logs.push(entry)
+  })
+
+  const launch = await launcher.openDashboard('weather.plugin', 'main', { query: { tab: 'overview' } })
+  assert.equal(launch.url, 'http://127.0.0.1:8787/?tab=overview')
+  assert.deepEqual(opened, ['http://127.0.0.1:8787/?tab=overview'])
+  assert.equal(logs.at(-1).message, 'Dashboard opened')
+
+  await assert.rejects(() => launcher.openDashboard('remote.plugin', 'main'), /must use a loopback host/)
+
+  failOpen = true
+  await assert.rejects(
+    () => launcher.openDashboard(CREATOR_STUDIO_PLUGIN_ID, 'main'),
+    /Creator Studio dashboard could not be opened/
+  )
 })

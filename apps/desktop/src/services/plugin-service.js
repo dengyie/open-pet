@@ -6,7 +6,7 @@ const { usesCreatorVideoActionPipeline } = require('../../../../examples/plugins
 const { createServiceProcessTree } = require('./service-process-tree')
 const { normalizePluginManifest } = require('./plugins/manifest')
 const { coerceConfigValue, normalizeConfigSchema } = require('./plugins/config-schema')
-const { hasOwn, cloneJsonValue, getJsonByteSize } = require('./plugin-json-utils')
+const { cloneJsonValue } = require('./plugin-json-utils')
 const { MAX_PLUGIN_LOG_ENTRIES, normalizePluginLog, filterLogs, exportLogs } = require('./plugin-log-store')
 const { normalizeNetworkRequest, readLimitedResponseText, requestPluginNetwork, connectPinnedHttps } = require('./plugin-network-client')
 const { LOCAL_PLUGIN_COMMAND_TIMEOUT_MS, runLocalPluginCommand } = require('./local-plugin-runner-client')
@@ -18,7 +18,6 @@ const {
   createPluginCommandBridgeServer
 } = require('./plugin-command-bridge-server')
 const { createPluginRuntimeBridgeServer, PLUGIN_BRIDGE_HOST } = require('./plugin-runtime-bridge-server')
-const { CREATOR_STUDIO_REPAIR_FRAGMENT } = require('./creator-studio-repair-auth')
 const { runPluginCommandEntryProcess } = require('./plugin-command-runner')
 const {
   createPluginEntryCwdResolver,
@@ -37,7 +36,6 @@ const {
   getPluginSignatureStatus: derivePluginSignatureStatus,
   normalizeServiceHealthPolicy: normalizePluginServiceHealthPolicy,
   normalizePluginConfig: normalizePluginServiceConfig,
-  getPluginStorageStats: computePluginStorageStats,
   createRuntimeView: buildPluginRuntimeView,
   createSetupRuntimeView: buildPluginSetupRuntimeView,
   decorateEntriesWithRuntime: decoratePluginEntriesWithRuntime,
@@ -69,11 +67,10 @@ const {
   clearRuntimeHealthSchedule,
   createPluginHealthMonitor
 } = require('./plugin-health-monitor')
+const { createPluginStorageStore } = require('./plugin-storage-store')
+const { createPluginDashboardLauncher } = require('./plugin-dashboard-launcher')
 
 const SDK_REGISTERED_COMMANDS = Symbol('openpet.registeredCommands')
-const STORAGE_KEY_PATTERN = /^[a-zA-Z0-9_.:-]{1,128}$/
-const MAX_PLUGIN_STORAGE_BYTES = 64 * 1024
-const MAX_PLUGIN_STORAGE_VALUE_BYTES = 16 * 1024
 const PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS = 1500
 const PLUGIN_SETUP_TIMEOUT_MS = 120000
 const DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS = 50
@@ -215,26 +212,6 @@ const toSafeProposalSegment = (value, fallback = 'unknown') => {
     .replace(/^-+|-+$/g, '')
     .slice(0, 32)
   return normalized || fallback
-}
-
-const assertStorageValueSize = (value) => {
-  const byteSize = getJsonByteSize(value)
-  if (byteSize > MAX_PLUGIN_STORAGE_VALUE_BYTES) {
-    throw new Error(`Plugin storage value exceeds ${MAX_PLUGIN_STORAGE_VALUE_BYTES} bytes`)
-  }
-}
-
-const assertStorageSize = (storage) => {
-  const byteSize = getJsonByteSize(storage)
-  if (byteSize > MAX_PLUGIN_STORAGE_BYTES) {
-    throw new Error(`Plugin storage exceeds ${MAX_PLUGIN_STORAGE_BYTES} bytes`)
-  }
-}
-
-const assertStorageKey = (key) => {
-  if (typeof key !== 'string' || !STORAGE_KEY_PATTERN.test(key)) {
-    throw new Error('Plugin storage key must be 1-128 characters using letters, numbers, _, ., :, or -')
-  }
 }
 
 const createPluginService = ({ projectRoot = process.cwd(), settingsService, petService, actionService, actionImportService, petPackService, aiService, aiTalkService, imageGenerationModelService, videoGenerationModelService = null, secretService = null, hatchPetAgentService = null, fetchImpl = globalThis.fetch, resolveAddress, pluginNetworkConnect = connectPinnedHttps, pluginNetworkTimeoutMs = 10000, serviceHealthTimeoutMs, healthCheckTimeoutMs = serviceHealthTimeoutMs ?? PLUGIN_SERVICE_HEALTH_TIMEOUT_MS, serviceStopGracePeriodMs = PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS, setupTimeoutMs = PLUGIN_SETUP_TIMEOUT_MS, logFlushDelayMs = DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS, commandProcessTimeoutMs = LOCAL_PLUGIN_COMMAND_TIMEOUT_MS, openExternal = async () => { throw new Error('Dashboard opener is not available') }, selectCreatorAssetFrameFolder = async () => { throw new Error('Creator asset folder picker is not available') }, onPetPackActivated = () => {}, spawnServiceProcess = spawn, spawnSetupProcess = spawnServiceProcess, spawnCommandProcess = spawnServiceProcess, killServiceProcess = process.kill, signalServiceProcessTree = defaultServiceProcessTree.signalServiceProcessTree, setServiceHealthTimer = setTimeout, clearServiceHealthTimer = clearTimeout, probeAgentAwarenessActivity = defaultProbeAgentAwarenessActivity, setAgentAwarenessAutostartTimer = setInterval, clearAgentAwarenessAutostartTimer = clearInterval, agentAwarenessAutostartIntervalMs = DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS, pluginDirs = [], officialPlugins = [], readCreatorNativeApproval = null, getCreatorStudioRepairToken = null, getPluginBlockStatus = () => ({ blocked: false, reasons: [] }) }) => {
@@ -851,8 +828,6 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
 
   const getConfigMap = () => settingsService.get().plugins?.config || {}
 
-  const getStorageMap = () => settingsService.get().plugins?.storage || {}
-
   const getInstalledMap = () => settingsService.get().plugins?.installed || {}
 
   const normalizeServiceHealthPolicy = (policy = {}) => normalizePluginServiceHealthPolicy(policy, {
@@ -898,10 +873,13 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
 
   const getPluginSignatureStatus = (manifest) => derivePluginSignatureStatus(manifest, getInstalledMap()[manifest.id])
 
-  const getPluginStorageStats = (pluginId) => computePluginStorageStats(pluginId, {
-    getPluginStorage,
-    getJsonByteSize
+  const storageStore = createPluginStorageStore({
+    settingsService,
+    getPluginDefinition: (pluginId) => getPluginDefinition(pluginId),
+    listPlugins: () => listPlugins(),
+    appendLog
   })
+  const { getPluginStorageStats, clearStorage } = storageStore
 
   const normalizePluginConfig = (schema, config = {}) => normalizePluginServiceConfig(schema, config, coerceConfigValue)
 
@@ -944,31 +922,6 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
       ? `plugin:${manifest.id}:${payload.conversationId}`
       : `plugin:${manifest.id}`
     return aiService.chat({ message, conversationId })
-  }
-
-  const getPluginStorage = (pluginId) => cloneJsonValue(getStorageMap()[pluginId] || {}, 'value')
-
-  const savePluginStorage = (pluginId, storage) => {
-    assertStorageSize(storage)
-    const settings = settingsService.get()
-    settingsService.save({
-      ...settings,
-      plugins: {
-        ...(settings.plugins || {}),
-        storage: {
-          ...(settings.plugins?.storage || {}),
-          [pluginId]: cloneJsonValue(storage, 'value')
-        }
-      }
-    })
-  }
-
-  const clearStorage = (pluginId) => {
-    const plugin = getPlugins().find((candidate) => candidate.manifest.id === pluginId)
-    if (!plugin) throw new Error(`Plugin not found: ${pluginId}`)
-    savePluginStorage(pluginId, {})
-    appendLog({ pluginId, level: 'info', message: 'Plugin storage cleared' })
-    return listPlugins().find((candidate) => candidate.id === pluginId)
   }
 
   const getPluginDefinition = (pluginId) => getPlugins().find((candidate) => candidate.manifest.id === pluginId) || null
@@ -1450,37 +1403,7 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
           return key ? config[key] : { ...config }
         }
       },
-      storage: {
-        get: async (key, fallbackValue) => {
-          assertPermission(manifest, 'storage')
-          const storage = getPluginStorage(manifest.id)
-          if (key == null) return storage
-          assertStorageKey(key)
-          return hasOwn(storage, key) ? cloneJsonValue(storage[key], 'value') : fallbackValue
-        },
-        set: async (key, value) => {
-          assertPermission(manifest, 'storage')
-          assertStorageKey(key)
-          const storage = getPluginStorage(manifest.id)
-          const nextValue = cloneJsonValue(value, 'value')
-          assertStorageValueSize(nextValue)
-          savePluginStorage(manifest.id, { ...storage, [key]: nextValue })
-          return nextValue
-        },
-        remove: async (key) => {
-          assertPermission(manifest, 'storage')
-          assertStorageKey(key)
-          const storage = getPluginStorage(manifest.id)
-          delete storage[key]
-          savePluginStorage(manifest.id, storage)
-          return true
-        },
-        clear: async () => {
-          assertPermission(manifest, 'storage')
-          savePluginStorage(manifest.id, {})
-          return true
-        }
-      },
+      storage: storageStore.createSdkStorage(manifest, assertPermission),
       pet: {
         say: async (payload) => {
           assertPermission(manifest, 'pet:say')
@@ -1768,64 +1691,14 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     }
   }
 
-  const openDashboard = async (pluginId, dashboardId, options = {}) => {
-    const commandId = `dashboard:${dashboardId || ''}`
-    try {
-      const plugin = getPlugins().find((candidate) => candidate.manifest.id === pluginId)
-      if (!plugin) throw new Error(`Plugin not found: ${pluginId}`)
-      assertPluginAllowed(plugin.manifest)
-      if (!getEnabledMap()[pluginId]) throw new Error('Plugin is disabled')
-      const dashboard = (plugin.manifest.entries?.dashboards || []).find((entry) => entry.id === dashboardId)
-      if (!dashboard) throw new Error(`Plugin dashboard not found: ${dashboardId}`)
-      let dashboardUrl
-      try {
-        dashboardUrl = new URL(dashboard.url)
-      } catch (_) {
-        throw new Error('Plugin dashboard URL is invalid')
-      }
-      if (!['http:', 'https:'].includes(dashboardUrl.protocol)) {
-        throw new Error('Plugin dashboard URL must use HTTP or HTTPS')
-      }
-      const query = options?.query && typeof options.query === 'object' && !Array.isArray(options.query)
-        ? options.query
-        : {}
-      for (const [key, value] of Object.entries(query)) {
-        const normalizedKey = String(key || '').trim()
-        const normalizedValue = String(value || '').trim()
-        if (!normalizedKey || !normalizedValue) continue
-        dashboardUrl.searchParams.set(normalizedKey, normalizedValue)
-      }
-      if (pluginId === CREATOR_STUDIO_PLUGIN_ID && dashboardId === 'main' &&
-        dashboardUrl.origin === 'http://127.0.0.1:8794' && !dashboardUrl.username && !dashboardUrl.password) {
-        const repairToken = getCreatorStudioRepairToken?.()
-        if (!repairToken) throw new Error('Creator Studio repair authorization is not ready; try opening the dashboard again')
-        const launchUrl = new URL(dashboardUrl)
-        launchUrl.hash = new URLSearchParams({ [CREATOR_STUDIO_REPAIR_FRAGMENT]: repairToken }).toString()
-        try {
-          await openExternal(launchUrl.toString())
-        } catch (_) {
-          throw new Error('Creator Studio dashboard could not be opened')
-        }
-      } else {
-        await openExternal(dashboardUrl.toString())
-      }
-      appendLog({ pluginId, commandId, level: 'info', message: 'Dashboard opened' })
-      return {
-        ok: true,
-        pluginId,
-        dashboardId,
-        url: dashboardUrl.toString()
-      }
-    } catch (error) {
-      appendLog({
-        pluginId,
-        commandId,
-        level: 'error',
-        message: error.message || 'Dashboard open failed'
-      })
-      throw error
-    }
-  }
+  const { openDashboard } = createPluginDashboardLauncher({
+    getPluginDefinition,
+    assertPluginAllowed,
+    isPluginEnabled: (pluginId) => Boolean(getEnabledMap()[pluginId]),
+    openExternal,
+    getCreatorStudioRepairToken,
+    appendLog
+  })
 
   const startService = (pluginId, serviceId) => {
     const commandId = `service:${serviceId || ''}`
