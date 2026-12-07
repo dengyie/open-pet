@@ -60,6 +60,9 @@ jobs:
       - name: Run Control Center Playwright suite
         run: npm run test:control-center
 
+      - name: Run Web Control Playwright suite
+        run: npm run test:web-control
+
       - name: Build Web Control
         run: npm run build:web-control
 

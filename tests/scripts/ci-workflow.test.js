@@ -58,3 +58,15 @@ test('CI runs browser-contracts, preload-size, web-control build, and avoids dup
   assert.doesNotMatch(workflow, /run: npm run test:core:all/, 'CI should not duplicate test:core via test:core:all')
   assert.doesNotMatch(workflow, /run: npm run build:control-center/, 'CI should not duplicate build:control-center covered by check:syntax')
 })
+
+test('CI runs Web Control Playwright suite after Chromium install and contracts build', () => {
+  const installIndex = workflow.indexOf('run: npx playwright install --with-deps chromium')
+  const buildContractsIndex = workflow.indexOf('run: npm run build:contracts')
+  const webControlTestIndex = workflow.indexOf('run: npm run test:web-control')
+
+  assert.notEqual(installIndex, -1, 'CI should install Playwright Chromium')
+  assert.notEqual(buildContractsIndex, -1, 'CI should build contracts')
+  assert.notEqual(webControlTestIndex, -1, 'CI should run the Web Control Playwright suite')
+  assert.ok(installIndex < webControlTestIndex, 'Chromium installation must happen before npm run test:web-control')
+  assert.ok(buildContractsIndex < webControlTestIndex, 'build:contracts must happen before npm run test:web-control')
+})

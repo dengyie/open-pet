@@ -8,18 +8,45 @@ const { describe, it } = require("node:test")
 
 const repoRoot = path.resolve(__dirname, "../..")
 
-const EXTRACTED_SHARED_UTILITIES = [
-	"log-safety",
-	"json-file-utils",
-	"bounded-response-body",
-	"creator-studio-repair-auth",
-	"plugin-runtime-safety",
-	"plugin-process-support",
-	"plugin-network-client",
-	"provider-response-limits",
-	"provider-owner-policy",
-	"provider-model-catalog",
+const CANONICAL_SHARED_RUNTIME_MODULES = [
+	// Wave 6-1 (10 modules)
+	"log-safety.cjs",
+	"json-file-utils.cjs",
+	"bounded-response-body.cjs",
+	"creator-studio-repair-auth.cjs",
+	"plugin-runtime-safety.cjs",
+	"plugin-process-support.cjs",
+	"plugin-network-client.cjs",
+	"provider-response-limits.cjs",
+	"provider-owner-policy.cjs",
+	"provider-model-catalog.cjs",
+	// Wave 7-1 (18 modules)
+	"plugin-manifest.cjs",
+	"plugin-config-schema.cjs",
+	"service-process-tree.cjs",
+	"zip-archive-utils.cjs",
+	"plugin-github-import-service.cjs",
+	"plugin-install-service.cjs",
+	"bundled-plugin-sync-service.cjs",
+	"hatch-pet-agent-contracts.cjs",
+	"pet-utterance-log-service.cjs",
+	"ai-action-orchestrator.cjs",
+	"behavior-orchestrator-service.cjs",
+	"plugin-service-state.cjs",
+	"control-center-adapters.cjs",
+	"pet-pack-schema.cjs",
+	"pet-pack-codex.cjs",
+	"pet-pack-loader.cjs",
+	"sharp-compat.cjs",
+	"image-generation-model-service.cjs",
 ]
+
+const ALLOWED_CREATOR_STUDIO_BACKEND_BRIDGES = [
+	"services/backend/domains/ai/image-generation.js -> apps/desktop/src/services/video-generation-model-service.js",
+	"services/backend/domains/creator/index.js -> apps/desktop/src/services/creator-workflow-service.js",
+	"services/backend/index.js -> apps/desktop/src/services/hatch-pet-agent-service.js",
+	"services/backend/index.js -> examples/plugins/creator-studio/lib/video-provider-capabilities.js",
+].sort()
 
 function collectCodeFiles(dirPath) {
 	const files = []
@@ -33,6 +60,50 @@ function collectCodeFiles(dirPath) {
 		}
 	}
 	return files
+}
+
+function findBackendExternalBridgeImports(backendFiles) {
+	const matchedPairs = new Set()
+	const staticSpecifierPatterns = [
+		/\brequire(?:\.resolve)?\s*\(\s*(['"`])([^'"`]+)\1\s*\)/g,
+		/\bcreateRequire\s*\([^)]*\)\s*\(\s*(['"`])([^'"`]+)\1\s*\)/g,
+		/(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?(?:[\w*{}\s,$]+?\s+from\s+)(['"`])([^'"`]+)\1/g,
+		/(?:^|[;\n])\s*import\s+(['"`])([^'"`]+)\1/g,
+		/\bimport\s*\(\s*(['"`])([^'"`]+)\1\s*\)/g,
+	]
+	const dynamicExternalCallPattern = /\b(?:require(?:\.resolve)?|import)\s*\(([^)]*?(?:apps[/\\]desktop[/\\]|examples[/\\]plugins[/\\])[^)]*)\)/g
+
+	for (const filePath of backendFiles) {
+		const backendRel = path.relative(repoRoot, filePath).replace(/\\/g, "/")
+		const source = fs.readFileSync(filePath, "utf8")
+
+		for (const pattern of staticSpecifierPatterns) {
+			pattern.lastIndex = 0
+			let match
+			while ((match = pattern.exec(source)) !== null) {
+				const normalizedSpec = match[2].replace(/\\/g, "/")
+				if (normalizedSpec.startsWith(".")) {
+					const resolvedAbs = path.resolve(path.dirname(filePath), normalizedSpec)
+					const resolvedRel = path.relative(repoRoot, resolvedAbs).replace(/\\/g, "/")
+					if (resolvedRel.startsWith("apps/desktop/") || resolvedRel.startsWith("examples/plugins/")) {
+						matchedPairs.add(`${backendRel} -> ${resolvedRel}`)
+					}
+				} else if (normalizedSpec.includes("apps/desktop/") || normalizedSpec.includes("examples/plugins/")) {
+					matchedPairs.add(`${backendRel} -> ${normalizedSpec}`)
+				}
+			}
+		}
+
+		dynamicExternalCallPattern.lastIndex = 0
+		let dynamicMatch
+		while ((dynamicMatch = dynamicExternalCallPattern.exec(source)) !== null) {
+			const argText = dynamicMatch[1].trim()
+			if (/^(['"`])([^'"`]+)\1$/.test(argText)) continue
+			matchedPairs.add(`${backendRel} -> dynamic(${argText.replace(/\s+/g, " ")})`)
+		}
+	}
+
+	return [...matchedPairs].sort()
 }
 
 function parseSseFrames(buffer) {
@@ -277,33 +348,32 @@ describe("Contract & Architecture Boundary Parity", () => {
 	})
 
 	it("enforces architecture & shared runtime boundary under services/backend/", () => {
+		const runtimeDir = path.join(repoRoot, "packages/shared/runtime")
+		const actualCjsFiles = fs.readdirSync(runtimeDir, { withFileTypes: true })
+			.filter((entry) => entry.isFile() && entry.name.endsWith(".cjs"))
+			.map((entry) => entry.name)
+			.sort()
+		assert.equal(CANONICAL_SHARED_RUNTIME_MODULES.length, 28)
+		assert.equal(new Set(CANONICAL_SHARED_RUNTIME_MODULES).size, 28)
+		assert.deepEqual(
+			actualCjsFiles,
+			[...CANONICAL_SHARED_RUNTIME_MODULES].sort(),
+			"packages/shared/runtime/*.cjs files drifted from the 28-module canonical registry"
+		)
+		for (const fileName of CANONICAL_SHARED_RUNTIME_MODULES) {
+			const sharedRuntimeFile = path.join(runtimeDir, fileName)
+			assert.equal(fs.existsSync(sharedRuntimeFile), true, `missing canonical shared runtime module: ${sharedRuntimeFile}`)
+		}
+
 		const backendDir = path.join(repoRoot, "services/backend")
 		const backendFiles = collectCodeFiles(backendDir)
 		assert.ok(backendFiles.length > 0, "expected JS/MJS/CJS files under services/backend/")
 
-		for (const utility of EXTRACTED_SHARED_UTILITIES) {
-			const sharedRuntimeFile = path.join(repoRoot, "packages/shared/runtime", `${utility}.cjs`)
-			assert.equal(fs.existsSync(sharedRuntimeFile), true, `missing canonical shared runtime module: ${sharedRuntimeFile}`)
-		}
-
-		const utilityAlt = EXTRACTED_SHARED_UTILITIES.join("|")
-		const forbiddenImportPattern = new RegExp(
-			`apps[/\\\\]desktop[/\\\\]src[/\\\\]services[/\\\\](?:${utilityAlt})(?:\\.(?:js|mjs|cjs))?['"\`]`
-		)
-
-		const violations = []
-		for (const filePath of backendFiles) {
-			const source = fs.readFileSync(filePath, "utf8")
-			const match = source.match(forbiddenImportPattern)
-			if (match) {
-				violations.push(`${path.relative(repoRoot, filePath)} -> ${match[0]}`)
-			}
-		}
-
+		const matchedPairs = findBackendExternalBridgeImports(backendFiles)
 		assert.deepEqual(
-			violations,
-			[],
-			`services/backend/ must not import extracted shared utilities from apps/desktop/src/services/: ${violations.join("; ")}`
+			matchedPairs,
+			ALLOWED_CREATOR_STUDIO_BACKEND_BRIDGES,
+			`services/backend/ external desktop/plugin bridge imports must match the exact 4-import Creator-Studio allowlist. Found: ${matchedPairs.join("; ")}`
 		)
 	})
 
