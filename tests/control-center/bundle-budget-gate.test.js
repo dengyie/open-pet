@@ -65,6 +65,11 @@ describe('Control Center bundle budget and dependency gate', () => {
           `forbidden demo-control-center-api in module-graph.json: ${moduleId}`
         )
         assert.equal(
+          moduleId.replaceAll('\\', '/').includes('api/demo/'),
+          false,
+          `forbidden api/demo/ in module-graph.json: ${moduleId}`
+        )
+        assert.equal(
           /[A-Za-z]:[\\/]/.test(moduleId),
           false,
           `forbidden Windows drive path in module-graph.json: ${moduleId}`
