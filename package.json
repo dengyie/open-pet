@@ -16,6 +16,7 @@
   "scripts": {
     "start": "node scripts/cleanup-dev-instances.js && npm run build:system-cursor && npm run build:control-center && electron .",
     "dev:control-center": "vite --config apps/control-center/vite.config.js --host 127.0.0.1",
+    "dev:web-control": "vite --config apps/web-control/vite.config.js --host 127.0.0.1",
     "build:system-cursor": "node scripts/build-macos-system-cursor-helper.js && node scripts/build-windows-system-cursor-helper.js && node scripts/build-windows-job-runner.js",
     "build:control-center": "npm run build:browser-contracts && vite build --config apps/control-center/vite.config.js",
     "build:web-control": "vite build --config apps/web-control/vite.config.js",
@@ -110,7 +111,8 @@
     "check:preload-size": "node scripts/check-preload-size.mjs",
     "check:packaged-sidecar": "node scripts/check-packaged-sidecar.cjs",
     "test:tools": "node --test \"tests/scripts/*.test.js\" \"tests/release/*.test.js\" \"tests/docs/*.test.js\"",
-    "test:control-center": "node scripts/run-control-center-playwright.js"
+    "test:control-center": "node scripts/run-control-center-playwright.js",
+    "test:web-control": "node scripts/run-web-control-playwright.js"
   },
   "build": {
     "appId": "com.openpet.desktop-pet",
