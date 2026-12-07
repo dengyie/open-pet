@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process"
 
 const require = createRequire(import.meta.url)
 const { createServiceProcessTree } = require("../../../../apps/desktop/src/services/service-process-tree.js")
-const { renameWithWindowsRetrySync } = require("../../../../apps/desktop/src/services/json-file-utils.js")
+const { renameWithWindowsRetrySync } = require("../../../../packages/shared/runtime/json-file-utils.cjs")
 
 export const PID_LEDGER_FILE = "pids.json"
 

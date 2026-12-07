@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const sharp = require('./sharp-compat')
 const { createVisibleFeatureMask } = require('./visible-feature-mask')
-const { readChromaPolicy, canKeyColor, isReferenceChromaColor } = require('./chroma-color-policy')
+const { readChromaPolicy } = require('./chroma-color-policy')
 
 const { createStablePlacements } = require('./video-stabilizer')
 const { measureBodyMask } = require('./character-scale-profile')
@@ -26,6 +26,8 @@ const throwIfAborted = (signal) => {
   }
 }
 
+const SAFE_KEY_DISTANCE = 24
+
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
 
 const parseHexColor = (value) => {
@@ -44,11 +46,44 @@ const normalizeThreshold = (value, label, fallback, max) => {
   return normalized
 }
 
-const colorDistance = (r, g, b, background) => (
-  Math.abs(r - background.r) + Math.abs(g - background.g) + Math.abs(b - background.b)
-)
+// Scalar mirrors of chroma-color-policy helpers to avoid per-pixel array/closure allocations.
+const hasReferenceChromaColor = (r, g, b, policy, tolerance = 16) => {
+  const referenceColors = policy?.referenceColors
+  if (!referenceColors || referenceColors.size === 0) return false
+  const br = r >> 5
+  const bg = g >> 5
+  const bb = b >> 5
+  const radius = Math.ceil(tolerance / 32)
+  const xMin = Math.max(0, br - radius)
+  const xMax = Math.min(7, br + radius)
+  const yMin = Math.max(0, bg - radius)
+  const yMax = Math.min(7, bg + radius)
+  const zMin = Math.max(0, bb - radius)
+  const zMax = Math.min(7, bb + radius)
+  for (let x = xMin; x <= xMax; x += 1) {
+    const xBase = x * 64
+    for (let y = yMin; y <= yMax; y += 1) {
+      const xyBase = xBase + y * 8
+      for (let z = zMin; z <= zMax; z += 1) {
+        const colors = referenceColors.get(xyBase + z)
+        if (colors) {
+          for (const value of colors) {
+            if (Math.abs(r - (value >> 16)) + Math.abs(g - ((value >> 8) & 255)) + Math.abs(b - (value & 255)) <= tolerance) {
+              return true
+            }
+          }
+        }
+      }
+    }
+  }
+  return false
+}
 
-const isEdge = ({ x, y, width, height }) => x === 0 || y === 0 || x === width - 1 || y === height - 1
+const canKeyRgb = (r, g, b, policy, keyR, keyG, keyB) => {
+  if (!policy?.authoredKeyChannel && !policy?.keyColorPresent) return true
+  if (policy.exactKeyConflict) return false
+  return Math.abs(r - keyR) + Math.abs(g - keyG) + Math.abs(b - keyB) <= SAFE_KEY_DISTANCE
+}
 
 // A video can expose the backdrop inside a hair loop or between limbs. Those
 // pixels are disconnected from the frame border. Key them only when an
@@ -72,50 +107,103 @@ const processMatteFrame = async (sourceInput, {
   const decoded = await sharp(sourceInput).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
   const { data, info } = decoded
   const chromaPolicy = resolvedChromaPolicy || await canonicalChromaPolicy(referenceInput, backgroundColor, colorTolerance + edgeSoftness)
-  const pixelCount = info.width * info.height
+  const width = info.width
+  const height = info.height
+  const channels = info.channels
+  const pixelCount = width * height
   const candidate = new Uint8Array(pixelCount)
   const visited = new Uint8Array(pixelCount)
   const queue = new Int32Array(pixelCount)
+  const bgR = background.r
+  const bgG = background.g
+  const bgB = background.b
+  const policyChannel = chromaPolicy.channel
+  const otherA = chromaPolicy.otherChannels[0]
+  const otherB = chromaPolicy.otherChannels[1]
+  const policyKey = chromaPolicy.key
+  const policyKeyR = policyKey ? policyKey[0] : 0
+  const policyKeyG = policyKey ? policyKey[1] : 0
+  const policyKeyB = policyKey ? policyKey[2] : 0
+  const hasVisiblePolicy = chromaPolicy.visible > 0 && !chromaPolicy.authoredKeyChannel && !chromaPolicy.keyColorPresent
+  const baseAllowedDistance = colorTolerance + edgeSoftness
+  const distinctAllowedDistance = baseAllowedDistance + 100
   let head = 0
   let tail = 0
-  for (let pixel = 0; pixel < pixelCount; pixel += 1) {
-    const offset = pixel * info.channels
-    const distance = colorDistance(data[offset], data[offset + 1], data[offset + 2], background)
-    const dominant = data[offset + chromaPolicy.channel]
-    const neutral = Math.max(...chromaPolicy.otherChannels.map(channel => data[offset + channel]))
-    const pixelColor = [...data.subarray(offset, offset + 3)]
-    const authoredReferenceColor = distance > 24 && isReferenceChromaColor(pixelColor, chromaPolicy, 0)
+  for (let pixel = 0, offset = 0; pixel < pixelCount; pixel += 1, offset += channels) {
+    const r = data[offset]
+    const g = data[offset + 1]
+    const b = data[offset + 2]
+    const distance = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB)
+    const dominant = data[offset + policyChannel]
+    const neutral = Math.max(data[offset + otherA], data[offset + otherB])
+    const authoredReferenceColor = distance > 24 && hasReferenceChromaColor(r, g, b, chromaPolicy, 0)
     // Skin and pink details share the red channel but are far less saturated
     // than a red screen. Do not let that broad channel overlap freeze codec
     // variations of a distinct, absent matte hue into the silhouette.
-    const distinctMatteHue = chromaPolicy.visible > 0 && !chromaPolicy.authoredKeyChannel && !chromaPolicy.keyColorPresent &&
+    const distinctMatteHue = hasVisiblePolicy &&
       !authoredReferenceColor && dominant > 0 && (dominant - neutral) / dominant > 0.55
-    const allowedDistance = distinctMatteHue ? colorTolerance + edgeSoftness + 100 : colorTolerance + edgeSoftness
+    const allowedDistance = distinctMatteHue ? distinctAllowedDistance : baseAllowedDistance
     candidate[pixel] = data[offset + 3] > 0 && distance <= allowedDistance &&
-      (distinctMatteHue || (!authoredReferenceColor && canKeyColor(pixelColor, chromaPolicy))) ? 1 : 0
+      (distinctMatteHue || (!authoredReferenceColor && canKeyRgb(r, g, b, chromaPolicy, policyKeyR, policyKeyG, policyKeyB))) ? 1 : 0
   }
-  const enqueue = (x, y) => {
-    if (x < 0 || y < 0 || x >= info.width || y >= info.height) return
-    const pixel = (y * info.width) + x
-    if (visited[pixel] || !candidate[pixel]) return
-    visited[pixel] = 1
-    queue[tail] = pixel
-    tail += 1
-  }
-  for (let y = 0; y < info.height; y += 1) {
-    for (let x = 0; x < info.width; x += 1) {
-      if (isEdge({ x, y, width: info.width, height: info.height })) enqueue(x, y)
+  if (width > 0 && height > 0) {
+    const bottomRowBase = (height - 1) * width
+    for (let x = 0; x < width; x += 1) {
+      if (candidate[x] && !visited[x]) {
+        visited[x] = 1
+        queue[tail++] = x
+      }
+      const bottom = bottomRowBase + x
+      if (candidate[bottom] && !visited[bottom]) {
+        visited[bottom] = 1
+        queue[tail++] = bottom
+      }
     }
-  }
-  while (head < tail) {
-    const pixel = queue[head]
-    head += 1
-    const x = pixel % info.width
-    const y = Math.floor(pixel / info.width)
-    enqueue(x + 1, y)
-    enqueue(x - 1, y)
-    enqueue(x, y + 1)
-    enqueue(x, y - 1)
+    for (let y = 1; y < height - 1; y += 1) {
+      const left = y * width
+      if (candidate[left] && !visited[left]) {
+        visited[left] = 1
+        queue[tail++] = left
+      }
+      const right = left + width - 1
+      if (candidate[right] && !visited[right]) {
+        visited[right] = 1
+        queue[tail++] = right
+      }
+    }
+    while (head < tail) {
+      const pixel = queue[head++]
+      const x = pixel % width
+      const y = (pixel - x) / width
+      if (x + 1 < width) {
+        const next = pixel + 1
+        if (candidate[next] && !visited[next]) {
+          visited[next] = 1
+          queue[tail++] = next
+        }
+      }
+      if (x > 0) {
+        const next = pixel - 1
+        if (candidate[next] && !visited[next]) {
+          visited[next] = 1
+          queue[tail++] = next
+        }
+      }
+      if (y + 1 < height) {
+        const next = pixel + width
+        if (candidate[next] && !visited[next]) {
+          visited[next] = 1
+          queue[tail++] = next
+        }
+      }
+      if (y > 0) {
+        const next = pixel - width
+        if (candidate[next] && !visited[next]) {
+          visited[next] = 1
+          queue[tail++] = next
+        }
+      }
+    }
   }
   if (chromaPolicy.keyAbsent || (chromaPolicy.visible > 0 && !chromaPolicy.keyColorPresent)) {
     for (let pixel = 0; pixel < pixelCount; pixel += 1) {
@@ -124,32 +212,38 @@ const processMatteFrame = async (sourceInput, {
   }
 
   const output = Buffer.from(data)
+  const softnessDenom = Math.max(1, edgeSoftness)
+  const bgKeyVal = policyChannel === 0 ? bgR : policyChannel === 1 ? bgG : bgB
+  const bgOtherA = otherA === 0 ? bgR : otherA === 1 ? bgG : bgB
+  const bgOtherB = otherB === 0 ? bgR : otherB === 1 ? bgG : bgB
+  const keyExcess = bgKeyVal - Math.max(bgOtherA, bgOtherB)
+  const keyExcessDenom = Math.max(1, keyExcess)
+  const despillSpillAbsent = Boolean(despill && chromaPolicy.spillAbsent)
+  const despillVisitedSpill = Boolean(despill && !chromaPolicy.spillAbsent && !chromaPolicy.authoredKeyChannel && !chromaPolicy.keyColorPresent)
   let removedPixelCount = 0
   let visiblePixelCount = 0
-  for (let pixel = 0; pixel < pixelCount; pixel += 1) {
-    const offset = pixel * info.channels
+  for (let pixel = 0, offset = 0; pixel < pixelCount; pixel += 1, offset += channels) {
+    const r = output[offset]
+    const g = output[offset + 1]
+    const b = output[offset + 2]
+    const distance = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB)
     if (visited[pixel]) {
-      const distance = colorDistance(output[offset], output[offset + 1], output[offset + 2], background)
-      const alphaScale = distance <= colorTolerance ? 0 : clamp((distance - colorTolerance) / Math.max(1, edgeSoftness), 0, 1)
+      const alphaScale = distance <= colorTolerance ? 0 : clamp((distance - colorTolerance) / softnessDenom, 0, 1)
       output[offset + 3] = Math.round(output[offset + 3] * alphaScale)
     }
     // Codec mixtures near dark outlines can be far from the key RGB despite
     // containing strong chroma. Only suppress them when the independent pet
     // reference contains no authored color dominated by the key channel.
-    const outputDistance = colorDistance(output[offset], output[offset + 1], output[offset + 2], background)
-    if (despill && chromaPolicy.spillAbsent && output[offset + 3] > 0 && outputDistance > 24 &&
-      !isReferenceChromaColor([...output.subarray(offset, offset + 3)], chromaPolicy, 0)) {
-      const { channel, otherChannels } = chromaPolicy
-      const neutral = Math.max(...otherChannels.map(index => output[offset + index]))
-      const excess = output[offset + channel] - neutral
+    if (despillSpillAbsent && output[offset + 3] > 0 && distance > 24 &&
+      !hasReferenceChromaColor(r, g, b, chromaPolicy, 0)) {
+      const neutral = Math.max(output[offset + otherA], output[offset + otherB])
+      const excess = output[offset + policyChannel] - neutral
       if (excess > 0) {
-        const backgroundChannels = [background.r, background.g, background.b]
-        const keyExcess = backgroundChannels[channel] - Math.max(...otherChannels.map(index => backgroundChannels[index]))
         if (excess > 8) {
-          const coverage = clamp(1 - excess / Math.max(1, keyExcess), 0, 1)
+          const coverage = clamp(1 - excess / keyExcessDenom, 0, 1)
           output[offset + 3] = Math.round(output[offset + 3] * coverage)
         }
-        output[offset + channel] = neutral
+        output[offset + policyChannel] = neutral
       }
     }
     if (output[offset + 3] <= 8) output[offset + 3] = 0
@@ -160,11 +254,10 @@ const processMatteFrame = async (sourceInput, {
       removedPixelCount += 1
     } else {
       visiblePixelCount += 1
-      if (despill && visited[pixel] && !chromaPolicy.spillAbsent && !chromaPolicy.authoredKeyChannel && !chromaPolicy.keyColorPresent) {
-        const { channel, otherChannels } = chromaPolicy
-        const neutral = Math.max(...otherChannels.map(index => output[offset + index]))
-        const spill = clamp((output[offset + channel] - neutral) / 255, 0, 1) * (1 - output[offset + 3] / 255)
-        output[offset + channel] = Math.round(output[offset + channel] * (1 - spill) + neutral * spill)
+      if (despillVisitedSpill && visited[pixel]) {
+        const neutral = Math.max(output[offset + otherA], output[offset + otherB])
+        const spill = clamp((output[offset + policyChannel] - neutral) / 255, 0, 1) * (1 - output[offset + 3] / 255)
+        output[offset + policyChannel] = Math.round(output[offset + policyChannel] * (1 - spill) + neutral * spill)
       }
     }
   }
@@ -230,106 +323,160 @@ const inspectAlphaBounds = async (input) => {
   }
 }
 
+const hasInteriorColorScalar = (data, width, height, channels, distance, originalAlpha, x, y, r, g, b) => {
+  const yStart = y > 7 ? y - 7 : 0
+  const yEnd = y + 7 < height ? y + 7 : height - 1
+  const xStart = x > 7 ? x - 7 : 0
+  const xEnd = x + 7 < width ? x + 7 : width - 1
+  for (let ny = yStart; ny <= yEnd; ny += 1) {
+    const rowBase = ny * width
+    for (let nx = xStart; nx <= xEnd; nx += 1) {
+      const next = rowBase + nx
+      if (distance[next] <= 5 || !originalAlpha[next]) continue
+      const offset = next * channels
+      if (Math.abs(data[offset] - r) + Math.abs(data[offset + 1] - g) + Math.abs(data[offset + 2] - b) <= 64) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+const isRedScreenBlendScalar = (data, width, height, channels, distance, originalAlpha, chromaPolicy, bgR, bgG, bgB, pixel, x, y, r, g, b) => {
+  if (chromaPolicy.channel !== 0 || distance[pixel] > 2 || r <= g + 16 || hasReferenceChromaColor(r, g, b, chromaPolicy, 16)) {
+    return false
+  }
+  const yStart = y > 7 ? y - 7 : 0
+  const yEnd = y + 7 < height ? y + 7 : height - 1
+  const xStart = x > 7 ? x - 7 : 0
+  const xEnd = x + 7 < width ? x + 7 : width - 1
+  for (let ny = yStart; ny <= yEnd; ny += 1) {
+    const rowBase = ny * width
+    for (let nx = xStart; nx <= xEnd; nx += 1) {
+      const next = rowBase + nx
+      if (distance[next] < 3 || originalAlpha[next] < 240) continue
+      const offset = next * channels
+      const ir = data[offset]
+      const ig = data[offset + 1]
+      const ib = data[offset + 2]
+      if (r < ir + 24 || g > ig - 8) continue
+      const vx = bgR - ir
+      const vy = bgG - ig
+      const vz = bgB - ib
+      const length = vx * vx + vy * vy + vz * vz
+      if (!length) continue
+      const amount = (vx * (r - ir) + vy * (g - ig) + vz * (b - ib)) / length
+      if (amount < 0.2 || amount > 0.85) continue
+      if (
+        Math.abs(r - ir - amount * vx) +
+        Math.abs(g - ig - amount * vy) +
+        Math.abs(b - ib - amount * vz) <= 18
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 const removeBoundaryMatteFringe = ({ data, info, chromaPolicy }) => {
   const background = chromaPolicy?.key
   if (!background || !chromaPolicy.visible || chromaPolicy.exactKeyConflict) return 0
   const { channel, otherChannels } = chromaPolicy
   if (channel !== 0 && chromaPolicy.keyColorPresent) return 0
-  const originalAlpha = Buffer.alloc(info.width * info.height)
-  for (let pixel = 0; pixel < originalAlpha.length; pixel++) originalAlpha[pixel] = data[pixel * info.channels + 3]
-  const distance = new Uint8Array(originalAlpha.length).fill(255)
-  const queue = new Int32Array(originalAlpha.length)
-  let head = 0, tail = 0
-  for (let pixel = 0; pixel < originalAlpha.length; pixel++) {
-    const x = pixel % info.width, y = Math.floor(pixel / info.width)
-    if (!originalAlpha[pixel] || x === 0 || y === 0 || x === info.width - 1 || y === info.height - 1) {
-      distance[pixel] = 0
-      queue[tail++] = pixel
+  const width = info.width
+  const height = info.height
+  const channels = info.channels
+  const pixelCount = width * height
+  const originalAlpha = new Uint8Array(pixelCount)
+  const distance = new Uint8Array(pixelCount)
+  distance.fill(255)
+  const queue = new Int32Array(pixelCount)
+  let head = 0
+  let tail = 0
+  for (let y = 0; y < height; y += 1) {
+    const rowBase = y * width
+    const isRowEdge = y === 0 || y === height - 1
+    for (let x = 0; x < width; x += 1) {
+      const pixel = rowBase + x
+      const alpha = data[pixel * channels + 3]
+      originalAlpha[pixel] = alpha
+      if (!alpha || isRowEdge || x === 0 || x === width - 1) {
+        distance[pixel] = 0
+        queue[tail++] = pixel
+      }
     }
   }
   while (head < tail) {
-    const pixel = queue[head++], nextDistance = distance[pixel] + 1
+    const pixel = queue[head++]
+    const nextDistance = distance[pixel] + 1
     if (nextDistance > 5) continue
-    const x = pixel % info.width, y = Math.floor(pixel / info.width)
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const nx = x + dx, ny = y + dy
-      if (nx < 0 || ny < 0 || nx >= info.width || ny >= info.height) continue
-      const next = ny * info.width + nx
-      if (distance[next] <= nextDistance) continue
-      distance[next] = nextDistance
-      queue[tail++] = next
+    const x = pixel % width
+    const y = (pixel - x) / width
+    const dyMin = y > 0 ? -1 : 0
+    const dyMax = y + 1 < height ? 1 : 0
+    const dxMin = x > 0 ? -1 : 0
+    const dxMax = x + 1 < width ? 1 : 0
+    for (let dy = dyMin; dy <= dyMax; dy += 1) {
+      const nyRow = (y + dy) * width
+      for (let dx = dxMin; dx <= dxMax; dx += 1) {
+        const next = nyRow + x + dx
+        if (distance[next] <= nextDistance) continue
+        distance[next] = nextDistance
+        queue[tail++] = next
+      }
     }
   }
-  const hasInteriorColor = (pixel, color) => {
-    const x = pixel % info.width, y = Math.floor(pixel / info.width)
-    for (let dy = -7; dy <= 7; dy++) for (let dx = -7; dx <= 7; dx++) {
-      const nx = x + dx, ny = y + dy
-      if (nx < 0 || ny < 0 || nx >= info.width || ny >= info.height) continue
-      const next = ny * info.width + nx
-      if (distance[next] <= 5 || !originalAlpha[next]) continue
-      const offset = next * info.channels
-      if (Math.abs(data[offset] - color[0]) + Math.abs(data[offset + 1] - color[1]) + Math.abs(data[offset + 2] - color[2]) <= 64) return true
-    }
-    return false
-  }
-  const isRedScreenBlend = (pixel, color) => {
-    if (channel !== 0 || distance[pixel] > 2 || color[0] <= color[1] + 16 || isReferenceChromaColor(color, chromaPolicy, 16)) return false
-    const x = pixel % info.width, y = Math.floor(pixel / info.width)
-    for (let dy = -7; dy <= 7; dy++) for (let dx = -7; dx <= 7; dx++) {
-      const nx = x + dx, ny = y + dy
-      if (nx < 0 || ny < 0 || nx >= info.width || ny >= info.height) continue
-      const next = ny * info.width + nx, offset = next * info.channels
-      if (distance[next] < 3 || originalAlpha[next] < 240) continue
-      const interior = [data[offset], data[offset + 1], data[offset + 2]]
-      if (color[0] < interior[0] + 24 || color[1] > interior[1] - 8) continue
-      const vector = background.map((value, index) => value - interior[index])
-      const length = vector.reduce((sum, value) => sum + value * value, 0)
-      if (!length) continue
-      const amount = vector.reduce((sum, value, index) => sum + value * (color[index] - interior[index]), 0) / length
-      if (amount < 0.2 || amount > 0.85) continue
-      if (color.reduce((sum, value, index) => sum + Math.abs(value - interior[index] - amount * vector[index]), 0) <= 18) return true
-    }
-    return false
-  }
-  const erase = []
+  const bgR = background[0]
+  const bgG = background[1]
+  const bgB = background[2]
+  const otherA = otherChannels[0]
+  const otherB = otherChannels[1]
+  const isChannel0 = channel === 0
+  const noKeyColorPresent = !chromaPolicy.keyColorPresent
+  // Reuse the dead BFS queue buffer to record offsets to clear after full-frame evaluation.
+  const eraseOffsets = queue
   let removed = 0
-  for (let offset = 0; offset < data.length; offset += info.channels) {
-    if (!data[offset + 3]) continue
-    const pixel = Math.floor(offset / info.channels)
-    const colorDistance = Math.abs(data[offset] - background[0]) + Math.abs(data[offset + 1] - background[1]) + Math.abs(data[offset + 2] - background[2])
-    const dominant = data[offset + channel]
-    const neutral = Math.max(...otherChannels.map(index => data[offset + index]))
-    const color = [data[offset], data[offset + 1], data[offset + 2]]
-    // A red screen blended with blue hair can still be blue-dominant. Require
-    // a local opaque interior color and a matching screen mixture, rather
-    // than erasing purple edges merely because their hue looks suspicious.
-    if (isRedScreenBlend(pixel, color)) {
-      erase.push(offset)
-      removed++
-      continue
+  for (let y = 0, pixel = 0, offset = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1, pixel += 1, offset += channels) {
+      if (!data[offset + 3]) continue
+      const r = data[offset]
+      const g = data[offset + 1]
+      const b = data[offset + 2]
+      const colorDistance = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB)
+      const dominant = data[offset + channel]
+      const neutral = Math.max(data[offset + otherA], data[offset + otherB])
+      // A red screen blended with blue hair can still be blue-dominant. Require
+      // a local opaque interior color and a matching screen mixture, rather
+      // than erasing purple edges merely because their hue looks suspicious.
+      if (isChannel0 && isRedScreenBlendScalar(data, width, height, channels, distance, originalAlpha, chromaPolicy, bgR, bgG, bgB, pixel, x, y, r, g, b)) {
+        eraseOffsets[removed++] = offset
+        continue
+      }
+      if (colorDistance > 280 || dominant <= neutral) continue
+      // Hair loops can enclose an earlier red matte, with no transparent neighbor
+      // left to seed the boundary pass. Key only the strongly saturated, absent
+      // hue; pink skin and independently authored red remain protected.
+      if (isChannel0 && noKeyColorPresent && dominant >= 96 &&
+        (dominant - neutral) / dominant > 0.4 && !hasReferenceChromaColor(r, g, b, chromaPolicy, 16)) {
+        eraseOffsets[removed++] = offset
+        continue
+      }
+      if (distance[pixel] > 5) continue
+      // A global lip/skin palette must not protect an unrelated red hair halo.
+      // Preserve exact authored details, or colors supported by nearby interior
+      // pixels. Make all decisions on the same untouched frame to avoid erosion
+      // depending on traversal order.
+      if (isChannel0 && ((dominant - neutral) / Math.max(1, dominant) < 0.12 ||
+        hasReferenceChromaColor(r, g, b, chromaPolicy, 0) ||
+        (hasReferenceChromaColor(r, g, b, chromaPolicy, 32) && hasInteriorColorScalar(data, width, height, channels, distance, originalAlpha, x, y, r, g, b)))) continue
+      eraseOffsets[removed++] = offset
     }
-    if (colorDistance > 280 || dominant <= neutral) continue
-    // Hair loops can enclose an earlier red matte, with no transparent neighbor
-    // left to seed the boundary pass. Key only the strongly saturated, absent
-    // hue; pink skin and independently authored red remain protected.
-    if (channel === 0 && !chromaPolicy.keyColorPresent && dominant >= 96 &&
-      (dominant - neutral) / dominant > 0.4 && !isReferenceChromaColor(color, chromaPolicy, 16)) {
-      erase.push(offset)
-      removed++
-      continue
-    }
-    if (distance[pixel] > 5) continue
-    // A global lip/skin palette must not protect an unrelated red hair halo.
-    // Preserve exact authored details, or colors supported by nearby interior
-    // pixels. Make all decisions on the same untouched frame to avoid erosion
-    // depending on traversal order.
-    if (channel === 0 && ((dominant - neutral) / Math.max(1, dominant) < 0.12 ||
-      isReferenceChromaColor(color, chromaPolicy, 0) ||
-      (isReferenceChromaColor(color, chromaPolicy, 32) && hasInteriorColor(pixel, color)))) continue
-    erase.push(offset)
-    removed++
   }
-  for (const offset of erase) data[offset] = data[offset + 1] = data[offset + 2] = data[offset + 3] = 0
+  for (let i = 0; i < removed; i += 1) {
+    const offset = eraseOffsets[i]
+    data[offset] = data[offset + 1] = data[offset + 2] = data[offset + 3] = 0
+  }
   return removed
 }
 
@@ -355,9 +502,16 @@ const writeStableFrame = async ({ input, outputPath, placement, canvas, chromaPo
   // under the same independent reference protection as source despilling.
   const { data, info } = await composite.ensureAlpha().raw().toBuffer({ resolveWithObject: true })
   const { channel, otherChannels } = chromaPolicy || { channel: 1, otherChannels: [0, 2] }
-  for (let offset = 0; offset < data.length; offset += info.channels) {
+  const otherA = otherChannels[0]
+  const otherB = otherChannels[1]
+  const spillAbsent = Boolean(chromaPolicy?.spillAbsent)
+  const channels = info.channels
+  for (let offset = 0; offset < data.length; offset += channels) {
     if (data[offset + 3] <= 8) { data[offset] = data[offset + 1] = data[offset + 2] = data[offset + 3] = 0; continue }
-    if (chromaPolicy?.spillAbsent) data[offset + channel] = Math.min(data[offset + channel], Math.max(...otherChannels.map(index => data[offset + index])))
+    if (spillAbsent) {
+      const neutral = Math.max(data[offset + otherA], data[offset + otherB])
+      data[offset + channel] = Math.min(data[offset + channel], neutral)
+    }
   }
   removeBoundaryMatteFringe({ data, info, chromaPolicy })
   for (const policy of chromaPolicy?.boundaryPolicies || []) removeBoundaryMatteFringe({ data, info, chromaPolicy: policy })

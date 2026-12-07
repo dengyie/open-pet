@@ -41,7 +41,10 @@ const fixtureFiles = [
 	'scripts/check-api-contract.mjs',
 	'apps/desktop/src/services/plugin-github-import-service.js',
 	'apps/desktop/src/services/bounded-response-body.js',
-	'apps/desktop/src/services/zip-archive-utils.js'
+	'apps/desktop/src/services/zip-archive-utils.js',
+	'packages/shared/runtime/bounded-response-body.cjs',
+	'packages/shared/runtime/log-safety.cjs',
+	'packages/shared/runtime/plugin-runtime-safety.cjs'
 ]
 
 const createFixture = (t) => {

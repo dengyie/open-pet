@@ -12,7 +12,7 @@ import { dirname } from "node:path"
 import { ApiError } from "../http/middleware.js"
 
 const require = createRequire(import.meta.url)
-const { renameWithWindowsRetrySync } = require("../../../apps/desktop/src/services/json-file-utils.js")
+const { renameWithWindowsRetrySync } = require("../../../packages/shared/runtime/json-file-utils.cjs")
 
 export const SETTINGS_CACHE_TTL_MS = 5_000
 

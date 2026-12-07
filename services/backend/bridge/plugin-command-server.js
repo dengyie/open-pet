@@ -14,11 +14,11 @@ const {
 	createPluginEntryCwdResolver,
 	createPluginProcessEnv,
 	resolvePluginProcessLaunch,
-} = require("../../../apps/desktop/src/services/plugin-process-support.js")
+} = require("../../../packages/shared/runtime/plugin-process-support.cjs")
 const {
 	sanitizePluginCommandResultValue,
 	sanitizePluginCommandText,
-} = require("../../../apps/desktop/src/services/plugin-runtime-safety.js")
+} = require("../../../packages/shared/runtime/plugin-runtime-safety.cjs")
 
 const HOST = "127.0.0.1"
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")

@@ -13,9 +13,9 @@ const {
 	createPluginEntryCwdResolver,
 	createPluginProcessEnv,
 	resolvePluginProcessLaunch,
-} = require("../../../../apps/desktop/src/services/plugin-process-support.js")
+} = require("../../../../packages/shared/runtime/plugin-process-support.cjs")
 const { createServiceProcessTree } = require("../../../../apps/desktop/src/services/service-process-tree.js")
-const { sanitizeLogText } = require("../../../../apps/desktop/src/services/log-safety.js")
+const { sanitizeLogText } = require("../../../../packages/shared/runtime/log-safety.cjs")
 
 const STOP_GRACE_MS = 1_500
 const POST_KILL_WAIT_MS = 200

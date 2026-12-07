@@ -6,13 +6,81 @@ const millis = (value) => {
 const json = (value) => JSON.stringify(value ?? {})
 const entry = (key, value, fields) => ({ ...fields, entity_json: json(value) })
 
+function groupPreviousOrdinals(rows, groupColumn) {
+  const grouped = new Map()
+  if (!Array.isArray(rows)) return grouped
+  for (const row of rows) {
+    if (!row || typeof row.id !== "string") continue
+    const groupKey = row[groupColumn]
+    let map = grouped.get(groupKey)
+    if (!map) {
+      map = new Map()
+      grouped.set(groupKey, map)
+    }
+    map.set(row.id, row.ordinal)
+  }
+  return grouped
+}
+
+function assignOrderedEntries(items, key, prefix, prevOrdinals) {
+  let allUniqueIds = items.length > 0
+  if (allUniqueIds) {
+    const seen = new Set()
+    for (const item of items) {
+      if (typeof item?.id !== "string" || !item.id || seen.has(item.id)) {
+        allUniqueIds = false
+        break
+      }
+      seen.add(item.id)
+    }
+  }
+  if (!allUniqueIds) {
+    return items.map((value, ordinal) => ({
+      id: JSON.stringify([key, ordinal]),
+      ordinal,
+      value,
+    }))
+  }
+  const stableIds = items.map((value) => JSON.stringify([key, prefix, value.id]))
+  let canPreserve = Boolean(prevOrdinals && prevOrdinals.size > 0)
+  let lastPrevOrdinal = -1
+  let seenNew = false
+  let hasSurviving = false
+  if (canPreserve) {
+    for (const stableId of stableIds) {
+      const prevOrdinal = prevOrdinals.get(stableId)
+      if (prevOrdinal === undefined) {
+        seenNew = true
+        continue
+      }
+      if (seenNew || !Number.isSafeInteger(prevOrdinal) || prevOrdinal <= lastPrevOrdinal) {
+        canPreserve = false
+        break
+      }
+      hasSurviving = true
+      lastPrevOrdinal = prevOrdinal
+    }
+  }
+  if (canPreserve && hasSurviving) {
+    let nextOrdinal = lastPrevOrdinal + 1
+    return items.map((value, index) => {
+      const id = stableIds[index]
+      const prevOrdinal = prevOrdinals.get(id)
+      return { id, ordinal: prevOrdinal !== undefined ? prevOrdinal : nextOrdinal++, value }
+    })
+  }
+  return items.map((value, ordinal) => ({ id: stableIds[ordinal], ordinal, value }))
+}
+
 export const AI_TABLES = Object.freeze([
   "ai_sessions", "ai_conversations", "ai_messages", "ai_memories",
   "ai_persona_overrides", "ai_pet_utterances", "ai_memory_jobs", "traces",
 ])
 
-export function projectConversationState(state) {
+export function projectConversationState(state, { previous = {} } = {}) {
   const rows = Object.fromEntries(AI_TABLES.map((table) => [table, []]))
+  const prevMessageOrdinals = groupPreviousOrdinals(previous?.ai_messages, "conversation_id")
+  const prevUtteranceOrdinals = groupPreviousOrdinals(previous?.ai_pet_utterances, "pet_pack_id")
   for (const [key, value] of Object.entries(state.sessions || {})) rows.ai_sessions.push(entry(key, value, {
     id: key, entrypoint: value.entrypoint || "control-center", pet_pack_id: value.petPackId || "legacy-cat",
     active_conversation_id: value.activeConversationId || null, created_at: millis(value.createdAt), updated_at: millis(value.updatedAt),
@@ -24,10 +92,12 @@ export function projectConversationState(state) {
   }))
   for (const [key, messages] of Object.entries(state.messages || {})) {
     if (!Array.isArray(messages)) throw new TypeError("Conversation messages must be an array")
-    for (const [ordinal, value] of messages.entries()) rows.ai_messages.push(entry(key, value, {
-      id: JSON.stringify([key, ordinal]), conversation_id: key, ordinal,
-      role: value.role, content: value.content, token_count: value.tokenCount ?? null, created_at: millis(value.createdAt),
-    }))
+    for (const { id, ordinal, value } of assignOrderedEntries(messages, key, "msg", prevMessageOrdinals.get(key))) {
+      rows.ai_messages.push(entry(key, value, {
+        id, conversation_id: key, ordinal,
+        role: value.role, content: value.content, token_count: value.tokenCount ?? null, created_at: millis(value.createdAt),
+      }))
+    }
   }
   for (const [key, value] of Object.entries(state.memories || {})) rows.ai_memories.push(entry(key, value, {
     id: key, kind: value.kind || "fact", content: value.text ?? value.content ?? "", weight: value.weight ?? value.confidence ?? 1,
@@ -38,10 +108,13 @@ export function projectConversationState(state) {
     pet_pack_id: key, persona_json: json(value), persona_hash: value.personaHash || "", updated_at: millis(value.updatedAt),
   }))
   for (const [key, values] of Object.entries(state.petUtterances || {})) {
-    for (const [ordinal, value] of values.entries()) rows.ai_pet_utterances.push(entry(key, value, {
-      id: JSON.stringify([key, ordinal]), pet_pack_id: key, ordinal, text: value.text,
-      source: value.source || "", ttl_ms: value.ttlMs || 0, created_at: millis(value.createdAt),
-    }))
+    if (!Array.isArray(values)) throw new TypeError("Pet utterances must be an array")
+    for (const { id, ordinal, value } of assignOrderedEntries(values, key, "utt", prevUtteranceOrdinals.get(key))) {
+      rows.ai_pet_utterances.push(entry(key, value, {
+        id, pet_pack_id: key, ordinal, text: value.text,
+        source: value.source || "", ttl_ms: value.ttlMs || 0, created_at: millis(value.createdAt),
+      }))
+    }
   }
   for (const [key, value] of Object.entries(state.memoryJobs || {})) rows.ai_memory_jobs.push(entry(key, value, {
     id: key, pet_pack_id: value.petPackId || "", conversation_id: value.conversationId || "", status: value.status || "pending",

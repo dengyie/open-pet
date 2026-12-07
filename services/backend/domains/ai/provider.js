@@ -2,14 +2,14 @@ import { createRequire } from "node:module"
 const require = createRequire(import.meta.url)
 
 const crypto = require('crypto')
-const { sanitizeLogText } = require('../../../../apps/desktop/src/services/log-safety.js')
-const { readBoundedResponseBuffer, cancelResponseBodyQuietly } = require('../../../../apps/desktop/src/services/bounded-response-body.js')
-const { normalizeProviderResponseLimits } = require('../../../../apps/desktop/src/services/provider-response-limits.js')
+const { sanitizeLogText } = require('../../../../packages/shared/runtime/log-safety.cjs')
+const { readBoundedResponseBuffer, cancelResponseBodyQuietly } = require('../../../../packages/shared/runtime/bounded-response-body.cjs')
+const { normalizeProviderResponseLimits } = require('../../../../packages/shared/runtime/provider-response-limits.cjs')
 const {
   createSavedProviderModelCatalog,
   getScopedProviderModelCatalog,
   uniqueModelIds
-} = require('../../../../apps/desktop/src/services/provider-model-catalog.js')
+} = require('../../../../packages/shared/runtime/provider-model-catalog.cjs')
 const {
   assertProviderConfigPayload,
   createProviderOperationDetails,
@@ -17,7 +17,7 @@ const {
   getCapabilitySecretRef,
   sanitizeProviderBaseUrlForDisplay: sanitizeBaseUrlForDisplay,
   validateProviderConfigInput
-} = require('../../../../apps/desktop/src/services/provider-owner-policy.js')
+} = require('../../../../packages/shared/runtime/provider-owner-policy.cjs')
 const {
   DEFAULT_HATCH_PET_AGENT_CONFIG,
   createHatchPetAgentPublicConfig,

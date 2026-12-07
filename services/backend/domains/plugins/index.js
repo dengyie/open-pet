@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url)
 const { createPluginInstallService } = require("../../../../apps/desktop/src/services/plugin-install-service.js")
 const { createPluginGithubImportService } = require("../../../../apps/desktop/src/services/plugin-github-import-service.js")
 const { syncBundledPlugins } = require("../../../../apps/desktop/src/services/bundled-plugin-sync-service.js")
-const { sanitizeLogText } = require("../../../../apps/desktop/src/services/log-safety.js")
+const { sanitizeLogText } = require("../../../../packages/shared/runtime/log-safety.cjs")
 
 const PLUGIN_EVENTS = new Set(EVENT_NAMES.filter((name) => name.startsWith("plugin.")))
 

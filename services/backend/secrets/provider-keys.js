@@ -1,4 +1,4 @@
-import logSafety from "../../../apps/desktop/src/services/log-safety.js"
+import logSafety from "../../../packages/shared/runtime/log-safety.cjs"
 
 import { ApiError } from "../http/middleware.js"
 

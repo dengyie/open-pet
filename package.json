@@ -149,10 +149,12 @@
       "apps/desktop/src/**",
       "package.json",
       "packages/contracts/**",
+      "packages/shared/runtime/**",
       "examples/plugins/creator-studio/**",
       "examples/plugins/agent-awareness/**",
       "examples/plugins/im-gateway/**",
       "node_modules/@openpet/contracts/**",
+      "node_modules/@openpet/shared/**",
       "node_modules/zod/**",
       "node_modules/**"
     ],

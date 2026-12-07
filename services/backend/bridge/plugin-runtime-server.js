@@ -5,9 +5,9 @@ import { createRequire } from "node:module"
 import { ApiError, MAX_BODY_BYTES } from "../http/middleware.js"
 
 const require = createRequire(import.meta.url)
-const { readBoundedResponseBuffer } = require("../../../apps/desktop/src/services/bounded-response-body.js")
-const { sanitizeLogText } = require("../../../apps/desktop/src/services/log-safety.js")
-const { CREATOR_STUDIO_REPAIR_HEADER, creatorStudioRepairAuthFailure } = require("../../../apps/desktop/src/services/creator-studio-repair-auth.js")
+const { readBoundedResponseBuffer } = require("../../../packages/shared/runtime/bounded-response-body.cjs")
+const { sanitizeLogText } = require("../../../packages/shared/runtime/log-safety.cjs")
+const { CREATOR_STUDIO_REPAIR_HEADER, creatorStudioRepairAuthFailure } = require("../../../packages/shared/runtime/creator-studio-repair-auth.cjs")
 
 const HOST = "127.0.0.1"
 const NETWORK_RESPONSE_MAX_BYTES = 128 * 1024

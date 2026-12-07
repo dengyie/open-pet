@@ -73,9 +73,9 @@ import { createResidentAiContext } from "./resident-context.js"
 import { omitImageProviderOwnerFields } from "./bridge/creator-image-request.js"
 import { runCreatorProviderCall, runCreatorVideoCall } from "./bridge/creator-provider-call.js"
 const require = createRequire(import.meta.url)
-const { normalizeNetworkRequest, requestPluginNetwork } = require("../../apps/desktop/src/services/plugin-network-client.js")
+const { normalizeNetworkRequest, requestPluginNetwork } = require("../../packages/shared/runtime/plugin-network-client.cjs")
 const { createHatchPetAgentService } = require("../../apps/desktop/src/services/hatch-pet-agent-service.js")
-const { deriveCreatorStudioRepairToken } = require("../../apps/desktop/src/services/creator-studio-repair-auth.js")
+const { deriveCreatorStudioRepairToken } = require("../../packages/shared/runtime/creator-studio-repair-auth.cjs")
 const { usesCreatorVideoActionPipeline } = require("../../examples/plugins/creator-studio/lib/video-provider-capabilities.js")
 const fs = require("node:fs")
 

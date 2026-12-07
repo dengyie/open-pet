@@ -8,7 +8,7 @@ import { createProgressThrottle } from "./progress.js"
 import { assertCancelable, canRetry, interruptionError } from "./state-machine.js"
 
 const require = createRequire(import.meta.url)
-const { sanitizePluginCommandResultValue, sanitizePluginCommandText } = require("../../../apps/desktop/src/services/plugin-runtime-safety.js")
+const { sanitizePluginCommandResultValue, sanitizePluginCommandText } = require("../../../packages/shared/runtime/plugin-runtime-safety.cjs")
 
 export const SIGKILL_DELAY_MS = 2_000
 export const SHUTDOWN_GRACE_MS = 5_000

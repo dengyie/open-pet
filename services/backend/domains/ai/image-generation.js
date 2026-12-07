@@ -5,7 +5,7 @@ import { createRequire } from "node:module"
 import { ApiError } from "../../http/middleware.js"
 
 const require = createRequire(import.meta.url)
-const { renameWithWindowsRetrySync } = require("../../../../apps/desktop/src/services/json-file-utils.js")
+const { renameWithWindowsRetrySync } = require("../../../../packages/shared/runtime/json-file-utils.cjs")
 const { createImageGenerationModelService } = require("../../../../apps/desktop/src/services/image-generation-model-service.js")
 const { createVideoGenerationModelService } = require("../../../../apps/desktop/src/services/video-generation-model-service.js")
 

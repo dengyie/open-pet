@@ -14,9 +14,10 @@
     },
     "./src/*": "./src/*",
     "./browser/*": "./src/*",
-    "./runtime/*": "./src/*.cjs"
+    "./runtime/*": "./src/*.cjs",
+    "./node/*": "./runtime/*.cjs"
   },
-  "files": ["dist", "src"],
+  "files": ["dist", "src", "runtime"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"

@@ -842,78 +842,85 @@ const registerIpcHandlers = ({ getPetWindow, petService, petPackService, aiServi
   }
 
   const handleAiTalkRequest = async ({ operation, payload = {} } = {}) => {
+    const callService = (service, method, ...args) => {
+      if (typeof service?.[method] !== 'function') {
+        throw Object.assign(new Error(`AI talk operation ${operation} is unavailable`), { code: 'BACKEND_UNAVAILABLE' })
+      }
+      return service[method](...args)
+    }
+    const callTalk = (method, ...args) => callService(aiTalkService, method, ...args)
     switch (operation) {
-      case 'config.get': return createAiConfigView(aiService.getConfig())
-      case 'config.save': return createAiConfigView(aiService.saveConfig(payload.config))
+      case 'config.get': return createAiConfigView(callService(aiService, 'getConfig'))
+      case 'config.save': return createAiConfigView(callService(aiService, 'saveConfig', payload.config))
       case 'provider.test': {
         if (payload.providerId !== 'chat') throw Object.assign(new Error('Unsupported AI provider capability'), { code: 'VALIDATION_FAILED' })
-        return aiService.testConnection()
+        return callService(aiService, 'testConnection')
       }
       case 'provider.models': {
-        if (payload.providerId === 'chat') return aiService.discoverModels()
-        if (payload.providerId === 'vision') return aiService.discoverVisionModels()
+        if (payload.providerId === 'chat') return callService(aiService, 'discoverModels')
+        if (payload.providerId === 'vision') return callService(aiService, 'discoverVisionModels')
         throw Object.assign(new Error('Unsupported AI provider capability'), { code: 'VALIDATION_FAILED' })
       }
-      case 'persona.get': return createAiPersonaProfileView(await aiTalkService.getPersonaProfile())
-      case 'persona.save': return createAiPersonaProfileView(await aiTalkService.savePersonaOverride(payload.override))
-      case 'persona.draft': return createAiPersonaDraftView(await aiTalkService.generatePersonaDraft(payload))
-      case 'memory.list': return createAiMemoryProfileView(await aiTalkService.getMemoryProfile())
-      case 'memory.create': return createAiMemoryProfileView(await aiTalkService.createMemory(payload.memory))
-      case 'memory.delete': return createAiMemoryProfileView(await aiTalkService.deleteMemory(payload.memoryId))
-      case 'memory.clear-pet-pack': return createAiMemoryProfileView(await aiTalkService.clearPetPackMemories())
+      case 'persona.get': return createAiPersonaProfileView(await callTalk('getPersonaProfile'))
+      case 'persona.save': return createAiPersonaProfileView(await callTalk('savePersonaOverride', payload.override))
+      case 'persona.draft': return createAiPersonaDraftView(await callTalk('generatePersonaDraft', payload))
+      case 'memory.list': return createAiMemoryProfileView(await callTalk('getMemoryProfile'))
+      case 'memory.create': return createAiMemoryProfileView(await callTalk('createMemory', payload.memory))
+      case 'memory.delete': return createAiMemoryProfileView(await callTalk('deleteMemory', payload.memoryId))
+      case 'memory.clear-pet-pack': return createAiMemoryProfileView(await callTalk('clearPetPackMemories'))
       case 'chat':
       case 'talk.start': return runAiChatRequest(payload, {
         source: 'control-center',
         entrypoint: payload.entrypoint || 'control-center'
       })
-      case 'talk.stop': return aiTalkService.cancelRequest({ requestId: payload.requestId, reason: 'backend-request' })
-      case 'conversation.list': return aiTalkService.listConversations(payload)
-      case 'conversation.get': return { conversationId: payload.conversationId, messages: aiTalkService.getConversation(payload.conversationId) }
-      case 'conversation.delete': return aiTalkService.deleteConversation(payload.conversationId)
-      case 'behavior.get': return behaviorOrchestratorService.getConfig()
-      case 'behavior.save': return behaviorOrchestratorService.saveConfig(payload.config)
-      case 'behavior.dry-run': return behaviorOrchestratorService.dryRun({
+      case 'talk.stop': return callTalk('cancelRequest', { requestId: payload.requestId, reason: 'backend-request' })
+      case 'conversation.list': return callTalk('listConversations', payload)
+      case 'conversation.get': return { conversationId: payload.conversationId, messages: callTalk('getConversation', payload.conversationId) }
+      case 'conversation.delete': return callTalk('deleteConversation', payload.conversationId)
+      case 'behavior.get': return callService(behaviorOrchestratorService, 'getConfig')
+      case 'behavior.save': return callService(behaviorOrchestratorService, 'saveConfig', payload.config)
+      case 'behavior.dry-run': return callService(behaviorOrchestratorService, 'dryRun', {
         reply: payload.reply,
         behaviorIntent: payload.behaviorIntent,
         behavior: { rules: payload.rules },
-        actions: petService.getAnimations()?.actions || []
+        actions: petService?.getAnimations?.()?.actions || []
       })
       case 'behavior.rule.create': {
-        const current = behaviorOrchestratorService.getConfig()
-        return behaviorOrchestratorService.saveConfig({ rules: [...(current.rules || []), payload.rule] })
+        const current = callService(behaviorOrchestratorService, 'getConfig')
+        return callService(behaviorOrchestratorService, 'saveConfig', { rules: [...(current.rules || []), payload.rule] })
       }
       case 'behavior.rule.update': {
-        const current = behaviorOrchestratorService.getConfig()
-        return behaviorOrchestratorService.saveConfig({ rules: (current.rules || []).map((rule) => rule.id === payload.ruleId ? { ...rule, ...payload.patch, id: rule.id } : rule) })
+        const current = callService(behaviorOrchestratorService, 'getConfig')
+        return callService(behaviorOrchestratorService, 'saveConfig', { rules: (current.rules || []).map((rule) => rule.id === payload.ruleId ? { ...rule, ...payload.patch, id: rule.id } : rule) })
       }
       case 'behavior.rule.delete': {
-        const current = behaviorOrchestratorService.getConfig()
-        return behaviorOrchestratorService.saveConfig({ rules: (current.rules || []).filter((rule) => rule.id !== payload.ruleId) })
+        const current = callService(behaviorOrchestratorService, 'getConfig')
+        return callService(behaviorOrchestratorService, 'saveConfig', { rules: (current.rules || []).filter((rule) => rule.id !== payload.ruleId) })
       }
-      case 'behavior.decision.replay': return behaviorOrchestratorService.replayDecision({
+      case 'behavior.decision.replay': return callService(behaviorOrchestratorService, 'replayDecision', {
         decisionId: payload.decisionId,
-        actions: petService.getAnimations()?.actions || []
+        actions: petService?.getAnimations?.()?.actions || []
       })
-      case 'behavior.diagnostics.export': return behaviorOrchestratorService.exportDiagnostics()
-      case 'behavior.decisions.clear': return behaviorOrchestratorService.clearDecisions()
-      case 'trace.get': return aiTalkService.getLatestTraceSummary({ conversationId: payload.conversationId })
-      case 'trace.export': return aiTalkService.exportTraceDiagnostics({ filters: payload.filters, behaviorDecisions: behaviorOrchestratorService.getConfig()?.decisions || [] })
+      case 'behavior.diagnostics.export': return callService(behaviorOrchestratorService, 'exportDiagnostics')
+      case 'behavior.decisions.clear': return callService(behaviorOrchestratorService, 'clearDecisions')
+      case 'trace.get': return callTalk('getLatestTraceSummary', { conversationId: payload.conversationId })
+      case 'trace.export': return callTalk('exportTraceDiagnostics', { filters: payload.filters, behaviorDecisions: behaviorOrchestratorService?.getConfig?.()?.decisions || [] })
       case 'hatch.agents': return {
-        config: hatchPetAgentService.getConfig(),
-        readiness: hatchPetAgentService.getGenerationReadiness?.() || null,
-        capability: await hatchPetAgentService.checkGenerationCapability?.() || null
+        config: callService(hatchPetAgentService, 'getConfig'),
+        readiness: hatchPetAgentService?.getGenerationReadiness?.() || null,
+        capability: await hatchPetAgentService?.checkGenerationCapability?.() || null
       }
-      case 'hatch.config.get': return hatchPetAgentService.getConfig()
-      case 'hatch.config.save': return hatchPetAgentService.saveConfig(payload.config)
-      case 'hatch.key.save': return hatchPetAgentService.saveApiKey(payload.apiKey)
-      case 'hatch.key.clear': return hatchPetAgentService.clearApiKey()
-      case 'hatch.capability.check': return hatchPetAgentService.checkCapability()
-      case 'hatch.run.status': return hatchPetAgentService.getRunStatus(payload.runId)
-      case 'hatch.start': return hatchPetAgentService.createShadowDecision(payload)
-      case 'hatch.stop': return { canceled: Boolean(hatchPetAgentService.cancelRun?.(payload.runId)) }
-      case 'hatch.budget': return hatchPetAgentService.getBudget?.(payload.runId) || { runId: payload.runId, budget: null }
-      case 'image.health': return imageGenerationModelService.checkHealth(payload.options || {})
-      case 'image.models': return imageGenerationModelService.discoverModels(payload.options || {})
+      case 'hatch.config.get': return callService(hatchPetAgentService, 'getConfig')
+      case 'hatch.config.save': return callService(hatchPetAgentService, 'saveConfig', payload.config)
+      case 'hatch.key.save': return callService(hatchPetAgentService, 'saveApiKey', payload.apiKey)
+      case 'hatch.key.clear': return callService(hatchPetAgentService, 'clearApiKey')
+      case 'hatch.capability.check': return callService(hatchPetAgentService, 'checkCapability')
+      case 'hatch.run.status': return callService(hatchPetAgentService, 'getRunStatus', payload.runId)
+      case 'hatch.start': return callService(hatchPetAgentService, 'createShadowDecision', payload)
+      case 'hatch.stop': return { canceled: Boolean(hatchPetAgentService?.cancelRun?.(payload.runId)) }
+      case 'hatch.budget': return hatchPetAgentService?.getBudget?.(payload.runId) || { runId: payload.runId, budget: null }
+      case 'image.health': return callService(imageGenerationModelService, 'checkHealth', payload.options || {})
+      case 'image.models': return callService(imageGenerationModelService, 'discoverModels', payload.options || {})
       default: throw Object.assign(new Error('Unsupported AI talk operation'), { code: 'VALIDATION_FAILED' })
     }
   }
