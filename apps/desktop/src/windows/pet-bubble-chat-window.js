@@ -2,402 +2,57 @@ const path = require('path')
 const electron = require('electron')
 const { IPC } = require('../shared/ipc-channels')
 const { PET_VIEWPORT, applyNavigationLock, suppressWindowsSystemMenu } = require('./window')
-const { isWithinQuietHours, normalizeCompanionSettings } = require('../services/companion-settings')
+const {
+  DEFAULT_BUBBLE_WIDTH,
+  BUBBLE_ANCHOR_MODE,
+  BUBBLE_ANCHOR_PROFILE,
+  clamp,
+  normalizePetBounds,
+  getWorkAreaForPetBounds,
+  getPetVisibleBounds,
+  getPetAnchorDetails,
+  clampBubbleWindowPosition,
+  resolveBubbleBounds,
+  resolveDraggedBubbleBounds,
+  resolveSyncedBubbleLayout,
+  estimateBubbleHeight
+} = require('./pet-bubble-chat/layout-geometry')
+const {
+  MAX_DIALOGUE_ITEMS,
+  MAX_NOTICE_ITEMS,
+  DEFAULT_HISTORY_TTL_MS,
+  MIN_HISTORY_TTL_MS,
+  MAX_HISTORY_TTL_MS,
+  MAX_DIALOGUE_VISIBILITY_ENTRIES,
+  escapeHtml,
+  normalizeBubbleChatSettings,
+  calculateBubbleTtlMs,
+  normalizeMessagePayload,
+  classifyBubbleChatKind,
+  createBubbleRequestId,
+  normalizeBubbleChatItem,
+  createDialogueItemsFromMessages,
+  sortBubbleItems,
+  getLatestBubbleItem,
+  getCurrentDialogueItems,
+  normalizePendingUserMessage,
+  normalizeStreamState,
+  isActiveStreamState,
+  createPendingBubbleItem,
+  normalizeNoticeItems,
+  appendNoticeItem,
+  normalizeTransientDialogueItems,
+  upsertTransientDialogueItem,
+  buildBubbleChatItems,
+  createManualOpenMessage,
+  getDialogueVisibilityKey,
+  normalizeLastUserMessage,
+  normalizeVoiceUtterancePayload
+} = require('./pet-bubble-chat/message-state')
 
 const projectRoot = path.resolve(__dirname, '../../../..')
 const PET_BUBBLE_CHAT_ENTRY_PATH = path.join(projectRoot, 'apps', 'desktop', 'src', 'windows', 'pet-bubble-chat', 'index.html')
-const DEFAULT_BUBBLE_WIDTH = 340
-const DEFAULT_BUBBLE_HEIGHT = 260
-const MIN_BUBBLE_HEIGHT = 176
-const MIN_BUBBLE_WIDTH = 240
-const MAX_BUBBLE_WIDTH = 380
-const MAX_BUBBLE_HEIGHT = 360
-const BUBBLE_GAP_ABOVE = 2
-const BUBBLE_GAP_BELOW = 8
-const BUBBLE_GAP_SIDE = 4
-const BUBBLE_HEAD_ANCHOR_RATIO_X = 0.5
-const BUBBLE_SIDE_ANCHOR_RATIO_Y = 0.3
-const BUBBLE_SIDE_WINDOW_OFFSET_RATIO_Y = 0.42
-const WORK_AREA_MARGIN = 8
-const MIN_TTL_MS = 6000
-const MAX_TTL_MS = 30000
-const MANUAL_OPEN_PROMPT = '想聊点什么？'
-const MAX_DIALOGUE_ITEMS = 8
-const MAX_NOTICE_ITEMS = 3
-const MAX_NOTICE_BUFFER_ITEMS = 20
-const DEFAULT_HISTORY_TTL_MS = 8000
-const MIN_HISTORY_TTL_MS = 6000
-const MAX_HISTORY_TTL_MS = 30000
 const BUBBLE_ALWAYS_ON_TOP_LEVEL = 'pop-up-menu'
-const BUBBLE_ANCHOR_MODE = Object.freeze({
-  ANCHORED: 'anchored',
-  DETACHED_TEMPORARY: 'detached-temporary'
-})
-const BUBBLE_ANCHOR_PROFILE = 'tight-head-anchor-v1'
-
-const clamp = (value, min, max) => Math.min(Math.max(value, min), max)
-
-const escapeHtml = (value) => String(value ?? '')
-  .replace(/&/g, '&amp;')
-  .replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;')
-  .replace(/'/g, '&#39;')
-
-const normalizeBubbleChatSettings = (settings = {}) => ({
-  enabled: settings.enabled !== false,
-  autoPopup: settings.autoPopup !== false,
-  autoHide: settings.autoHide !== false,
-  pinOnInteraction: settings.pinOnInteraction !== false
-})
-
-const calculateBubbleTtlMs = ({ text = '', ttlMs = 0, source = '' } = {}) => {
-  const requested = Number(ttlMs)
-  if (Number.isFinite(requested) && requested > 0) return clamp(Math.round(requested), MIN_TTL_MS, MAX_TTL_MS)
-  const isDialogue = String(source || '').trim() === 'ai'
-  const base = isDialogue ? 8600 : 5200
-  const perChar = isDialogue ? 95 : 85
-  const min = isDialogue ? 9000 : MIN_TTL_MS
-  const max = isDialogue ? 24000 : 18000
-  return clamp(base + Math.min(String(text || '').length, 180) * perChar, min, max)
-}
-
-const normalizePetBounds = (bounds) => {
-  if (!bounds || typeof bounds !== 'object') return null
-  const x = Number(bounds.x)
-  const y = Number(bounds.y)
-  const width = Number(bounds.width)
-  const height = Number(bounds.height)
-  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null
-  return {
-    x: Math.round(x),
-    y: Math.round(y),
-    width: Math.round(width),
-    height: Math.round(height)
-  }
-}
-
-const samePetBounds = (left, right) => {
-  if (!left && !right) return true
-  if (!left || !right) return false
-  return left.x === right.x && left.y === right.y && left.width === right.width && left.height === right.height
-}
-
-const getWorkAreaForPetBounds = (screenService, petBounds) => {
-  const fallback = { x: 0, y: 0, width: 1440, height: 900 }
-  const display = petBounds && typeof screenService?.getDisplayMatching === 'function'
-    ? screenService.getDisplayMatching(petBounds)
-    : screenService?.getPrimaryDisplay?.()
-  return display?.workArea || fallback
-}
-
-const getPetVisibleBounds = (petWindow) => {
-  if (!petWindow || petWindow.isDestroyed?.() || typeof petWindow.getBounds !== 'function') return null
-  const bounds = normalizePetBounds(petWindow.getBounds())
-  if (!bounds) return null
-  const viewport = petWindow[PET_VIEWPORT] || petWindow.__openPetViewport
-  const topInset = Math.max(0, Math.round(Number(viewport?.topInset) || 0))
-  if (!topInset || topInset >= bounds.height) return bounds
-  return {
-    ...bounds,
-    y: bounds.y + topInset,
-    height: Math.max(1, bounds.height - topInset)
-  }
-}
-
-const getPetAnchorDetails = (petWindow) => {
-  if (!petWindow || petWindow.isDestroyed?.() || typeof petWindow.getBounds !== 'function') return {}
-  const rawBounds = normalizePetBounds(petWindow.getBounds())
-  if (!rawBounds) return {}
-  const viewport = petWindow[PET_VIEWPORT] || petWindow.__openPetViewport
-  const topInset = Math.max(0, Math.round(Number(viewport?.topInset) || 0))
-  const visibleBounds = getPetVisibleBounds(petWindow)
-  return {
-    petWindowX: rawBounds.x,
-    petWindowY: rawBounds.y,
-    petWindowWidth: rawBounds.width,
-    petWindowHeight: rawBounds.height,
-    petViewportTopInset: topInset,
-    petVisibleX: visibleBounds?.x ?? rawBounds.x,
-    petVisibleY: visibleBounds?.y ?? rawBounds.y,
-    petVisibleWidth: visibleBounds?.width ?? rawBounds.width,
-    petVisibleHeight: visibleBounds?.height ?? rawBounds.height
-  }
-}
-
-const clampBubbleWindowPosition = ({ bounds, workArea } = {}) => {
-  const area = workArea || { x: 0, y: 0, width: 1440, height: 900 }
-  const width = Math.round(clamp(Number(bounds?.width) || DEFAULT_BUBBLE_WIDTH, MIN_BUBBLE_WIDTH, Math.max(MIN_BUBBLE_WIDTH, area.width - WORK_AREA_MARGIN * 2)))
-  const height = Math.round(clamp(Number(bounds?.height) || DEFAULT_BUBBLE_HEIGHT, 1, Math.max(1, area.height - WORK_AREA_MARGIN * 2)))
-  const minX = area.x + WORK_AREA_MARGIN
-  const minY = area.y + WORK_AREA_MARGIN
-  const maxX = Math.max(minX, area.x + area.width - width - WORK_AREA_MARGIN)
-  const maxY = Math.max(minY, area.y + area.height - height - WORK_AREA_MARGIN)
-  return {
-    x: Math.round(clamp(Number(bounds?.x) || area.x, minX, maxX)),
-    y: Math.round(clamp(Number(bounds?.y) || area.y, minY, maxY)),
-    width,
-    height
-  }
-}
-
-const resolveBubbleBounds = ({ petBounds, workArea, width = DEFAULT_BUBBLE_WIDTH, height = DEFAULT_BUBBLE_HEIGHT } = {}) => {
-  const area = workArea || { x: 0, y: 0, width: 1440, height: 900 }
-  const resolvedWidth = Math.round(clamp(width, MIN_BUBBLE_WIDTH, Math.min(MAX_BUBBLE_WIDTH, Math.max(MIN_BUBBLE_WIDTH, area.width - WORK_AREA_MARGIN * 2))))
-  const resolvedHeight = Math.round(clamp(height, 1, Math.min(MAX_BUBBLE_HEIGHT, Math.max(1, area.height - WORK_AREA_MARGIN * 2))))
-  const anchor = normalizePetBounds(petBounds) || {
-    x: area.x + Math.round((area.width - resolvedWidth) / 2),
-    y: area.y + Math.round((area.height - resolvedHeight) / 2),
-    width: resolvedWidth,
-    height: resolvedHeight
-  }
-  const minX = area.x + WORK_AREA_MARGIN
-  const maxX = Math.max(minX, area.x + area.width - resolvedWidth - WORK_AREA_MARGIN)
-  const minY = area.y + WORK_AREA_MARGIN
-  const maxY = Math.max(minY, area.y + area.height - resolvedHeight - WORK_AREA_MARGIN)
-  const headAnchorX = anchor.x + Math.round(anchor.width * BUBBLE_HEAD_ANCHOR_RATIO_X)
-  const sideAnchorY = anchor.y + Math.round(anchor.height * BUBBLE_SIDE_ANCHOR_RATIO_Y)
-  const aboveX = Math.round(clamp(headAnchorX - resolvedWidth / 2, minX, maxX))
-  const belowX = Math.round(clamp(headAnchorX - resolvedWidth / 2, minX, maxX))
-  const aboveY = anchor.y - resolvedHeight - BUBBLE_GAP_ABOVE
-  const belowY = anchor.y + anchor.height + BUBBLE_GAP_BELOW
-  const leftX = anchor.x - resolvedWidth - BUBBLE_GAP_SIDE
-  const rightX = anchor.x + anchor.width + BUBBLE_GAP_SIDE
-  const sideY = Math.round(clamp(sideAnchorY - resolvedHeight * BUBBLE_SIDE_WINDOW_OFFSET_RATIO_Y, minY, maxY))
-  const candidates = [
-    { placement: 'above', x: aboveX, y: aboveY, fits: aboveY >= minY },
-    { placement: 'below', x: belowX, y: belowY, fits: belowY <= maxY },
-    { placement: 'right', x: rightX, y: sideY, fits: rightX <= maxX },
-    { placement: 'left', x: leftX, y: sideY, fits: leftX >= minX }
-  ]
-  const candidate = candidates.find((item) => item.fits)
-  if (candidate) {
-    return {
-      x: Math.round(candidate.x),
-      y: Math.round(candidate.y),
-      width: resolvedWidth,
-      height: resolvedHeight,
-      placement: candidate.placement
-    }
-  }
-
-  const availableSpaces = [
-    { placement: 'above', space: Math.max(0, anchor.y - BUBBLE_GAP_ABOVE - minY), x: aboveX, y: aboveY },
-    { placement: 'below', space: Math.max(0, maxY - belowY), x: belowX, y: belowY },
-    { placement: 'right', space: Math.max(0, maxX - rightX), x: rightX, y: sideY },
-    { placement: 'left', space: Math.max(0, leftX - minX), x: leftX, y: sideY }
-  ].sort((a, b) => b.space - a.space)[0]
-  return {
-    x: Math.round(clamp(availableSpaces.x, minX, maxX)),
-    y: Math.round(clamp(availableSpaces.y, minY, maxY)),
-    width: resolvedWidth,
-    height: resolvedHeight,
-    placement: availableSpaces.placement
-  }
-}
-
-const normalizeMessagePayload = (payload = {}) => {
-  const text = String(payload.text || '').trim().replace(/\s+/g, ' ')
-  if (!text) return null
-  return {
-    text: text.slice(0, 1000),
-    source: String(payload.source || '').trim().slice(0, 120),
-    sourceSurface: String(payload.sourceSurface || payload.source || '').trim().slice(0, 120),
-    ttlMs: calculateBubbleTtlMs({ text, ttlMs: payload.ttlMs, source: payload.source }),
-    petPackId: String(payload.petPackId || '').trim(),
-    createdAt: typeof payload.createdAt === 'string' && payload.createdAt ? payload.createdAt : new Date().toISOString()
-  }
-}
-
-const classifyBubbleChatKind = ({ source } = {}) => {
-  const normalizedSource = String(source || '').trim()
-  if (
-    normalizedSource === 'ai' ||
-    normalizedSource.startsWith('ai:') ||
-    normalizedSource === 'pet' ||
-    normalizedSource.startsWith('pet-') ||
-    normalizedSource.startsWith('pet:')
-  ) {
-    return 'dialogue'
-  }
-  return 'notice'
-}
-
-const createBubbleItemId = ({ kind, source, createdAt, text }) => {
-  const seed = `${kind}:${source || ''}:${createdAt || ''}:${text || ''}`
-  let hash = 0
-  for (let index = 0; index < seed.length; index += 1) {
-    hash = ((hash << 5) - hash + seed.charCodeAt(index)) | 0
-  }
-  return `bubble:${kind}:${Math.abs(hash).toString(36)}`
-}
-
-const normalizeSourceLabel = ({ source = '' } = {}) => {
-  const normalizedSource = String(source || '').trim()
-  if (normalizedSource.startsWith('plugin:openpet.agent-awareness')) return 'Codex'
-  return ''
-}
-
-const createBubbleRequestId = () => `chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-
-const normalizeBubbleChatItem = (payload = {}) => {
-  const message = normalizeMessagePayload(payload)
-  if (!message) return null
-  const kind = payload.kind === 'dialogue' || payload.kind === 'notice'
-    ? payload.kind
-    : classifyBubbleChatKind({ source: message.source })
-  const role = ['user', 'pet', 'system'].includes(payload.role)
-    ? payload.role
-    : (kind === 'dialogue' ? 'pet' : 'system')
-  const createdAt = message.createdAt
-  return {
-    id: typeof payload.id === 'string' && payload.id ? payload.id : createBubbleItemId({ kind, source: message.source, createdAt, text: message.text }),
-    kind,
-    role,
-    text: message.text,
-    source: message.source || (kind === 'dialogue' ? 'ai' : 'pet'),
-    sourceLabel: normalizeSourceLabel({ source: message.source }),
-    sourceSurface: message.sourceSurface || message.source || (kind === 'dialogue' ? 'ai' : 'pet'),
-    createdAt,
-    conversationId: typeof payload.conversationId === 'string' ? payload.conversationId : '',
-    messageId: typeof payload.messageId === 'string' ? payload.messageId : '',
-    requestId: typeof payload.requestId === 'string' ? payload.requestId.slice(0, 120) : '',
-    status: ['sending', 'sent', 'failed'].includes(payload.status) ? payload.status : 'sent',
-    ttlMs: message.ttlMs,
-    petPackId: message.petPackId
-  }
-}
-
-const normalizeConversationMessage = (message = {}, index = 0) => {
-  if (!['user', 'assistant'].includes(message?.role)) return null
-  const text = String(message.content || '').trim().replace(/\s+/g, ' ')
-  if (!text) return null
-  const createdAt = typeof message.createdAt === 'string' && message.createdAt ? message.createdAt : new Date().toISOString()
-  return {
-    id: `dialogue:${message.id || index}`,
-    kind: 'dialogue',
-    role: message.role === 'user' ? 'user' : 'pet',
-    text: text.slice(0, 1000),
-    source: message.role === 'user' ? 'user' : 'ai',
-    createdAt,
-    conversationId: typeof message.conversationId === 'string' ? message.conversationId : '',
-    messageId: typeof message.id === 'string' ? message.id : '',
-    requestId: typeof message.requestId === 'string' ? message.requestId.slice(0, 120) : '',
-    status: 'sent'
-  }
-}
-
-const createDialogueItemsFromMessages = (messages = []) => (
-  (Array.isArray(messages) ? messages : [])
-    .map((message, index) => normalizeConversationMessage(message, index))
-    .filter(Boolean)
-    .slice(-MAX_DIALOGUE_ITEMS)
-)
-
-const sortBubbleItems = (items = []) => [...items].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
-const getLatestBubbleItem = (items = [], fallback = null) => items.at(-1) || fallback || null
-const getCurrentDialogueItems = (items = []) => (
-  (Array.isArray(items) ? items : [])
-    .filter((item) => item?.kind === 'dialogue' && item.text)
-    .slice(-MAX_DIALOGUE_ITEMS)
-)
-
-const createPendingUserItemId = () => `pending-user:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`
-const MAX_STREAM_PREVIEW_CHARS = 600
-
-const normalizePendingUserMessage = (payload = {}) => {
-  const text = String(payload.text || '').trim().replace(/\s+/g, ' ')
-  if (!text) return null
-  return {
-    id: typeof payload.id === 'string' && payload.id ? payload.id : createPendingUserItemId(),
-    text: text.slice(0, 1000),
-    createdAt: typeof payload.createdAt === 'string' && payload.createdAt ? payload.createdAt : new Date().toISOString(),
-    requestId: typeof payload.requestId === 'string' ? payload.requestId.slice(0, 120) : '',
-    status: ['queued', 'sending', 'pending-merge'].includes(payload.status) ? payload.status : 'queued'
-  }
-}
-
-const normalizeStreamState = (payload = {}) => {
-  const status = ['started', 'streaming', 'completed', 'canceled', 'failed'].includes(payload.status)
-    ? payload.status
-    : 'streaming'
-  const fullPartialReply = String(payload.partialReply || '')
-  const partialReply = fullPartialReply.slice(-MAX_STREAM_PREVIEW_CHARS)
-  return {
-    requestId: typeof payload.requestId === 'string' ? payload.requestId.slice(0, 120) : '',
-    conversationId: typeof payload.conversationId === 'string' ? payload.conversationId.slice(0, 240) : '',
-    petPackId: typeof payload.petPackId === 'string' ? payload.petPackId.slice(0, 160) : '',
-    entrypoint: typeof payload.entrypoint === 'string' ? payload.entrypoint.slice(0, 80) : '',
-    status,
-    partialReply,
-    partialReplyChars: Number.isFinite(Number(payload.partialReplyChars)) ? Number(payload.partialReplyChars) : fullPartialReply.length,
-    chunkCount: Number.isFinite(Number(payload.chunkCount)) ? Number(payload.chunkCount) : 0,
-    canCancel: payload.canCancel === true && (status === 'started' || status === 'streaming'),
-    errorMessage: typeof payload.errorMessage === 'string' ? payload.errorMessage.slice(0, 240) : ''
-  }
-}
-
-const isActiveStreamState = (streaming = {}) => (
-  streaming?.status === 'started' || streaming?.status === 'streaming'
-)
-
-const createPendingBubbleItem = (pendingMessage = {}) => ({
-  id: pendingMessage.id,
-  kind: 'dialogue',
-  role: 'user',
-  text: pendingMessage.text,
-  source: 'user',
-  sourceSurface: 'bubble-chat',
-  createdAt: pendingMessage.createdAt,
-  conversationId: '',
-  messageId: '',
-  requestId: pendingMessage.requestId || '',
-  status: pendingMessage.status === 'pending-merge'
-    ? 'failed'
-    : (pendingMessage.status === 'sending' ? 'sending' : 'sent'),
-  flowState: pendingMessage.status
-})
-
-const estimateBubbleHeight = (state = {}) => {
-  if (state.mode === 'speech') {
-    const visualLength = Array.from(String(state.message?.text || '')).reduce((total, character) => {
-      if (/\s/.test(character)) return total + 0.3
-      return total + (character.codePointAt(0) > 0x2e7f ? 1 : 0.55)
-    }, 0)
-    const lineCount = Math.max(1, Math.ceil(visualLength / 28))
-    return clamp(68 + lineCount * 22, 90, MAX_BUBBLE_HEIGHT - 20)
-  }
-  const items = Array.isArray(state.items) ? state.items : []
-  const estimatedItemsHeight = items.slice(-8).reduce((total, item) => {
-    const text = String(item?.text || '')
-    const estimatedLines = Math.max(1, Math.ceil(text.length / 14))
-    const baseHeight = item?.kind === 'notice' ? 30 : 36
-    return total + baseHeight + (estimatedLines - 1) * 18
-  }, 0)
-  const waitingExtra = state.awaitingReply || state.error ? 30 : 0
-  const composerHeight = 72
-  const verticalGaps = items.length > 0 ? Math.min(items.length, 8) * 8 : 8
-  return clamp(estimatedItemsHeight + waitingExtra + composerHeight + verticalGaps, MIN_BUBBLE_HEIGHT, MAX_BUBBLE_HEIGHT)
-}
-
-const buildBubbleChatItems = ({ conversationMessages = [], noticeItems = [] } = {}) => {
-  const dialogueItems = createDialogueItemsFromMessages(conversationMessages)
-  const notices = (Array.isArray(noticeItems) ? noticeItems : [])
-    .map((item) => normalizeBubbleChatItem({ ...item, kind: 'notice', role: item.role || 'system' }))
-    .filter(Boolean)
-    .slice(-MAX_NOTICE_ITEMS)
-  return sortBubbleItems([...dialogueItems, ...notices])
-}
-
-const createManualOpenMessage = () => ({
-  kind: 'dialogue',
-  role: 'pet',
-  text: MANUAL_OPEN_PROMPT,
-  source: 'Pet',
-  ttlMs: 0,
-  petPackId: '',
-  createdAt: new Date().toISOString()
-})
 
 const createPetBubbleChatWindowManager = ({
   getPetWindow = () => null,
@@ -572,37 +227,26 @@ const createPetBubbleChatWindowManager = ({
   }
 
   const resolveVoiceUtterance = (message, rawRequestId = '') => {
-    if (!message || message.role === 'user' || !message.text) return null
-    const companion = normalizeCompanionSettings(settingsService.get?.()?.companion)
-    if (!companion.enabled || !companion.voice?.enabled || isWithinQuietHours(companion)) return null
-    const text = String(message.text || '').trim().slice(0, 240)
-    if (!text) return null
-    const rawId = String(rawRequestId || message.id || `${Date.now()}`).replace(/[^a-zA-Z0-9:_-]/g, '-').slice(0, 110)
-    const signalId = `voice:${rawId || Date.now()}`
+    const resolved = normalizeVoiceUtterancePayload({
+      message,
+      rawRequestId,
+      companionSettings: settingsService.get?.()?.companion
+    })
+    if (!resolved) return null
     if (typeof companionAudioLeaseService?.request === 'function') {
       releaseActiveVoiceLease()
-      const safeSource = String(message.source || 'pet-speech').replace(/[^a-zA-Z0-9:_-]/g, '-').slice(0, 63) || 'pet-speech'
       try {
-        const decision = companionAudioLeaseService.request({
-          ownerId: 'pet-bubble-chat',
-          role: 'desktop-pet',
-          source: safeSource,
-          clipId: 'tts-utterance',
-          signalId,
-          durationMs: clamp(Math.max(2000, text.length * 160), 2000, 30000)
-        })
+        const decision = companionAudioLeaseService.request(resolved.leaseRequest)
         if (!decision?.granted) return null
-        activeVoiceLease = { ownerId: 'pet-bubble-chat', signalId }
+        activeVoiceLease = {
+          ownerId: resolved.leaseRequest.ownerId,
+          signalId: resolved.leaseRequest.signalId
+        }
       } catch (_) {
         return null
       }
     }
-    return {
-      id: signalId,
-      text,
-      language: companion.voice.language,
-      volume: companion.voice.volume
-    }
+    return resolved.utterance
   }
 
   const hide = ({ source = 'pet-bubble-chat' } = {}) => {
@@ -638,8 +282,6 @@ const createPetBubbleChatWindowManager = ({
     if (shouldHoldForStreaming()) return 'streaming'
     return ''
   }
-
-  const getDialogueVisibilityKey = (item = {}) => item.messageId || item.id || `${item.role}:${item.createdAt}:${item.text}`
 
   const markDialogueVisibility = (items = []) => {
     const now = Date.now()
@@ -697,7 +339,6 @@ const createPetBubbleChatWindowManager = ({
   // Entries are keyed by message text and were only ever flipped to hidden —
   // never deleted — so the Map grew without bound across a long-lived session.
   // Drop keys that no longer map to any current item (FIFO cap as backstop).
-  const MAX_DIALOGUE_VISIBILITY_ENTRIES = 600
   const evictStaleDialogueVisibility = (items = []) => {
     const liveKeys = new Set()
     for (const item of items) {
@@ -797,10 +438,10 @@ const createPetBubbleChatWindowManager = ({
 
   const getPetBounds = () => {
     const petWindow = getPetWindow()
-    return getPetVisibleBounds(petWindow)
+    return getPetVisibleBounds(petWindow, PET_VIEWPORT)
   }
 
-  const getPetLogDetails = () => getPetAnchorDetails(getPetWindow())
+  const getPetLogDetails = () => getPetAnchorDetails(getPetWindow(), PET_VIEWPORT)
 
   const applyWindowBounds = (bounds) => {
     if (!bubbleWindow || bubbleWindow.isDestroyed?.() || !bounds) return
@@ -829,44 +470,34 @@ const createPetBubbleChatWindowManager = ({
     if (!bubbleWindow || bubbleWindow.isDestroyed?.()) return getState()
     const petBounds = getPetBounds()
     const height = estimateBubbleHeight(state)
-    const anchoredBounds = resolveBubbleBounds({
+    const {
+      bounds: nextBounds,
+      placement: nextPlacement,
+      anchorMode: nextAnchorMode,
+      petMoved,
+      reanchored
+    } = resolveSyncedBubbleLayout({
       petBounds,
       workArea: getWorkAreaForPetBounds(screen, petBounds),
+      anchorMode: state.anchorMode,
+      currentWindowBounds: bubbleWindow.getBounds?.(),
+      lastPetBoundsSnapshot,
       width: DEFAULT_BUBBLE_WIDTH,
       height
     })
-    const petMoved = !samePetBounds(petBounds, lastPetBoundsSnapshot)
-    const shouldPreserveDetachedPosition =
-      state.anchorMode === BUBBLE_ANCHOR_MODE.DETACHED_TEMPORARY &&
-      !petMoved
-    let nextBounds = anchoredBounds
-    let nextPlacement = anchoredBounds.placement
-    let nextAnchorMode = state.anchorMode
 
-    if (shouldPreserveDetachedPosition) {
-      const currentBounds = normalizePetBounds(bubbleWindow.getBounds?.())
-      if (currentBounds) {
-        nextBounds = {
-          ...anchoredBounds,
-          x: currentBounds.x,
-          y: currentBounds.y
-        }
-        nextPlacement = 'detached-temporary'
-      }
-    } else if (state.anchorMode === BUBBLE_ANCHOR_MODE.DETACHED_TEMPORARY) {
-      nextAnchorMode = BUBBLE_ANCHOR_MODE.ANCHORED
-      nextPlacement = anchoredBounds.placement
+    if (reanchored) {
       recordLog({
         level: 'debug',
         event: 'pet-bubble-chat.window.reanchored',
         message: 'Pet bubble chat window re-anchored to pet',
         details: getStateLogDetails({
           reason: petMoved ? 'pet-moved' : 'manual-reanchor',
-          x: anchoredBounds.x,
-          y: anchoredBounds.y,
-          width: anchoredBounds.width,
-          height: anchoredBounds.height,
-          placement: anchoredBounds.placement,
+          x: nextBounds.x,
+          y: nextBounds.y,
+          width: nextBounds.width,
+          height: nextBounds.height,
+          placement: nextBounds.placement,
           anchorProfile: BUBBLE_ANCHOR_PROFILE,
           ...getPetLogDetails()
         })
@@ -884,20 +515,12 @@ const createPetBubbleChatWindowManager = ({
     if (!Number.isFinite(x) || !Number.isFinite(y)) return getState()
     const currentBounds = normalizePetBounds(bubbleWindow.getBounds?.()) || state.bounds || calculateBounds()
     const petBounds = getPetBounds()
-    const targetX = Math.round(x)
-    const targetY = Math.round(y)
-    const targetDisplay = typeof screen?.getDisplayNearestPoint === 'function'
-      ? screen.getDisplayNearestPoint({ x: targetX, y: targetY })
-      : (typeof screen?.getDisplayMatching === 'function'
-          ? screen.getDisplayMatching({ ...currentBounds, x: targetX, y: targetY })
-          : screen?.getPrimaryDisplay?.())
-    const nextBounds = clampBubbleWindowPosition({
-      bounds: {
-        ...currentBounds,
-        x: targetX,
-        y: targetY
-      },
-      workArea: targetDisplay?.workArea || getWorkAreaForPetBounds(screen, petBounds)
+    const nextBounds = resolveDraggedBubbleBounds({
+      currentBounds,
+      x,
+      y,
+      screenService: screen,
+      petBounds
     })
     applyWindowBounds(nextBounds)
     lastPetBoundsSnapshot = petBounds
@@ -1093,14 +716,8 @@ const createPetBubbleChatWindowManager = ({
     reason = 'manual'
   } = {}) => {
     lastConversationMessages = Array.isArray(conversationMessages) ? [...conversationMessages] : []
-    const normalizedNotices = (Array.isArray(noticeItems) ? noticeItems : [])
-      .map((item) => normalizeBubbleChatItem({ ...item, kind: 'notice', role: item.role || 'system' }))
-      .filter(Boolean)
-      .slice(-MAX_NOTICE_BUFFER_ITEMS)
-    const normalizedTransientDialogues = (Array.isArray(transientDialogueItems) ? transientDialogueItems : [])
-      .map((item) => normalizeBubbleChatItem({ ...item, kind: 'dialogue', role: item.role || 'pet' }))
-      .filter(Boolean)
-      .slice(-MAX_DIALOGUE_ITEMS)
+    const normalizedNotices = normalizeNoticeItems(noticeItems)
+    const normalizedTransientDialogues = normalizeTransientDialogueItems(transientDialogueItems)
     const dialogueItems = sortBubbleItems([
       ...createDialogueItemsFromMessages(lastConversationMessages),
       ...normalizedTransientDialogues
@@ -1161,7 +778,7 @@ const createPetBubbleChatWindowManager = ({
     const item = normalizeBubbleChatItem(payload)
     if (!item) return getState()
     if (item.kind === 'notice') {
-      const noticeItems = [...state.noticeItems, item].slice(-MAX_NOTICE_BUFFER_ITEMS)
+      const noticeItems = appendNoticeItem(state.noticeItems, item)
       patchState({ message: { ...item, ttlMs: item.ttlMs }, noticeItems })
       const nextState = rebuildItems({
         conversationMessages: lastConversationMessages,
@@ -1184,10 +801,7 @@ const createPetBubbleChatWindowManager = ({
       return nextState
     }
     if (item.source !== 'ai') {
-      const transientDialogueItems = [
-        ...state.transientDialogueItems.filter((existing) => existing.id !== item.id),
-        item
-      ].slice(-MAX_DIALOGUE_ITEMS)
+      const transientDialogueItems = upsertTransientDialogueItem(state.transientDialogueItems, item)
       patchState({
         transientDialogueItems,
         message: { ...item, ttlMs: item.ttlMs }
@@ -1330,12 +944,7 @@ const createPetBubbleChatWindowManager = ({
   }
 
   const setSendingState = ({ sending = false, lastUserMessage = null, error = '' } = {}) => {
-    const normalizedUserMessage = lastUserMessage && typeof lastUserMessage === 'object'
-      ? {
-          text: String(lastUserMessage.text || '').trim().slice(0, 1000),
-          createdAt: typeof lastUserMessage.createdAt === 'string' && lastUserMessage.createdAt ? lastUserMessage.createdAt : new Date().toISOString()
-        }
-      : state.lastUserMessage
+    const normalizedUserMessage = normalizeLastUserMessage(lastUserMessage, state.lastUserMessage)
     patchState({
       sending: Boolean(sending),
       awaitingReply: Boolean(sending) || state.pendingUserMessages.some((item) => item.status === 'queued' || item.status === 'sending'),
