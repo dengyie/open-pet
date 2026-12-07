@@ -106,9 +106,87 @@ async function readJsonBody(request) {
 	}
 }
 
+const PUBLIC_HEADER_NAMES = Object.freeze([
+	"content-type",
+	"content-length",
+	"cache-control",
+	"etag",
+	"last-modified",
+	"location",
+	"date",
+	"x-request-id",
+])
+
+const PRIVATE_SETTINGS_SECTIONS = new Set([
+	"ai",
+	"models",
+	"localHttp",
+	"plugins",
+	"secrets",
+	"auth",
+	"credentials",
+	"tokens",
+])
+const SENSITIVE_SETTINGS_KEY_PATTERN = /(?:api.?key|authorization|password|secret|token)/i
+
+function sanitizePublicSettingsValue(value, seen = new WeakSet()) {
+	if (value === null || typeof value !== "object") return value
+	if (seen.has(value)) return undefined
+	seen.add(value)
+	try {
+		if (Array.isArray(value)) {
+			return value.map((entry) => sanitizePublicSettingsValue(entry, seen))
+		}
+		const output = {}
+		for (const [key, entry] of Object.entries(value)) {
+			if (SENSITIVE_SETTINGS_KEY_PATTERN.test(key)) continue
+			const sanitized = sanitizePublicSettingsValue(entry, seen)
+			if (sanitized !== undefined) output[key] = sanitized
+		}
+		return output
+	} finally {
+		seen.delete(value)
+	}
+}
+
+function publicSettingsSnapshot(snapshot) {
+	if (!isRecord(snapshot)) return {}
+	if (isRecord(snapshot.values)) {
+		const publicValues = {}
+		for (const [key, value] of Object.entries(snapshot.values)) {
+			if (PRIVATE_SETTINGS_SECTIONS.has(key) || SENSITIVE_SETTINGS_KEY_PATTERN.test(key)) continue
+			const sanitized = sanitizePublicSettingsValue(value)
+			if (sanitized !== undefined) publicValues[key] = sanitized
+		}
+		return {
+			...(snapshot.version === undefined ? {} : { version: snapshot.version }),
+			values: publicValues,
+		}
+	}
+	return sanitizePublicSettingsValue(snapshot)
+}
+
 function publicHeaders(headers) {
-	if (!headers || typeof headers.entries !== "function") return {}
-	return Object.fromEntries(headers.entries())
+	if (!headers || typeof headers !== "object") return {}
+	if (typeof headers.entries === "function") return Object.fromEntries(headers.entries())
+	const result = {}
+	for (const [key, value] of Object.entries(headers)) {
+		if (typeof value === "function") continue
+		const name = String(key).toLowerCase()
+		if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+			result[name] = String(value)
+		} else if (Array.isArray(value)) {
+			result[name] = value.map(String).join(", ")
+		}
+	}
+	if (typeof headers.get === "function") {
+		for (const name of PUBLIC_HEADER_NAMES) {
+			if (Object.hasOwn(result, name)) continue
+			const value = headers.get(name)
+			if (typeof value === "string" && value !== "") result[name] = value
+		}
+	}
+	return result
 }
 
 export function createPluginRuntimeServer({ shell, plugins, settings, jobs, network, logs, creator, creatorStudioRepairToken, logger, now = Date.now } = {}) {
@@ -230,7 +308,7 @@ export function createPluginRuntimeServer({ shell, plugins, settings, jobs, netw
 			case "creator:hatch-pet-evaluate":
 				return { ok: true, result: await requireMethod(creator, "hatchPetEvaluate", "Creator hatch-pet evaluation is unavailable")(pluginId, body, { signal, ...(actionEvaluatorRetry ? { actionEvaluatorRetry } : {}) }) }
 			case "settings:read":
-				return requireMethod(settings, "read", "Settings service is unavailable")()
+				return publicSettingsSnapshot(requireMethod(settings, "read", "Settings service is unavailable")())
 			case "logs:write": {
 				const message = sanitizeLogText(body.message, { maxChars: 240 })
 				if (!message) throw new ApiError("VALIDATION_FAILED", "Plugin log message is required")

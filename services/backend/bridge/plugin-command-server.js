@@ -219,7 +219,18 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 				sendJson(response, 404, { ok: false, error: "Not found" })
 				return
 			}
-			const [, pluginId, command, runId, pathname] = match
+			const [, rawPluginId, rawCommand, rawRunId, pathname] = match
+			let pluginId
+			let command
+			let runId
+			try {
+				pluginId = decodeURIComponent(rawPluginId)
+				command = decodeURIComponent(rawCommand)
+				runId = decodeURIComponent(rawRunId)
+			} catch {
+				sendJson(response, 404, { ok: false, error: "Not found" })
+				return
+			}
 			const runtime = runtimes.get(runId)
 			const bearer = String(request.headers.authorization ?? "").match(/^Bearer\s+(.+)$/i)?.[1] ?? ""
 			if (!runtime || runtime.pluginId !== pluginId || runtime.command !== command || !tokensEqual(bearer, runtime.token)) {
@@ -377,8 +388,9 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 		if (!definition?.manifest) throw new ApiError("NOT_FOUND", "Plugin not found", { details: { pluginId: normalizedPluginId } })
 		const commandEntry = definition.manifest.entries?.commands?.find((entry) => entry.id === normalizedCommand)
 		if (!commandEntry) throw new ApiError("NOT_FOUND", "Plugin command not found", { details: { pluginId: normalizedPluginId, command: normalizedCommand } })
-		const launch = resolvePluginProcessLaunch(commandEntry.command)
-		const cwd = resolveCwd(definition.manifest, commandEntry.cwd || ".", "command")
+		const platformOverride = commandEntry.platforms?.[process.platform] ?? {}
+		const launch = resolvePluginProcessLaunch(platformOverride.command || commandEntry.command)
+		const cwd = resolveCwd(definition.manifest, platformOverride.cwd || commandEntry.cwd || ".", "command")
 		if (typeof plugins.runtimeDirs !== "function") {
 			throw new ApiError("BACKEND_UNAVAILABLE", "Plugin runtime directories are unavailable")
 		}
@@ -458,8 +470,9 @@ export function createPluginCommandServer({ plugins, jobs, logger, processLedger
 		}
 		runtimes.set(runId, { pluginId: normalizedPluginId, command: normalizedCommand, token: bridgeToken, actionImageRetry, actionEvaluatorRetry })
 		appendLog({ pluginId: normalizedPluginId, level: "info", message: `Command ${normalizedCommand} started` })
-		const timeoutMs = Number.isFinite(Number(commandEntry.timeoutMs))
-			? Math.max(0, Number(commandEntry.timeoutMs))
+		const rawTimeoutMs = platformOverride.timeoutMs ?? commandEntry.timeoutMs
+		const timeoutMs = Number.isFinite(Number(rawTimeoutMs))
+			? Math.max(0, Number(rawTimeoutMs))
 			: DEFAULT_TIMEOUT_MS
 
 		const run = { pluginId: normalizedPluginId, runId, child, done: null }

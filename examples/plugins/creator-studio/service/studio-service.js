@@ -19,6 +19,40 @@ const { canResumeRunningMirrorPackaging, hasRejectedRunningPair, readActionCheck
 
 const SAFE_FRAME_FILE_PATTERN = /^\d{4}\.png$/
 const OFFICIAL_FULL_PET_ACTION_ID_SET = new Set(OFFICIAL_FULL_PET_ACTION_IDS)
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+const parseLoopbackHostHeader = (value) => {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || /[\s/@\\?#]/.test(trimmed)) return null
+  try {
+    const parsed = new URL(`http://${trimmed}`)
+    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return null
+    const hostname = parsed.hostname.toLowerCase()
+    if (!LOOPBACK_HOSTS.has(hostname)) return null
+    return { hostname, host: parsed.host.toLowerCase(), port: parsed.port || '' }
+  } catch {
+    return null
+  }
+}
+
+const isAllowedLoopbackOrigin = (originValue, hostInfo) => {
+  if (typeof originValue !== 'string') return false
+  const trimmed = originValue.trim()
+  if (!trimmed || trimmed.endsWith('/')) return false
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:') return false
+    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return false
+    const hostname = parsed.hostname.toLowerCase()
+    if (!LOOPBACK_HOSTS.has(hostname)) return false
+    if (hostInfo && parsed.host.toLowerCase() !== hostInfo.host) return false
+    return true
+  } catch {
+    return false
+  }
+}
 
 const sendJson = (response, statusCode, body) => {
   response.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
@@ -2122,13 +2156,58 @@ const handlePost = async ({ request, response, dataDir, url }) => {
 }
 
 const createCreatorStudioServer = ({ dataDir, dashboardPath }) => http.createServer(async (request, response) => {
-  const url = new URL(request.url, 'http://127.0.0.1')
+  const hostHeader = request.headers.host
+  let hostInfo = null
+  if (hostHeader !== undefined) {
+    hostInfo = parseLoopbackHostHeader(hostHeader)
+    if (!hostInfo) {
+      sendJson(response, 403, { ok: false, error: 'Forbidden host' })
+      return
+    }
+  }
+  let url
+  try {
+    url = new URL(request.url || '/', 'http://127.0.0.1')
+  } catch {
+    sendJson(response, 400, { ok: false, error: 'Invalid request URL' })
+    return
+  }
+  if (url.origin !== 'http://127.0.0.1') {
+    sendJson(response, 403, { ok: false, error: 'Forbidden request target' })
+    return
+  }
+  const method = String(request.method || 'GET').toUpperCase()
+  if (MUTATING_METHODS.has(method)) {
+    const secFetchSite = String(request.headers['sec-fetch-site'] || '').trim().toLowerCase()
+    if (secFetchSite === 'cross-site') {
+      sendJson(response, 403, { ok: false, error: 'Cross-site mutating requests are forbidden' })
+      return
+    }
+    if (request.headers.origin !== undefined && !isAllowedLoopbackOrigin(request.headers.origin, hostInfo)) {
+      sendJson(response, 403, { ok: false, error: 'Cross-origin mutating requests are forbidden' })
+      return
+    }
+    const contentType = typeof request.headers['content-type'] === 'string'
+      ? request.headers['content-type'].trim().toLowerCase()
+      : ''
+    if (!/^application\/json(?:\s*;|$)/.test(contentType)) {
+      sendJson(response, 415, { ok: false, error: 'Content-Type must be application/json' })
+      return
+    }
+  }
   if (url.pathname === '/health') {
     sendJson(response, 200, { ok: true, service: 'creator-studio' })
     return
   }
-  if (request.method === 'POST') {
+  if (method === 'POST') {
     if (await handlePost({ request, response, dataDir, url })) return
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    sendJson(response, url.pathname.startsWith('/api/') ? 404 : 405, {
+      ok: false,
+      error: url.pathname.startsWith('/api/') ? 'Not found' : 'Method not allowed'
+    })
+    return
   }
   if (url.pathname === '/api/runs') {
     recoverStaleGeneratingRuns({ dataDir })

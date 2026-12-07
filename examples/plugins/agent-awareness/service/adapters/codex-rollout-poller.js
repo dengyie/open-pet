@@ -3,7 +3,7 @@ const os = require('os')
 const path = require('path')
 const crypto = require('crypto')
 const { toProjectLabel } = require('./codex')
-const { readGitSummary } = require('../git-summary')
+const { readGitSummary, readGitSummaryAsync } = require('../git-summary')
 const { normalizeUsageSummary } = require('../usage-summary')
 
 const DEFAULT_SCAN_INTERVAL_MS = 3000
@@ -230,6 +230,27 @@ const normalizeCodexRolloutUsage = (payload, source = payload) => {
   return normalizeUsageSummary({ ...usage, contextWindow })
 }
 
+const createProjectGitEvent = ({ filePath, record, sessionMeta = {}, fallbackTimestamp, git }) => {
+  if (!git) return null
+  const payload = record?.payload || {}
+  const cwd = payload.cwd || sessionMeta.cwd || ''
+  const projectLabel = git.repository || toProjectLabel(cwd || sessionMeta.cwd || '')
+  return {
+    sessionId: sessionMeta.id || filePath,
+    type: 'project.git',
+    status: 'working',
+    message: 'Codex project git metadata updated.',
+    projectLabel,
+    git,
+    summary: {
+      title: git.branch && projectLabel ? `${projectLabel} on ${git.branch}` : projectLabel,
+      currentStep: 'project.git',
+      recentProgressHint: git.dirty ? `${git.dirtyCount || 0} changed files` : 'Working tree clean'
+    },
+    timestamp: toIso(record.timestamp, fallbackTimestamp)
+  }
+}
+
 const createEventFromRecord = ({
   filePath,
   record,
@@ -256,22 +277,7 @@ const createEventFromRecord = ({
     } catch (_) {
       git = null
     }
-    if (!git) return null
-    const projectLabel = git.repository || toProjectLabel(cwd || sessionMeta.cwd || '')
-    return {
-      sessionId: sessionMeta.id || filePath,
-      type: 'project.git',
-      status: 'working',
-      message: 'Codex project git metadata updated.',
-      projectLabel,
-      git,
-      summary: {
-        title: git.branch && projectLabel ? `${projectLabel} on ${git.branch}` : projectLabel,
-        currentStep: 'project.git',
-        recentProgressHint: git.dirty ? `${git.dirtyCount || 0} changed files` : 'Working tree clean'
-      },
-      timestamp: toIso(record.timestamp, fallbackTimestamp)
-    }
+    return createProjectGitEvent({ filePath, record, sessionMeta, fallbackTimestamp, git })
   }
   if (
     (record?.type === 'event_msg' && payload.type === 'token_count') ||
@@ -415,11 +421,67 @@ const createEventFromRecord = ({
   return null
 }
 
+const createEventFromRecordAsync = async ({
+  filePath,
+  record,
+  sessionMeta = {},
+  fallbackTimestamp,
+  gitSummaryProvider = ({ cwd }) => readGitSummaryAsync({ cwd })
+}) => {
+  if (record?.type === 'turn_context') {
+    const payload = record?.payload || {}
+    const cwd = payload.cwd || sessionMeta.cwd || ''
+    let git = null
+    try {
+      git = await gitSummaryProvider({ cwd, record, sessionMeta })
+    } catch (_) {
+      git = null
+    }
+    return createProjectGitEvent({ filePath, record, sessionMeta, fallbackTimestamp, git })
+  }
+  return createEventFromRecord({ filePath, record, sessionMeta, fallbackTimestamp })
+}
+
+const createInspectionState = () => ({
+  events: [],
+  malformedRecordKeys: [],
+  unknownRecordKeys: [],
+  ignoredContentRecordKeys: [],
+  ignoredMetadataRecordKeys: [],
+  unsupportedLifecycleRecordKeys: [],
+  sessionMeta: {},
+  fallbackTimestamp: Date.now()
+})
+
+const recordIgnoredLine = (state, { record, recordKey }) => {
+  const ignored = classifyIgnoredRecord({ record })
+  if (ignored.bucket === 'ignoredContent') state.ignoredContentRecordKeys.push(recordKey)
+  else if (ignored.bucket === 'ignoredMetadata') state.ignoredMetadataRecordKeys.push(recordKey)
+  else if (ignored.bucket === 'unsupportedLifecycle') state.unsupportedLifecycleRecordKeys.push(recordKey)
+  else state.unknownRecordKeys.push(recordKey)
+}
+
+const finalizeInspection = (state) => ({
+  events: state.events.map(({ event }) => event),
+  eventRecordKeys: state.events.map(({ recordKey }) => recordKey),
+  ignoredContentRecordKeys: state.ignoredContentRecordKeys,
+  ignoredMetadataRecordKeys: state.ignoredMetadataRecordKeys,
+  malformedRecordKeys: state.malformedRecordKeys,
+  unknownRecordKeys: state.unknownRecordKeys,
+  unsupportedLifecycleRecordKeys: state.unsupportedLifecycleRecordKeys
+})
+
 const readRolloutEvents = ({
   filePath,
   maxLines = DEFAULT_MAX_LINES,
   gitSummaryProvider
 } = {}) => inspectRolloutFile({ filePath, maxLines, gitSummaryProvider }).events
+
+const readRolloutEventsAsync = async ({
+  filePath,
+  maxLines = DEFAULT_MAX_LINES,
+  gitSummaryProvider
+} = {}) => (await inspectRolloutFileAsync({ filePath, maxLines, gitSummaryProvider })).events
 
 const inspectRolloutFile = ({
   filePath,
@@ -427,52 +489,77 @@ const inspectRolloutFile = ({
   gitSummaryProvider
 } = {}) => {
   const lines = readTailLines({ filePath, maxLines })
-  const events = []
-  const malformedRecordKeys = []
-  const unknownRecordKeys = []
-  const ignoredContentRecordKeys = []
-  const ignoredMetadataRecordKeys = []
-  const unsupportedLifecycleRecordKeys = []
-  let sessionMeta = {}
-  const fallbackTimestamp = Date.now()
+  const state = createInspectionState()
 
   for (const line of lines) {
     const recordKey = getRecordKey({ filePath, line })
     const record = safeParse(line)
     if (!record) {
-      malformedRecordKeys.push(recordKey)
+      state.malformedRecordKeys.push(recordKey)
       continue
     }
     if (record.type === 'session_meta') {
-      sessionMeta = {
+      state.sessionMeta = {
         id: record.payload?.id || filePath,
         cwd: record.payload?.cwd || ''
       }
     }
-    const event = createEventFromRecord({ filePath, record, sessionMeta, fallbackTimestamp, gitSummaryProvider })
+    const event = createEventFromRecord({
+      filePath,
+      record,
+      sessionMeta: state.sessionMeta,
+      fallbackTimestamp: state.fallbackTimestamp,
+      gitSummaryProvider
+    })
     if (event) {
-      events.push({ event, recordKey })
+      state.events.push({ event, recordKey })
       continue
     }
-    const ignored = classifyIgnoredRecord({ record })
-    if (ignored.bucket === 'ignoredContent') ignoredContentRecordKeys.push(recordKey)
-    else if (ignored.bucket === 'ignoredMetadata') ignoredMetadataRecordKeys.push(recordKey)
-    else if (ignored.bucket === 'unsupportedLifecycle') unsupportedLifecycleRecordKeys.push(recordKey)
-    else unknownRecordKeys.push(recordKey)
+    recordIgnoredLine(state, { record, recordKey })
   }
 
-  return {
-    events: events.map(({ event }) => event),
-    eventRecordKeys: events.map(({ recordKey }) => recordKey),
-    ignoredContentRecordKeys,
-    ignoredMetadataRecordKeys,
-    malformedRecordKeys,
-    unknownRecordKeys,
-    unsupportedLifecycleRecordKeys
-  }
+  return finalizeInspection(state)
 }
 
-const MAX_SEEN_KEYS = 2_000
+const inspectRolloutFileAsync = async ({
+  filePath,
+  maxLines = DEFAULT_MAX_LINES,
+  gitSummaryProvider
+} = {}) => {
+  const lines = readTailLines({ filePath, maxLines })
+  const state = createInspectionState()
+
+  for (const line of lines) {
+    const recordKey = getRecordKey({ filePath, line })
+    const record = safeParse(line)
+    if (!record) {
+      state.malformedRecordKeys.push(recordKey)
+      continue
+    }
+    if (record.type === 'session_meta') {
+      state.sessionMeta = {
+        id: record.payload?.id || filePath,
+        cwd: record.payload?.cwd || ''
+      }
+    }
+    const event = await createEventFromRecordAsync({
+      filePath,
+      record,
+      sessionMeta: state.sessionMeta,
+      fallbackTimestamp: state.fallbackTimestamp,
+      gitSummaryProvider
+    })
+    if (event) {
+      state.events.push({ event, recordKey })
+      continue
+    }
+    recordIgnoredLine(state, { record, recordKey })
+  }
+
+  return finalizeInspection(state)
+}
+
+const MAX_SEEN_KEYS = 8192
 const MAX_INSPECTION_CACHE_ENTRIES = 128
 
 const addBoundedKey = (set, key, limit = MAX_SEEN_KEYS) => {
@@ -523,7 +610,7 @@ const createCodexRolloutPoller = ({
     let scanned = 0
     let emitted = 0
     const scanGitCache = new Map()
-    const cachedGitSummaryProvider = ({ cwd, record, sessionMeta }) => {
+    const cachedGitSummaryProvider = async ({ cwd, record, sessionMeta }) => {
       const cacheKey = String(cwd || '')
       if (scanGitCache.has(cacheKey)) {
         const entry = scanGitCache.get(cacheKey)
@@ -532,8 +619,8 @@ const createCodexRolloutPoller = ({
       }
       try {
         const value = typeof gitSummaryProvider === 'function'
-          ? gitSummaryProvider({ cwd, record, sessionMeta })
-          : readGitSummary({ cwd })
+          ? await gitSummaryProvider({ cwd, record, sessionMeta })
+          : await readGitSummaryAsync({ cwd })
         scanGitCache.set(cacheKey, { value })
         return value
       } catch (error) {
@@ -556,7 +643,7 @@ const createCodexRolloutPoller = ({
         if (cachedInspection && cachedInspection.mtimeMs === fileStat.mtimeMs && cachedInspection.size === fileStat.size) {
           inspection = cachedInspection.inspection
         } else {
-          inspection = inspectRolloutFile({ filePath: file.filePath, maxLines, gitSummaryProvider: cachedGitSummaryProvider })
+          inspection = await inspectRolloutFileAsync({ filePath: file.filePath, maxLines, gitSummaryProvider: cachedGitSummaryProvider })
           inspectionCache.delete(file.filePath)
           inspectionCache.set(file.filePath, {
             mtimeMs: fileStat.mtimeMs,
@@ -585,7 +672,7 @@ const createCodexRolloutPoller = ({
           if (addBoundedKey(seenUnknown, unknownKey)) unknownRecordCount += 1
         }
         for (const [index, event] of inspection.events.entries()) {
-          const key = `${file.filePath}:${inspection.eventRecordKeys[index] || `${event.type}:${event.timestamp}`}`
+          const key = inspection.eventRecordKeys[index] || `${file.filePath}:${event.type}:${event.timestamp}`
           if (!addBoundedKey(seen, key)) continue
           emitted += 1
           await onEvent(event, { initial, eventId: key })
@@ -634,10 +721,13 @@ const createCodexRolloutPoller = ({
 }
 
 module.exports = {
+  MAX_SEEN_KEYS,
   classifyIgnoredRecord,
   createCodexRolloutPoller,
   inspectRolloutFile,
+  inspectRolloutFileAsync,
   listRolloutFiles,
   readRolloutEvents,
+  readRolloutEventsAsync,
   resolveCodexHome
 }

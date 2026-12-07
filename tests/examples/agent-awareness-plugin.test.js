@@ -1007,8 +1007,8 @@ test('agent awareness server serves health and notifies pet only for incremental
     installed: false,
     mode: 'not-installed',
     planAvailable: false,
-    tokenConfigured: false,
-    ingestAuthRequired: false
+    tokenConfigured: true,
+    ingestAuthRequired: true
   })
   assert.equal(health.diagnostics.sessionCount, 1)
   assert.equal(health.diagnostics.activeSessionCount, 0)
@@ -1051,6 +1051,7 @@ test('agent awareness HTTP ingestion stays successful and deduplicates after bri
 
   await service.start(0)
   const port = service.server.address().port
+  const token = fs.readFileSync(path.join(dataDir, TOKEN_FILE), 'utf-8').trim()
   const payload = {
     eventId: 'delivery-42',
     sessionId: 'raw-session-idempotent',
@@ -1061,13 +1062,19 @@ test('agent awareness HTTP ingestion stays successful and deduplicates after bri
   }
   const firstResponse = await fetch(`http://127.0.0.1:${port}/api/events`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    },
     body: JSON.stringify(payload)
   })
   const first = await firstResponse.json()
   const retryResponse = await fetch(`http://127.0.0.1:${port}/api/events`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    },
     body: JSON.stringify(payload)
   })
   const retry = await retryResponse.json()

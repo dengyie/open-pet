@@ -6,6 +6,7 @@ const { createImGatewayServer } = require('../../examples/plugins/im-gateway/ser
 const { createGatewayHealth } = require('../../examples/plugins/im-gateway/service/health')
 
 const credentials = { corpId: 'corp-id', corpSecret: 'corp-secret', token: 'callback-token', encodingAesKey: Buffer.alloc(32, 7).toString('base64').replace(/=+$/, '') }
+const fixedClock = { nowMs: () => 1_710_000_000_000 }
 const wecomConfig = (extra = {}) => ({ wecomEnabled: true, wecomCorpId: credentials.corpId, wecomAgentId: 1, ...extra })
 const signed = (body, extra = {}) => ({
   ...extra,
@@ -33,7 +34,7 @@ const encryptCallback = (message, receiveId = credentials.corpId, paddingByte = 
 
 test('WeCom verifies signatures and normalizes JSON and XML callbacks without retaining raw payloads', async () => {
   const messages = []
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock })
   adapter.onMessage(async (message) => { messages.push(message) })
   await adapter.start()
   const jsonResult = await adapter.handleUpdate(signed({ MsgId: 'msg-1', FromUserName: 'user-1', Content: '/openpet status' }))
@@ -51,11 +52,11 @@ test('WeCom verifies signatures and normalizes JSON and XML callbacks without re
 
 test('WeCom rejects invalid signatures, disabled callbacks, and duplicate updates with stable redacted codes', async () => {
   const events = []
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, logEvent: (event) => events.push(event) })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock, logEvent: (event) => events.push(event) })
   adapter.onMessage(async () => {})
   await adapter.start()
-  const invalid = await adapter.handleUpdate({ body: { MsgId: 'secret-message-id', Content: 'secret-text' }, timestamp: '1', nonce: '2', signature: 'bad' })
-  assert.deepEqual(invalid, { ok: false, error: 'invalid-signature' })
+  const invalid = await adapter.handleUpdate({ body: { MsgId: 'secret-message-id', Content: 'secret-text' }, timestamp: '1710000000', nonce: '2', signature: 'bad' })
+  assert.deepEqual(invalid, { ok: false, error: 'wecom-invalid-signature' })
   const update = signed({ MsgId: 'duplicate-id', FromUserName: 'private-user', Content: 'hello' })
   assert.deepEqual(await adapter.handleUpdate(update), { ok: true, accepted: true })
   assert.deepEqual(await adapter.handleUpdate(update), { ok: true, duplicate: true })
@@ -126,7 +127,7 @@ test('WeCom rejects a non-2xx send response even when its body reports success',
 
 test('WeCom maps callbacks with ChatId to group conversations', async () => {
   let received
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock })
   adapter.onMessage(async (message) => { received = message })
   await adapter.start()
   await adapter.handleUpdate(signed({ MsgId: 'group-msg', FromUserName: 'user-1', ChatId: 'group-1', Content: 'group text' }))
@@ -137,8 +138,8 @@ test('WeCom maps callbacks with ChatId to group conversations', async () => {
 test('WeCom reports missing credentials and request failures without exposing secret values', async () => {
   const adapter = createWecomAdapter({ config: wecomConfig(), secrets: { corpSecret: 'top-secret', token: 'token' } })
   await adapter.start()
-  assert.equal(adapter.health().status, 'missing-credentials')
-  assert.equal(adapter.health().lastErrorCode, 'missing-credentials')
+  assert.equal(adapter.health().status, 'wecom-missing-credentials')
+  assert.equal(adapter.health().lastErrorCode, 'wecom-missing-credentials')
   assert.equal(JSON.stringify(adapter.health()).includes('top-secret'), false)
   assert.deepEqual(parseCallbackBody('not xml or json'), {})
 })
@@ -150,7 +151,7 @@ test('WeCom remains disabled by default and stop prevents new callback work', as
   await adapter.start()
   assert.equal(adapter.health().status, 'disabled')
   assert.deepEqual(await adapter.handleUpdate(signed({ MsgId: 'disabled', Content: 'hello' })), { ok: false, error: 'wecom-disabled' })
-  const enabled = createWecomAdapter({ config: wecomConfig(), secrets: credentials })
+  const enabled = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock })
   enabled.onMessage(async () => { handled += 1 })
   await enabled.start()
   await enabled.stop()
@@ -160,7 +161,7 @@ test('WeCom remains disabled by default and stop prevents new callback work', as
 
 test('WeCom decrypts encrypted callbacks with the 32-byte block padding convention', async () => {
   let received
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock })
   adapter.onMessage(async (message) => { received = message })
   await adapter.start()
   const echoEncrypted = encryptCallback('hello')
@@ -178,7 +179,7 @@ test('WeCom rejects encrypted callbacks with a wrong receiver or malformed paddi
 })
 
 test('WeCom encrypted GET echo returns plaintext and decrypt failures are non-success responses', async () => {
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock })
   const service = createImGatewayServer({ config: wecomConfig(), adapters: [adapter], bridgeClient: {} })
   try {
     await service.start(0)
@@ -198,7 +199,7 @@ test('WeCom encrypted GET echo returns plaintext and decrypt failures are non-su
 })
 
 test('WeCom POST callback maps valid-signature decrypt failures to redacted 400 JSON responses', async () => {
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock })
   const service = createImGatewayServer({ config: wecomConfig(), adapters: [adapter], bridgeClient: {} })
   try {
     await service.start(0)
@@ -224,7 +225,7 @@ test('WeCom POST callback maps valid-signature decrypt failures to redacted 400 
 })
 
 test('WeCom POST callback keeps invalid signatures and handler failures at 403', async () => {
-  const adapter = createWecomAdapter({ config: wecomConfig({ allowAllPrivateChats: true }), secrets: credentials })
+  const adapter = createWecomAdapter({ config: wecomConfig({ allowAllPrivateChats: true }), secrets: credentials, clock: fixedClock })
   const service = createImGatewayServer({
     config: wecomConfig({ allowAllPrivateChats: true }),
     adapters: [adapter],
@@ -239,7 +240,7 @@ test('WeCom POST callback keeps invalid signatures and handler failures at 403',
       body: JSON.stringify({ Content: '/openpet say hello' })
     })
     assert.equal(invalid.status, 403)
-    assert.deepEqual(await invalid.json(), { ok: false, error: 'invalid-signature' })
+    assert.deepEqual(await invalid.json(), { ok: false, error: 'wecom-invalid-signature' })
 
     const nonce = 'handler-failure'
     const body = JSON.stringify({ MsgId: 'handler-failure-1', FromUserName: 'user-1', Content: '/openpet say hello' })
@@ -248,7 +249,7 @@ test('WeCom POST callback keeps invalid signatures and handler failures at 403',
       body
     })
     assert.equal(failed.status, 403)
-    assert.deepEqual(await failed.json(), { ok: false, error: 'handler-failed' })
+    assert.deepEqual(await failed.json(), { ok: false, error: 'wecom-handler-failed' })
   } finally {
     await service.close()
   }
@@ -280,7 +281,7 @@ test('WeCom default server construction sends receipts and acknowledges plain PO
   try {
     await service.start(0)
     const port = service.server.address().port
-    const timestamp = '1710000000'
+    const timestamp = String(Math.floor(Date.now() / 1000))
     const nonce = 'default-construction'
     const body = JSON.stringify({ MsgId: 'default-post-1', FromUserName: 'user-1', Content: '/openpet status' })
     const response = await fetch(`http://127.0.0.1:${port}/wecom/callback?timestamp=${timestamp}&nonce=${nonce}&signature=${callbackSignature({ token: credentials.token, timestamp, nonce, encrypt: '' })}`, { method: 'POST', body })
@@ -303,6 +304,7 @@ test('WeCom encrypted POST callbacks acknowledge success and suppress duplicates
   const adapter = createWecomAdapter({
     config: wecomConfig({ allowAllPrivateChats: true }),
     secrets: credentials,
+    clock: fixedClock,
     httpClient: {
       getAccessToken: async () => ({ errcode: 0, access_token: 'access-token' }),
       sendMessage: async () => ({ errcode: 0 })
@@ -404,7 +406,7 @@ test('WeCom does not report aborted transport failures as health errors', async 
 test('WeCom requires CorpID in configuration before reporting connected', async () => {
   const adapter = createWecomAdapter({ config: { wecomEnabled: true, wecomAgentId: 1 }, secrets: credentials })
   await adapter.start()
-  assert.equal(adapter.health().status, 'missing-credentials')
+  assert.equal(adapter.health().status, 'wecom-missing-credentials')
 })
 
 test('WeCom requires a positive Agent ID before connecting or sending', async () => {
@@ -426,7 +428,7 @@ test('WeCom requires a positive Agent ID before connecting or sending', async ()
 
 test('WeCom overload health maps dropped updates to the shared handler counter', async () => {
   let release
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, maxPendingHandlers: 1 })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock, maxPendingHandlers: 1 })
   adapter.onMessage(() => new Promise((resolve) => { release = resolve }))
   await adapter.start()
   const first = adapter.handleUpdate(signed({ MsgId: 'overload-1', Content: 'one' }))
@@ -441,14 +443,14 @@ test('WeCom overload health maps dropped updates to the shared handler counter',
 
 test('WeCom releases update claims after handler failure so provider retries are accepted', async () => {
   let calls = 0
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock })
   adapter.onMessage(async () => {
     calls += 1
     if (calls === 1) throw new Error('transient-handler-failure')
   })
   await adapter.start()
   const update = signed({ MsgId: 'retry-after-handler-failure', Content: 'hello' })
-  assert.deepEqual(await adapter.handleUpdate(update), { ok: false, error: 'handler-failed' })
+  assert.deepEqual(await adapter.handleUpdate(update), { ok: false, error: 'wecom-handler-failed' })
   assert.deepEqual(await adapter.handleUpdate(update), { ok: true, accepted: true })
   assert.equal(calls, 2)
   assert.equal(adapter.health().duplicateUpdateCount, 0)
@@ -457,7 +459,7 @@ test('WeCom releases update claims after handler failure so provider retries are
 test('WeCom releases overloaded update claims while retaining successful duplicate suppression', async () => {
   let release
   let calls = 0
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, maxPendingHandlers: 1 })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock, maxPendingHandlers: 1 })
   adapter.onMessage(async () => {
     calls += 1
     if (calls === 1) await new Promise((resolve) => { release = resolve })
@@ -477,14 +479,14 @@ test('WeCom releases overloaded update claims while retaining successful duplica
 
 test('WeCom handles concurrent callbacks without an update id without deduping them', async () => {
   let calls = 0
-  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials })
+  const adapter = createWecomAdapter({ config: wecomConfig(), secrets: credentials, clock: fixedClock })
   adapter.onMessage(async () => { calls += 1 })
   await adapter.start()
   const update = {
     body: { FromUserName: 'user-without-message-id', Content: 'hello' },
-    timestamp: '',
+    timestamp: '1710000000',
     nonce: '',
-    signature: callbackSignature({ token: credentials.token })
+    signature: callbackSignature({ token: credentials.token, timestamp: '1710000000' })
   }
   assert.deepEqual(await Promise.all([adapter.handleUpdate(update), adapter.handleUpdate(update)]), [
     { ok: true, accepted: true },

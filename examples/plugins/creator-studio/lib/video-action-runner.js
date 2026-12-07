@@ -101,7 +101,7 @@ const createVideoCandidateArtifacts = async ({
     const sourcePath = String(sourceFrames[index]?.path || '')
     if (!sourcePath || !fs.existsSync(sourcePath)) throw runnerError(`Video normalized frame ${index} is missing`, 'video_frame_missing')
     const outputPath = path.join(frameDir, `${String(index + 1).padStart(2, '0')}.png`)
-    await sharp(sourcePath).resize({ width: 128, height: 128, fit: 'fill' }).png().toFile(outputPath)
+    await sharp(sourcePath).resize({ width: 128, height: 128, fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toFile(outputPath)
     const decoded = await sharp(outputPath).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
     const measured = measureBodyMask({ data: decoded.data, width: decoded.info.width, height: decoded.info.height, characterClass })
     const body = measured.bodyBounds || { minX: 0, minY: 0, maxX: 127, maxY: 127 }

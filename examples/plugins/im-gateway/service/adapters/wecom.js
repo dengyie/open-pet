@@ -6,6 +6,7 @@ const DEFAULT_TIMEOUT_MS = 4500
 const DEFAULT_CALLBACK_PATH = '/wecom/callback'
 const MAX_BODY_LENGTH = 1024 * 1024
 const MAX_SEEN_UPDATES = 4096
+const CALLBACK_TIMESTAMP_WINDOW_SECONDS = 300
 
 const createWecomHttpClient = ({ fetchImpl = globalThis.fetch } = {}) => ({
   request: async ({ method, url, body, headers, signal } = {}) => {
@@ -58,6 +59,16 @@ const signaturesEqual = (left, right) => {
   return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b)
 }
 
+const isTimestampFresh = (timestamp, currentMs, windowSeconds = CALLBACK_TIMESTAMP_WINDOW_SECONDS) => {
+  const raw = textValue(timestamp)
+  if (!raw || !/^\d+$/.test(raw)) return false
+  const parsedSeconds = Number(raw)
+  if (!Number.isFinite(parsedSeconds) || parsedSeconds <= 0) return false
+  const currentSeconds = Math.floor(Number(currentMs) / 1000)
+  if (!Number.isFinite(currentSeconds)) return false
+  return Math.abs(currentSeconds - parsedSeconds) <= windowSeconds
+}
+
 const boundedNumber = (value, fallback, minimum, maximum) => {
   const number = Number(value)
   return Number.isFinite(number) ? Math.min(maximum, Math.max(minimum, Math.floor(number))) : fallback
@@ -103,11 +114,13 @@ const createWecomAdapter = ({
   httpClient = createWecomHttpClient(),
   clock = {},
   now = typeof clock === 'function' ? clock : (clock.now || (() => new Date().toISOString())),
+  nowMs = typeof clock?.nowMs === 'function' ? clock.nowMs : (() => Date.now()),
   logEvent = () => {},
   maxPendingHandlers = 128,
   stopTimeoutMs = 1000,
   requestTimeoutMs = DEFAULT_TIMEOUT_MS,
-  seenUpdateLimit = MAX_SEEN_UPDATES
+  seenUpdateLimit = MAX_SEEN_UPDATES,
+  timestampWindowSeconds = CALLBACK_TIMESTAMP_WINDOW_SECONDS
 } = {}) => {
   let handler = null
   let status = 'stopped'
@@ -126,6 +139,7 @@ const createWecomAdapter = ({
   const stopTimeout = boundedNumber(stopTimeoutMs, 1000, 0, 30000)
   const timeout = boundedNumber(requestTimeoutMs, DEFAULT_TIMEOUT_MS, 250, 30000)
   const seenLimit = boundedNumber(seenUpdateLimit, MAX_SEEN_UPDATES, 128, 65536)
+  const maxTimestampSkewSeconds = boundedNumber(timestampWindowSeconds, CALLBACK_TIMESTAMP_WINDOW_SECONDS, 1, 3600)
 
   const enabled = () => config.wecomEnabled === true
   const token = () => textValue(secrets.token || secrets.callbackToken || secrets.wecomToken)
@@ -136,7 +150,7 @@ const createWecomAdapter = ({
   const hasCredentials = () => Boolean(corpId() && token() && corpSecret() && textValue(secrets.encodingAesKey || secrets.encoding_aes_key || secrets.aesKey))
   const configurationError = () => {
     if (!hasValidAgentId()) return 'invalid-agent-id'
-    if (!hasCredentials()) return 'missing-credentials'
+    if (!hasCredentials()) return 'wecom-missing-credentials'
     return ''
   }
   const report = (code, level = 'error') => {
@@ -198,7 +212,7 @@ const createWecomAdapter = ({
   }
 
   const getAccessToken = async (signal) => {
-    const currentTime = Date.now()
+    const currentTime = Number(nowMs()) || 0
     if (accessToken && accessTokenExpiresAt > currentTime + 30000) return accessToken
     const url = `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(corpId())}&corpsecret=${encodeURIComponent(corpSecret())}`
     try {
@@ -229,16 +243,14 @@ const createWecomAdapter = ({
       throw new Error('invalid-agent-id')
     }
     const access = await getAccessToken(signal)
-    const payload = {
-      touser: message?.chatType === 'group' ? undefined : recipient,
-      chatid: message?.chatType === 'group' ? recipient : undefined,
-      msgtype: 'text',
-      agentid: agentId(),
-      text: { content }
-    }
+    const isGroup = String(message?.chatType || '').toLowerCase() === 'group'
+    const sendPath = isGroup ? '/cgi-bin/appchat/send' : '/cgi-bin/message/send'
+    const payload = isGroup
+      ? { chatid: recipient, msgtype: 'text', text: { content } }
+      : { touser: recipient, msgtype: 'text', agentid: agentId(), text: { content } }
     try {
       if (typeof httpClient?.sendMessage === 'function') {
-        const result = await withTimeout((requestSignal) => httpClient.sendMessage({ accessToken: access, payload, signal: requestSignal }), timeout, signal)
+        const result = await withTimeout((requestSignal) => httpClient.sendMessage({ accessToken: access, payload, path: sendPath, signal: requestSignal }), timeout, signal)
         const data = await responseJson(result, 'message-send-failed')
         if (Number(data?.errcode || 0) !== 0) {
           const error = new Error('message-send-failed')
@@ -247,7 +259,7 @@ const createWecomAdapter = ({
         }
         return
       }
-      const response = await request('POST', `https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${encodeURIComponent(access)}`, payload, signal)
+      const response = await request('POST', `https://qyapi.weixin.qq.com${sendPath}?access_token=${encodeURIComponent(access)}`, payload, signal)
       const data = await responseJson(response, 'message-send-failed')
       if (Number(data?.errcode || 0) !== 0) {
         const error = new Error('message-send-failed')
@@ -267,7 +279,9 @@ const createWecomAdapter = ({
     const chatId = textValue(body.ChatId || body.chatid || body.chat_id)
     const userId = textValue(body.FromUserName || body.from_user_name || body.userId)
     const messageId = textValue(body.MsgId || body.msgid || body.message_id)
-    const callbackIdentity = [textValue(update.timestamp), textValue(update.nonce)].filter(Boolean).join(':')
+    const callbackIdentity = textValue(update.timestamp) && textValue(update.nonce)
+      ? `${textValue(update.timestamp)}:${textValue(update.nonce)}`
+      : ''
     const updateId = textValue(update.updateId || update.id || messageId || callbackIdentity)
     const chatType = textValue(body.ChatType || body.chat_type || body.conversation_type).toLowerCase() === 'group' || Boolean(chatId) ? 'group' : 'private'
     const normalized = normalizeImMessage({
@@ -279,11 +293,13 @@ const createWecomAdapter = ({
     return normalized
   }
 
-  const verify = (update = {}) => {
+  const verifySignature = (update = {}) => {
     const body = parseCallbackBody(update.body == null ? update : update.body)
     const expected = callbackSignature({ token: token(), timestamp: update.timestamp, nonce: update.nonce, encrypt: update.encrypt || body.Encrypt || body.encrypt })
     return signaturesEqual(expected, update.signature || update.msg_signature)
   }
+
+  const verify = (update = {}) => verifySignature(update) && isTimestampFresh(update.timestamp, nowMs(), maxTimestampSkewSeconds)
 
   const decryptEcho = (encrypted) => decryptWecom(encrypted, secrets.encodingAesKey || secrets.encoding_aes_key || secrets.aesKey, config.wecomCorpId || '')
 
@@ -304,7 +320,7 @@ const createWecomAdapter = ({
     if (!id || !claimToken) return
     if (inFlightUpdates.get(id) !== claimToken) return
     inFlightUpdates.delete(id)
-    committedUpdates.set(id, Date.now())
+    committedUpdates.set(id, Number(nowMs()) || 0)
     while (committedUpdates.size > seenLimit) committedUpdates.delete(committedUpdates.keys().next().value)
   }
 
@@ -312,7 +328,8 @@ const createWecomAdapter = ({
     if (!enabled()) { status = 'disabled'; return { ok: false, error: 'wecom-disabled' } }
     const errorCode = configurationError()
     if (errorCode) { report(errorCode); return { ok: false, error: errorCode } }
-    if (!verify(update)) { report('invalid-signature', 'warn'); return { ok: false, error: 'invalid-signature' } }
+    if (!verifySignature(update)) { report('wecom-invalid-signature', 'warn'); return { ok: false, error: 'wecom-invalid-signature' } }
+    if (!isTimestampFresh(update.timestamp, nowMs(), maxTimestampSkewSeconds)) { report('wecom-stale-timestamp', 'warn'); return { ok: false, error: 'wecom-stale-timestamp' } }
     const message = normalizeUpdate(update)
     const claimResult = claim(message.updateId)
     if (claimResult === null) { duplicateUpdateCount += 1; report('duplicate-update', 'warn'); return { ok: true, duplicate: true } }
@@ -338,8 +355,8 @@ const createWecomAdapter = ({
       return { ok: true, accepted: true }
     } catch (_) {
       releaseClaim(message.updateId, claimToken)
-      report('handler-failed')
-      return { ok: false, error: 'handler-failed' }
+      report('wecom-handler-failed')
+      return { ok: false, error: 'wecom-handler-failed' }
     } finally { tasks.delete(task); controllers.delete(task); pendingHandlerCount -= 1 }
   }
 
@@ -362,9 +379,16 @@ const createWecomAdapter = ({
       acceptingUpdates = false
       for (const controller of controllers.values()) controller.abort()
       const pending = [...tasks]
-      if (pending.length && stopTimeout > 0) await Promise.race([Promise.allSettled(pending), new Promise((resolve) => setTimeout(resolve, stopTimeout))])
+      if (pending.length && stopTimeout > 0) {
+        let stopTimer = null
+        await Promise.race([Promise.allSettled(pending), new Promise((resolve) => {
+          stopTimer = setTimeout(resolve, stopTimeout)
+          stopTimer.unref?.()
+        })])
+        if (stopTimer) clearTimeout(stopTimer)
+      }
       status = status === 'disabled' ? 'disabled' : 'stopped'
-      if (pendingHandlerCount) report('stop-timeout', 'error')
+      if (pendingHandlerCount) report('wecom-stop-timeout', 'error')
     },
     sendReceipt: (message, text) => sendMessage(message, text),
     handleUpdate,

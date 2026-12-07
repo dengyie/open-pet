@@ -1,9 +1,15 @@
 const { LOCAL_PLUGIN_COMMAND_TIMEOUT_MS } = require('./local-plugin-runner-client')
 const { createPluginProcessEnv, resolvePluginProcessLaunch } = require('./plugin-process-support')
+const { createPluginRuntimeStopSupport } = require('./plugin-runtime-stop-support')
+const { createServiceProcessTree } = require('./service-process-tree')
 const {
   sanitizePluginCommandResultValue,
   sanitizePluginCommandText
 } = require('./plugin-runtime-safety')
+
+const defaultStopRuntimeProcessWithFallback = createPluginRuntimeStopSupport({
+  signalProcessTree: createServiceProcessTree().signalServiceProcessTree
+}).stopRuntimeProcessWithFallback
 
 const MAX_PLUGIN_COMMAND_OUTPUT_BYTES = 64 * 1024
 
@@ -50,7 +56,7 @@ const runPluginCommandEntryProcess = async ({
   beforeSpawn,
   signal,
   spawnCommandProcess,
-  stopRuntimeProcessWithFallback,
+  stopRuntimeProcessWithFallback = defaultStopRuntimeProcessWithFallback,
   resolveStopWaiter,
   appendLog,
   commandProcessTimeoutMs = LOCAL_PLUGIN_COMMAND_TIMEOUT_MS,
@@ -132,8 +138,12 @@ const runPluginCommandEntryProcess = async ({
     let settled = false
     const safeKillChild = () => {
       try {
-        child.kill?.('SIGTERM')
-      } catch (_) {}
+        stopRuntimeProcessWithFallback(runtime, 'SIGTERM')
+      } catch (_) {
+        try {
+          child.kill?.('SIGTERM')
+        } catch (_) {}
+      }
     }
     const settle = (callback) => {
       if (settled) return
@@ -191,17 +201,18 @@ const runPluginCommandEntryProcess = async ({
     child.stdout?.on?.('data', (chunk) => {
       stdoutText = appendLimitedOutput(stdoutText, chunk)
       const message = sanitizePluginCommandText(chunk)
-      if (message) appendLog({ pluginId, commandId, level: 'info', message: `Command stdout: ${message}`.slice(0, 500) })
+      if (message) appendLog({ pluginId, commandId, level: 'info', message: `Command stdout: ${message}`.slice(0, 500), deferSave: true })
     })
     child.stderr?.on?.('data', (chunk) => {
       stderrText = appendLimitedOutput(stderrText, chunk)
       const message = sanitizePluginCommandText(chunk)
-      if (message) appendLog({ pluginId, commandId, level: 'error', message: `Command stderr: ${message}`.slice(0, 500) })
+      if (message) appendLog({ pluginId, commandId, level: 'error', message: `Command stderr: ${message}`.slice(0, 500), deferSave: true })
     })
     child.on?.('error', (error) => {
       settle(() => {
         resolveStopWaiter(runtime)
         if (rejectStopped()) return
+        if (runtime.pid > 0) safeKillChild()
         reject(new Error(sanitizePluginCommandText(error?.message || 'Plugin command failed')))
       })
     })

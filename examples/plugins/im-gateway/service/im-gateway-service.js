@@ -60,14 +60,25 @@ const createImGatewayServer = ({
     if (wecom && url.pathname === callbackPath && request.method === 'GET') {
       const encrypted = String(url.searchParams.get('echostr') || '')
       const valid = wecom.verifyCallback?.({ timestamp: url.searchParams.get('timestamp'), nonce: url.searchParams.get('nonce'), encrypt: encrypted, signature: url.searchParams.get('msg_signature') || url.searchParams.get('signature') })
-      let body = encrypted
+      let body = 'invalid-signature'
       let statusCode = valid ? 200 : 403
-      if (valid && encrypted) {
-        try {
-          body = wecom.decryptEcho?.(encrypted) || encrypted
-        } catch (_) {
+      if (valid) {
+        if (!encrypted) {
           statusCode = 400
           body = 'invalid-encrypted-callback'
+        } else {
+          try {
+            const decrypted = wecom.decryptEcho?.(encrypted)
+            if (typeof decrypted !== 'string' || decrypted.length === 0) {
+              statusCode = 400
+              body = 'invalid-encrypted-callback'
+            } else {
+              body = decrypted
+            }
+          } catch (_) {
+            statusCode = 400
+            body = 'invalid-encrypted-callback'
+          }
         }
       }
       response.writeHead(statusCode, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })

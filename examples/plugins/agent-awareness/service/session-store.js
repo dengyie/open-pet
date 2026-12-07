@@ -220,16 +220,45 @@ const createSessionStore = ({
   const boundedDedupeMaxEntries = Math.max(1, Math.floor(Number(dedupeMaxEntries) || 256))
   const boundedDedupeTtlMs = Math.max(1, Math.floor(Number(dedupeTtlMs) || (7 * 24 * 60 * 60 * 1000)))
   const boundedDedupeMaxBytes = Math.max(1024, Math.floor(Number(dedupeMaxBytes) || DEFAULT_DEDUPE_MAX_BYTES))
+  const maxEvictedDedupeFallback = Math.max(512, boundedDedupeMaxEntries * 2)
+  const evictedDedupeResults = new Map()
 
-  const pruneEventDedupe = () => {
-    const currentTime = toTimestampMs(now()) || Date.now()
-    state.eventDedupe = (Array.isArray(state.eventDedupe) ? state.eventDedupe : [])
-      .filter((entry) => entry?.id && entry?.result && currentTime - toTimestampMs(entry.committedAt) <= boundedDedupeTtlMs)
-      .sort((left, right) => toTimestampMs(left.committedAt) - toTimestampMs(right.committedAt))
-      .slice(-boundedDedupeMaxEntries)
-    while (state.eventDedupe.length > 1 && Buffer.byteLength(JSON.stringify(state.eventDedupe), 'utf-8') > boundedDedupeMaxBytes) {
-      state.eventDedupe.shift()
+  const rememberEvictedDedupe = (entries = []) => {
+    for (const entry of entries) {
+      if (!entry?.id || !entry?.result) continue
+      evictedDedupeResults.delete(entry.id)
+      evictedDedupeResults.set(entry.id, clone(entry.result))
+      while (evictedDedupeResults.size > maxEvictedDedupeFallback) {
+        const oldestKey = evictedDedupeResults.keys().next().value
+        if (oldestKey === undefined) break
+        evictedDedupeResults.delete(oldestKey)
+      }
     }
+  }
+
+  const pruneEventDedupe = ({ recordEvicted = false } = {}) => {
+    const currentTime = toTimestampMs(now()) || Date.now()
+    const rawEntries = Array.isArray(state.eventDedupe) ? state.eventDedupe : []
+    const validEntries = []
+    const evicted = []
+    for (const entry of rawEntries) {
+      if (!entry?.id || !entry?.result) continue
+      if (currentTime - toTimestampMs(entry.committedAt) <= boundedDedupeTtlMs) {
+        validEntries.push(entry)
+      } else {
+        evicted.push(entry)
+      }
+    }
+    validEntries.sort((left, right) => toTimestampMs(left.committedAt) - toTimestampMs(right.committedAt))
+    if (validEntries.length > boundedDedupeMaxEntries) {
+      evicted.push(...validEntries.slice(0, validEntries.length - boundedDedupeMaxEntries))
+    }
+    state.eventDedupe = validEntries.slice(-boundedDedupeMaxEntries)
+    while (state.eventDedupe.length > 1 && Buffer.byteLength(JSON.stringify(state.eventDedupe), 'utf-8') > boundedDedupeMaxBytes) {
+      evicted.push(state.eventDedupe.shift())
+    }
+    if (recordEvicted && evicted.length) rememberEvictedDedupe(evicted)
+    return evicted
   }
 
   const save = () => {
@@ -308,7 +337,7 @@ const createSessionStore = ({
     }),
     upsertEvent: (event, options = {}) => {
       const eventId = String(options.eventId || '')
-      pruneEventDedupe()
+      pruneEventDedupe({ recordEvicted: true })
       const committed = eventId ? state.eventDedupe.find((entry) => entry.id === eventId) : null
       if (committed) return clone(committed.result)
       const previousState = clone(state)
@@ -320,13 +349,14 @@ const createSessionStore = ({
             notification: clone(options.notification || { status: 'skipped', retry: 'not-needed' })
           }
           state.eventDedupe.push({ id: eventId, committedAt: now(), result })
-          pruneEventDedupe()
+          const evicted = pruneEventDedupe()
           try {
             save()
           } catch (error) {
             state = previousState
             throw error
           }
+          if (evicted.length) rememberEvictedDedupe(evicted)
           return clone(result)
         }
         try {
@@ -394,22 +424,31 @@ const createSessionStore = ({
       return commit(session)
     },
     getCommittedEvent: (eventId) => {
-      pruneEventDedupe()
+      pruneEventDedupe({ recordEvicted: true })
       const entry = state.eventDedupe.find((candidate) => candidate.id === String(eventId || ''))
       return entry ? clone(entry.result) : null
     },
     updateCommittedEvent: (eventId, patch = {}) => {
-      pruneEventDedupe()
-      const entry = state.eventDedupe.find((candidate) => candidate.id === String(eventId || ''))
-      if (!entry) throw new Error('Committed Agent event was not found')
+      const normalizedEventId = String(eventId || '')
+      if (!normalizedEventId) return null
+      pruneEventDedupe({ recordEvicted: true })
+      const entry = state.eventDedupe.find((candidate) => candidate.id === normalizedEventId)
+      if (!entry) {
+        if (!evictedDedupeResults.has(normalizedEventId)) return null
+        const patched = { ...evictedDedupeResults.get(normalizedEventId), ...clone(patch) }
+        evictedDedupeResults.set(normalizedEventId, patched)
+        return clone(patched)
+      }
       const previousState = clone(state)
       entry.result = { ...entry.result, ...clone(patch) }
+      const evicted = pruneEventDedupe()
       try {
         save()
       } catch (error) {
         state = previousState
         throw error
       }
+      if (evicted.length) rememberEvictedDedupe(evicted)
       return clone(entry.result)
     }
   }

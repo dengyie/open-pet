@@ -293,7 +293,6 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		saveQqCredentials: (_id, credentials) => productionRequest("secret.qq.save", { credentials }),
 		clearQqCredentials: () => productionRequest("secret.qq.clear", {}),
 		creatorDefaultFlow: (_id, prompt) => productionRequest("creator.default-flow", { prompt }),
-		clearInstallSelection: installer.clearPendingSelection,
 		command: lifecycle.command,
 		runCreatorBackendCommand: lifecycle.runCreatorBackendCommand,
 		dispatchCommand: commandServer?.dispatch,

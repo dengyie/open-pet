@@ -22,7 +22,7 @@ const selectFrameIndexes = ({ sourceFrameCount, sourceFps, targetFrameCount, tar
     // duplicate. Settling actions still need the inclusive final pose.
     const timeMs = count === 1 ? 0 : (index / (loop ? count : count - 1)) * durationMs
     const sourceIndex = Math.min(total - 1, Math.max(0, Math.round((timeMs / 1000) * inputFps)))
-    if (indexes[index - 1] !== sourceIndex) indexes.push(sourceIndex)
+    if (indexes[indexes.length - 1] !== sourceIndex) indexes.push(sourceIndex)
   }
   return Object.freeze({
     sourceFrameCount: total,

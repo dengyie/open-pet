@@ -55,6 +55,8 @@ const MAX_PLUGIN_ASSET_IMPORT_TOTAL_PIXELS = 48 * 1000 * 1000
 const MAX_PLUGIN_ASSET_IMPORT_BYTES = 50 * 1024 * 1024
 const PLUGIN_SERVICE_HEALTH_TIMEOUT_MS = 3000
 const PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS = 1500
+const PLUGIN_SETUP_TIMEOUT_MS = 120000
+const DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS = 50
 // 需要覆盖单个运行时的 stop 宽限期（1500ms SIGTERM→SIGKILL）加上落盘余量。
 const PLUGIN_STOP_ALL_TIMEOUT_MS = 5000
 const MIN_PLUGIN_SERVICE_HEALTH_INTERVAL_MS = 15000
@@ -100,15 +102,33 @@ const IM_GATEWAY_HEALTH_MESSAGES = new Map([
   ['telegram-handler-overloaded', 'Telegram handler capacity exceeded'],
   ['allowlist-miss', 'Recent Telegram message blocked by allowlist'],
   ['qq-missing-credentials', 'QQ Official credentials missing'],
+  ['qq-credentials-missing', 'QQ Official credentials missing'],
   ['qq-connection-failed', 'QQ Official connection failed'],
+  ['qq-auth-failed', 'QQ Official authentication failed'],
+  ['qq-request-timeout', 'QQ Official request timed out'],
+  ['qq-websocket-error', 'QQ Official WebSocket error'],
+  ['qq-transport-failed', 'QQ Official transport failed'],
   ['qq-handler-overloaded', 'QQ Official handler capacity exceeded'],
   ['qq-handler-failed', 'QQ Official message handler failed'],
   ['wecom-access-token-failed', 'WeCom access token failed'],
+  ['access-token-failed', 'WeCom access token failed'],
+  ['wecom-message-send-failed', 'WeCom message send failed'],
+  ['message-send-failed', 'WeCom message send failed'],
+  ['wecom-request-timeout', 'WeCom request timed out'],
+  ['request-timeout', 'WeCom request timed out'],
+  ['wecom-http-failed', 'WeCom HTTP request failed'],
+  ['http-failed', 'WeCom HTTP request failed'],
   ['wecom-invalid-signature', 'WeCom callback signature invalid'],
+  ['invalid-signature', 'WeCom callback signature invalid'],
   ['wecom-handler-failed', 'WeCom message handler failed'],
+  ['handler-failed', 'WeCom message handler failed'],
   ['wecom-stop-timeout', 'WeCom adapter stop timed out'],
+  ['stop-timeout', 'WeCom adapter stop timed out'],
   ['wecom-missing-credentials', 'WeCom credentials missing'],
+  ['missing-credentials', 'WeCom credentials missing'],
+  ['wecom-invalid-agent-id', 'WeCom Agent ID must be a positive integer'],
   ['invalid-agent-id', 'WeCom Agent ID must be a positive integer'],
+  ['wecom-handler-overloaded', 'WeCom handler capacity exceeded'],
   ['handler-overloaded', 'WeCom handler capacity exceeded']
 ])
 const IM_GATEWAY_SAFE_HEALTH_LOG_MESSAGES = new Set([
@@ -288,6 +308,21 @@ const getImGatewayAdapterLabel = (id) => (
   id === 'wecom' ? 'WeCom' : id === 'qq-official' ? 'QQ Official' : 'Telegram'
 )
 
+const IM_GATEWAY_OVERLOADED_CODES = new Set([
+  'handler-overloaded',
+  'qq-handler-overloaded',
+  'wecom-handler-overloaded'
+])
+
+const resolveImGatewayErrorMessage = (id, errorCode) => {
+  if (id === 'qq-official') {
+    if (errorCode === 'handler-overloaded') return IM_GATEWAY_HEALTH_MESSAGES.get('qq-handler-overloaded')
+    if (errorCode === 'handler-failed') return IM_GATEWAY_HEALTH_MESSAGES.get('qq-handler-failed')
+    if (errorCode === 'missing-credentials') return IM_GATEWAY_HEALTH_MESSAGES.get('qq-credentials-missing')
+  }
+  return IM_GATEWAY_HEALTH_MESSAGES.get(errorCode) || ''
+}
+
 const isImGatewayWarningOnlyState = (id, value) => {
   const status = String(value?.status || '').trim()
   const errorCode = String(value?.lastErrorCode || '').trim()
@@ -295,7 +330,7 @@ const isImGatewayWarningOnlyState = (id, value) => {
   if ((errorCode === 'telegram-handler-failed' || errorCode === 'telegram-handler-overloaded') && (status === 'connected' || status === 'running')) {
     return true
   }
-  if ((id === 'wecom' || id === 'qq-official') && errorCode === 'handler-overloaded' && status === 'connected') {
+  if ((id === 'wecom' || id === 'qq-official') && IM_GATEWAY_OVERLOADED_CODES.has(errorCode) && (status === 'connected' || status === 'running')) {
     return true
   }
   return !errorCode && diagnosticCode === 'allowlist-miss' && (status === 'connected' || status === 'running')
@@ -306,7 +341,7 @@ const getImGatewayAdapterPriority = (id, value) => {
   const status = String(value.status || '').trim()
   const errorCode = String(value.lastErrorCode || '').trim()
   if (isImGatewayWarningOnlyState(id, value)) return 3
-  if (errorCode || ['missing-token', 'failed', 'stopped'].includes(status)) return 4
+  if (errorCode || ['missing-token', 'missing-credentials', 'invalid-agent-id', 'failed', 'stopped'].includes(status)) return 4
   if (status === 'connected' || status === 'running') return 1
   return 2
 }
@@ -342,20 +377,20 @@ const summarizeImGatewayHealthBody = (body) => {
       message: IM_GATEWAY_HEALTH_MESSAGES.get(errorCode)
     }
   }
-  if ((id === 'wecom' || id === 'qq-official') && errorCode === 'handler-overloaded' && status === 'connected') {
+  if ((id === 'wecom' || id === 'qq-official') && IM_GATEWAY_OVERLOADED_CODES.has(errorCode) && (status === 'connected' || status === 'running')) {
     return {
       healthy: true,
       logLevel: 'warn',
       message: id === 'qq-official'
         ? IM_GATEWAY_HEALTH_MESSAGES.get('qq-handler-overloaded')
-        : IM_GATEWAY_HEALTH_MESSAGES.get(errorCode)
+        : IM_GATEWAY_HEALTH_MESSAGES.get('wecom-handler-overloaded')
     }
   }
-  if (errorCode || ['missing-token', 'failed', 'stopped'].includes(status)) {
+  if (errorCode || ['missing-token', 'missing-credentials', 'invalid-agent-id', 'failed', 'stopped'].includes(status)) {
     return {
       healthy: false,
       logLevel: 'error',
-      message: IM_GATEWAY_HEALTH_MESSAGES.get(errorCode) || `${adapterLabel} unavailable`
+      message: resolveImGatewayErrorMessage(id, errorCode) || `${adapterLabel} unavailable`
     }
   }
   if (diagnosticCode === 'allowlist-miss') {
@@ -550,7 +585,7 @@ const assertStorageKey = (key) => {
   }
 }
 
-const createPluginService = ({ projectRoot = process.cwd(), settingsService, petService, actionService, actionImportService, petPackService, aiService, aiTalkService, imageGenerationModelService, videoGenerationModelService = null, secretService = null, hatchPetAgentService = null, fetchImpl = globalThis.fetch, resolveAddress, pluginNetworkConnect = connectPinnedHttps, pluginNetworkTimeoutMs = 10000, serviceHealthTimeoutMs, healthCheckTimeoutMs = serviceHealthTimeoutMs ?? PLUGIN_SERVICE_HEALTH_TIMEOUT_MS, serviceStopGracePeriodMs = PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS, commandProcessTimeoutMs = LOCAL_PLUGIN_COMMAND_TIMEOUT_MS, openExternal = async () => { throw new Error('Dashboard opener is not available') }, selectCreatorAssetFrameFolder = async () => { throw new Error('Creator asset folder picker is not available') }, onPetPackActivated = () => {}, spawnServiceProcess = spawn, spawnSetupProcess = spawnServiceProcess, spawnCommandProcess = spawnServiceProcess, killServiceProcess = process.kill, signalServiceProcessTree = defaultServiceProcessTree.signalServiceProcessTree, setServiceHealthTimer = setTimeout, clearServiceHealthTimer = clearTimeout, probeAgentAwarenessActivity = defaultProbeAgentAwarenessActivity, setAgentAwarenessAutostartTimer = setInterval, clearAgentAwarenessAutostartTimer = clearInterval, agentAwarenessAutostartIntervalMs = DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS, pluginDirs = [], officialPlugins = [], readCreatorNativeApproval = null, getCreatorStudioRepairToken = null, getPluginBlockStatus = () => ({ blocked: false, reasons: [] }) }) => {
+const createPluginService = ({ projectRoot = process.cwd(), settingsService, petService, actionService, actionImportService, petPackService, aiService, aiTalkService, imageGenerationModelService, videoGenerationModelService = null, secretService = null, hatchPetAgentService = null, fetchImpl = globalThis.fetch, resolveAddress, pluginNetworkConnect = connectPinnedHttps, pluginNetworkTimeoutMs = 10000, serviceHealthTimeoutMs, healthCheckTimeoutMs = serviceHealthTimeoutMs ?? PLUGIN_SERVICE_HEALTH_TIMEOUT_MS, serviceStopGracePeriodMs = PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS, setupTimeoutMs = PLUGIN_SETUP_TIMEOUT_MS, logFlushDelayMs = DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS, commandProcessTimeoutMs = LOCAL_PLUGIN_COMMAND_TIMEOUT_MS, openExternal = async () => { throw new Error('Dashboard opener is not available') }, selectCreatorAssetFrameFolder = async () => { throw new Error('Creator asset folder picker is not available') }, onPetPackActivated = () => {}, spawnServiceProcess = spawn, spawnSetupProcess = spawnServiceProcess, spawnCommandProcess = spawnServiceProcess, killServiceProcess = process.kill, signalServiceProcessTree = defaultServiceProcessTree.signalServiceProcessTree, setServiceHealthTimer = setTimeout, clearServiceHealthTimer = clearTimeout, probeAgentAwarenessActivity = defaultProbeAgentAwarenessActivity, setAgentAwarenessAutostartTimer = setInterval, clearAgentAwarenessAutostartTimer = clearInterval, agentAwarenessAutostartIntervalMs = DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS, pluginDirs = [], officialPlugins = [], readCreatorNativeApproval = null, getCreatorStudioRepairToken = null, getPluginBlockStatus = () => ({ blocked: false, reasons: [] }) }) => {
   let effectiveHatchPetAgentService = hatchPetAgentService
   if (!settingsService) throw new Error('settingsService is required')
   if (!petService) throw new Error('petService is required')
@@ -564,9 +599,20 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     signalProcessTree: signalServiceProcessTree
   })
 
-  const getLogStore = () => {
+  let logFlushTimer = null
+  let logFlushPending = false
+  let logStoreCache = null
+
+  const readPersistedLogStore = () => {
     const logs = settingsService.get().plugins?.logs
     return Array.isArray(logs) ? logs.map(normalizePluginLog) : []
+  }
+
+  const getLogStore = () => {
+    if (logFlushPending && Array.isArray(logStoreCache)) {
+      return logStoreCache.map((entry) => ({ ...entry }))
+    }
+    return readPersistedLogStore()
   }
 
   const saveLogStore = (logs) => {
@@ -580,8 +626,34 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     })
   }
 
-  const appendLog = ({ level = 'info', pluginId = '', commandId = '', message = '' } = {}) => {
-    const logs = getLogStore()
+  const flushLogStore = () => {
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer)
+      logFlushTimer = null
+    }
+    if (!logFlushPending || !Array.isArray(logStoreCache)) return
+    const pending = logStoreCache
+    logFlushPending = false
+    logStoreCache = null
+    saveLogStore(pending)
+  }
+
+  const scheduleLogFlush = () => {
+    if (logFlushTimer) return
+    const delayMs = Number.isFinite(Number(logFlushDelayMs))
+      ? Math.max(0, Number(logFlushDelayMs))
+      : DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS
+    logFlushTimer = setTimeout(() => {
+      logFlushTimer = null
+      try {
+        flushLogStore()
+      } catch (_) {}
+    }, delayMs)
+    logFlushTimer?.unref?.()
+  }
+
+  const appendLog = ({ level = 'info', pluginId = '', commandId = '', message = '', deferSave = false } = {}) => {
+    const logs = logFlushPending && Array.isArray(logStoreCache) ? logStoreCache : readPersistedLogStore()
     const maxLogId = logs.reduce((maxId, entry) => Math.max(maxId, entry.id), 0)
     const entry = {
       id: maxLogId + 1,
@@ -592,7 +664,20 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
       message: String(message || '')
     }
     logs.unshift(entry)
-    saveLogStore(logs)
+    if (logs.length > MAX_PLUGIN_LOG_ENTRIES) logs.length = MAX_PLUGIN_LOG_ENTRIES
+    if (deferSave) {
+      logStoreCache = logs
+      logFlushPending = true
+      scheduleLogFlush()
+    } else {
+      if (logFlushTimer) {
+        clearTimeout(logFlushTimer)
+        logFlushTimer = null
+      }
+      logFlushPending = false
+      logStoreCache = null
+      saveLogStore(logs)
+    }
     return entry
   }
 
@@ -700,7 +785,10 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     }
   }
 
-  const sanitizeCreatorModelReferenceImages = (manifest, referenceImages = []) => {
+  const sanitizeCreatorModelReferenceImages = (manifest, referenceImages = [], { allowEmpty = false } = {}) => {
+    if (allowEmpty && (referenceImages == null || (Array.isArray(referenceImages) && referenceImages.length === 0))) {
+      return []
+    }
     assertExactlyOneCreatorModelReferenceImage(referenceImages)
     return referenceImages.map((referenceImage) => {
       if (!referenceImage || typeof referenceImage !== 'object') {
@@ -1156,7 +1244,9 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
           ...providerPayload,
           runId,
           signal,
-          referenceImages: sanitizeCreatorModelReferenceImages(plugin.manifest, payload.referenceImages),
+          referenceImages: sanitizeCreatorModelReferenceImages(plugin.manifest, payload.referenceImages, {
+            allowEmpty: Boolean(payload?.resumeTask)
+          }),
           output: {
             ...(payload.output || {}),
             dataDir: ensurePluginCreatorDirs(plugin.manifest).dataDir
@@ -1827,11 +1917,38 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     commandRuntimeRegistry.stopPlugin(pluginId, options)
   }
 
-  const stopPluginRuntime = (pluginId, options = {}) => {
+  const stopPluginRuntime = async (pluginId, options = {}) => {
     if (!pluginId) return { ok: true }
+    const setupWaiters = setupRuntimeRegistry.listRuntimes()
+      .filter((runtime) => runtime?.pluginId === pluginId && ACTIVE_SETUP_STATUSES.has(runtime?.status))
+      .map((runtime) => ensureStopWaiter(runtime))
+      .filter(Boolean)
+    const commandWaiters = commandRuntimeRegistry.listRuntimes()
+      .filter((runtime) => runtime?.pluginId === pluginId && ACTIVE_SETUP_STATUSES.has(runtime?.status))
+      .map((runtime) => ensureStopWaiter(runtime))
+      .filter(Boolean)
+    const serviceWaiters = serviceRuntimeRegistry.listRuntimes()
+      .filter((runtime) => runtime?.pluginId === pluginId && ACTIVE_SERVICE_STATUSES.has(runtime?.status))
+      .map((runtime) => ensureStopWaiter(runtime))
+      .filter(Boolean)
+
     stopPluginCommands(pluginId, options)
     stopPluginServices(pluginId, options)
     stopPluginSetups(pluginId, options)
+
+    const waitForShutdown = Promise.allSettled([
+      ...serviceWaiters,
+      ...setupWaiters,
+      ...commandWaiters
+    ])
+    await Promise.race([
+      waitForShutdown,
+      new Promise((resolve) => {
+        const timeoutId = setTimeout(resolve, PLUGIN_STOP_ALL_TIMEOUT_MS)
+        timeoutId?.unref?.()
+        waitForShutdown.finally(() => clearTimeout(timeoutId))
+      })
+    ])
     return { ok: true }
   }
 
@@ -2274,9 +2391,14 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
 
       return new Promise((resolve, reject) => {
         let settled = false
+        let timeoutId = null
         const settle = (callback) => {
           if (settled) return
           settled = true
+          if (timeoutId) {
+            clearTimeout(timeoutId)
+            timeoutId = null
+          }
           callback()
         }
         runtime.failStop = (error) => {
@@ -2286,13 +2408,37 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
           })
         }
 
+        const effectiveTimeoutMs = Number.isFinite(Number(setupEntry?.timeoutMs))
+          ? Math.max(0, Number(setupEntry.timeoutMs))
+          : Number.isFinite(Number(setupTimeoutMs))
+            ? Math.max(0, Number(setupTimeoutMs))
+            : PLUGIN_SETUP_TIMEOUT_MS
+        if (effectiveTimeoutMs > 0) {
+          timeoutId = setTimeout(() => {
+            settle(() => {
+              try {
+                stopRuntimeProcessWithFallback(runtime, 'SIGKILL')
+              } catch (_) {}
+              const timeoutMessage = `Plugin setup timed out after ${effectiveTimeoutMs}ms`
+              runtime.status = 'failed'
+              runtime.error = timeoutMessage
+              runtime.exitCode = null
+              runtime.lastRunAt = new Date().toISOString()
+              resolveStopWaiter(runtime)
+              appendLog({ pluginId, commandId, level: 'error', message: timeoutMessage })
+              reject(new Error(timeoutMessage))
+            })
+          }, effectiveTimeoutMs)
+          timeoutId?.unref?.()
+        }
+
         child.stdout?.on?.('data', (chunk) => {
           const message = sanitizePluginCommandText(chunk)
-          if (message) appendLog({ pluginId, commandId, level: 'info', message: `Setup stdout: ${message}`.slice(0, 500) })
+          if (message) appendLog({ pluginId, commandId, level: 'info', message: `Setup stdout: ${message}`.slice(0, 500), deferSave: true })
         })
         child.stderr?.on?.('data', (chunk) => {
           const message = sanitizePluginCommandText(chunk)
-          if (message) appendLog({ pluginId, commandId, level: 'error', message: `Setup stderr: ${message}`.slice(0, 500) })
+          if (message) appendLog({ pluginId, commandId, level: 'error', message: `Setup stderr: ${message}`.slice(0, 500), deferSave: true })
         })
         child.on?.('error', (error) => {
           settle(() => {
@@ -2503,11 +2649,11 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
 
         child.stdout?.on?.('data', (chunk) => {
           const message = sanitizePluginCommandText(chunk)
-          if (message) appendLog({ pluginId, commandId, level: 'info', message: `Service stdout: ${message}`.slice(0, 500) })
+          if (message) appendLog({ pluginId, commandId, level: 'info', message: `Service stdout: ${message}`.slice(0, 500), deferSave: true })
         })
         child.stderr?.on?.('data', (chunk) => {
           const message = sanitizePluginCommandText(chunk)
-          if (message) appendLog({ pluginId, commandId, level: 'error', message: `Service stderr: ${message}`.slice(0, 500) })
+          if (message) appendLog({ pluginId, commandId, level: 'error', message: `Service stderr: ${message}`.slice(0, 500), deferSave: true })
         })
         child.on?.('error', (error) => {
           expireServiceBridgeRuntime(runtime)
@@ -2673,7 +2819,37 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
       const plugin = findPluginForService(pluginId)
       const serviceEntry = getServiceEntry(plugin, serviceId)
       const healthUrl = normalizeServiceHealthUrl(serviceEntry)
+      const hasCustomFetchImpl = fetchImpl !== globalThis.fetch
+      const existingRuntime = getPluginServiceRuntime(pluginId, serviceId)
       const runtime = getOrCreateServiceRuntime(pluginId, serviceId, serviceEntry)
+      const canProbeWithoutTrackedRuntime = hasCustomFetchImpl && !existingRuntime
+      if (runtime.status !== 'running' && !canProbeWithoutTrackedRuntime) {
+        runtime.health = {
+          status: 'unhealthy',
+          checkedAt: new Date().toISOString(),
+          url: healthUrl,
+          statusCode: null,
+          message: 'Service is not running'
+        }
+        appendLog({
+          pluginId,
+          commandId,
+          level: 'error',
+          message: formatServiceHealthLogMessage({
+            pluginId,
+            serviceId,
+            status: runtime.health.status,
+            message: runtime.health.message
+          })
+        })
+        return {
+          ok: true,
+          pluginId,
+          serviceId,
+          health: createServiceHealthView(runtime.health, serviceEntry),
+          runtime: createRuntimeView(runtime, serviceEntry)
+        }
+      }
       const timeoutMs = Number.isFinite(Number(healthCheckTimeoutMs))
         ? Math.max(0, Number(healthCheckTimeoutMs))
         : PLUGIN_SERVICE_HEALTH_TIMEOUT_MS
@@ -2766,6 +2942,12 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
   const exportLogEntries = ({ format = 'json', ...filters } = {}) => exportLogs(getLogs(filters), format)
 
   const clearLogs = () => {
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer)
+      logFlushTimer = null
+    }
+    logFlushPending = false
+    logStoreCache = null
     saveLogStore([])
     return getLogs()
   }
@@ -2775,51 +2957,56 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
       clearAgentAwarenessAutostartTimer(agentAwarenessAutostartTimer)
       agentAwarenessAutostartTimer = null
     }
-    const setupWaiters = setupRuntimeRegistry.listRuntimes()
-      .filter((runtime) => runtime?.status === 'running')
-      .map((runtime) => ensureStopWaiter(runtime))
-      .filter(Boolean)
-    const commandWaiters = commandRuntimeRegistry.listRuntimes()
-      .filter((runtime) => runtime?.status === 'running')
-      .map((runtime) => ensureStopWaiter(runtime))
-      .filter(Boolean)
+    try {
+      const setupWaiters = setupRuntimeRegistry.listRuntimes()
+        .filter((runtime) => runtime?.status === 'running')
+        .map((runtime) => ensureStopWaiter(runtime))
+        .filter(Boolean)
+      const commandWaiters = commandRuntimeRegistry.listRuntimes()
+        .filter((runtime) => runtime?.status === 'running')
+        .map((runtime) => ensureStopWaiter(runtime))
+        .filter(Boolean)
 
-    for (const runtime of serviceRuntimeRegistry.listRuntimes()) {
-      expireServiceBridgeRuntime(runtime)
-      stopPluginServiceRuntime(runtime.pluginId, runtime.serviceId, runtime, { log: false })
+      for (const runtime of serviceRuntimeRegistry.listRuntimes()) {
+        stopPluginServiceRuntime(runtime.pluginId, runtime.serviceId, runtime, { log: false })
+      }
+      for (const runtime of setupRuntimeRegistry.listRuntimes()) {
+        stopPluginSetupRuntime(runtime.pluginId, runtime.setupId, runtime, { log: false })
+      }
+      for (const runtime of commandRuntimeRegistry.listRuntimes()) {
+        stopPluginCommandRuntime(runtime.pluginId, runtime.commandId, runtime, { log: false })
+      }
+
+      const serviceWaiters = serviceRuntimeRegistry.listRuntimes()
+        .filter((runtime) => runtime?.status === 'stopping' && runtime.stopCompleted instanceof Promise)
+        .map((runtime) => runtime.stopCompleted)
+
+      const waitForShutdown = Promise.allSettled([
+        ...serviceWaiters,
+        ...setupWaiters,
+        ...commandWaiters
+      ])
+
+      // 先等运行时退出、再关桥接服务器：优雅关停中的插件可能还要通过
+      // bridge 落盘最后的状态，提前 close/expire 会让这些请求被拒或 401。
+      await Promise.race([
+        waitForShutdown,
+        new Promise((resolve) => {
+          const timeoutId = setTimeout(resolve, PLUGIN_STOP_ALL_TIMEOUT_MS)
+          timeoutId?.unref?.()
+          waitForShutdown.finally(() => clearTimeout(timeoutId))
+        })
+      ])
+    } finally {
+      for (const runtime of serviceRuntimeRegistry.listRuntimes()) {
+        expireServiceBridgeRuntime(runtime)
+      }
+      flushLogStore()
+      commandBridgeRuntimes.clear()
+      serviceBridgeRuntimes.clear()
+      commandBridgeServer.close()
+      serviceBridgeServer.close()
     }
-    for (const runtime of setupRuntimeRegistry.listRuntimes()) {
-      stopPluginSetupRuntime(runtime.pluginId, runtime.setupId, runtime, { log: false })
-    }
-    for (const runtime of commandRuntimeRegistry.listRuntimes()) {
-      stopPluginCommandRuntime(runtime.pluginId, runtime.commandId, runtime, { log: false })
-    }
-
-    const serviceWaiters = serviceRuntimeRegistry.listRuntimes()
-      .filter((runtime) => runtime?.status === 'stopping' && runtime.stopCompleted instanceof Promise)
-      .map((runtime) => runtime.stopCompleted)
-
-    const waitForShutdown = Promise.allSettled([
-      ...serviceWaiters,
-      ...setupWaiters,
-      ...commandWaiters
-    ])
-
-    // 先等运行时退出、再关桥接服务器：优雅关停中的插件可能还要通过
-    // bridge 落盘最后的状态，提前 close 会让这些请求连接被拒。
-    await Promise.race([
-      waitForShutdown,
-      new Promise((resolve) => {
-        const timeoutId = setTimeout(resolve, PLUGIN_STOP_ALL_TIMEOUT_MS)
-        timeoutId?.unref?.()
-        waitForShutdown.finally(() => clearTimeout(timeoutId))
-      })
-    ])
-
-    commandBridgeRuntimes.clear()
-    serviceBridgeRuntimes.clear()
-    commandBridgeServer.close()
-    serviceBridgeServer.close()
 
     return { ok: true }
   }

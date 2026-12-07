@@ -98,9 +98,13 @@ const createTelegramAdapter = ({
   token = process.env.OPENPET_IM_TELEGRAM_BOT_TOKEN || '',
   config = {},
   grammy,
-  now = () => new Date().toISOString(),
+  clock = {},
+  now = clock.now || (() => new Date().toISOString()),
   maxPendingHandlers = 128,
   handlerStopTimeoutMs = 1000,
+  pollingRetryBaseDelayMs = 1000,
+  pollingRetryMaxDelayMs = 30000,
+  maxPollingRetries = 10,
   updateStatePath = process.env.OPENPET_DATA_DIR
     ? path.join(process.env.OPENPET_DATA_DIR, 'telegram-update-state.json')
     : '',
@@ -113,10 +117,16 @@ const createTelegramAdapter = ({
   let acceptingHandlers = false
   let droppedHandlerCount = 0
   let duplicateUpdateCount = 0
+  let retryTimer = null
+  let retryAttempt = 0
+  let stopped = false
   const handlerTasks = new Map()
   const updateState = createTelegramUpdateState({ statePath: updateStatePath })
   const parsedMaxPendingHandlers = Number(maxPendingHandlers)
   const parsedHandlerStopTimeoutMs = Number(handlerStopTimeoutMs)
+  const parsedRetryBaseDelayMs = Number(pollingRetryBaseDelayMs)
+  const parsedRetryMaxDelayMs = Number(pollingRetryMaxDelayMs)
+  const parsedMaxPollingRetries = Number(maxPollingRetries)
   const boundedMaxPendingHandlers = Math.min(4096, Math.max(
     1,
     Number.isFinite(parsedMaxPendingHandlers) ? Math.floor(parsedMaxPendingHandlers) : 128
@@ -125,6 +135,25 @@ const createTelegramAdapter = ({
     0,
     Number.isFinite(parsedHandlerStopTimeoutMs) ? Math.floor(parsedHandlerStopTimeoutMs) : 1000
   ))
+  const boundedRetryBaseDelayMs = Math.min(60000, Math.max(
+    1,
+    Number.isFinite(parsedRetryBaseDelayMs) ? Math.floor(parsedRetryBaseDelayMs) : 1000
+  ))
+  const boundedRetryMaxDelayMs = Math.min(300000, Math.max(
+    boundedRetryBaseDelayMs,
+    Number.isFinite(parsedRetryMaxDelayMs) ? Math.floor(parsedRetryMaxDelayMs) : 30000
+  ))
+  const boundedMaxPollingRetries = Math.min(100, Math.max(
+    0,
+    Number.isFinite(parsedMaxPollingRetries) ? Math.floor(parsedMaxPollingRetries) : 10
+  ))
+
+  const clearRetryTimer = () => {
+    if (!retryTimer) return
+    const clear = clock.clearTimeout || clearTimeout
+    clear(retryTimer)
+    retryTimer = null
+  }
 
   const scheduleHandler = (message) => {
     if (!acceptingHandlers) return false
@@ -191,6 +220,54 @@ const createTelegramAdapter = ({
     return timedOut
   }
 
+  const schedulePollingRestart = (activeBot) => {
+    if (stopped || bot !== activeBot || config.telegramEnabled !== true) return
+    if (retryTimer) return
+    if (retryAttempt >= boundedMaxPollingRetries) return
+    const delayMs = Math.min(
+      boundedRetryMaxDelayMs,
+      boundedRetryBaseDelayMs * (2 ** Math.min(retryAttempt, 20))
+    )
+    retryAttempt += 1
+    const set = clock.setTimeout || setTimeout
+    retryTimer = set(() => {
+      retryTimer = null
+      if (stopped || bot !== activeBot) return
+      startPolling(activeBot)
+    }, delayMs)
+    retryTimer?.unref?.()
+  }
+
+  const startPolling = (activeBot) => {
+    if (stopped || bot !== activeBot) return
+    acceptingHandlers = true
+    status = 'connecting'
+    Promise.resolve()
+      .then(() => activeBot.start({
+        onStart: () => {
+          if (bot === activeBot && !stopped && status === 'connecting') {
+            status = 'connected'
+            lastErrorCode = ''
+            retryAttempt = 0
+          }
+        }
+      }))
+      .then(() => {
+        if (bot === activeBot && status === 'connected') {
+          acceptingHandlers = false
+          status = 'stopped'
+        }
+      })
+      .catch((error) => {
+        if (bot !== activeBot || stopped) return
+        acceptingHandlers = false
+        status = 'failed'
+        lastErrorCode = classifyTelegramStartError(error)
+        logEvent({ level: 'error', event: 'telegram.polling.failed', code: lastErrorCode })
+        schedulePollingRestart(activeBot)
+      })
+  }
+
   return {
     id: 'telegram',
     platform: 'telegram',
@@ -207,10 +284,12 @@ const createTelegramAdapter = ({
         lastErrorCode = 'missing-token'
         return
       }
+      stopped = false
+      retryAttempt = 0
+      clearRetryTimer()
       const { Bot } = resolveGrammy(grammy)
       bot = new Bot(token)
       const activeBot = bot
-      acceptingHandlers = true
       droppedHandlerCount = 0
       duplicateUpdateCount = 0
       bot.on('message:text', async (ctx) => {
@@ -221,29 +300,13 @@ const createTelegramAdapter = ({
         lastErrorCode = 'telegram-handler-failed'
         logEvent({ level: 'error', event: 'telegram.polling.handler-failed', code: lastErrorCode })
       })
-      status = 'connecting'
       lastErrorCode = ''
-      Promise.resolve(bot.start({
-        onStart: () => {
-          if (bot === activeBot && status === 'connecting') status = 'connected'
-        }
-      }))
-        .then(() => {
-          if (bot === activeBot && status === 'connected') {
-            acceptingHandlers = false
-            status = 'stopped'
-          }
-        })
-        .catch((error) => {
-          if (bot !== activeBot) return
-          acceptingHandlers = false
-          status = 'failed'
-          lastErrorCode = classifyTelegramStartError(error)
-          logEvent({ level: 'error', event: 'telegram.polling.failed', code: lastErrorCode })
-        })
+      startPolling(activeBot)
     },
     stop: async () => {
+      stopped = true
       acceptingHandlers = false
+      clearRetryTimer()
       const activeBot = bot
       bot = null
       const stopError = createHandlerStopError()

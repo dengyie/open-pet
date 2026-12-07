@@ -15,8 +15,10 @@ const {
 	resolvePluginProcessLaunch,
 } = require("../../../../apps/desktop/src/services/plugin-process-support.js")
 const { createServiceProcessTree } = require("../../../../apps/desktop/src/services/service-process-tree.js")
+const { sanitizeLogText } = require("../../../../apps/desktop/src/services/log-safety.js")
 
 const STOP_GRACE_MS = 1_500
+const POST_KILL_WAIT_MS = 200
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..")
 
 function serviceEntries(definition) {
@@ -55,6 +57,7 @@ export function createPluginProcessRuntime({
 	logger,
 	bridgeServer,
 	stopGraceMs = STOP_GRACE_MS,
+	postKillWaitMs = POST_KILL_WAIT_MS,
 	signalProcessTree,
 	setTimeoutImpl = setTimeout,
 	clearTimeoutImpl = clearTimeout,
@@ -79,6 +82,8 @@ export function createPluginProcessRuntime({
 		}
 		const dirs = creatorDirs(definition.manifest)
 		const started = []
+		runtimes.set(plugin.id, started)
+		let startingServices = true
 		let bridge = null
 		try {
 			if (bridgeServer?.listen) {
@@ -116,6 +121,7 @@ export function createPluginProcessRuntime({
 					processName: processName(launch.file),
 					startedAt,
 					stopping: false,
+					exited: false,
 				}
 				started.push(runtime)
 				const drainPipe = (stream, streamName) => {
@@ -123,13 +129,13 @@ export function createPluginProcessRuntime({
 					if (typeof stream.on === "function") {
 						stream.on("data", (chunk) => {
 							const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk ?? "")
-							const trimmed = text.trim()
+							const trimmed = sanitizeLogText(text, { maxChars: 240 })
 							if (trimmed) {
 								logger?.[streamName === "stderr" ? "warn" : "info"]?.("Plugin process output", {
 									pluginId: plugin.id,
 									serviceId: entry.id,
 									stream: streamName,
-									text: trimmed.slice(0, 240),
+									text: trimmed,
 								})
 							}
 						})
@@ -140,14 +146,20 @@ export function createPluginProcessRuntime({
 				drainPipe(child.stdout, "stdout")
 				drainPipe(child.stderr, "stderr")
 				child.once?.("exit", (code, signal) => {
-					const remaining = (runtimes.get(plugin.id) ?? []).filter((item) => item !== runtime)
-					if (remaining.length) runtimes.set(plugin.id, remaining)
-					else {
-						runtimes.delete(plugin.id)
-						bridgeSessions.delete(plugin.id)
-						void Promise.resolve(bridgeServer?.closePlugin?.(plugin.id)).catch((error) => {
-							logger?.warn?.("Plugin runtime bridge cleanup failed", { pluginId: plugin.id, error: String(error) })
-						})
+					runtime.exited = true
+					const currentList = runtimes.get(plugin.id) ?? []
+					const remaining = currentList.filter((item) => item !== runtime && !item.exited)
+					if (!startingServices) {
+						if (remaining.length) runtimes.set(plugin.id, remaining)
+						else {
+							runtimes.delete(plugin.id)
+							bridgeSessions.delete(plugin.id)
+							void Promise.resolve(bridgeServer?.closePlugin?.(plugin.id)).catch((error) => {
+								logger?.warn?.("Plugin runtime bridge cleanup failed", { pluginId: plugin.id, error: String(error) })
+							})
+						}
+					} else {
+						runtimes.set(plugin.id, remaining)
 					}
 					if (!runtime.stopping) {
 						try {
@@ -166,14 +178,25 @@ export function createPluginProcessRuntime({
 					pluginId: plugin.id, serviceId: entry.id, error: String(error),
 				}))
 			}
-			runtimes.set(plugin.id, started)
+			startingServices = false
+			const alive = started.filter((item) => !item.exited)
+			if (alive.length > 0) {
+				runtimes.set(plugin.id, alive)
+			} else {
+				runtimes.delete(plugin.id)
+				bridgeSessions.delete(plugin.id)
+				await Promise.resolve(bridgeServer?.closePlugin?.(plugin.id)).catch(() => {})
+			}
 			return { processes: started.map(({ pid, processName, startedAt, serviceId }) => ({ pid, processName, startedAt, serviceId })) }
 		} catch (error) {
+			startingServices = false
+			runtimes.delete(plugin.id)
 			for (const runtime of started) {
+				if (runtime.exited) continue
 				try { signalTree(runtime.pid, "SIGKILL") } catch {}
 			}
 			bridgeSessions.delete(plugin.id)
-			await bridgeServer?.closePlugin?.(plugin.id).catch?.(() => {})
+			await Promise.resolve(bridgeServer?.closePlugin?.(plugin.id)).catch(() => {})
 			throw error
 		}
 	}
@@ -182,30 +205,46 @@ export function createPluginProcessRuntime({
 		const active = runtimes.get(plugin.id) ?? []
 		if (active.length === 0) {
 			bridgeSessions.delete(plugin.id)
-			await bridgeServer?.closePlugin?.(plugin.id).catch?.(() => {})
+			await Promise.resolve(bridgeServer?.closePlugin?.(plugin.id)).catch(() => {})
 			return { ok: true, alreadyStopped: true }
 		}
-		const pending = active.filter((runtime) => runtime.pid > 0)
+		const pending = active.filter((runtime) => runtime.pid > 0 && !runtime.exited)
 		if (pending.length === 0) {
 			runtimes.delete(plugin.id)
 			bridgeSessions.delete(plugin.id)
-			await bridgeServer?.closePlugin?.(plugin.id).catch?.(() => {})
+			await Promise.resolve(bridgeServer?.closePlugin?.(plugin.id)).catch(() => {})
 			return { ok: true, alreadyStopped: true }
 		}
 		try {
 			for (const runtime of active) runtime.stopping = true
 			await Promise.all(pending.map((runtime) => new Promise((resolve, reject) => {
 				let settled = false
+				let killWaitTimer = null
 				const finish = (error) => {
 					if (settled) return
 					settled = true
 					clearTimeoutImpl(timer)
+					if (killWaitTimer) clearTimeoutImpl(killWaitTimer)
 					if (error) reject(error)
 					else resolve()
 				}
+				if (runtime.exited) {
+					finish()
+					return
+				}
 				const timer = setTimeoutImpl(() => {
 					try { signalTree(runtime.pid, "SIGKILL") } catch (error) { finish(error); return }
-					finish()
+					if (runtime.exited) {
+						finish()
+						return
+					}
+					const waitMs = Number.isFinite(Number(postKillWaitMs)) ? Math.max(0, Number(postKillWaitMs)) : POST_KILL_WAIT_MS
+					if (waitMs === 0) {
+						finish()
+						return
+					}
+					killWaitTimer = setTimeoutImpl(() => finish(), waitMs)
+					killWaitTimer?.unref?.()
 				}, stopGraceMs)
 				timer?.unref?.()
 				runtime.child.once?.("exit", () => finish())
@@ -214,7 +253,7 @@ export function createPluginProcessRuntime({
 		} finally {
 			runtimes.delete(plugin.id)
 			bridgeSessions.delete(plugin.id)
-			await bridgeServer?.closePlugin?.(plugin.id).catch?.(() => {})
+			await Promise.resolve(bridgeServer?.closePlugin?.(plugin.id)).catch(() => {})
 		}
 		return { ok: true }
 	}
