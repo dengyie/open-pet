@@ -11,7 +11,8 @@ const IPC = {
   PET_BUBBLE_CHAT_CANCEL_MESSAGE: 'pet-bubble-chat:cancel-message',
   PET_BUBBLE_CHAT_STATE_CHANGED: 'pet-bubble-chat:state-changed',
   PET_CHAT_OPEN: 'pet-chat:open',
-  PLUGINS_OPEN_DASHBOARD: 'plugins:open-dashboard'
+  PLUGINS_OPEN_DASHBOARD: 'plugins:open-dashboard',
+  COMPANION_AUDIO_LEASE_RELEASE: 'companion:audio-lease-release'
 }
 
 const AGENT_AWARENESS_DASHBOARD_PAYLOAD = Object.freeze({
@@ -48,5 +49,9 @@ contextBridge.exposeInMainWorld('petBubbleChatAPI', {
   }),
   onStateChanged: (callback) => {
     ipcRenderer.on(IPC.PET_BUBBLE_CHAT_STATE_CHANGED, (_event, state) => callback(state))
-  }
+  },
+  releaseVoiceLease: (payload = {}) => ipcRenderer.invoke(IPC.COMPANION_AUDIO_LEASE_RELEASE, {
+    ownerId: 'pet-bubble-chat',
+    signalId: typeof payload.signalId === 'string' ? payload.signalId : ''
+  })
 })

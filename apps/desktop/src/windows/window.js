@@ -21,6 +21,13 @@ const toFiniteNumber = (value, fallback) => (
   Number.isFinite(Number(value)) ? Number(value) : fallback
 )
 
+const escapeHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;')
+
 const isValidWindowSize = (bounds) => (
   Number.isFinite(bounds?.width) && Number.isFinite(bounds?.height) && bounds.width > 0 && bounds.height > 0
 )
@@ -253,7 +260,7 @@ const createWindow = ({ load = true, BrowserWindow = electron.BrowserWindow, scr
 }
 
 const createSettingsWindow = (petWindow, { BrowserWindow = electron.BrowserWindow, screen = electron.screen, app = electron.app } = {}) => {
-  if (petWindow.settingsWindow && !petWindow.settingsWindow.isDestroyed()) {
+  if (petWindow?.settingsWindow && !petWindow.settingsWindow.isDestroyed?.()) {
     bringWindowToFront(petWindow.settingsWindow, app)
     return petWindow.settingsWindow
   }
@@ -285,19 +292,26 @@ const createSettingsWindow = (petWindow, { BrowserWindow = electron.BrowserWindo
     settingsWindow.removeMenu?.()
   }
 
-  const petBounds = petWindow.getBounds()
-  const [petX, petY] = petWindow.getPosition()
-  const display = screen.getDisplayMatching(petBounds)
-  const { workArea } = display
-  let settingsX = petX + petBounds.width + 12
-  if (settingsX + CONTROL_CENTER_WIDTH > workArea.x + workArea.width) {
+  const hasPetWindow = Boolean(petWindow && !petWindow.isDestroyed?.())
+  const petBounds = hasPetWindow && typeof petWindow.getBounds === 'function' ? petWindow.getBounds() : null
+  const [petX, petY] = hasPetWindow && typeof petWindow.getPosition === 'function'
+    ? petWindow.getPosition()
+    : [petBounds?.x ?? 0, petBounds?.y ?? 0]
+  const display = petBounds && typeof screen?.getDisplayMatching === 'function'
+    ? screen.getDisplayMatching(petBounds)
+    : screen?.getPrimaryDisplay?.()
+  const workArea = display?.workArea || { x: 0, y: 0, width: 1440, height: 900 }
+  let settingsX = petBounds
+    ? petX + petBounds.width + 12
+    : workArea.x + Math.round((workArea.width - CONTROL_CENTER_WIDTH) / 2)
+  if (petBounds && settingsX + CONTROL_CENTER_WIDTH > workArea.x + workArea.width) {
     settingsX = petX - CONTROL_CENTER_WIDTH - 12
   }
   const maxSettingsX = Math.max(workArea.x, workArea.x + workArea.width - CONTROL_CENTER_WIDTH)
   settingsX = Math.min(Math.max(settingsX, workArea.x), maxSettingsX)
   const maxSettingsY = Math.max(workArea.y, workArea.y + workArea.height - CONTROL_CENTER_HEIGHT)
   const settingsY = Math.min(
-    Math.max(petY, workArea.y),
+    Math.max(petBounds ? petY : workArea.y + Math.round((workArea.height - CONTROL_CENTER_HEIGHT) / 2), workArea.y),
     maxSettingsY
   )
   settingsWindow.setPosition(Math.round(settingsX), Math.round(settingsY))
@@ -306,10 +320,10 @@ const createSettingsWindow = (petWindow, { BrowserWindow = electron.BrowserWindo
     if (!settingsWindow.isDestroyed?.()) bringWindowToFront(settingsWindow, app)
   })
   settingsWindow.loadFile(CONTROL_CENTER_ENTRY_PATH).catch((error) => {
-    settingsWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>OpenPet Control Center</title><body style="font-family: system-ui; padding: 24px;"><h1>Control Center build missing</h1><p>${error.message}</p></body>`)}`)
+    settingsWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>OpenPet Control Center</title><body style="font-family: system-ui; padding: 24px;"><h1>Control Center build missing</h1><p>${escapeHtml(error?.message || 'Unknown error')}</p></body>`)}`)
   })
 
-  petWindow.settingsWindow = settingsWindow
+  if (petWindow && !petWindow.isDestroyed?.()) petWindow.settingsWindow = settingsWindow
   return settingsWindow
 }
 

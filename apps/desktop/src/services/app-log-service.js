@@ -152,7 +152,7 @@ const createAppLogService = ({ logDir, logFileName = 'openpet-app.jsonl', maxEnt
   }
 
   const compact = () => {
-    const entries = retainLogEntries(read({ limit: maxEntries + 1 }), maxEntries)
+    const entries = retainLogEntries(read({ limit: Number.MAX_SAFE_INTEGER }), maxEntries)
     const serialized = `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`
     const temporaryPath = `${logPath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`
     let descriptor = null

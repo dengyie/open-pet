@@ -72,6 +72,12 @@ const registerServiceIpc = ({
     ? requestSidecar('/service/logs', 'DELETE')
     : localHttpService.clearLogs())
 
+  const saveLocalHttpSettings = (nextConfig) => (
+    typeof petService.updateSettings === 'function'
+      ? petService.updateSettings((latestSettings = {}) => ({ ...latestSettings, localHttp: nextConfig }))
+      : petService.saveSettings({ ...petService.getSettings(), localHttp: nextConfig })
+  )
+
   ipcMainService.handle(IPC.SERVICE_ROTATE_TOKEN, async () => {
     const currentSettings = petService.getSettings()
     const nextConfig = normalizeLocalHttpConfig(currentSettings.localHttp, {
@@ -85,7 +91,7 @@ const registerServiceIpc = ({
     } else {
       runtime = nextConfig.enabled ? await localHttpService.start(nextConfig) : localHttpService.getStatus()
     }
-    const savedSettings = petService.saveSettings({ ...currentSettings, localHttp: nextConfig })
+    const savedSettings = saveLocalHttpSettings(nextConfig)
     return createServiceStatusView(savedSettings.localHttp, sidecarConfigured ? runtime : (localHttpService.getStatus() || runtime))
   })
 
@@ -128,7 +134,7 @@ const registerServiceIpc = ({
       const coordinatorState = sidecarRuntimeCoordinator.getState?.()
       const reconnectingUnavailableBackend = coordinatorState && coordinatorState.status !== 'ready'
       if (backendTargetChanged(currentSettings.localHttp, nextConfig) || reconnectingUnavailableBackend) {
-        const savedSettings = petService.saveSettings({ ...currentSettings, localHttp: nextConfig })
+        const savedSettings = saveLocalHttpSettings(nextConfig)
         await restartSidecarOnce()
         runtime = await requestSidecar('/service/status')
         return createServiceStatusView(savedSettings.localHttp, runtime)
@@ -138,7 +144,7 @@ const registerServiceIpc = ({
     } else {
       runtime = nextConfig.enabled ? await localHttpService.start(nextConfig) : await localHttpService.stop()
     }
-    const savedSettings = petService.saveSettings({ ...currentSettings, localHttp: nextConfig })
+    const savedSettings = saveLocalHttpSettings(nextConfig)
     return createServiceStatusView(savedSettings.localHttp, sidecarConfigured ? runtime : (localHttpService.getStatus() || runtime))
   })
 }

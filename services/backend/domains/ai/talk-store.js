@@ -879,20 +879,26 @@ const createAiTalkStore = ({ storePath, repository = null, now = () => new Date(
       })
       applied.push({ id, operation: 'create', scope: memory.scope })
     }
+    let filterTraceId = ''
+    let removedTraceIds = []
     if (filtered.length) {
-      const traceId = createTraceId()
-      state.traces[traceId] = {
-        id: traceId,
+      filterTraceId = createTraceId()
+      state.traces[filterTraceId] = {
+        id: filterTraceId,
         type: 'ai-talk-memory-filter',
         petPackId: packId,
         conversationId,
         filteredMemoryCandidates: filtered,
         createdAt: timestamp
       }
+      removedTraceIds = pruneTraces()
     }
     pruneActiveMemories()
     pruneInactiveMemories()
-    persist({ memories: null })
+    persist({
+      memories: null,
+      ...(filterTraceId ? { traces: [filterTraceId, ...removedTraceIds] } : {})
+    })
     return { applied, filtered }
   }
 
@@ -934,7 +940,7 @@ const createAiTalkStore = ({ storePath, repository = null, now = () => new Date(
       setMemory(id, next)
       updated.push(next)
     }
-    if (updated.length) persist()
+    if (updated.length) persist({ memories: updated.map((memory) => memory.id) })
     return { updatedCount: updated.length, memories: clone(updated) }
   }
 
@@ -1029,12 +1035,14 @@ const createAiTalkStore = ({ storePath, repository = null, now = () => new Date(
   }
 
   const pruneTraces = () => {
+    const beforeKeys = Object.keys(state.traces || {})
     const traceEntries = Object.entries(state.traces || {})
       .map(([traceId, trace]) => [traceId, normalizeTraceEntry(trace)])
       .filter(([, trace]) => trace)
       .sort((a, b) => String(b[1].createdAt || '').localeCompare(String(a[1].createdAt || '')))
     const kept = traceEntries.slice(0, MAX_TRACE_RECORDS)
     state.traces = Object.fromEntries(kept)
+    return beforeKeys.filter((id) => !Object.hasOwn(state.traces, id))
   }
 
   const recordTrace = (trace = {}) => {
@@ -1045,8 +1053,8 @@ const createAiTalkStore = ({ storePath, repository = null, now = () => new Date(
     })
     if (!normalized) throw new Error('Valid AI talk trace is required')
     state.traces[normalized.id] = normalized
-    pruneTraces()
-    persist()
+    const removedTraceIds = pruneTraces()
+    persist({ traces: [normalized.id, ...removedTraceIds] })
     return clone(normalized)
   }
 

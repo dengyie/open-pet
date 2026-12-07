@@ -61,6 +61,7 @@ function launch(options) {
 	const forkImpl = options.forkImpl || fork
 
 	return new Promise((resolve, reject) => {
+		const startedAt = Date.now()
 		const child = forkImpl(entry, [], {
 			cwd: path.dirname(entry),
 			// ELECTRON_RUN_AS_NODE=1:让 Electron 二进制以纯 Node 模式跑这个脚本,
@@ -127,7 +128,7 @@ function launch(options) {
 					finish(reject, error)
 					return
 				}
-				finish(resolve, { child: child, ready: body })
+				finish(resolve, { child: child, ready: body, startedAt })
 				return
 			}
 			if (options.onMessage) options.onMessage(raw)
@@ -215,6 +216,7 @@ async function spawnSidecar(options) {
 				apiVersion: ready.apiVersion,
 				pid: ready.pid,
 				startupMs: ready.startupMs,
+				startedAt: Number.isFinite(started.startedAt) ? started.startedAt : Date.now() - (Number(ready.startupMs) || 0),
 				attempt: attempt,
 				processName: path.basename(process.execPath),
 				baseUrl: "http://127.0.0.1:" + ready.port + "/api/v1",

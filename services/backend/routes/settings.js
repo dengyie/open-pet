@@ -204,7 +204,7 @@ export function registerSettingsRoutes({ router, store, emit, awaitHostApply, mu
 			return run
 		},
 		[label("POST", "/settings/cursor/import")]: async (ctx) => {
-			if (ctx.body !== undefined && (ctx.body === null || typeof ctx.body !== "object" || Array.isArray(ctx.body) || Object.keys(ctx.body).length > 0)) {
+			if (ctx.body !== undefined && ctx.body !== null && (typeof ctx.body !== "object" || Array.isArray(ctx.body) || Object.keys(ctx.body).length > 0)) {
 				throw new ApiError("VALIDATION_FAILED", "指针导入不接受请求字段")
 			}
 			if (typeof commands?.importCursor !== "function") throw new ApiError("BACKEND_UNAVAILABLE", "指针导入不可用")

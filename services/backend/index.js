@@ -482,6 +482,7 @@ registerAiRoutes(router, { jobs: { insert: (input) => {
 runtime.catalog = createCatalogService({
 	root: join(dirname(fileURLToPath(import.meta.url)), "../.."),
 	db: runtime.db,
+	getDb: () => runtime.db,
 	logger,
 	shell,
 	emit: (name, payload) => eventHub.publish(name, payload),
@@ -545,8 +546,23 @@ await initializeBackendRuntime({
 				if (!runtime.plugins?.runtimeDirs) throw new ApiError("BACKEND_UNAVAILABLE", "Creator plugin data directory is unavailable")
 				return runtime.plugins.runtimeDirs(pluginId).dataDir
 			}
+			const CREATOR_STUDIO_PLUGIN_ID = "openpet.creator-studio"
+			const assertCreatorStudioOwnership = (pluginId, capabilityLabel) => {
+				if (pluginId !== CREATOR_STUDIO_PLUGIN_ID) {
+					throw new ApiError("PERMISSION_DENIED", `Plugin ${String(pluginId || "")} does not have Creator Studio ${capabilityLabel} ownership`, {
+						details: { pluginId: pluginId ?? null },
+					})
+				}
+			}
 			const creatorBridge = {
-				repair: async ({ command, runId, actionId } = {}, { signal } = {}) => {
+				repair: async (payloadOrPluginId = {}, optionsOrPayload = {}, maybeOptions = {}) => {
+					const hasPluginArg = typeof payloadOrPluginId === "string"
+					const payload = hasPluginArg ? (optionsOrPayload && typeof optionsOrPayload === "object" ? optionsOrPayload : {}) : payloadOrPluginId
+					const options = hasPluginArg ? (maybeOptions && typeof maybeOptions === "object" ? maybeOptions : {}) : (optionsOrPayload && typeof optionsOrPayload === "object" ? optionsOrPayload : {})
+					const callerPluginId = hasPluginArg ? payloadOrPluginId : (payload?.pluginId ?? options?.pluginId)
+					if (callerPluginId !== undefined) assertCreatorStudioOwnership(callerPluginId, "repair")
+					const { command, runId, actionId } = payload ?? {}
+					const { signal } = options ?? {}
 					if (command !== "retry-action" && command !== "retry-identity") throw new ApiError("VALIDATION_FAILED", "Invalid Creator repair command")
 					if (typeof runId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(runId)) throw new ApiError("VALIDATION_FAILED", "Invalid Creator repair run id")
 					if (command === "retry-action" && (typeof actionId !== "string" || !/^[a-z][a-z-]*$/.test(actionId))) {
@@ -570,7 +586,7 @@ await initializeBackendRuntime({
 					const dataRelativeDir = containedRelative(dataDir, output.dataRelativeDir, "Creator image output")
 					const referenceImages = Array.isArray(payload.referenceImages) ? payload.referenceImages.map((reference) => ({
 						...reference,
-						path: containedFile(dataDir, reference?.path, "Creator reference image"),
+						path: containedFile(dataDir, reference?.path || resolve(dataDir, String(reference?.relativePath || "")), "Creator reference image"),
 					})) : []
 					const canUseRetryAllowance = (actionImageRetry || actionEvaluatorRetry) && !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.())
 					return runCreatorProviderCall({
@@ -590,6 +606,7 @@ await initializeBackendRuntime({
 					})
 				},
 				modelVideoGenerate: async (pluginId, payload = {}, { signal } = {}) => {
+					assertCreatorStudioOwnership(pluginId, "video generation")
 					if (!runtime.ai?.generateVideo) throw new ApiError("BACKEND_UNAVAILABLE", "Video model generation is unavailable")
 					const dataDir = creatorDataDir(pluginId)
 					const output = payload.output && typeof payload.output === "object" ? payload.output : {}
@@ -611,8 +628,12 @@ await initializeBackendRuntime({
 						}),
 					})
 				},
-				hatchPetPlan: async (_pluginId, payload, { signal } = {}) => getHatchAgent().planSprite({ runId: String(payload?.runId || ""), userIntent: String(payload?.userIntent || ""), signal }),
+				hatchPetPlan: async (pluginId, payload, { signal } = {}) => {
+					assertCreatorStudioOwnership(pluginId, "hatch-pet planning")
+					return getHatchAgent().planSprite({ runId: String(payload?.runId || ""), userIntent: String(payload?.userIntent || ""), signal })
+				},
 				hatchPetEvaluate: async (pluginId, payload, { signal, actionEvaluatorRetry } = {}) => {
+					assertCreatorStudioOwnership(pluginId, "hatch-pet evaluation")
 					const dataDir = creatorDataDir(pluginId)
 					const board = payload?.board && typeof payload.board === "object" ? payload.board : {}
 					const boardPath = containedFile(dataDir, resolve(dataDir, String(board.relativePath || "")), "Creator review board")
@@ -696,6 +717,7 @@ await initializeBackendRuntime({
 if (!runtime.degraded && runtime.jobs) {
 	runtime.aiChat = createAiDomain({
 		settings: runtime.settings, secrets: runtime.secrets, mutationAuthority: settingsMutationAuthority,
+		mutationCoordinator: settingsMutationCoordinator,
 		repository: createConversationsRepository({ db: runtime.db }),
 		getActivePetPack: async () => (await aiHostRequest("context")).pack,
 		emit: (name, payload) => eventHub.publish(name, payload),
@@ -869,12 +891,19 @@ shell.on("pet.stateSnapshot", (envelope) => {
 
 shell.on("power.suspend", () => {
 	logger.info("收到 power.suspend")
-	// M3:在这里暂停 Job 队列取新任务,已 running 的按 04 篇 §2.6 走 interrupted。
+	runtime.queue?.pause?.()
 })
 
 shell.on("power.resume", () => {
 	logger.info("收到 power.resume")
-	// M3:恢复队列并触发一次 system.jobs-recovered。
+	runtime.queue?.resume?.()
+	if (!shuttingDown && runtime.queue && runtime.runner) {
+		while (true) {
+			const next = runtime.queue.next()
+			if (!next) break
+			void runtime.runner.run(next).catch((error) => logger.error("恢复 Job 执行失败", { jobId: next.id, error: String(error) }))
+		}
+	}
 })
 
 // Host-normalized settings are persisted only across the private process
@@ -935,7 +964,22 @@ async function shutdown(reason, code) {
 		logger.error("MCP HTTP server shutdown failed", { error: String(error) })
 	}
 	await runtime.runner?.shutdown?.()
-	await runtime.aiChat?.dispose?.()
+	if (typeof runtime.aiChat?.dispose === "function") {
+		let disposeTimer = null
+		try {
+			await Promise.race([
+				Promise.resolve().then(() => runtime.aiChat.dispose()),
+				new Promise((resolve) => {
+					disposeTimer = setTimeout(resolve, 1_500)
+					disposeTimer.unref?.()
+				}),
+			])
+		} catch (error) {
+			logger.warn("AI chat dispose failed during shutdown", { error: String(error) })
+		} finally {
+			if (disposeTimer !== null) clearTimeout(disposeTimer)
+		}
+	}
 	runtime.queue?.stop?.()
 	await new Promise((resolve) => server.close(resolve))
 	if (runtime.db !== null) runtime.db.close()

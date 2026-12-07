@@ -37,6 +37,13 @@ const BUBBLE_ANCHOR_PROFILE = 'tight-head-anchor-v1'
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max)
 
+const escapeHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;')
+
 const normalizeBubbleChatSettings = (settings = {}) => ({
   enabled: settings.enabled !== false,
   autoPopup: settings.autoPopup !== false,
@@ -397,6 +404,7 @@ const createPetBubbleChatWindowManager = ({
   settingsService,
   BrowserWindow = electron.BrowserWindow,
   screen = electron.screen,
+  app = electron.app,
   appLogService,
   companionAudioLeaseService = null,
   canShow = () => true,
@@ -546,6 +554,23 @@ const createPetBubbleChatWindowManager = ({
     } catch (_) {}
   }
 
+  const releaseVoiceLease = ({ signalId = '' } = {}) => {
+    if (!activeVoiceLease) return { released: false, reason: 'no-lease' }
+    if (signalId && activeVoiceLease.signalId !== signalId) {
+      return { released: false, reason: 'owner-mismatch' }
+    }
+    const current = activeVoiceLease
+    activeVoiceLease = null
+    let result = { released: true, reason: 'released' }
+    try {
+      result = companionAudioLeaseService?.release?.(current) || result
+    } catch (_) {}
+    if (state.voiceUtterance?.id === current.signalId) {
+      patchState({ voiceUtterance: null })
+    }
+    return result
+  }
+
   const resolveVoiceUtterance = (message, rawRequestId = '') => {
     if (!message || message.role === 'user' || !message.text) return null
     const companion = normalizeCompanionSettings(settingsService.get?.()?.companion)
@@ -572,7 +597,12 @@ const createPetBubbleChatWindowManager = ({
         return null
       }
     }
-    return { id: signalId, text }
+    return {
+      id: signalId,
+      text,
+      language: companion.voice.language,
+      volume: companion.voice.volume
+    }
   }
 
   const hide = ({ source = 'pet-bubble-chat' } = {}) => {
@@ -703,6 +733,7 @@ const createPetBubbleChatWindowManager = ({
         hide({ source: 'history-expired' })
       }
     }, delay)
+    historyTimer?.unref?.()
   }
 
   const scheduleAutoHide = (reason = 'schedule') => {
@@ -853,13 +884,20 @@ const createPetBubbleChatWindowManager = ({
     if (!Number.isFinite(x) || !Number.isFinite(y)) return getState()
     const currentBounds = normalizePetBounds(bubbleWindow.getBounds?.()) || state.bounds || calculateBounds()
     const petBounds = getPetBounds()
+    const targetX = Math.round(x)
+    const targetY = Math.round(y)
+    const targetDisplay = typeof screen?.getDisplayNearestPoint === 'function'
+      ? screen.getDisplayNearestPoint({ x: targetX, y: targetY })
+      : (typeof screen?.getDisplayMatching === 'function'
+          ? screen.getDisplayMatching({ ...currentBounds, x: targetX, y: targetY })
+          : screen?.getPrimaryDisplay?.())
     const nextBounds = clampBubbleWindowPosition({
       bounds: {
         ...currentBounds,
-        x: Math.round(x),
-        y: Math.round(y)
+        x: targetX,
+        y: targetY
       },
-      workArea: getWorkAreaForPetBounds(screen, petBounds)
+      workArea: targetDisplay?.workArea || getWorkAreaForPetBounds(screen, petBounds)
     })
     applyWindowBounds(nextBounds)
     lastPetBoundsSnapshot = petBounds
@@ -973,7 +1011,7 @@ const createPetBubbleChatWindowManager = ({
     bubbleWindow.once?.('ready-to-show', () => sendStateChanged())
     Promise.resolve(bubbleWindow.loadFile?.(PET_BUBBLE_CHAT_ENTRY_PATH)).catch((error) => {
       if (bubbleWindow && !bubbleWindow.isDestroyed?.()) {
-        bubbleWindow.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>OpenPet Bubble Chat</title><body>${error.message}</body>`)}`)
+        bubbleWindow.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>OpenPet Bubble Chat</title><body>${escapeHtml(error?.message || 'Unknown error')}</body>`)}`)
       }
     })
     patchState({ bounds, placement: bounds.placement })
@@ -1507,15 +1545,18 @@ const createPetBubbleChatWindowManager = ({
     visible: Boolean(bubbleWindow && !bubbleWindow.isDestroyed?.() && bubbleWindow.isVisible?.() !== false && state.visible)
   })
 
-  electron.app?.on?.('before-quit', () => {
+  app?.on?.('before-quit', () => {
     allowClose = true
     clearHideTimer('before-quit')
+    clearHistoryTimer()
+    releaseActiveVoiceLease()
   })
 
   return {
     getState,
     hide,
     open,
+    releaseVoiceLease,
     setInteracting,
     setHitTestMode,
     setPinned,

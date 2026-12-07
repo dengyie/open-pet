@@ -945,7 +945,7 @@ const createAiService = ({
       fetchedAt: new Date().toISOString(),
       secrets: [secretService.getSecretValue(config.apiKeyRef)]
     })
-    settingsService.update((settings) => {
+    const write = settingsService.update((settings) => {
       const currentAi = isPlainObject(settings.ai) ? settings.ai : {}
       return {
         ...settings,
@@ -957,7 +957,7 @@ const createAiService = ({
         }
       }
     })
-    return nextCatalog
+    return write && typeof write.then === 'function' ? write.then(() => nextCatalog) : nextCatalog
   }
 
   const persistVisionModelCatalog = (visionConfig, models) => {
@@ -969,7 +969,7 @@ const createAiService = ({
       fetchedAt: new Date().toISOString(),
       secrets: [secretService.getSecretValue(visionConfig.apiKeyRef)]
     })
-    settingsService.update((settings) => {
+    const write = settingsService.update((settings) => {
       const currentAi = isPlainObject(settings.ai) ? settings.ai : {}
       return {
         ...settings,
@@ -981,7 +981,7 @@ const createAiService = ({
         }
       }
     })
-    return nextCatalog
+    return write && typeof write.then === 'function' ? write.then(() => nextCatalog) : nextCatalog
   }
 
   const getConfig = () => {
@@ -1031,87 +1031,117 @@ const createAiService = ({
       throw new Error(`AI Provider owner-controlled fields cannot be changed: ${ownerFieldOverrides.join(', ')}`)
     }
 
-    const settings = settingsService.get()
-    const currentAi = getStoredAiState()
-    const editableConfig = {}
-    for (const field of ['enabled', 'provider', 'baseUrl', 'model', 'systemPrompt', 'memory']) {
-      if (Object.hasOwn(partialConfig, field)) editableConfig[field] = partialConfig[field]
-    }
-    const merged = {
-      ...currentAi,
-      ...editableConfig,
-      behavior: currentAi.behavior,
-      baseUrl: Object.hasOwn(editableConfig, 'baseUrl')
-        ? editableConfig.baseUrl
-        : sanitizeBaseUrlForDisplay(currentAi.baseUrl)
-    }
-    const submittedVision = isPlainObject(partialConfig.vision) ? partialConfig.vision : {}
-    const editableVision = {}
-    for (const field of ['mode', 'provider', 'baseUrl', 'model']) {
-      if (Object.hasOwn(submittedVision, field)) editableVision[field] = submittedVision[field]
-    }
-    const nextVision = normalizeVisionConfig({
-      ...(isPlainObject(currentAi.vision) ? currentAi.vision : {}),
-      ...editableVision,
-      baseUrl: Object.hasOwn(editableVision, 'baseUrl')
-        ? editableVision.baseUrl
-        : sanitizeBaseUrlForDisplay(currentAi.vision?.baseUrl)
-    })
-    const nextHatchPet = normalizeHatchPetAgentConfig({
-      ...mergeHatchPetConfigWithoutDisplayDowngrade(
-        currentAi.hatchPet,
-        partialConfig?.hatchPet
-      )
-    })
-    let nextAi = {
-      ...normalizeConfig({
-        ...merged,
-        vision: nextVision,
-        hatchPet: nextHatchPet
-      }),
-      conversations: conversationStore ? settings.ai?.conversations : getStoredConversations(),
-      modelCatalog: currentAi.modelCatalog,
-      visionModelCatalog: currentAi.visionModelCatalog
-    }
-    const validated = validateProviderConfigInput({
-      provider: nextAi.provider,
-      baseUrl: nextAi.baseUrl,
-      model: nextAi.model,
-      label: 'AI'
-    })
-    nextAi = { ...nextAi, ...validated }
-    if (nextVision.mode === 'override') {
-      const validatedVision = validateProviderConfigInput({
-        provider: nextVision.provider,
-        baseUrl: nextVision.baseUrl,
-        model: nextVision.model,
-        label: 'Vision'
+    const buildNextAi = (settings) => {
+      const currentAi = isPlainObject(settings?.ai) ? settings.ai : {}
+      const editableConfig = {}
+      for (const field of ['enabled', 'provider', 'baseUrl', 'model', 'systemPrompt', 'memory']) {
+        if (Object.hasOwn(partialConfig, field)) editableConfig[field] = partialConfig[field]
+      }
+      const merged = {
+        ...currentAi,
+        ...editableConfig,
+        behavior: currentAi.behavior,
+        baseUrl: Object.hasOwn(editableConfig, 'baseUrl')
+          ? editableConfig.baseUrl
+          : sanitizeBaseUrlForDisplay(currentAi.baseUrl)
+      }
+      const submittedVision = isPlainObject(partialConfig.vision) ? partialConfig.vision : {}
+      const editableVision = {}
+      for (const field of ['mode', 'provider', 'baseUrl', 'model']) {
+        if (Object.hasOwn(submittedVision, field)) editableVision[field] = submittedVision[field]
+      }
+      const nextVision = normalizeVisionConfig({
+        ...(isPlainObject(currentAi.vision) ? currentAi.vision : {}),
+        ...editableVision,
+        baseUrl: Object.hasOwn(editableVision, 'baseUrl')
+          ? editableVision.baseUrl
+          : sanitizeBaseUrlForDisplay(currentAi.vision?.baseUrl)
       })
-      nextAi.vision = {
-        ...nextAi.vision,
-        ...validatedVision,
-        apiKeyRef: getCapabilitySecretRef('vision')
-      }
-    }
-    settingsService.save({ ...settings, ai: nextAi })
-    recordLog({
-      scope: 'ai-settings',
-      level: 'info',
-      event: 'ai.settings.saved',
-      message: 'AI provider settings saved',
-      details: {
-        ...createProviderOperationDetails({
-          capability: 'chat',
-          operation: 'save-config',
-          config: nextAi,
-          configSource: 'chat',
-          requestId,
-          outcome: 'completed'
+      const nextHatchPet = normalizeHatchPetAgentConfig({
+        ...mergeHatchPetConfigWithoutDisplayDowngrade(
+          currentAi.hatchPet,
+          partialConfig?.hatchPet
+        )
+      })
+      let nextAi = {
+        ...normalizeConfig({
+          ...merged,
+          vision: nextVision,
+          hatchPet: nextHatchPet
         }),
-        ...getConfigLogDetails(nextAi)
+        conversations: conversationStore ? settings?.ai?.conversations : normalizeConversationStore(settings?.ai?.conversations, historyLimit),
+        modelCatalog: currentAi.modelCatalog,
+        visionModelCatalog: currentAi.visionModelCatalog
       }
-    })
-    return getConfig()
+      const validated = validateProviderConfigInput({
+        provider: nextAi.provider,
+        baseUrl: nextAi.baseUrl,
+        model: nextAi.model,
+        label: 'AI'
+      })
+      nextAi = { ...nextAi, ...validated }
+      if (nextVision.mode === 'override') {
+        const validatedVision = validateProviderConfigInput({
+          provider: nextVision.provider,
+          baseUrl: nextVision.baseUrl,
+          model: nextVision.model,
+          label: 'Vision'
+        })
+        nextAi.vision = {
+          ...nextAi.vision,
+          ...validatedVision,
+          apiKeyRef: getCapabilitySecretRef('vision')
+        }
+      }
+      const hatchPetUpdatedProviderFields = isPlainObject(partialConfig?.hatchPet)
+        && ['provider', 'baseUrl', 'model'].some((field) => Object.hasOwn(partialConfig.hatchPet, field))
+      if (nextHatchPet.configMode === 'override' || hatchPetUpdatedProviderFields) {
+        const validatedHatchPet = validateProviderConfigInput({
+          provider: nextHatchPet.provider,
+          baseUrl: nextHatchPet.baseUrl,
+          model: nextHatchPet.model,
+          label: 'Hatch Pet'
+        })
+        nextAi.hatchPet = {
+          ...nextAi.hatchPet,
+          ...validatedHatchPet,
+          apiKeyRef: DEFAULT_HATCH_PET_AGENT_CONFIG.apiKeyRef
+        }
+      }
+      return nextAi
+    }
+    let savedAi = null
+    const write = typeof settingsService.update === 'function'
+      ? settingsService.update((settings) => {
+          savedAi = buildNextAi(settings)
+          return { ...settings, ai: savedAi }
+        })
+      : (() => {
+          const settings = settingsService.get()
+          savedAi = buildNextAi(settings)
+          return settingsService.save({ ...settings, ai: savedAi })
+        })()
+    const finishSave = () => {
+      recordLog({
+        scope: 'ai-settings',
+        level: 'info',
+        event: 'ai.settings.saved',
+        message: 'AI provider settings saved',
+        details: {
+          ...createProviderOperationDetails({
+            capability: 'chat',
+            operation: 'save-config',
+            config: savedAi,
+            configSource: 'chat',
+            requestId,
+            outcome: 'completed'
+          }),
+          ...getConfigLogDetails(savedAi)
+        }
+      })
+      return getConfig()
+    }
+    return write && typeof write.then === 'function' ? write.then(finishSave) : finishSave()
   }
 
   const saveApiKey = (value) => {
@@ -1485,6 +1515,7 @@ const createAiService = ({
     let response
     let linkedSignal = null
     let reply = ''
+    let replyBytes = 0
     let chunkCount = 0
     let finishReason = ''
     try {
@@ -1618,7 +1649,9 @@ const createAiService = ({
         if (event.done) return true
         if (event.finishReason) finishReason = event.finishReason
         if (!event.delta) return false
-        assertProviderByteLimit(Buffer.byteLength(reply, 'utf8') + Buffer.byteLength(event.delta, 'utf8'), responseLimits.replyBytes, linkedSignal)
+        const deltaBytes = Buffer.byteLength(event.delta, 'utf8')
+        assertProviderByteLimit(replyBytes + deltaBytes, responseLimits.replyBytes, linkedSignal)
+        replyBytes += deltaBytes
         chunkCount += 1
         reply += event.delta
         if (typeof onDelta === 'function') onDelta(event.delta)
@@ -1740,16 +1773,17 @@ const createAiService = ({
     })
     let response
     try {
+      const runtimeConfig = resolveRuntimeProviderConfig(
+        config,
+        configSource === 'vision-override' || configSource === 'vision-follow-chat' ? 'Vision' : 'AI'
+      )
       if (!apiKey) throw new Error('AI API key is not configured')
-      if (config.provider !== 'openai-compatible') {
-        throw new Error(`Unsupported AI provider: ${config.provider}`)
-      }
       if (typeof fetchImpl !== 'function') throw new Error('fetch is not available')
 
       const linkedSignal = createLinkedAbortSignal(signal, effectiveTimeoutMs)
       let data = {}
       try {
-        response = await raceWithLinkedAbort(fetchImpl(`${config.baseUrl}/chat/completions`, {
+        response = await raceWithLinkedAbort(fetchImpl(`${runtimeConfig.baseUrl}/chat/completions`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${apiKey}`,
@@ -1757,7 +1791,7 @@ const createAiService = ({
           },
           signal: linkedSignal.signal,
           body: JSON.stringify({
-            model: config.model,
+            model: runtimeConfig.model,
             messages: normalizedMessages,
             tools: [tool],
             tool_choice: {
@@ -1798,8 +1832,8 @@ const createAiService = ({
       })
       return {
         arguments: argumentsValue,
-        model: config.model,
-        provider: config.provider,
+        model: runtimeConfig.model,
+        provider: runtimeConfig.provider,
         elapsedMs
       }
     } catch (error) {
@@ -2063,7 +2097,7 @@ const createAiService = ({
       }
 
       const discoveredModels = extractDiscoveredModelIds(body, { secrets: [apiKey] })
-      persistModelCatalog(config, discoveredModels)
+      await persistModelCatalog(config, discoveredModels)
       return completeDiscovery({
         ok: true,
         ...baseResult,
@@ -2233,8 +2267,8 @@ const createAiService = ({
         }, { status })
       }
       const discoveredModels = extractDiscoveredModelIds(body, { secrets: [apiKey] })
-      if (followsChat) persistModelCatalog(visionConfig, discoveredModels)
-      else persistVisionModelCatalog(visionConfig, discoveredModels)
+      if (followsChat) await persistModelCatalog(visionConfig, discoveredModels)
+      else await persistVisionModelCatalog(visionConfig, discoveredModels)
       return completeDiscovery({
         ok: true,
         ...baseResult,

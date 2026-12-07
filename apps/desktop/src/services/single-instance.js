@@ -8,7 +8,7 @@ const sleepFor = (delayMs) => new Promise((resolve) => setTimeout(resolve, delay
 
 const REPLACE_EXISTING_ACTION = 'replace-existing'
 const DEFAULT_RETRY_DELAY_MS = 250
-const DEFAULT_MAX_WAIT_MS = 3000
+const DEFAULT_MAX_WAIT_MS = 8000
 
 const requestSingleInstanceLock = (app) => app.requestSingleInstanceLock({
   openpetAction: REPLACE_EXISTING_ACTION

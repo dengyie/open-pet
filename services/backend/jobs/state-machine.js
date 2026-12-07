@@ -185,10 +185,26 @@ export function assertCancelable(job = {}) {
 	})
 }
 
+/** 仅保留在进程内私密输入映射中的 Job kind:一旦持久化输入脱敏,重启或重试均无法安全恢复。 */
+export const TRANSIENT_INPUT_KINDS = Object.freeze(
+	new Set([
+		"image.generate",
+		"plugin.command",
+		"plugin.install",
+		"plugin.install.github",
+		"actions.import-frames",
+		"creator.character",
+		"creator.workflow",
+		"creator.export",
+		"sprite.generate",
+		"sprite.evaluate",
+	]),
+)
+
 /** 可重试 = 状态可回到 queued 且还有剩余尝试次数。 */
 export function canRetry(job = {}) {
 	if (!RETRYABLE_STATUSES.has(job.status)) return false
-	if (["image.generate", "plugin.command", "plugin.install", "plugin.install.github", "actions.import-frames"].includes(job.kind) && job.input?.redacted === true) return false
+	if (TRANSIENT_INPUT_KINDS.has(job.kind) && job.input?.redacted === true) return false
 	const attempt = Number.isFinite(job.attempt) ? job.attempt : 1
 	const maxAttempts = Number.isFinite(job.maxAttempts) ? job.maxAttempts : maxAttemptsFor(job.kind)
 	return attempt < maxAttempts

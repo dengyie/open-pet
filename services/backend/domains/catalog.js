@@ -19,7 +19,7 @@ function blocklistEntry(entry = {}) {
 	return { type: entry.type, value: requiredString(entry.value, "value") }
 }
 
-export function createCatalogService({ root, db, logger, now = Date.now, emit, shell } = {}) {
+export function createCatalogService({ root, db, getDb, logger, now = Date.now, emit, shell } = {}) {
 	if (typeof root !== "string" || !root) throw new TypeError("catalog root required")
 	let source = "bundled"
 
@@ -110,7 +110,7 @@ export function createCatalogService({ root, db, logger, now = Date.now, emit, s
 	const status = async () => ({
 		source,
 		updatedAt: (await list()).updatedAt || "",
-		db: db?.driverName ?? null,
+		db: (getDb?.() ?? db)?.driverName ?? null,
 	})
 	const setSource = async (next) => {
 		source = typeof next === "string" && next.trim() ? next.trim() : "bundled"

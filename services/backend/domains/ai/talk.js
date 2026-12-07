@@ -284,12 +284,48 @@ const getMimeTypeForImagePath = (filePath) => {
   return ''
 }
 
+const MAX_PERSONA_REFERENCE_IMAGE_BYTES = 8 * 1024 * 1024
+
+const isPathWithin = (rootDir, candidatePath) => {
+  const left = process.platform === 'win32' ? rootDir.toLowerCase() : rootDir
+  const right = process.platform === 'win32' ? candidatePath.toLowerCase() : candidatePath
+  const rel = path.relative(left, right)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+}
+
+const resolveContainedExistingPath = (rootPath, relativePath) => {
+  if (!rootPath || !relativePath || relativePath.includes('\0') || path.isAbsolute(relativePath)) return ''
+  let realRoot
+  try {
+    realRoot = fs.realpathSync.native(rootPath)
+  } catch (_) {
+    return ''
+  }
+  const candidatePath = path.resolve(rootPath, relativePath)
+  if (!isPathWithin(path.resolve(rootPath), candidatePath)) return ''
+  let realCandidate
+  try {
+    realCandidate = fs.realpathSync.native(candidatePath)
+  } catch (_) {
+    return ''
+  }
+  if (!isPathWithin(realRoot, realCandidate)) return ''
+  return realCandidate
+}
+
 const readImageAsDataUrl = (filePath) => {
-  if (!filePath || !fs.existsSync(filePath)) return null
+  if (!filePath) return null
   const mimeType = getMimeTypeForImagePath(filePath)
   if (!mimeType) return null
+  let stat
+  try {
+    stat = fs.statSync(filePath)
+  } catch (_) {
+    return null
+  }
+  if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_PERSONA_REFERENCE_IMAGE_BYTES) return null
   const buffer = fs.readFileSync(filePath)
-  if (!buffer.length) return null
+  if (!buffer.length || buffer.length > MAX_PERSONA_REFERENCE_IMAGE_BYTES) return null
   return {
     dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}`,
     mimeType,
@@ -576,9 +612,9 @@ const createAiTalkService = ({
     const { pack, manifest } = resolveActivePack()
     const rootPath = normalizeString(pack?.rootPath)
     const spritePath = normalizeString(manifest?.spritesheetPath)
-    if (!rootPath || !spritePath) return null
-    const absolutePath = path.join(rootPath, spritePath)
-    const image = readImageAsDataUrl(absolutePath)
+    const containedPath = resolveContainedExistingPath(rootPath, spritePath)
+    if (!containedPath) return null
+    const image = readImageAsDataUrl(containedPath)
     if (!image) return null
     return {
       ...image,
@@ -629,6 +665,7 @@ const createAiTalkService = ({
   const getCurrentActionCandidates = (manifest = {}) => normalizeActionCandidates(manifest.actions)
 
   const pendingMemoryJobs = new Set()
+  const pendingMemoryControllers = new Set()
   const conversationQueues = new Map()
   const streamingRequests = new Map()
   const streamCoalescers = new Map()
@@ -1193,7 +1230,9 @@ const createAiTalkService = ({
   }
 
   const scheduleMemoryExtraction = ({ config, petPackId, conversationPublicId, sourceMessages, userMessage, assistantReply, persona }) => {
-    if (config.memory?.enabled !== true || typeof aiTalkStore.applyMemoryOperations !== 'function') return
+    if (disposed || config.memory?.enabled !== true || typeof aiTalkStore.applyMemoryOperations !== 'function') return
+    const controller = new AbortController()
+    pendingMemoryControllers.add(controller)
     const job = typeof aiTalkStore.createMemoryJob === 'function'
       ? aiTalkStore.createMemoryJob({ petPackId, conversationId: conversationPublicId })
       : null
@@ -1214,8 +1253,15 @@ const createAiTalkService = ({
         const extraction = await aiService.complete({
           messages: buildMemoryExtractionMessages({ userMessage, assistantReply, petPackId, persona }),
           tools: [],
-          requestId: job?.id ? `memory-${job.id}` : ''
+          requestId: job?.id ? `memory-${job.id}` : '',
+          signal: controller.signal
         })
+        if (controller.signal.aborted || disposed) {
+          if (job?.id && typeof aiTalkStore.finishMemoryJob === 'function') {
+            aiTalkStore.finishMemoryJob(job.id, { status: 'interrupted', errorCode: 'shutdown_interrupted' })
+          }
+          return
+        }
         const result = aiTalkStore.applyMemoryOperations({
           petPackId,
           conversationId: conversationPublicId,
@@ -1243,13 +1289,19 @@ const createAiTalkService = ({
           }
         })
       } catch (error) {
+        const interrupted = controller.signal.aborted || disposed || error?.name === 'AbortError'
         if (job?.id && typeof aiTalkStore.finishMemoryJob === 'function') {
-          aiTalkStore.finishMemoryJob(job.id, { status: 'failed', errorCode: 'memory_extraction_failed' })
+          aiTalkStore.finishMemoryJob(
+            job.id,
+            interrupted
+              ? { status: 'interrupted', errorCode: 'shutdown_interrupted' }
+              : { status: 'failed', errorCode: 'memory_extraction_failed' }
+          )
         }
         recordLog({
-          level: 'error',
-          event: 'ai-talk.memory.extraction.failed',
-          message: 'AI talk memory extraction failed',
+          level: interrupted ? 'info' : 'error',
+          event: interrupted ? 'ai-talk.memory.extraction.interrupted' : 'ai-talk.memory.extraction.failed',
+          message: interrupted ? 'AI talk memory extraction interrupted' : 'AI talk memory extraction failed',
           details: {
             petPackId,
             conversationId: conversationPublicId,
@@ -1261,6 +1313,8 @@ const createAiTalkService = ({
               : sanitizeDiagnosticText(error?.message)
           }
         })
+      } finally {
+        pendingMemoryControllers.delete(controller)
       }
     })()
     pendingMemoryJobs.add(task)
@@ -1955,6 +2009,8 @@ const createAiTalkService = ({
       request.controller.abort()
     }
     streamingRequests.clear()
+    for (const controller of pendingMemoryControllers) controller.abort()
+    pendingMemoryControllers.clear()
   }
 
   const interruptPendingMemoryJobs = (errorCode = 'shutdown_interrupted') => (

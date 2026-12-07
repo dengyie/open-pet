@@ -15,7 +15,7 @@ function isPlainObject(value) {
 }
 
 function assertEmptyBody(body, message) {
-	const value = body === undefined ? {} : body
+	const value = body === undefined || body === null ? {} : body
 	if (!isPlainObject(value) || Object.keys(value).length !== 0) throw new ApiError("VALIDATION_FAILED", message)
 }
 

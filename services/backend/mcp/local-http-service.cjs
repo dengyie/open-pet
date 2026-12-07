@@ -29,30 +29,76 @@ const isJsonRequest = (request) => {
   return contentType.startsWith('application/json')
 }
 
+const extractHostHeaderHostname = (hostHeader) => {
+  const raw = String(hostHeader ?? '').trim()
+  if (!raw) return ''
+  if (raw.startsWith('[')) {
+    const match = raw.match(/^\[([^\]]+)\](?::(\d+))?$/)
+    if (!match) return ''
+    if (match[2] !== undefined && Number(match[2]) > 65535) return ''
+    return match[1].toLowerCase()
+  }
+  const match = raw.match(/^([^:\[\]@/?#\s]+)(?::(\d+))?$/)
+  if (!match) return ''
+  if (match[2] !== undefined && Number(match[2]) > 65535) return ''
+  return match[1].toLowerCase()
+}
+
+const isAllowedHostHeader = (hostHeader) => {
+  if (hostHeader === undefined) return true
+  const hostname = extractHostHeaderHostname(Array.isArray(hostHeader) ? hostHeader[0] : hostHeader)
+  return LOOPBACK_HOSTS.has(hostname)
+}
+
+const isAllowedOriginHeader = (originHeader) => {
+  if (originHeader === undefined) return true
+  const raw = String(Array.isArray(originHeader) ? originHeader[0] : originHeader)
+  if (raw === 'null') return true
+  const match = raw.match(/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i)
+  if (!match) return false
+  return match[2] === undefined || Number(match[2]) <= 65535
+}
+
 const readJsonBody = (request) => new Promise((resolve, reject) => {
   // 必须按字节缓冲：逐块解码会把跨块边界的多字节字符切坏，
   // 而 body.length 统计的是字符数而非字节数，会放大体积上限。
   const chunks = []
   let bodyBytes = 0
   let settled = false
+  const cleanup = () => {
+    request.removeListener('data', onData)
+    request.removeListener('end', onEnd)
+    request.removeListener('error', onError)
+  }
   const settle = (callback, value) => {
     if (settled) return
     settled = true
+    cleanup()
     callback(value)
   }
-  request.on('data', (chunk) => {
+  const rejectTooLarge = () => {
+    chunks.length = 0
+    request.pause()
+    const error = new Error('Request body is too large')
+    error.closeConnection = true
+    settle(reject, error)
+  }
+  const declaredLength = Number(request.headers['content-length'])
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    rejectTooLarge()
+    return
+  }
+  const onData = (chunk) => {
     if (settled) return
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     bodyBytes += buffer.length
     if (bodyBytes > MAX_BODY_BYTES) {
-      // 只丢弃缓冲并拒绝，不销毁请求：销毁会让路由来不及回写 400 响应。
-      chunks.length = 0
-      settle(reject, new Error('Request body is too large'))
+      rejectTooLarge()
       return
     }
     chunks.push(buffer)
-  })
-  request.on('end', () => {
+  }
+  const onEnd = () => {
     if (settled) return
     const body = Buffer.concat(chunks, bodyBytes).toString('utf8')
     if (!body) {
@@ -64,9 +110,20 @@ const readJsonBody = (request) => new Promise((resolve, reject) => {
     } catch (_) {
       settle(reject, new Error('Invalid JSON body'))
     }
-  })
-  request.on('error', (error) => settle(reject, error))
+  }
+  const onError = (error) => settle(reject, error)
+  request.on('data', onData)
+  request.on('end', onEnd)
+  request.on('error', onError)
 })
+
+const sendEmpty = (response, statusCode, headers = {}) => {
+  response.writeHead(statusCode, {
+    'Cache-Control': 'no-store',
+    ...headers
+  })
+  response.end()
+}
 
 const sendJson = (response, statusCode, body, headers = {}) => {
   response.writeHead(statusCode, {
@@ -78,8 +135,9 @@ const sendJson = (response, statusCode, body, headers = {}) => {
 }
 
 const escapeCsvValue = (value) => {
-  const text = String(value ?? '')
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+  let text = String(value ?? '')
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
 const isPlainObject = (value) => value && typeof value === 'object' && !Array.isArray(value)
@@ -240,7 +298,17 @@ const createLocalHttpService = ({ petService, settingsService, maxAccessLogs = D
 
   const respond = (request, response, runtime, statusCode, body, options = {}) => {
     recordAccess(request, runtime, statusCode, options)
-    sendJson(response, statusCode, body, options.headers)
+    if (options.closeConnection) {
+      response.once('finish', () => {
+        if (!request.destroyed) request.destroy()
+      })
+    }
+    const headers = options.closeConnection ? { Connection: 'close', ...(options.headers || {}) } : options.headers
+    if (body === undefined || body === null) {
+      sendEmpty(response, statusCode, headers)
+    } else {
+      sendJson(response, statusCode, body, headers)
+    }
   }
 
   const createRequestHandler = (runtime) => async (request, response) => {
@@ -248,6 +316,11 @@ const createLocalHttpService = ({ petService, settingsService, maxAccessLogs = D
     const authorized = isAuthorized(request, requestConfig)
     let path = getRequestPath(request, requestConfig.host)
     try {
+      if (!isAllowedHostHeader(request.headers.host) || !isAllowedOriginHeader(request.headers.origin)) {
+        respond(request, response, runtime, 403, { ok: false, error: 'Forbidden' }, { path, authorized })
+        return
+      }
+
       const url = new URL(request.url, `http://${requestConfig.host}`)
       path = url.pathname
 
@@ -256,8 +329,12 @@ const createLocalHttpService = ({ petService, settingsService, maxAccessLogs = D
           ok: true,
           service: getState(runtime.server, requestConfig)
         }
-        if (authorized) body.snapshot = petService.getSnapshot()
-        respond(request, response, runtime, 200, body, { path, authorized })
+        if (authorized) {
+          body.snapshot = petService.getSnapshot()
+          respond(request, response, runtime, 200, body, { path, authorized })
+        } else {
+          sendJson(response, 200, body)
+        }
         return
       }
 
@@ -290,6 +367,19 @@ const createLocalHttpService = ({ petService, settingsService, maxAccessLogs = D
           protocolVersion: MCP_PROTOCOL_VERSION,
           endpoint: '/mcp'
         })
+        return
+      }
+
+      if (request.method === 'DELETE' && url.pathname === '/mcp') {
+        if (!authorized) {
+          respond(request, response, runtime, 401, { ok: false, error: 'Unauthorized' }, { path, authorized })
+          return
+        }
+        if (!runtime.mcp.deleteSession(request)) {
+          respond(request, response, runtime, 404, { ok: false, error: 'MCP session not found' }, { path: '/mcp/session-not-found', authorized })
+          return
+        }
+        respond(request, response, runtime, 200, { ok: true }, { path: '/mcp/session-revoked', authorized })
         return
       }
 
@@ -332,7 +422,12 @@ const createLocalHttpService = ({ petService, settingsService, maxAccessLogs = D
 
       respond(request, response, runtime, 404, { ok: false, error: 'Not found' }, { path, authorized })
     } catch (error) {
-      respond(request, response, runtime, 400, { ok: false, error: error.message || 'Bad request' }, { path, authorized, error: error.message })
+      respond(request, response, runtime, 400, { ok: false, error: error.message || 'Bad request' }, {
+        path,
+        authorized,
+        error: error.message,
+        closeConnection: Boolean(error?.closeConnection)
+      })
     }
   }
 

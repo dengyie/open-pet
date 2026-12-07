@@ -18,7 +18,7 @@ before(async () => {
 	;({ recoverJobs } = await import("../../services/backend/jobs/recovery.js"))
 })
 
-function makeJob(id, kind = "creator.workflow") {
+function makeJob(id, kind = "about.check-updates") {
 	return { id, kind, input: { redacted: true }, resourceKey: null }
 }
 
@@ -43,7 +43,7 @@ describe("Job 启动恢复", () => {
 		try {
 			await withRepository((repo) => {
 				repo.insert(makeJob("running-a"))
-				repo.insert(makeJob("running-b", "creator.workflow"))
+				repo.insert(makeJob("running-b", "about.check-updates"))
 				repo.insert(makeJob("queued-c"))
 				repo.transition("running-a", "running")
 				repo.transition("running-b", "running")
@@ -168,6 +168,27 @@ describe("Job 启动恢复", () => {
 				assert.equal(job.status, "interrupted")
 				assert.equal(job.error.code, "BACKEND_RESTARTED")
 				assert.equal(job.input.redacted, true)
+			}
+		})
+	})
+
+	it("redacted creator and sprite jobs cannot survive restart as queued work", async () => {
+		await withRepository((repo) => {
+			for (const [id, kind, running] of [
+				["queued-creator", "creator.workflow", false],
+				["running-creator", "creator.character", true],
+				["queued-sprite", "sprite.generate", false],
+			]) {
+				repo.insert({ id, kind, input: { prompt: "private" }, resourceKey: null })
+				if (running) repo.transition(id, "running")
+			}
+			const result = recoverJobs({ repo })
+			assert.deepEqual(result.interrupted.sort(), ["queued-creator", "queued-sprite", "running-creator"])
+			assert.deepEqual(result.requeued, [])
+			for (const id of ["queued-creator", "running-creator", "queued-sprite"]) {
+				const job = repo.byId(id)
+				assert.equal(job.status, "interrupted")
+				assert.equal(job.error.code, "BACKEND_RESTARTED")
 			}
 		})
 	})

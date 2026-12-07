@@ -408,7 +408,8 @@ const registerIpcHandlers = ({ getPetWindow, petService, petPackService, aiServi
     recordAppLog,
     requestAppQuit,
     sanitizeDetails,
-    sendToPetWindow
+    sendToPetWindow,
+    systemCursorService
   })
 
   registerSystemIpc({

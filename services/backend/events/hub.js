@@ -10,6 +10,7 @@ import {
 export const HEARTBEAT_MS = SSE_HEARTBEAT_MS
 export const CLIENT_STALE_MS = 45_000
 export const MAX_BUFFERED_FRAMES = SSE_BUFFER_MAX_FRAMES
+export const MAX_REPLAY_EVENTS = 200
 
 const EVENT_NAME_SET = new Set(EVENT_NAMES)
 const TOPIC_SET = new Set(SSE_TOPICS)
@@ -26,6 +27,15 @@ function validateTopics(topics) {
 	return new Set(values)
 }
 
+function parseLastEventId(raw) {
+	if (raw === undefined || raw === null) return null
+	const value = Array.isArray(raw) ? raw[0] : raw
+	const text = String(value).trim()
+	if (!/^\d+$/.test(text)) return null
+	const parsed = Number(text)
+	return Number.isSafeInteger(parsed) ? parsed : null
+}
+
 export function createEventHub({
 	logger,
 	now = () => Date.now(),
@@ -35,6 +45,7 @@ export function createEventHub({
 } = {}) {
 	let nextId = 1
 	const clients = new Set()
+	const replayBuffer = []
 
 	function write(client, value) {
 		if (client.closed) return true
@@ -71,14 +82,20 @@ export function createEventHub({
 		}
 	}
 
+	function recordDrop(client, droppedItem) {
+		const topic = droppedItem?.topic ?? "system"
+		client.dropped.set(topic, (client.dropped.get(topic) ?? 0) + 1)
+		if (!client.droppedSince.has(topic)) client.droppedSince.set(topic, now())
+		if (client.firstDroppedAt === null) client.firstDroppedAt = now()
+	}
+
 	function enqueue(client, item) {
 		if (client.closed) return
 		client.queue.push(item)
 		if (client.queue.length > MAX_BUFFERED_FRAMES) {
 			const index = client.queue.findIndex((entry) => entry.name === "log.appended" || entry.name === "plugin.log")
 			const [dropped] = index >= 0 ? client.queue.splice(index, 1) : client.queue.splice(0, 1)
-			const topic = dropped?.topic ?? "system"
-			client.dropped.set(topic, (client.dropped.get(topic) ?? 0) + 1)
+			recordDrop(client, dropped)
 		}
 		flush(client)
 		if (!client.paused && client.dropped.size > 0 && client.queue.length < MAX_BUFFERED_FRAMES) {
@@ -90,7 +107,12 @@ export function createEventHub({
 	function publish(name, payload) {
 		if (!EVENT_NAME_SET.has(name)) throw new TypeError(`未知 SSE event: ${name}`)
 		const topic = EVENT_TOPIC[name]
-		const item = { id: nextId++, name, topic, text: frame(nextId - 1, name, payload) }
+		const id = nextId++
+		const item = { id, name, topic, text: frame(id, name, payload) }
+		replayBuffer.push(item)
+		if (replayBuffer.length > MAX_REPLAY_EVENTS) {
+			replayBuffer.splice(0, replayBuffer.length - MAX_REPLAY_EVENTS)
+		}
 		for (const client of clients) {
 			if (!client.topics.has(topic) && topic !== "system") continue
 			enqueue(client, item)
@@ -101,31 +123,42 @@ export function createEventHub({
 	function reportDrops(client) {
 		if (client.dropped.size === 0 || client.closed) return
 		const pending = [...client.dropped]
+		const sinceByTopic = new Map(client.droppedSince)
+		const fallbackSince = client.firstDroppedAt ?? now()
 		client.dropped.clear()
+		client.droppedSince.clear()
+		client.firstDroppedAt = null
 		for (const [topic, dropped] of pending) {
+			const itemId = nextId++
+			const sinceMs = sinceByTopic.get(topic) ?? fallbackSince
 			const item = {
-				id: nextId++,
+				id: itemId,
 				name: EVENT_SYSTEM_EVENTS_DROPPED,
 				topic: "system",
-				text: frame(nextId - 1, EVENT_SYSTEM_EVENTS_DROPPED, {
+				text: frame(itemId, EVENT_SYSTEM_EVENTS_DROPPED, {
 					topic,
 					dropped,
-					since: new Date(now()).toISOString(),
+					since: new Date(sinceMs).toISOString(),
 				}),
 			}
 			client.queue.push(item)
-			if (client.queue.length > MAX_BUFFERED_FRAMES) client.queue.shift()
+			if (client.queue.length > MAX_BUFFERED_FRAMES) {
+				const shifted = client.queue.shift()
+				if (shifted) recordDrop(client, shifted)
+			}
 		}
 		flush(client)
 	}
 
-	function subscribe({ topics, sink } = {}) {
+	function subscribe({ topics, sink, lastEventId } = {}) {
 		if (!sink || typeof sink.write !== "function") throw new TypeError("SSE subscribe 需要 sink.write")
 		const client = {
 			topics: validateTopics(topics),
 			sink,
 			queue: [],
 			dropped: new Map(),
+			droppedSince: new Map(),
+			firstDroppedAt: null,
 			paused: false,
 			onDrain: null,
 			closed: false,
@@ -143,6 +176,15 @@ export function createEventHub({
 		}, heartbeatMs)
 		client.heartbeat?.unref?.()
 		clients.add(client)
+		const afterId = parseLastEventId(lastEventId)
+		if (afterId !== null) {
+			for (const item of replayBuffer) {
+				if (client.closed) break
+				if (item.id <= afterId) continue
+				if (!client.topics.has(item.topic) && item.topic !== "system") continue
+				enqueue(client, item)
+			}
+		}
 		return {
 			unsubscribe: () => close(client),
 			stats: () => ({ queued: client.queue.length, dropped: Object.fromEntries(client.dropped), lastFrameAt: client.lastFrameAt }),
@@ -158,6 +200,8 @@ export function createEventHub({
 		client.onDrain = null
 		client.queue.length = 0
 		client.dropped.clear()
+		client.droppedSince.clear()
+		client.firstDroppedAt = null
 		try {
 			if (stalled && typeof client.sink.destroy === "function") client.sink.destroy()
 			else client.sink.end?.()

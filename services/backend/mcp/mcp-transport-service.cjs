@@ -116,13 +116,24 @@ const createMcpTransportService = ({
 
   const hasSessionId = (sessionId) => {
     pruneSessions()
-    const touchedAt = sessions.get(String(sessionId || ''))
-    if (!touchedAt) return false
-    sessions.set(String(sessionId), nowMs())
+    const key = String(sessionId || '')
+    if (!key || !sessions.has(key)) return false
+    // Re-insert so Map iteration order tracks recency (LRU) rather than creation order (FIFO).
+    sessions.delete(key)
+    sessions.set(key, nowMs())
     return true
   }
 
   const hasSession = (request) => hasSessionId(request.headers['mcp-session-id'])
+
+  const deleteSessionId = (sessionId) => {
+    pruneSessions()
+    const key = String(sessionId || '')
+    if (!key || !sessions.has(key)) return false
+    return sessions.delete(key)
+  }
+
+  const deleteSession = (request) => deleteSessionId(request.headers['mcp-session-id'])
 
   const getStatus = () => {
     pruneSessions()
@@ -147,7 +158,8 @@ const createMcpTransportService = ({
   }
 
   const handleJsonRpc = (request, body) => {
-    const id = body?.id ?? null
+    const hasId = body && Object.hasOwn(body, 'id') && body.id !== undefined
+    const id = hasId ? body.id : null
     if (body?.jsonrpc !== '2.0' || typeof body.method !== 'string') {
       return { statusCode: 200, body: createJsonRpcError(id, -32600, 'Invalid JSON-RPC request'), logPath: '/mcp' }
     }
@@ -168,6 +180,14 @@ const createMcpTransportService = ({
 
     if (!hasSession(request)) {
       return { statusCode: 401, body: { ok: false, error: 'MCP session is required' }, logPath: '/mcp/session-required' }
+    }
+
+    if (!hasId && (body.method === 'notifications/initialized' || body.method.startsWith('notifications/'))) {
+      return { statusCode: 202, body: null, logPath: `/mcp/${body.method}` }
+    }
+
+    if (body.method === 'ping') {
+      return { statusCode: 200, body: createJsonRpcResult(id, {}), logPath: '/mcp/ping' }
     }
 
     if (body.method === 'tools/list') {
@@ -197,7 +217,7 @@ const createMcpTransportService = ({
     return { statusCode: 200, body: createJsonRpcError(id, -32601, 'Method not found'), logPath: `/mcp/${body.method}` }
   }
 
-  return { getStatus, revokeSessions, hasSession, handleJsonRpc, getTools: () => MCP_TOOLS }
+  return { getStatus, revokeSessions, deleteSession, hasSession, handleJsonRpc, getTools: () => MCP_TOOLS }
 }
 
 module.exports = {
