@@ -134,6 +134,9 @@
       "apps/**/*",
       "services/**/*",
       "packages/**/*",
+      "!apps/control-center/**",
+      "!apps/web-control/**",
+      "!packages/*/src/**",
       "package.json"
     ],
     "asar": true,

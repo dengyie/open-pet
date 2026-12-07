@@ -29,3 +29,24 @@ test('Generated browser validators agree with canonical contracts on valid and i
   const { buildBrowserContracts } = await import('../../scripts/build-browser-contracts.mjs')
   buildBrowserContracts({ check: true })
 })
+
+test('translateSchemas preserves positive float semantics via gtValue(0)', async () => {
+  const { z } = await import('zod')
+  const v = await import('valibot')
+  const ts = (await import('typescript')).default
+  const { translateSchemas } = await import('../../scripts/build-browser-contracts.mjs')
+
+  const translated = translateSchemas('import { z } from "zod"; export const positiveFloatSchema = z.number().positive()')
+  assert.match(translated, /v\.gtValue\(0\)/)
+  assert.doesNotMatch(translated, /v\.minValue\(1\)/)
+
+  const js = ts.transpileModule(translated, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
+  const mod = { exports: {} }
+  new Function('require', 'module', 'exports', js)((id) => (id === 'valibot' ? v : null), mod, mod.exports)
+
+  const zodSchema = z.number().positive()
+  const valibotSchema = mod.exports.positiveFloatSchema
+  for (const value of [Number.MIN_VALUE, 0.001, 0.5, 1, 1.5, 0, -0.5, -1]) {
+    assert.equal(v.safeParse(valibotSchema, value).success, zodSchema.safeParse(value).success, `positive float: ${value}`)
+  }
+})

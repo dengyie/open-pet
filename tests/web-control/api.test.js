@@ -1,5 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 
 const apiModule = import('../../apps/web-control/src/api.mjs')
 
@@ -327,4 +329,103 @@ test('Creator package preview paths stay bound to the current run and image type
       packageReview: { boardRelativePath: `runs/other-run/evaluations/board.png` }
     }
   }), [])
+})
+
+test('logoutKeepalive releases server web-token slot with keepalive and clears in-memory token', async () => {
+  const calls = []
+  const values = new Map()
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key)
+  }
+  const jobId = 'image-generate:123e4567-e89b-42d3-a456-426614174000'
+  const { createWebApi, readImageCandidateSession, saveImageCandidateSession } = await apiModule
+  assert.equal(saveImageCandidateSession({ jobId, prompt: 'keep on reload' }, storage), true)
+
+  const api = createWebApi({
+    candidateSessionStorage: storage,
+    fetchImpl: async (url, options = {}) => {
+      calls.push({ url, options })
+      if (url === '/__openpet/web/login') return jsonResponse({ token: 'keepalive-token' })
+      if (url === '/__openpet/web/logout') return Promise.reject(new Error('network closing'))
+      throw new Error(`Unexpected request: ${url}`)
+    }
+  })
+
+  await api.logoutKeepalive()
+  assert.equal(calls.length, 0)
+
+  await api.login('web-password')
+  const revBefore = api.sessionRevision()
+  assert.equal(api.hasToken(), true)
+
+  await api.logoutKeepalive()
+  assert.equal(api.hasToken(), false)
+  assert.equal(api.sessionRevision(), revBefore + 1)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].url, '/__openpet/web/logout')
+  assert.equal(calls[1].options.method, 'POST')
+  assert.equal(calls[1].options.keepalive, true)
+  assert.equal(new Headers(calls[1].options.headers).get('authorization'), 'Bearer keepalive-token')
+  assert.deepEqual(readImageCandidateSession(storage), { jobId, prompt: 'keep on reload', selectedRelativePath: '' })
+})
+
+test('web API attaches HTTP status on failed responses including 401 unauthorized and supports clearToken', async () => {
+  const { createWebApi, loadGeneratedImageCandidates } = await apiModule
+  let failUnauthorized = false
+  const api = createWebApi({
+    fetchImpl: async (url) => {
+      if (url === '/__openpet/web/login') {
+        if (failUnauthorized) {
+          return new Response(JSON.stringify({ ok: false, error: 'invalid web password' }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' }
+          })
+        }
+        return jsonResponse({ token: 'session-token' })
+      }
+      return new Response(JSON.stringify({ ok: false, error: 'unauthorized' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' }
+      })
+    }
+  })
+
+  failUnauthorized = true
+  await assert.rejects(api.login('wrong'), (error) => error.status === 401 && error.message === 'invalid web password')
+
+  failUnauthorized = false
+  await api.login('right')
+  const revBefore = api.sessionRevision()
+  await assert.rejects(api.health(), (error) => error.status === 401 && error.message === 'unauthorized')
+
+  const jobId = 'image-generate:123e4567-e89b-42d3-a456-426614174000'
+  await assert.rejects(loadGeneratedImageCandidates(api, {
+    kind: 'image.generate',
+    status: 'succeeded',
+    jobId,
+    result: { outputs: [{ dataRelativePath: `creator-web/runs/${jobId}/0001.png`, sha256: 'a'.repeat(64) }] }
+  }), (error) => error.status === 401)
+
+  api.clearToken()
+  assert.equal(api.hasToken(), false)
+  assert.equal(api.sessionRevision(), revBefore + 1)
+})
+
+test('web-control API and UI maintain Wave 4B regression hygiene', async () => {
+  const { createWebApi } = await apiModule
+  const api = createWebApi({ fetchImpl: async () => jsonResponse({}) })
+  assert.equal(api.uploadReference, undefined)
+
+  const apiSource = fs.readFileSync(path.join(__dirname, '../../apps/web-control/src/api.mjs'), 'utf8')
+  const mainSource = fs.readFileSync(path.join(__dirname, '../../apps/web-control/src/main.tsx'), 'utf8')
+  assert.equal(apiSource.includes('uploadReference'), false)
+  assert.match(mainSource, /addEventListener\('pagehide'/)
+  assert.match(mainSource, /logoutKeepalive\(\)/)
+  assert.match(mainSource, /error\.status === 401/)
+  assert.match(mainSource, /run\.qualityFirst\?\.package \|\| null/)
+  assert.match(mainSource, /let inFlight = false/)
+  assert.match(mainSource, /health\?\.status === 'ok'/)
+  assert.match(mainSource, /runRefresh/)
 })

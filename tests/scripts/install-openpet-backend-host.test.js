@@ -122,3 +122,22 @@ test('resident Backend service exposes the managed Node runtime to bundled plugi
   const unit = fs.readFileSync(path.resolve(__dirname, '../../deploy/openpet-backend-host.service'), 'utf8')
   assert.match(unit, /^Environment=PATH=\/opt\/openpet\/node\/bin:/m)
 })
+
+test('backend host installer verifies Node.js tarball SHA-256 before extraction and locks down /etc/openpet', () => {
+  const installer = fs.readFileSync(installerPath, 'utf8')
+  const webControlScript = fs.readFileSync(path.resolve(__dirname, '../../scripts/configure-openpet-web-control.sh'), 'utf8')
+  const unit = fs.readFileSync(path.resolve(__dirname, '../../deploy/openpet-backend-host.service'), 'utf8')
+
+  const shasumFetch = installer.indexOf('https://nodejs.org/dist/${NODE_VERSION}/SHASUMS256.txt')
+  const shaVerify = installer.indexOf('sha256sum -c -')
+  const nodeExtract = installer.indexOf('tar -xJf "$node_tar"')
+  assert.ok(shasumFetch >= 0, 'installer must fetch Node.js SHASUMS256.txt')
+  assert.ok(shaVerify > shasumFetch, 'installer must verify the tarball SHA-256 checksum')
+  assert.ok(nodeExtract > shaVerify, 'installer must verify SHA-256 before extracting the Node.js tarball')
+
+  assert.match(installer, /install -d -o root -g openpet -m 0750 "\$PROVIDER_KEYS_DIR"/)
+  assert.doesNotMatch(installer, /install -d -o openpet -g openpet -m 0700 "\$PROVIDER_KEYS_DIR"/)
+  assert.match(webControlScript, /install -d -m 0750 -o root -g openpet \/etc\/openpet/)
+  assert.match(webControlScript, /install -d -m 0750 -o root -g root \/etc\/openpet/)
+  assert.match(unit, /^ReadWritePaths=\/var\/lib\/openpet \/etc\/openpet\/provider-keys\.json$/m)
+})

@@ -7,7 +7,7 @@ import { messageFromError } from '../lib/errors.ts'
 import { shouldRestoreScalePreview } from '../lib/pet-scale-preview.mjs'
 import { mergeSavedFields, shouldApplySaveResponse } from '../lib/async-save-state.mjs'
 import { resolvePersistedCursorMutation } from '../lib/pet-settings-cursor-state.mjs'
-import { useSse } from './useSse.ts'
+import { shouldRefreshOnSseEvent, useSse } from './useSse.ts'
 import {
   CUSTOM_CURSOR_MAX_SIZE_PERCENT,
   CUSTOM_CURSOR_MIN_SIZE_PERCENT,
@@ -65,13 +65,58 @@ const applyCursorState = (settings: ControlCenterSettings, partial: Partial<Cont
   })
 }
 
-export function usePetSettingsPane() {
+/** Coalesce rapid scale preview requests so only the latest pending value is flushed sequentially. */
+export function createLatestPreviewScaleSender(
+  send: (scale: number) => Promise<unknown>,
+  onError?: (error: unknown) => void,
+) {
+  let inFlight = false
+  let hasPending = false
+  let pendingScale = 0
+  let activeFlush: Promise<void> | null = null
+
+  const flush = async () => {
+    if (inFlight) return activeFlush ?? Promise.resolve()
+    inFlight = true
+    activeFlush = (async () => {
+      try {
+        while (hasPending) {
+          const scale = pendingScale
+          hasPending = false
+          try {
+            await send(scale)
+          } catch (error) {
+            onError?.(error)
+          }
+        }
+      } finally {
+        inFlight = false
+        activeFlush = null
+      }
+    })()
+    return activeFlush
+  }
+
+  return {
+    enqueue(scale: number) {
+      pendingScale = scale
+      hasPending = true
+      return flush()
+    },
+    clear() {
+      hasPending = false
+    },
+  }
+}
+
+export function usePetSettingsPane(active = true) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [settings, setSettings] = useState<ControlCenterSettings>(defaultSettings)
   const [originalSettings, setOriginalSettings] = useState<ControlCenterSettings>(defaultSettings)
   const [status, setStatus] = useState('')
   const [runtimeStatus, setRuntimeStatus] = useState<Partial<ControlCenterSettings['systemCursorStatus']>>(() => runtimeCursorStatus() || {})
+  const runtimeStatusRef = useRef<Partial<ControlCenterSettings['systemCursorStatus']>>(runtimeStatus)
   const [companionDiagnostics, setCompanionDiagnostics] = useState<CompanionDiagnosticsViewState | null>(null)
   const originalRef = useRef<ControlCenterSettings>(defaultSettings)
   const saveRevisionRef = useRef(0)
@@ -81,6 +126,23 @@ export function usePetSettingsPane() {
   const settingsReloadSequenceRef = useRef(0)
   const acceptedSettingsVersionRef = useRef(-1)
   const settingsHttpApi = useMemo(() => createSettingsApi(backendClient), [])
+  const mountedRef = useRef(true)
+  const previewScaleSenderRef = useRef<ReturnType<typeof createLatestPreviewScaleSender> | null>(null)
+  if (!previewScaleSenderRef.current) {
+    previewScaleSenderRef.current = createLatestPreviewScaleSender(
+      (scale) => settingsHttpApi.previewScale(scale),
+      (error) => {
+        if (mountedRef.current) setStatus(messageFromError(error, '缩放预览失败'))
+      },
+    )
+  }
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      previewScaleSenderRef.current?.clear()
+    }
+  }, [])
   const sse = useSse(['settings'])
 
   const refreshCompanionDiagnostics = async (isMounted: () => boolean = () => true) => {
@@ -93,6 +155,7 @@ export function usePetSettingsPane() {
   }
 
   useEffect(() => {
+    if (!active) return
     let mounted = true
     let timer: ReturnType<typeof setTimeout> | null = null
     const poll = async () => {
@@ -104,7 +167,7 @@ export function usePetSettingsPane() {
       mounted = false
       if (timer) clearTimeout(timer)
     }
-  }, [])
+  }, [active])
 
   const reloadSettings = async (mounted: () => boolean) => {
     const requestSequence = ++settingsReloadSequenceRef.current
@@ -120,7 +183,7 @@ export function usePetSettingsPane() {
     snapshotRef.current = snapshot
     // The browser-only demo has no Shell host-effects channel. Supply the
     // deterministic capability status that the real host normally broadcasts.
-    const nextSettings = withDemoRuntimeFields(settingsEnvelopeToViewModel(snapshot, runtimeStatus))
+    const nextSettings = withDemoRuntimeFields(settingsEnvelopeToViewModel(snapshot, runtimeStatusRef.current))
     originalRef.current = cloneSettings(nextSettings)
     setSettings((current) => cloneSettings(previousSettings
       ? mergeSavedFields({ current, submitted: previousSettings, saved: nextSettings })
@@ -140,20 +203,23 @@ export function usePetSettingsPane() {
   }, [settingsHttpApi])
 
   useEffect(() => window.openpetBackend?.onRuntimeStatusChanged?.((next) => {
+    runtimeStatusRef.current = next
     setRuntimeStatus(next)
     setSettings((current) => cloneSettings({ ...current, systemCursorStatus: { ...current.systemCursorStatus, ...next } }))
     setOriginalSettings((current) => cloneSettings({ ...current, systemCursorStatus: { ...current.systemCursorStatus, ...next } }))
     originalRef.current = cloneSettings({ ...originalRef.current, systemCursorStatus: { ...originalRef.current.systemCursorStatus, ...next } })
   }), [])
 
-  const lastEventIdRef = useRef<string | null>(null)
+  const lastHandledEventRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!sse.lastEventId || sse.lastEventId === lastEventIdRef.current) return
-    lastEventIdRef.current = sse.lastEventId
+    if (!shouldRefreshOnSseEvent('settings', sse)) return
+    const eventKey = `${sse.lastEventId ?? ''}|${sse.lastEventName ?? ''}|${sse.lastEventTopic ?? ''}`
+    if (eventKey === lastHandledEventRef.current) return
+    lastHandledEventRef.current = eventKey
     let mounted = true
     reloadSettings(() => mounted).catch(() => {})
     return () => { mounted = false }
-  }, [sse.lastEventId, settingsHttpApi])
+  }, [sse.lastEventId, sse.lastEventName, sse.lastEventTopic, sse.lastEventData, settingsHttpApi])
 
   useEffect(() => {
     const restorePreview = () => {
@@ -161,6 +227,7 @@ export function usePetSettingsPane() {
         currentScale: settings.scale,
         originalScale: originalRef.current.scale
       })) return
+      previewScaleSenderRef.current?.clear()
       void settingsHttpApi.previewScale(originalRef.current.scale, { keepalive: true }).catch(() => {})
     }
     window.addEventListener('beforeunload', restorePreview)
@@ -190,11 +257,11 @@ export function usePetSettingsPane() {
       })
       const submittedPatch = createCanonicalSettingsPatch(previousSettings, submittedSettings)
       const savedSnapshot = { version: saved.version, values: applyCanonicalSettingsPatch(saved.snapshot?.values || base.values, submittedPatch) }
+      if (!shouldApplySaveResponse(revision, appliedSaveRevisionRef.current)) return null
+      appliedSaveRevisionRef.current = revision
       snapshotRef.current = savedSnapshot
       acceptedSettingsVersionRef.current = Math.max(acceptedSettingsVersionRef.current, savedSnapshot.version)
       const savedSettings = withDemoRuntimeFields(settingsEnvelopeToViewModel(savedSnapshot, runtimeStatus))
-      if (!shouldApplySaveResponse(revision, appliedSaveRevisionRef.current)) return null
-      appliedSaveRevisionRef.current = revision
       originalRef.current = savedSettings
       setOriginalSettings(savedSettings)
       setSettings((current) => cloneSettings(mergeSavedFields({
@@ -229,9 +296,7 @@ export function usePetSettingsPane() {
     setSettings(nextSettings)
     if (status) setStatus('')
     if (previewScale) {
-      void settingsHttpApi.previewScale(nextSettings.scale).catch((error) => {
-        setStatus(messageFromError(error, '缩放预览失败'))
-      })
+      void previewScaleSenderRef.current?.enqueue(nextSettings.scale)
     }
   }
 
@@ -269,9 +334,7 @@ export function usePetSettingsPane() {
     const restoredSettings = cloneSettings(originalRef.current)
     setSettings(restoredSettings)
     setStatus('')
-    void settingsHttpApi.previewScale(restoredSettings.scale).catch((error) => {
-      setStatus(messageFromError(error, '缩放预览失败'))
-    })
+    void previewScaleSenderRef.current?.enqueue(restoredSettings.scale)
   }
 
   const onSelectCursor = async (cursorId: string) => {

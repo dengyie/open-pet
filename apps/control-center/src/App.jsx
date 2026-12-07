@@ -27,14 +27,23 @@ export function App() {
     return globalThis.window?.openpetBackend?.onSecretStorageSecurityChanged?.(setSecretStorageSecurity)
   }, [])
   const creator = useCreatorPane(activeTab === 'create')
-  const pet = usePetSettingsPane()
+  const pet = usePetSettingsPane(activeTab === 'pet')
   const actions = useActionsPane()
   const ai = useAiPane(activeTab)
   const plugins = usePluginsPane()
   const catalog = useCatalogPane()
   const service = useServicePane()
   const about = useAboutPane()
-  const loading = (activeTab === 'create' && creator.loading) || pet.loading || actions.loading || ai.loading || plugins.loading || catalog.loading || service.loading || about.loading
+  const activePaneLoading = {
+    create: creator.loading,
+    pet: pet.loading,
+    actions: actions.loading,
+    ai: ai.loading,
+    plugins: plugins.loading,
+    catalog: catalog.loading,
+    service: service.loading,
+    about: about.loading,
+  }[activeTab] ?? false
 
   let page = <AboutPane {...about.paneProps} />
   if (activeTab === 'create') page = <CreatorPane {...creator.paneProps} />
@@ -58,6 +67,7 @@ export function App() {
               key={tab.id}
               type="button"
               className={activeTab === tab.id ? 'active' : ''}
+              aria-current={activeTab === tab.id ? 'page' : undefined}
               onClick={() => setActiveTab(tab.id)}
             >
               {tab.label}
@@ -71,7 +81,7 @@ export function App() {
             {secretStorageSecurity.warning}
           </div>
         ) : null}
-        {loading ? <div className="loading">加载中</div> : page}
+        {activePaneLoading ? <div className="loading">加载中</div> : page}
         <JobPanel />
       </div>
     </main>

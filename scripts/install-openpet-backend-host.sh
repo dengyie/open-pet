@@ -122,7 +122,7 @@ snapshot_complete=1
 install -d -m 0755 "$(dirname "$APP_ROOT")" "$NODE_ROOT" "$DATA_ROOT"
 if ! id -u openpet >/dev/null 2>&1; then useradd --system --home-dir "$DATA_ROOT" --shell /sbin/nologin openpet; fi
 install -d -o openpet -g openpet -m 0700 "$DATA_ROOT"
-install -d -o openpet -g openpet -m 0700 "$PROVIDER_KEYS_DIR"
+install -d -o root -g openpet -m 0750 "$PROVIDER_KEYS_DIR"
 if [[ -e "$PROVIDER_KEYS_FILE" ]]; then
   key_mode="$(stat -c '%a' "$PROVIDER_KEYS_FILE")"
   key_owner="$(stat -c '%U:%G' "$PROVIDER_KEYS_FILE")"
@@ -143,7 +143,16 @@ node_tar="$work_dir/node.tar.xz"
 node_stage="${NODE_ROOT}.new"
 node_candidate="$NODE_ROOT"
 if [[ "$node_upgrade_required" == 1 ]]; then
-  curl --fail --location --retry 3 "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-${NODE_ARCH}.tar.xz" -o "$node_tar"
+  node_archive_name="node-${NODE_VERSION}-${NODE_ARCH}.tar.xz"
+  node_shasums="$work_dir/SHASUMS256.txt"
+  curl --fail --location --retry 3 "https://nodejs.org/dist/${NODE_VERSION}/${node_archive_name}" -o "$node_tar"
+  curl --fail --location --retry 3 "https://nodejs.org/dist/${NODE_VERSION}/SHASUMS256.txt" -o "$node_shasums"
+  expected_sha256=$(awk -v target="$node_archive_name" '$2 == target { print $1; exit }' "$node_shasums")
+  if [[ ! "$expected_sha256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    echo "failed to resolve SHA-256 checksum for ${node_archive_name}" >&2
+    exit 1
+  fi
+  printf '%s  %s\n' "$expected_sha256" "$node_tar" | sha256sum -c -
   rm -rf "$node_stage"; mkdir -p "$node_stage"
   tar -xJf "$node_tar" -C "$node_stage" --strip-components=1
   if [[ ! -x "$node_stage/bin/node" || "$("$node_stage/bin/node" --version)" != "$NODE_VERSION" ]]; then

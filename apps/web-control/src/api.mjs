@@ -106,7 +106,8 @@ export async function loadGeneratedImageCandidates(api, job) {
       const preview = await api.imagePreview(relativePath)
       if (typeof preview?.previewDataUrl !== 'string') return null
       return { relativePath, sha256, previewDataUrl: preview.previewDataUrl }
-    } catch {
+    } catch (error) {
+      if (error?.status === 401 || error?.message === 'unauthorized') throw error
       return null
     }
   }))
@@ -152,6 +153,30 @@ export function createWebApi({ fetchImpl = globalThis.fetch, candidateSessionSto
     return message || `请求失败 (${status})`
   }
 
+  const createHttpError = (payload, status) => {
+    const error = new Error(errorMessage(payload, status))
+    error.status = status
+    return error
+  }
+
+  const revokeSession = async ({ keepalive = false, clearCandidates = false, sendWhenEmpty = false } = {}) => {
+    const logoutToken = token
+    if (!logoutToken && !sendWhenEmpty) return
+    token = ''
+    sessionRevision += 1
+    if (clearCandidates) clearImageCandidateSession(candidateSessionStorage)
+    try {
+      const headers = logoutToken
+        ? { accept: 'application/json', authorization: `Bearer ${logoutToken}` }
+        : { accept: 'application/json' }
+      await fetchImpl('/__openpet/web/logout', {
+        method: 'POST',
+        headers,
+        ...(keepalive ? { keepalive: true } : {})
+      })
+    } catch {}
+  }
+
   const request = async (path, init = {}) => {
     const headers = new Headers(init.headers)
     headers.set('accept', 'application/json')
@@ -159,13 +184,17 @@ export function createWebApi({ fetchImpl = globalThis.fetch, candidateSessionSto
     if (token) headers.set('authorization', `Bearer ${token}`)
     const response = await fetchImpl(path, { ...init, headers })
     const payload = await response.json().catch(() => ({}))
-    if (!response.ok) throw new Error(errorMessage(payload, response.status))
+    if (!response.ok) throw createHttpError(payload, response.status)
     return payload?.data ?? payload
   }
 
   return {
     hasToken: () => token.length > 0,
     sessionRevision: () => sessionRevision,
+    clearToken() {
+      token = ''
+      sessionRevision += 1
+    },
     async login(password) {
       const response = await fetchImpl('/__openpet/web/login', {
         method: 'POST',
@@ -173,27 +202,21 @@ export function createWebApi({ fetchImpl = globalThis.fetch, candidateSessionSto
         body: JSON.stringify({ password })
       })
       const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(errorMessage(payload, response.status))
+      if (!response.ok) throw createHttpError(payload, response.status)
       if (typeof payload?.data?.token !== 'string' || !payload.data.token) throw new Error('Web 登录响应缺少令牌')
       token = payload.data.token
       sessionRevision += 1
       return payload.data
     },
-    async logout() {
-      const logoutToken = token
-      token = ''
-      sessionRevision += 1
-      clearImageCandidateSession(candidateSessionStorage)
-      try {
-        const headers = new Headers({ accept: 'application/json' })
-        if (logoutToken) headers.set('authorization', `Bearer ${logoutToken}`)
-        await fetchImpl('/__openpet/web/logout', { method: 'POST', headers })
-      } catch {}
+    logout() {
+      return revokeSession({ keepalive: false, clearCandidates: true, sendWhenEmpty: true })
+    },
+    logoutKeepalive() {
+      return revokeSession({ keepalive: true, clearCandidates: false, sendWhenEmpty: false })
     },
     request,
     health: () => request('/api/v1/health'),
     creatorState: () => request('/api/v1/creator/state'),
-    uploadReference: (body) => request('/api/v1/creator/references/upload', { method: 'POST', body: JSON.stringify(body) }),
     generate: (body) => request('/api/v1/creator/characters/generate', { method: 'POST', body: JSON.stringify(body) }),
     generateImage: (body) => request('/api/v1/ai/images/web-generate', { method: 'POST', body: JSON.stringify(body) }),
     job: (jobId) => request(`/api/v1/jobs/${encodeURIComponent(jobId)}`),

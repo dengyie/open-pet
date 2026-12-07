@@ -6,6 +6,32 @@ import type { ImGatewaySecretState, PaginatedLogsViewState, PluginLogEntry, Plug
 export const LOG_PAGE_SIZE = 50
 export const EMPTY_SECRET: ImGatewaySecretState = { hasTelegramBotToken: false, hasQqOfficialAppId: false, hasQqOfficialClientSecret: false, hasQqOfficialCredentials: false, hasWecomCredentials: false }
 
+function getLogTimestampMs(entry: { at?: unknown; timestamp?: unknown } | null | undefined): number {
+  const raw = entry?.at ?? entry?.timestamp
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0
+  if (typeof raw === 'string' && raw) {
+    const parsed = Date.parse(raw)
+    if (Number.isFinite(parsed)) return parsed
+    const numeric = Number(raw)
+    return Number.isFinite(numeric) ? numeric : 0
+  }
+  return 0
+}
+
+/** Return the targeted plugin IDs for log loading without fanning out when a single plugin is selected. */
+export function selectLogTargetPluginIds(nextFilters: PluginLogFilters, plugins: Pick<PluginViewState, 'id'>[]): string[] {
+  const selectedPluginId = typeof nextFilters.pluginId === 'string' ? nextFilters.pluginId.trim() : ''
+  if (selectedPluginId) return [selectedPluginId]
+  return plugins.map((plugin) => plugin.id)
+}
+
+/** Flatten paginated log responses from one or more plugins and sort newest-first before slicing. */
+export function mergeAndSortPluginLogEntries(responses: any[], sortDescending = responses.length > 1): PluginLogEntry[] {
+  const entries = responses.flatMap((result: any) => result?.items || result?.entries || []) as PluginLogEntry[]
+  if (!sortDescending) return entries
+  return [...entries].sort((a, b) => getLogTimestampMs(b as any) - getLogTimestampMs(a as any))
+}
+
 export function usePluginsPaneData() {
   const [loading, setLoading] = useState(true)
   const [plugins, setPlugins] = useState<PluginViewState[]>([])
@@ -29,11 +55,14 @@ export function usePluginsPaneData() {
   const useDemoApi = () => shouldUsePluginDemoApi(import.meta.env?.DEV === true, Boolean((globalThis as any).openpetBackend))
   const getPlugins = async () => (await (useDemoApi() ? api.getPlugins() : pluginHttpApi.list())) as PluginViewState[]
   const loadLogsPage = async (nextFilters = filters, page = 1) => {
-    const loaded = plugins.length ? plugins : await getPlugins()
-    const responses = await Promise.all(loaded.map((plugin) => useDemoApi()
-      ? api.getPluginLogs({ ...nextFilters, pluginId: plugin.id, page: 1, pageSize: 1000 })
-      : pluginHttpApi.logs(plugin.id, { ...nextFilters, page: 1, pageSize: 1000 })))
-    const entries = responses.flatMap((result: any) => result?.items || result?.entries || [])
+    const selectedPluginId = typeof nextFilters.pluginId === 'string' ? nextFilters.pluginId.trim() : ''
+    const targetPluginIds = selectedPluginId
+      ? selectLogTargetPluginIds(nextFilters, [])
+      : selectLogTargetPluginIds(nextFilters, plugins.length ? plugins : await getPlugins())
+    const responses = await Promise.all(targetPluginIds.map((pluginId) => useDemoApi()
+      ? api.getPluginLogs({ ...nextFilters, pluginId, page: 1, pageSize: 1000 })
+      : pluginHttpApi.logs(pluginId, { ...nextFilters, page: 1, pageSize: 1000 })))
+    const entries = mergeAndSortPluginLogEntries(responses, targetPluginIds.length > 1)
     const result = { entries: entries.slice((page - 1) * LOG_PAGE_SIZE, page * LOG_PAGE_SIZE), total: entries.length, page, pageSize: LOG_PAGE_SIZE, totalPages: Math.max(1, Math.ceil(entries.length / LOG_PAGE_SIZE)) }
     setLogsPage(result); setLogs(result.entries); return result
   }

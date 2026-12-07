@@ -17,6 +17,12 @@ type GeneratedReference = { relativePath: string; sha256: string; previewDataUrl
 
 const api = createWebApi()
 
+function isUnauthorizedError(reason: unknown): boolean {
+  if (!reason || typeof reason !== 'object') return false
+  const error = reason as { status?: unknown; message?: unknown }
+  return error.status === 401 || (typeof error.message === 'string' && error.message.toLowerCase() === 'unauthorized')
+}
+
 function readFileBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -26,7 +32,13 @@ function readFileBase64(file: File): Promise<string> {
   })
 }
 
-function Login({ onLogin }: { onLogin: (password: string) => Promise<void> }) {
+function Login({
+  onLogin,
+  notice
+}: {
+  onLogin: (password: string) => Promise<void>
+  notice?: string
+}) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -45,6 +57,7 @@ function Login({ onLogin }: { onLogin: (password: string) => Promise<void> }) {
       <label>Web 密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus autoComplete="current-password" /></label>
       <button className="primary" disabled={busy || !password}>{busy ? '连接中…' : '进入控制台'}</button>
     </form>
+    {notice && !error ? <div className="error" role="status">{notice}</div> : null}
     {error ? <div className="error" role="alert">{error}</div> : null}
   </section></main>
 }
@@ -58,7 +71,8 @@ function IdentityCandidateCard({
   onSelect,
   onAccept,
   onConfirm,
-  onCancel
+  onCancel,
+  onUnauthorized
 }: {
   candidate: Candidate
   runId: string
@@ -69,6 +83,7 @@ function IdentityCandidateCard({
   onAccept: () => void
   onConfirm: () => void
   onCancel: () => void
+  onUnauthorized?: (reason: unknown) => void
 }) {
   const [preview, setPreview] = useState('')
   const [previewError, setPreviewError] = useState('')
@@ -80,7 +95,12 @@ function IdentityCandidateCard({
       if (!canceled && value?.ok && typeof value.previewDataUrl === 'string') setPreview(value.previewDataUrl)
       else if (!canceled) setPreviewError(value?.message || '候选图暂不可预览')
     }).catch((reason) => {
-      if (!canceled) setPreviewError(reason instanceof Error ? reason.message : '候选图暂不可预览')
+      if (canceled) return
+      if (isUnauthorizedError(reason)) {
+        onUnauthorized?.(reason)
+        return
+      }
+      setPreviewError(reason instanceof Error ? reason.message : '候选图暂不可预览')
     })
     return () => { canceled = true }
   }, [candidate.previewable, candidate.relativePath, runId])
@@ -120,7 +140,8 @@ function ActionCandidateCard({
   onSelect,
   onAccept,
   onConfirm,
-  onCancel
+  onCancel,
+  onUnauthorized
 }: {
   candidate: Candidate
   actionId: string
@@ -132,6 +153,7 @@ function ActionCandidateCard({
   onAccept: () => void
   onConfirm: () => void
   onCancel: () => void
+  onUnauthorized?: (reason: unknown) => void
 }) {
   const [preview, setPreview] = useState('')
   const [previewError, setPreviewError] = useState('')
@@ -143,7 +165,12 @@ function ActionCandidateCard({
       if (!canceled && value?.ok && typeof value.previewDataUrl === 'string') setPreview(value.previewDataUrl)
       else if (!canceled) setPreviewError(value?.message || '候选图暂不可预览')
     }).catch((reason) => {
-      if (!canceled) setPreviewError(reason instanceof Error ? reason.message : '候选图暂不可预览')
+      if (canceled) return
+      if (isUnauthorizedError(reason)) {
+        onUnauthorized?.(reason)
+        return
+      }
+      setPreviewError(reason instanceof Error ? reason.message : '候选图暂不可预览')
     })
     return () => { canceled = true }
   }, [candidate.previewable, candidate.relativePath, runId])
@@ -175,10 +202,12 @@ function ActionCandidateCard({
 
 function CreatorPackagePreview({
   run,
-  omittedActionIds
+  omittedActionIds,
+  onUnauthorized
 }: {
   run: Json
   omittedActionIds: string[]
+  onUnauthorized?: (reason: unknown) => void
 }) {
   const previews = getCreatorPackagePreviews(run)
   const [images, setImages] = useState<Record<string, string>>({})
@@ -194,10 +223,19 @@ function CreatorPackagePreview({
         if (result?.ok === false || typeof result?.previewDataUrl !== 'string') throw new Error(result?.message || '资源暂不可预览')
         return { kind: preview.kind, value: result.previewDataUrl }
       } catch (reason) {
-        return { kind: preview.kind, error: reason instanceof Error ? reason.message : '资源暂不可预览' }
+        return {
+          kind: preview.kind,
+          error: reason instanceof Error ? reason.message : '资源暂不可预览',
+          unauthorized: isUnauthorizedError(reason) ? reason : null
+        }
       }
     })).then((results) => {
       if (canceled) return
+      const unauthorizedResult = results.find((result) => 'unauthorized' in result && result.unauthorized)
+      if (unauthorizedResult && 'unauthorized' in unauthorizedResult && unauthorizedResult.unauthorized) {
+        onUnauthorized?.(unauthorizedResult.unauthorized)
+        return
+      }
       const nextImages: Record<string, string> = {}
       const nextErrors: Record<string, string> = {}
       results.forEach((result) => {
@@ -210,8 +248,8 @@ function CreatorPackagePreview({
     return () => { canceled = true }
   }, [run.runId, previews.map((preview) => `${preview.kind}:${preview.relativePath}`).join('|')])
 
-  const packageState = run.qualityFirst?.package || {}
-  const visualEvaluation = packageState.visualEvaluation || {}
+  const packageState = run.qualityFirst?.package || null
+  const visualEvaluation = packageState?.visualEvaluation || {}
   const recommended = visualEvaluation.recommended === true || visualEvaluation.gate?.ok === true
   const hasReview = previews.some((preview) => preview.kind === 'review-board')
 
@@ -231,8 +269,11 @@ function CreatorPackagePreview({
 
 function App() {
   const [loggedIn, setLoggedIn] = useState(api.hasToken())
+  const [loginNotice, setLoginNotice] = useState('')
   const [health, setHealth] = useState<Json | null>(null)
   const [creator, setCreator] = useState<Json | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState('')
   const [name, setName] = useState('')
   const [prompt, setPrompt] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -252,22 +293,77 @@ function App() {
   const imageRequestVersion = useRef(0)
   const busyOperationVersion = useRef(0)
 
-  const refresh = async () => {
+  const resetWorkspaceState = ({ clearForm = false }: { clearForm?: boolean } = {}) => {
+    imageRequestVersion.current += 1
+    busyOperationVersion.current += 1
+    setHealth(null)
+    setCreator(null)
+    setRefreshing(false)
+    setRefreshError('')
+    if (clearForm) {
+      setName('')
+      setPrompt('')
+      setFile(null)
+    }
+    setJob(null)
+    setImageJob(null)
+    setImageCandidates([])
+    setSelectedImageCandidate('')
+    setResult(null)
+    setSelectedCandidateId('')
+    setConfirmingCandidateId('')
+    setSelectedActionCandidateKey('')
+    setConfirmingActionCandidateKey('')
+    setMessage('')
+    setBusy(false)
+  }
+
+  const handleUnauthorizedError = (reason: unknown): boolean => {
+    if (!isUnauthorizedError(reason)) return false
+    api.clearToken()
+    resetWorkspaceState()
+    setLoggedIn(false)
+    setLoginNotice('Web 登录会话已过期或失效，请重新输入密码连接。')
+    return true
+  }
+
+  const reportError = (reason: unknown, fallback: string) => {
+    if (handleUnauthorizedError(reason)) return
+    setMessage(reason instanceof Error ? reason.message : fallback)
+  }
+
+  const runRefresh = async () => {
     const requestSessionRevision = api.sessionRevision()
-    const [nextHealth, nextCreator] = await Promise.all([api.health(), api.creatorState()])
-    if (api.sessionRevision() !== requestSessionRevision) return
-    setHealth(nextHealth)
-    setCreator(nextCreator)
+    setRefreshing(true)
+    setRefreshError('')
+    try {
+      const [nextHealth, nextCreator] = await Promise.all([api.health(), api.creatorState()])
+      if (api.sessionRevision() !== requestSessionRevision) return
+      setHealth(nextHealth)
+      setCreator(nextCreator)
+    } catch (reason) {
+      if (api.sessionRevision() !== requestSessionRevision) return
+      if (handleUnauthorizedError(reason)) return
+      setHealth(null)
+      setRefreshError(reason instanceof Error ? reason.message : 'Backend 不可用')
+    } finally {
+      if (api.sessionRevision() === requestSessionRevision) setRefreshing(false)
+    }
   }
 
   useEffect(() => {
     if (!loggedIn) return undefined
-    const requestSessionRevision = api.sessionRevision()
-    let canceled = false
-    void refresh().catch((reason) => {
-      if (!canceled && api.sessionRevision() === requestSessionRevision) setMessage(reason instanceof Error ? reason.message : 'Backend 不可用')
-    })
-    return () => { canceled = true }
+    void runRefresh()
+    return undefined
+  }, [loggedIn])
+
+  useEffect(() => {
+    if (!loggedIn) return undefined
+    const handlePageHide = () => {
+      void api.logoutKeepalive()
+    }
+    window.addEventListener('pagehide', handlePageHide)
+    return () => window.removeEventListener('pagehide', handlePageHide)
   }, [loggedIn])
 
   useEffect(() => {
@@ -296,7 +392,7 @@ function App() {
         setMessage(restoredJob.error?.message || `图片任务${restoredJob.status === 'failed' ? '失败' : '已停止'}`)
       }
     }).catch((reason) => {
-      if (!canceled && api.sessionRevision() === requestSessionRevision) setMessage(reason instanceof Error ? reason.message : '候选任务恢复失败')
+      if (!canceled && api.sessionRevision() === requestSessionRevision) reportError(reason, '候选任务恢复失败')
     })
     return () => { canceled = true }
   }, [loggedIn])
@@ -304,22 +400,34 @@ function App() {
   useEffect(() => {
     if (!job || !['queued', 'running'].includes(job.status)) return undefined
     let canceled = false
+    let inFlight = false
+    let completed = false
     const requestSessionRevision = api.sessionRevision()
     const isCurrentSession = () => !canceled && api.sessionRevision() === requestSessionRevision
     const poll = async () => {
+      if (inFlight || completed || !isCurrentSession()) return
+      inFlight = true
       try {
         const next = await api.job(job.jobId)
         if (!isCurrentSession()) return
-        setJob(next)
         if (next.status === 'succeeded') {
+          if (completed) return
+          completed = true
+          setJob(next)
           setResult(next.result || null)
           setMessage(next.result?.message || '任务完成，请检查生成结果。')
-          await refresh()
+          await runRefresh()
         } else if (['failed', 'canceled', 'interrupted'].includes(next.status)) {
+          completed = true
+          setJob(next)
           setMessage(next.error?.message || `任务${next.status === 'failed' ? '失败' : '已停止'}`)
+        } else {
+          setJob(next)
         }
       } catch (reason) {
-        if (isCurrentSession()) setMessage(reason instanceof Error ? reason.message : '任务状态读取失败')
+        if (isCurrentSession()) reportError(reason, '任务状态读取失败')
+      } finally {
+        inFlight = false
       }
     }
     void poll()
@@ -330,10 +438,13 @@ function App() {
   useEffect(() => {
     if (!imageJob || !['queued', 'running'].includes(imageJob.status)) return undefined
     let canceled = false
+    let inFlight = false
     let completed = false
     const requestSessionRevision = api.sessionRevision()
     const isCurrentSession = () => !canceled && api.sessionRevision() === requestSessionRevision
     const poll = async () => {
+      if (inFlight || completed || !isCurrentSession()) return
+      inFlight = true
       try {
         const next = await api.job(imageJob.jobId)
         if (!isCurrentSession()) return
@@ -358,13 +469,16 @@ function App() {
             }
           }
         } else if (['failed', 'canceled', 'interrupted'].includes(next.status)) {
+          completed = true
           setImageJob(next)
           setMessage(next.error?.message || `图片任务${next.status === 'failed' ? '失败' : '已停止'}`)
         } else {
           setImageJob(next)
         }
       } catch (reason) {
-        if (isCurrentSession()) setMessage(reason instanceof Error ? reason.message : '图片任务状态读取失败')
+        if (isCurrentSession()) reportError(reason, '图片任务状态读取失败')
+      } finally {
+        inFlight = false
       }
     }
     void poll()
@@ -381,6 +495,7 @@ function App() {
   const identityReview = qualityFirst?.identityReview || null
   const candidates = (identityReview?.candidates || []) as Candidate[]
   const progress = useMemo(() => Math.max(0, Math.min(100, Number(job?.progress?.percent || 0))), [job?.progress?.percent])
+  const backendOnline = health?.status === 'ok'
   const shellReady = creator?.dashboard?.available === true
   const active = Boolean(job && ['queued', 'running'].includes(job.status))
   const selectedReferenceCandidate = imageCandidates.find((candidate) => candidate.relativePath === selectedImageCandidate) || null
@@ -388,8 +503,9 @@ function App() {
     ? { relativePath: selectedReferenceCandidate.relativePath, sha256: selectedReferenceCandidate.sha256 }
     : null
 
-  if (!loggedIn) return <Login onLogin={async (password) => {
+  if (!loggedIn) return <Login notice={loginNotice} onLogin={async (password) => {
     await api.login(password)
+    setLoginNotice('')
     setLoggedIn(true)
   }} />
 
@@ -403,13 +519,17 @@ function App() {
       setJob({ jobId: next.jobId, status: 'queued' })
       setMessage(success)
     }).catch((reason) => {
-      if (api.sessionRevision() === requestSessionRevision) setMessage(reason instanceof Error ? reason.message : '请求失败')
+      if (api.sessionRevision() === requestSessionRevision) reportError(reason, '请求失败')
     }).finally(() => {
       if (busyOperationVersion.current === busyVersion) setBusy(false)
     })
   }
 
   const generateImagePreview = async () => {
+    if (!backendOnline) {
+      setMessage('Backend 当前离线，请确认连接后点击“刷新状态”。')
+      return
+    }
     if (!prompt.trim()) {
       setMessage('请先填写形象与风格描述。')
       return
@@ -452,6 +572,10 @@ function App() {
   }
 
   const generate = async () => {
+    if (!backendOnline) {
+      setMessage('Backend 当前离线，请确认连接后点击“刷新状态”。')
+      return
+    }
     if (!name.trim() || !prompt.trim() || (!file && !imageReference)) {
       setMessage('完整生成需要宠物名称、形象描述和参考图，或先生成 Backend 图片预览。')
       return
@@ -472,7 +596,7 @@ function App() {
   }
 
   const acceptCandidate = (candidate: Candidate, override = false) => {
-    if (!currentRun?.runId || !candidate.technicalEligible || !/^[a-f0-9]{64}$/i.test(candidate.sha256)) return
+    if (!backendOnline || !currentRun?.runId || !candidate.technicalEligible || !/^[a-f0-9]{64}$/i.test(candidate.sha256)) return
     schedule(api.approveIdentity(currentRun.runId, {
       candidateId: candidate.candidateId,
       sha256: candidate.sha256,
@@ -482,7 +606,7 @@ function App() {
   }
 
   const acceptActionCandidate = (actionId: string, candidate: Candidate, override = false) => {
-    if (!currentRun?.runId || !candidate.technicalEligible || !/^[a-f0-9]{64}$/i.test(candidate.sha256)) return
+    if (!backendOnline || !currentRun?.runId || !candidate.technicalEligible || !/^[a-f0-9]{64}$/i.test(candidate.sha256)) return
     schedule(api.approveActionCandidate(currentRun.runId, {
       actionId,
       candidateId: candidate.candidateId,
@@ -493,25 +617,9 @@ function App() {
   }
 
   const logout = async () => {
-    imageRequestVersion.current += 1
-    busyOperationVersion.current += 1
+    resetWorkspaceState({ clearForm: true })
+    setLoginNotice('')
     setLoggedIn(false)
-    setHealth(null)
-    setCreator(null)
-    setName('')
-    setPrompt('')
-    setFile(null)
-    setJob(null)
-    setImageJob(null)
-    setImageCandidates([])
-    setSelectedImageCandidate('')
-    setResult(null)
-    setSelectedCandidateId('')
-    setConfirmingCandidateId('')
-    setSelectedActionCandidateKey('')
-    setConfirmingActionCandidateKey('')
-    setMessage('')
-    setBusy(false)
     await api.logout()
   }
 
@@ -519,13 +627,18 @@ function App() {
     <header className="topbar">
       <div><div className="eyebrow">OPENPET <span>/</span> CREATOR STUDIO</div><h1>新宠物生成工作台</h1><p>广州 Backend · EasyTier 私有网络</p></div>
       <div className="top-actions">
-        <div className={`connection-pill ${health?.status === 'ok' ? 'online' : ''}`}><span />{health?.status === 'ok' ? 'Backend 在线' : 'Backend 未连接'}</div>
+        <div className={`connection-pill ${backendOnline ? 'online' : ''}`}><span />{backendOnline ? 'Backend 在线' : 'Backend 未连接'}</div>
         <div className={`connection-pill ${shellReady ? 'online' : ''}`}><span />{shellReady ? '桌面 Shell 在线' : '等待桌面 Shell'}</div>
+        <button type="button" className="ghost" disabled={refreshing} onClick={() => void runRefresh()}>{refreshing ? '刷新中…' : '刷新状态'}</button>
         <button className="ghost" onClick={() => void logout()}>退出</button>
       </div>
     </header>
 
     <div className="architecture-note"><strong>链路说明</strong><span>活动 Backend session 由桌面端连接并提供 Provider key；图片和完整 Creator 质量优先流程由广州 Backend 生成、审核和打包；桌面 Shell 负责本机宠物库导入与激活。</span></div>
+    {refreshError ? <div className="error row" role="alert" style={{ justifyContent: 'space-between' }}>
+      <span>Backend 状态刷新失败：{refreshError}</span>
+      <button type="button" className="secondary" disabled={refreshing} onClick={() => void runRefresh()}>{refreshing ? '重试中…' : '重试'}</button>
+    </div> : null}
     {message ? <div className="message" role="status">{message}</div> : null}
 
     <section className="workspace-grid">
@@ -538,8 +651,9 @@ function App() {
           <span className="muted">{file ? `${file.name} · 最大 1.1 MB` : '不上传图片时将直接按描述生成；上传时生成结果会参考此图'}</span>
         </div>
         <label>候选数量<select value={candidateCount} onChange={(event) => setCandidateCount(Number(event.target.value))}><option value={1}>1 张</option><option value={2}>2 张</option><option value={3}>3 张</option></select></label>
-        <button className="secondary wide" disabled={busy || Boolean(imageJob && ['queued', 'running'].includes(imageJob.status)) || !prompt.trim()} onClick={() => void generateImagePreview().catch((reason) => setMessage(reason instanceof Error ? reason.message : '候选参考图生成失败'))}>生成候选参考图（Backend）</button>
-        <button className="primary wide" disabled={busy || active || !name.trim() || !prompt.trim() || (!file && !imageReference)} onClick={() => void generate().catch((reason) => setMessage(reason instanceof Error ? reason.message : '生成任务提交失败'))}>提交 Backend 全流程生成</button>
+        {!backendOnline ? <p className="warning-text package-note" role="status">{refreshing ? '正在检查 Backend 连接状态…' : 'Backend 当前离线，已禁用生成与提交操作。请确认连接后点击“刷新状态”或“重试”。'}</p> : null}
+        <button className="secondary wide" disabled={!backendOnline || busy || Boolean(imageJob && ['queued', 'running'].includes(imageJob.status)) || !prompt.trim()} onClick={() => void generateImagePreview().catch((reason) => reportError(reason, '候选参考图生成失败'))}>生成候选参考图（Backend）</button>
+        <button className="primary wide" disabled={!backendOnline || busy || active || !name.trim() || !prompt.trim() || (!file && !imageReference)} onClick={() => void generate().catch((reason) => reportError(reason, '生成任务提交失败'))}>提交 Backend 全流程生成</button>
         <p className="footnote">身份候选确认、动作生成与 QA、最终 package 都由 Backend 执行；活动 Provider session 由桌面端维持，Shell 负责本机导入和激活。</p>
       </article>
 
@@ -570,7 +684,7 @@ function App() {
                 <span className="radio-mark" aria-hidden="true" />
               </button>
             </article>)}</div>
-            <button className="secondary wide" disabled={busy || active || !name.trim() || !prompt.trim() || !imageReference} onClick={() => void generate().catch((reason) => setMessage(reason instanceof Error ? reason.message : 'Creator 流程提交失败'))}>以选中候选图继续完整宠物流程</button>
+            <button className="secondary wide" disabled={!backendOnline || busy || active || !name.trim() || !prompt.trim() || !imageReference} onClick={() => void generate().catch((reason) => reportError(reason, 'Creator 流程提交失败'))}>以选中候选图继续完整宠物流程</button>
           </> : null}
         </div> : null}
       </article>
@@ -579,6 +693,7 @@ function App() {
     {currentRun?.runId && (qualityFirst?.package || qualityFirst?.packageReview || (qualityFirst?.omittedActionIds || []).length) ? <CreatorPackagePreview
       run={currentRun}
       omittedActionIds={Array.isArray(qualityFirst?.omittedActionIds) ? qualityFirst.omittedActionIds : []}
+      onUnauthorized={handleUnauthorizedError}
     /> : null}
 
     {identityReview?.status === 'pending' && currentRun?.runId ? <section className="panel review-panel">
@@ -588,7 +703,7 @@ function App() {
         candidate={candidate}
         runId={currentRun.runId}
         selected={selectedCandidateId === candidate.candidateId}
-        disabled={busy || active || (!backendOwnedRun && !shellReady) || !candidate.technicalEligible || !/^[a-f0-9]{64}$/i.test(candidate.sha256)}
+        disabled={!backendOnline || busy || active || (!backendOwnedRun && !shellReady) || !candidate.technicalEligible || !/^[a-f0-9]{64}$/i.test(candidate.sha256)}
         confirming={confirmingCandidateId === candidate.candidateId}
         onSelect={() => {
           setSelectedCandidateId(candidate.candidateId)
@@ -598,12 +713,13 @@ function App() {
         onAccept={() => acceptCandidate(candidate)}
         onConfirm={() => acceptCandidate(candidate, true)}
         onCancel={() => setConfirmingCandidateId('')}
+        onUnauthorized={handleUnauthorizedError}
       />)}</div>
     </section> : null}
 
     {identityReview?.status === 'failed' && currentRun?.runId ? <section className="panel recovery-panel">
       <div><span className="step-number">03</span><h2>身份生成失败</h2><p>可以重新运行身份生成；这会再次调用图片 Provider。</p></div>
-      <button className="secondary" disabled={busy || active || (!backendOwnedRun && !shellReady)} onClick={() => {
+      <button className="secondary" disabled={!backendOnline || busy || active || (!backendOwnedRun && !shellReady)} onClick={() => {
         if (!window.confirm('重新生成身份可能产生新的 Provider 用量，继续吗？')) return
         schedule(api.retryIdentity(currentRun.runId), '身份重试任务已提交。')
       }}>重试身份生成</button>
@@ -625,7 +741,7 @@ function App() {
               actionId={actionId}
               runId={currentRun.runId}
               selected={selectedActionCandidateKey === candidateKey}
-              disabled={busy || active || (!backendOwnedRun && !shellReady) || actionResult.ok || !candidate.technicalEligible || !/^[a-f0-9]{64}$/i.test(candidate.sha256 || '')}
+              disabled={!backendOnline || busy || active || (!backendOwnedRun && !shellReady) || actionResult.ok || !candidate.technicalEligible || !/^[a-f0-9]{64}$/i.test(candidate.sha256 || '')}
               confirming={confirmingActionCandidateKey === candidateKey}
               onSelect={() => {
                 setSelectedActionCandidateKey(candidateKey)
@@ -635,11 +751,12 @@ function App() {
               onAccept={() => acceptActionCandidate(actionId, candidate)}
               onConfirm={() => acceptActionCandidate(actionId, candidate, true)}
               onCancel={() => setConfirmingActionCandidateKey('')}
+              onUnauthorized={handleUnauthorizedError}
             />
           })}</div> : null}
           {!actionResult.ok ? <div className="row action-controls">
             {hasSelectableCandidates ? <span className="muted">可选择上方已生成候选，或重新生成此动作。</span> : <span className="muted">没有可采用的已生成候选。</span>}
-            <button className="secondary" disabled={busy || active || (!backendOwnedRun && !shellReady)} onClick={() => {
+            <button className="secondary" disabled={!backendOnline || busy || active || (!backendOwnedRun && !shellReady)} onClick={() => {
               if (!window.confirm(`重试 ${actionId} 会再次调用图片 Provider，继续吗？`)) return
               schedule(api.retryAction(currentRun.runId, actionId), `${actionId} 动作重试已提交。`)
             }}>重试动作</button>
@@ -650,12 +767,12 @@ function App() {
 
     {qualityFirst?.phase === 'recovery-required' && currentRun?.runId ? <section className="panel recovery-panel">
       <div><span className="step-number">03</span><h2>需要恢复处理</h2><p>Backend 已在 Creator run 中保留恢复清单和生成证据。可先重试身份或动作；导入恢复包仍需桌面 Shell。</p></div>
-      <button className="secondary" disabled={busy || active || (!backendOwnedRun && !shellReady)} onClick={() => schedule(api.exportRecovery(currentRun.runId), '恢复包校验任务已提交。')}>校验恢复包</button>
+      <button className="secondary" disabled={!backendOnline || busy || active || (!backendOwnedRun && !shellReady)} onClick={() => schedule(api.exportRecovery(currentRun.runId), '恢复包校验任务已提交。')}>校验恢复包</button>
     </section> : null}
 
     {currentRun?.runId && currentRun.mode !== 'web-image' && ['review-required', 'preview-ready', 'import-failed', 'ready_for_review'].includes(String(currentRun.workflowState)) ? <section className="panel import-panel">
       <div><span className="step-number">04</span><h2>检查并导入</h2><p>导入和激活会写入桌面宠物库；继续之前请确认形象与动作质量。</p></div>
-      <button className="primary" disabled={busy || active || !shellReady} onClick={() => {
+      <button className="primary" disabled={!backendOnline || busy || active || !shellReady} onClick={() => {
         if (!window.confirm('确认将这次生成的可用动作导入并激活到桌面宠物库？')) return
         schedule(api.importActions(currentRun.runId), '导入任务已提交，等待桌面 Shell 完成操作。')
       }}>确认导入并激活</button>

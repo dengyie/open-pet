@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { createParser } from 'eventsource-parser'
-import { queryClient } from '../app/queryClient.ts'
 import {
   EVENT_TOPIC,
   EVENT_NAMES,
@@ -40,9 +39,42 @@ const defaultRuntime: SseRuntime = {
   },
 }
 
+function normalizeSubscribedTopics(topics: string[]): SseTopic[] {
+  const allowed = new Set<string>(SSE_TOPICS)
+  return Array.from(new Set(topics)).filter((topic): topic is SseTopic => allowed.has(topic))
+}
+
 function uniqueTopics(topics: string[]): SseTopic[] {
   const allowed = new Set<string>(SSE_TOPICS)
   return Array.from(new Set([...topics, 'system'])).filter((topic): topic is SseTopic => allowed.has(topic))
+}
+
+const EXPLICIT_RESYNC_EVENTS = new Set(['system.resync', 'system.jobs-recovered', 'system.events-dropped'])
+
+function eventTargetTopic(eventName: string | null | undefined, data: unknown): SseTopic | null {
+  if (eventName === 'system.jobs-recovered') return 'jobs'
+  if (eventName === 'system.resync' || eventName === 'system.events-dropped') {
+    const target = data && typeof data === 'object' ? (data as { topic?: unknown }).topic : undefined
+    if (typeof target === 'string' && (SSE_TOPICS as readonly string[]).includes(target)) {
+      return target as SseTopic
+    }
+  }
+  return null
+}
+
+/** Return true only when an SSE event matches the listener's subscribed topics or explicitly resyncs them. */
+export function shouldDeliverSseEvent(
+  subscribedTopics: readonly SseTopic[],
+  event: Pick<SseEvent, 'event' | 'topic' | 'data'>,
+): boolean {
+  if (subscribedTopics.length === 0) return false
+  if (subscribedTopics.includes(event.topic)) return true
+  if (event.topic !== 'system' || !EXPLICIT_RESYNC_EVENTS.has(event.event)) return false
+  const targetTopic = eventTargetTopic(event.event, event.data)
+  if (targetTopic && targetTopic !== 'system') {
+    return subscribedTopics.includes(targetTopic)
+  }
+  return true
 }
 
 function parseData(raw: string): unknown {
@@ -53,7 +85,9 @@ function parseEvent(id: string | undefined, event: string = 'message', raw: stri
   if (!raw || event === 'message') return null
   const data = parseData(raw)
   const known = (EVENT_NAMES as readonly string[]).includes(event)
-  const topic = known ? EVENT_TOPIC[event as EventName] : (data as { topic?: SseTopic })?.topic
+  const explicitTopic = data && typeof data === 'object' ? (data as { topic?: SseTopic }).topic : undefined
+  const fallbackTopic = event === 'system.resync' ? 'system' : undefined
+  const topic = known ? EVENT_TOPIC[event as EventName] : (explicitTopic ?? fallbackTopic)
   if (!(SSE_TOPICS as readonly string[]).includes(topic as string)) return null
   return { id: id ?? null, event, topic: topic as SseTopic, data }
 }
@@ -67,7 +101,6 @@ class SseManager {
   private state: SseState = 'idle'
   private lastEventId: string | null = null
   private lastBackendKey: string | null = null
-  private hadDisconnection = false
   private running = false
   private enabled = false
   private controller: AbortController | null = null
@@ -80,7 +113,6 @@ class SseManager {
       const nextKey = backend?.baseUrl && backend.sessionToken ? `${backend.baseUrl}|${backend.sessionToken}` : ''
       if (this.lastBackendKey !== null && nextKey && nextKey !== this.lastBackendKey) {
         this.lastEventId = null
-        this.hadDisconnection = true
       }
       this.retryIndex = 0
       this.reconnect()
@@ -102,7 +134,7 @@ class SseManager {
   subscribe(topics: string[], onEvent: (event: SseEvent) => void, onState: (state: SseState) => void) {
     this.enabled = true
     const id = this.nextListener++
-    this.listeners.set(id, { topics: uniqueTopics(topics), onEvent, onState })
+    this.listeners.set(id, { topics: normalizeSubscribedTopics(topics), onEvent, onState })
     const nextTopicsKey = this.requestedTopics().join(',')
     if (this.running && nextTopicsKey !== this.topicsKey) this.reconnect()
     this.topicsKey = nextTopicsKey
@@ -149,7 +181,6 @@ class SseManager {
       while (this.enabled && this.listeners.size > 0) {
         const backend = this.runtime.getBackend()
         if (!backend) {
-          if (this.lastBackendKey !== null) this.hadDisconnection = true
           this.notifyState('unavailable')
           await this.delay(SSE_RECONNECT_BACKOFF_MS[Math.min(this.retryIndex, SSE_RECONNECT_BACKOFF_MS.length - 1)] ?? 10_000)
           this.retryIndex = Math.min(this.retryIndex + 1, SSE_RECONNECT_BACKOFF_MS.length - 1)
@@ -158,7 +189,6 @@ class SseManager {
         const backendKey = `${backend.baseUrl}|${backend.sessionToken}`
         if (this.lastBackendKey !== null && backendKey !== this.lastBackendKey) {
           this.lastEventId = null
-          this.hadDisconnection = true
         }
         this.lastBackendKey = backendKey
         this.notifyState(this.retryIndex ? 'reconnecting' : 'connecting')
@@ -181,10 +211,6 @@ class SseManager {
           if (!response.ok || !response.body) throw new Error(`SSE HTTP ${response.status}`)
           this.retryIndex = 0
           this.notifyState('open')
-          if (this.hadDisconnection) {
-            this.hadDisconnection = false
-            void queryClient.invalidateQueries()
-          }
           armSilence()
           const reader = response.body.getReader()
           const decoder = new TextDecoder()
@@ -212,7 +238,6 @@ class SseManager {
           }
         } catch {
           if (this.enabled && this.listeners.size > 0 && controller.signal.reason !== RECONNECT) {
-            this.hadDisconnection = true
             if (silenceTimer) (this.runtime.clearTimeout ?? clearTimeout)(silenceTimer)
             const delayMs = SSE_RECONNECT_BACKOFF_MS[Math.min(this.retryIndex, SSE_RECONNECT_BACKOFF_MS.length - 1)] ?? 10_000
             this.retryIndex = Math.min(this.retryIndex + 1, SSE_RECONNECT_BACKOFF_MS.length - 1)
@@ -233,10 +258,8 @@ class SseManager {
 
   private dispatch(event: SseEvent) {
     if (event.id) this.lastEventId = event.id
-    if (event.event === 'system.events-dropped') void queryClient.invalidateQueries()
-    else void queryClient.invalidateQueries({ queryKey: [event.topic] })
     for (const listener of this.listeners.values()) {
-      if (event.topic === 'system' || listener.topics.includes(event.topic)) listener.onEvent(event)
+      if (shouldDeliverSseEvent(listener.topics, event)) listener.onEvent(event)
     }
   }
 
@@ -294,6 +317,19 @@ export type SseSnapshot = {
   lastEventName: string | null
   lastEventTopic: SseTopic | null
   lastEventData: unknown
+}
+
+/** Return true when a domain hook should refetch in response to the latest SSE snapshot. */
+export function shouldRefreshOnSseEvent(
+  domainTopic: SseTopic,
+  snapshot: Pick<SseSnapshot, 'lastEventName' | 'lastEventTopic' | 'lastEventData'>,
+): boolean {
+  if (!snapshot.lastEventName || !snapshot.lastEventTopic) return false
+  return shouldDeliverSseEvent([domainTopic], {
+    event: snapshot.lastEventName,
+    topic: snapshot.lastEventTopic,
+    data: snapshot.lastEventData,
+  })
 }
 
 export function useSse(topics: string[]): SseSnapshot {

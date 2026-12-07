@@ -21,3 +21,11 @@ test('web-control Nginx owns security headers and hides upstream copies', () => 
     assert.match(nginx, new RegExp(`add_header\\s+${header}\\s+`, 'i'), `Nginx must set the edge ${header}`)
   }
 })
+
+test('web-control Nginx rate-limits the login endpoint with HTTP 429', () => {
+  assert.match(nginx, /^limit_req_zone\s+\$binary_remote_addr\s+zone=openpet_web_login:10m\s+rate=10r\/m;/m)
+  const loginBlock = nginx.match(/location\s+=\s+\/__openpet\/web\/login\s*\{([\s\S]*?)\}/)?.[1]
+  assert.ok(loginBlock, 'Nginx config must define location = /__openpet/web/login')
+  assert.match(loginBlock, /limit_req\s+zone=openpet_web_login\s+burst=5\s+nodelay;/)
+  assert.match(loginBlock, /limit_req_status\s+429;/)
+})

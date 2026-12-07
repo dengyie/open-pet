@@ -6,16 +6,16 @@ This is an Electron desktop pet platform.
 
 The project has evolved from a single-window pet app into a multi-layer platform:
 
-- **Shell entry** (`main.js` and `src/main/bootstrap/`): assembles Electron lifecycle, legacy Shell services, IPC adapters, and the sidecar coordinator. `src/main/` remains active during migration.
-- **Shell service layer** (`src/main/services/`): owns window/native capabilities and remaining in-process services.
+- **Shell entry** (`apps/desktop/main.js` and `apps/desktop/src/services/bootstrap/`): assembles Electron lifecycle, legacy Shell services, IPC adapters, and the sidecar coordinator. `apps/desktop/src/` remains active during migration.
+- **Shell service layer** (`apps/desktop/src/services/` and `apps/desktop/src/native/`): owns window/native capabilities (including macOS/Windows system-cursor helpers) and remaining in-process services.
 - **PetService is the single source of truth** for pet state — all say/action/event operations go through it
 - **Sidecar coordinator** (`apps/desktop/src/sidecar/`): starts/stops the Backend, publishes readiness, hydrates settings, and forwards reverse-channel requests.
 - **Backend sidecar** (`services/backend/`): owns HTTP routes, settings/catalog/actions/pet-pack/plugin/AI domains, Job queue/runner/recovery, SQLite stores, SSE, and the Shell bridge. `index.js` is its composition root.
 - **Contracts** (`packages/contracts/`): TypeScript/Zod source for bridge, settings, Job, event, and response contracts.
-- **Control Center** (currently `src/control-center/`): React + Vite web app embedded in Electron. There is no `apps/control-center/` directory in this checkout.
-- **Plugin system** (`src/main/plugins/` plus `services/backend/domains/plugins/`): Shell-native capabilities remain in `src/main`; package validation, lifecycle, logs, and Job-backed operations run in the Backend.
-- **Pet pack runtime** (`src/main/pet-pack/` plus `services/backend/domains/pet-packs.js`): native asset operations and management operations are split by capability.
-- **Local HTTP/MCP** (`services/backend/mcp/` and `src/main/services/local-http-service.js`): loopback only, off by default; the legacy Shell service remains during migration.
+- **Control Center** (`apps/control-center/`): React + Vite web app embedded in Electron, alongside the standalone web control client under `apps/web-control/`.
+- **Plugin system** (`apps/desktop/src/services/plugins/` and `apps/desktop/src/services/plugin-*.js` plus `services/backend/domains/plugins/`): Shell-native capabilities remain in `apps/desktop/src/`; package validation, lifecycle, logs, and Job-backed operations run in the Backend. On Windows, command execution uses `build/native/x64/OpenPetJobRunner.exe` (built from `native/windows-process-job/`) for Windows Job Object process-tree isolation.
+- **Pet pack runtime** (`apps/desktop/src/pet/pet-pack/` plus `services/backend/domains/pet-packs.js`): native asset operations and management operations are split by capability.
+- **Local HTTP/MCP** (`services/backend/mcp/` and `apps/desktop/src/services/local-http-service.js`): loopback only, off by default; the legacy Shell service remains during migration.
 
 ## Development
 
