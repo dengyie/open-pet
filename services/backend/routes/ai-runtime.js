@@ -6,7 +6,7 @@ import { validateHatchConfig, validateHatchRunId, validateHatchStart } from "./a
 import { streamAiChat } from "./ai-stream.js"
 
 const require = createRequire(import.meta.url)
-const { createAiConfigView, createAiPersonaProfileView, createAiPersonaDraftView, createAiMemoryProfileView, createAiBehaviorConfigView, createAiBehaviorResultView } = require("../../../apps/desktop/src/services/control-center-adapters.js")
+const { createAiConfigView, createAiPersonaProfileView, createAiPersonaDraftView, createAiMemoryProfileView, createAiBehaviorConfigView, createAiBehaviorResultView } = require("../../../packages/shared/runtime/control-center-adapters.cjs")
 
 export const AI_RUNTIME_ROUTES = Object.freeze([
   "GET /ai/state", "GET /ai/config", "PATCH /ai/config",

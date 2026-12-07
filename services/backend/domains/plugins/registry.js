@@ -6,7 +6,7 @@ import { ApiError } from "../../http/middleware.js"
 import { inspectPluginManifest, publicManifestInspection } from "./manifest.js"
 
 const require = createRequire(import.meta.url)
-const { coerceConfigValue } = require("../../../../apps/desktop/src/services/plugins/config-schema.js")
+const { coerceConfigValue } = require("../../../../packages/shared/runtime/plugin-config-schema.cjs")
 
 function isRecord(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value)

@@ -1,7 +1,7 @@
 import { createRequire } from "node:module"
 
 const require = createRequire(import.meta.url)
-const { getLegacyPetAnimations, loadLegacyPetPack } = require("../../apps/desktop/src/pet/pet-pack/loader.js")
+const { getLegacyPetAnimations, loadLegacyPetPack } = require("../../packages/shared/runtime/pet-pack-loader.cjs")
 
 /**
  * Resident Backend context is deterministic and server-owned: only the

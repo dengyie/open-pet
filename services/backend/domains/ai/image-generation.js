@@ -6,7 +6,7 @@ import { ApiError } from "../../http/middleware.js"
 
 const require = createRequire(import.meta.url)
 const { renameWithWindowsRetrySync } = require("../../../../packages/shared/runtime/json-file-utils.cjs")
-const { createImageGenerationModelService } = require("../../../../apps/desktop/src/services/image-generation-model-service.js")
+const { createImageGenerationModelService } = require("../../../../packages/shared/runtime/image-generation-model-service.cjs")
 const { createVideoGenerationModelService } = require("../../../../apps/desktop/src/services/video-generation-model-service.js")
 
 const WEB_IMAGE_ROOT = "creator-web"

@@ -15,9 +15,9 @@ import { createPluginProcessRuntime } from "./process-runtime.js"
 import { createPluginLogWriter } from "./plugin-log-writer.js"
 
 const require = createRequire(import.meta.url)
-const { createPluginInstallService } = require("../../../../apps/desktop/src/services/plugin-install-service.js")
-const { createPluginGithubImportService } = require("../../../../apps/desktop/src/services/plugin-github-import-service.js")
-const { syncBundledPlugins } = require("../../../../apps/desktop/src/services/bundled-plugin-sync-service.js")
+const { createPluginInstallService } = require("../../../../packages/shared/runtime/plugin-install-service.cjs")
+const { createPluginGithubImportService } = require("../../../../packages/shared/runtime/plugin-github-import-service.cjs")
+const { syncBundledPlugins } = require("../../../../packages/shared/runtime/bundled-plugin-sync-service.cjs")
 const { sanitizeLogText } = require("../../../../packages/shared/runtime/log-safety.cjs")
 
 const PLUGIN_EVENTS = new Set(EVENT_NAMES.filter((name) => name.startsWith("plugin.")))

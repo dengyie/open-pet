@@ -5,8 +5,8 @@ import { createRequire } from "node:module"
 import { ApiError } from "../../http/middleware.js"
 
 const require = createRequire(import.meta.url)
-const { normalizePluginManifest } = require("../../../../apps/desktop/src/services/plugins/manifest.js")
-const { normalizeConfigSchema } = require("../../../../apps/desktop/src/services/plugins/config-schema.js")
+const { normalizePluginManifest } = require("../../../../packages/shared/runtime/plugin-manifest.cjs")
+const { normalizeConfigSchema } = require("../../../../packages/shared/runtime/plugin-config-schema.cjs")
 
 function invalid(message, cause, details = null) {
 	return new ApiError("PLUGIN_MANIFEST_INVALID", message, { status: 400, details, cause })

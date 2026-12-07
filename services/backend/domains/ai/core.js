@@ -6,9 +6,9 @@ import { createAiTalkStore } from "./talk-store.js"
 import { ApiError } from "../../http/middleware.js"
 
 const require = createRequire(import.meta.url)
-const { createPetUtteranceLogService } = require("../../../../apps/desktop/src/services/pet-utterance-log-service.js")
-const { createBehaviorOrchestratorService } = require("../../../../apps/desktop/src/services/behavior-orchestrator-service.js")
-const { resolveHatchPetCompletionConfig, createHatchPetAgentPublicConfig } = require("../../../../apps/desktop/src/services/hatch-pet-agent-contracts.js")
+const { createPetUtteranceLogService } = require("../../../../packages/shared/runtime/pet-utterance-log-service.cjs")
+const { createBehaviorOrchestratorService } = require("../../../../packages/shared/runtime/behavior-orchestrator-service.cjs")
+const { resolveHatchPetCompletionConfig, createHatchPetAgentPublicConfig } = require("../../../../packages/shared/runtime/hatch-pet-agent-contracts.cjs")
 
 function classifyCompletionError(error) {
   const { providerStatus } = error || {}

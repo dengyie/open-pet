@@ -22,7 +22,7 @@ const {
   DEFAULT_HATCH_PET_AGENT_CONFIG,
   createHatchPetAgentPublicConfig,
   normalizeHatchPetAgentConfig
-} = require('../../../../apps/desktop/src/services/hatch-pet-agent-contracts.js')
+} = require('../../../../packages/shared/runtime/hatch-pet-agent-contracts.cjs')
 
 const DEFAULT_AI_CONFIG = {
   enabled: false,

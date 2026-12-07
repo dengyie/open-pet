@@ -2,7 +2,7 @@ import { ApiError } from "../../http/middleware.js"
 import { createRequire } from "node:module"
 
 const require = createRequire(import.meta.url)
-const { githubRepositoryResourceKey, validateRepositoryUrl } = require("../../../../apps/desktop/src/services/plugin-github-import-service.js")
+const { githubRepositoryResourceKey, validateRepositoryUrl } = require("../../../../packages/shared/runtime/plugin-github-import-service.cjs")
 
 export function requirePluginMethod(plugins, name) {
 	if (typeof plugins?.[name] !== "function") {

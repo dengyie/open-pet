@@ -14,7 +14,7 @@ const {
 	createPluginProcessEnv,
 	resolvePluginProcessLaunch,
 } = require("../../../../packages/shared/runtime/plugin-process-support.cjs")
-const { createServiceProcessTree } = require("../../../../apps/desktop/src/services/service-process-tree.js")
+const { createServiceProcessTree } = require("../../../../packages/shared/runtime/service-process-tree.cjs")
 const { sanitizeLogText } = require("../../../../packages/shared/runtime/log-safety.cjs")
 
 const STOP_GRACE_MS = 1_500
