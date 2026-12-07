@@ -1,4 +1,5 @@
 import * as v from 'valibot'
+import { createParser } from 'eventsource-parser'
 
 import { backendClient, backendTransport } from '../../api/backend-client.ts'
 import type { ApiClient } from '../../api/client.ts'
@@ -222,76 +223,69 @@ async function postChat(payload: AiChatPayload, { onDelta, signal }: ChatSseHand
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
-  let pending = ''
   let result: Record<string, unknown> | null = null
   let streamFailed = false
   let previousPartialReply = ''
-  const consumeFrame = (frame: string) => {
-    const lines = frame.split(/\r?\n/)
-    const event = lines.find((line) => line.startsWith('event:'))?.slice(6).trim()
-    const dataLines = lines.filter((line) => line.startsWith('data:'))
-    if (!event && dataLines.length === 0) return
-    if (result) throw new Error('AI chat stream contains data after the terminal event')
-    if (!event || dataLines.length === 0) throw new Error('AI chat stream contains an invalid event frame')
-    const data = dataLines.map((line) => line.slice(5).trim()).join('\n')
-    let value: unknown
-    try {
-      value = JSON.parse(data)
-    } catch {
-      throw new Error(`AI chat stream contains invalid JSON in ${event}`)
-    }
-    if (!isRecord(value)) throw new Error(`AI chat stream contains an invalid ${event} payload`)
-    if (event === 'ai.chat-delta') {
-      if (typeof value.delta === 'string' && typeof value.conversationId === 'string' && value.conversationId.trim()
-        && Object.keys(value).every((key) => key === 'conversationId' || key === 'delta')) {
-        onDelta?.(value.delta)
+  const parser = createParser({
+    onEvent({ event, data }) {
+      if (result) throw new Error('AI chat stream contains data after the terminal event')
+      if (!event) throw new Error('AI chat stream contains an invalid event frame')
+      let value: unknown
+      try {
+        value = JSON.parse(data)
+      } catch {
+        throw new Error(`AI chat stream contains invalid JSON in ${event}`)
+      }
+      if (!isRecord(value)) throw new Error(`AI chat stream contains an invalid ${event} payload`)
+      if (event === 'ai.chat-delta') {
+        if (typeof value.delta === 'string' && typeof value.conversationId === 'string' && value.conversationId.trim()
+          && Object.keys(value).every((key) => key === 'conversationId' || key === 'delta')) {
+          onDelta?.(value.delta)
+          return
+        }
+        const progress = v.safeParse(chatProgressSchema, value)
+        if (!progress.success || (progress.output.conversationId !== undefined && !progress.output.conversationId.trim())) {
+          throw new Error('AI chat stream contains an invalid delta')
+        }
+        const partialReply = progress.output.partialReply || ''
+        if (partialReply) {
+          const delta = partialReply.startsWith(previousPartialReply)
+            ? partialReply.slice(previousPartialReply.length)
+            : partialReply
+          if (delta) onDelta?.(delta)
+          previousPartialReply = partialReply
+        }
         return
       }
-      const progress = v.safeParse(chatProgressSchema, value)
-      if (!progress.success || (progress.output.conversationId !== undefined && !progress.output.conversationId.trim())) {
-        throw new Error('AI chat stream contains an invalid delta')
-      }
-      const partialReply = progress.output.partialReply || ''
-      if (partialReply) {
-        const delta = partialReply.startsWith(previousPartialReply)
-          ? partialReply.slice(previousPartialReply.length)
-          : partialReply
-        if (delta) onDelta?.(delta)
-        previousPartialReply = partialReply
-      }
-      return
-    }
-    if (event === 'ai.chat-done') {
-      const envelope = v.safeParse(chatDoneEnvelopeSchema, value)
-      if (envelope.success) {
-        result = envelope.output.data
-        return
-      }
-      const direct = v.safeParse(chatResponseSchema, value)
-      if (direct.success) {
-        result = direct.output
-        return
-      }
-      const failure = v.safeParse(chatErrorEnvelopeSchema, value)
-      if (failure.success) {
-        throw new Error(failure.output.error.message || 'AI chat request failed')
-      }
-      {
+      if (event === 'ai.chat-done') {
+        const envelope = v.safeParse(chatDoneEnvelopeSchema, value)
+        if (envelope.success) {
+          result = envelope.output.data
+          return
+        }
+        const direct = v.safeParse(chatResponseSchema, value)
+        if (direct.success) {
+          result = direct.output
+          return
+        }
+        const failure = v.safeParse(chatErrorEnvelopeSchema, value)
+        if (failure.success) {
+          throw new Error(failure.output.error.message || 'AI chat request failed')
+        }
         throw new Error('AI chat stream contains an invalid terminal response')
       }
-    }
-    throw new Error(`AI chat stream contains an unsupported event: ${event}`)
-  }
+      throw new Error(`AI chat stream contains an unsupported event: ${event}`)
+    },
+  })
   try {
     while (true) {
       const { done, value } = await reader.read()
-      pending += decoder.decode(value, { stream: !done })
-      const frames = pending.split(/\r?\n\r?\n/)
-      pending = frames.pop() || ''
-      for (const frame of frames) consumeFrame(frame)
       if (done) break
+      parser.feed(decoder.decode(value, { stream: true }))
     }
-    if (pending.trim()) consumeFrame(pending)
+    const trailing = decoder.decode()
+    if (trailing) parser.feed(trailing)
+    parser.feed('\n\n')
   } catch (error) {
     streamFailed = true
     throw error

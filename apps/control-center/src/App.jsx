@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { Suspense, useEffect, useState } from 'react'
 import { tabs } from './constants.ts'
 import { useAboutPane } from './hooks/useAboutPane.ts'
 import { useActionsPane } from './hooks/useActionsPane.ts'
@@ -8,14 +8,16 @@ import { useCreatorPane } from './hooks/useCreatorPane.ts'
 import { usePetSettingsPane } from './hooks/usePetSettingsPane.ts'
 import { usePluginsPane } from './hooks/usePluginsPane.ts'
 import { useServicePane } from './hooks/useServicePane.ts'
-import { AboutPane } from './panes/AboutPane.tsx'
-import { ActionsPane } from './panes/ActionsPane.tsx'
-import { AiPane } from './panes/AiPane.tsx'
-import { CatalogPane } from './panes/CatalogPane.tsx'
-import { CreatorPane } from './panes/CreatorPane.tsx'
+import {
+  LazyAboutPane,
+  LazyActionsPane,
+  LazyAiPane,
+  LazyCatalogPane,
+  LazyCreatorPane,
+  LazyPluginsPane,
+  LazyServicePane,
+} from './panes/lazy-panes.ts'
 import { PetPane } from './panes/PetPane.tsx'
-import { PluginsPane } from './panes/PluginsPane.tsx'
-import { ServicePane } from './panes/ServicePane.tsx'
 import { JobPanel } from './features/jobs/JobPanel.tsx'
 
 export function App() {
@@ -45,14 +47,14 @@ export function App() {
     about: about.loading,
   }[activeTab] ?? false
 
-  let page = <AboutPane {...about.paneProps} />
-  if (activeTab === 'create') page = <CreatorPane {...creator.paneProps} />
+  let page = <LazyAboutPane {...about.paneProps} />
+  if (activeTab === 'create') page = <LazyCreatorPane {...creator.paneProps} />
   if (activeTab === 'pet') page = <PetPane {...pet.paneProps} />
-  if (activeTab === 'actions') page = <ActionsPane {...actions.paneProps} />
-  if (activeTab === 'ai') page = <AiPane {...ai.paneProps} />
-  if (activeTab === 'plugins') page = <PluginsPane {...plugins.paneProps} />
-  if (activeTab === 'catalog') page = <CatalogPane {...catalog.paneProps} />
-  if (activeTab === 'service') page = <ServicePane {...service.paneProps} />
+  if (activeTab === 'actions') page = <LazyActionsPane {...actions.paneProps} />
+  if (activeTab === 'ai') page = <LazyAiPane {...ai.paneProps} />
+  if (activeTab === 'plugins') page = <LazyPluginsPane {...plugins.paneProps} />
+  if (activeTab === 'catalog') page = <LazyCatalogPane {...catalog.paneProps} />
+  if (activeTab === 'service') page = <LazyServicePane {...service.paneProps} />
 
   return (
     <main className="shell">
@@ -81,7 +83,9 @@ export function App() {
             {secretStorageSecurity.warning}
           </div>
         ) : null}
-        {activePaneLoading ? <div className="loading">加载中</div> : page}
+        <Suspense fallback={<div className="loading">加载中</div>}>
+          {activePaneLoading ? <div className="loading">加载中</div> : page}
+        </Suspense>
         <JobPanel />
       </div>
     </main>
