@@ -50,6 +50,7 @@ async function connectRemoteBackend({
 	legacyToken = null,
 	localHttpConfig = { enabled: false, host: "127.0.0.1", port: 0 },
 	appInfo = {},
+	sessionSecret = "",
 	spawnImpl = spawn,
 	fetchImpl = globalThis.fetch,
 	logger,
@@ -146,9 +147,13 @@ async function connectRemoteBackend({
 			if (spawnError) throw spawnError
 			throw new Error(exited ? "SSH tunnel exited before remote host became ready" : "remote Backend host health timeout")
 		}
+		const sessionHeaders = { "content-type": "application/json" }
+		if (typeof sessionSecret === "string" && sessionSecret.length > 0) {
+			sessionHeaders.authorization = `Bearer ${sessionSecret}`
+		}
 		const session = await fetchJson(fetchImpl, `http://127.0.0.1:${localPort}/__openpet/session`, {
 			method: "POST",
-			headers: { "content-type": "application/json" },
+			headers: sessionHeaders,
 			body: JSON.stringify({ bridgeToken, providerKeys, legacyToken, localHttpConfig, appInfo }),
 		}, Math.max(1, timeoutMs - (Date.now() - startedAt)))
 		const data = session?.data

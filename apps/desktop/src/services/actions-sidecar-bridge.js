@@ -7,13 +7,17 @@ function createActionsSidecarBridge({
   actionImportService,
   petService,
   dialog,
+  BrowserWindow = null,
+  showOpenDialogForEvent = null,
   getPetWindow = () => null,
+  getActivePackId = () => "",
   reloadAndSendAnimations = () => {},
   refreshTriggerRuleRuntime = () => {},
   getTriggerRuntimeDiagnostics = () => ({ currentState: { actionId: "" }, decisions: [] }),
   selectionTtlMs = 10 * 60 * 1000,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
+  allowDirectPath = false,
 } = {}) {
   if (!actionService || !actionImportService || !petService) throw new TypeError("Actions Shell authority services are required")
 
@@ -30,29 +34,76 @@ function createActionsSidecarBridge({
     selections.delete(id)
     return true
   }
-  const rememberSelection = (id, sourceDir) => {
+  const rememberSelection = (id, sourceDir, packId) => {
     const timer = setTimeoutImpl(() => deleteSelection(id), selectionTtlMs)
     timer?.unref?.()
-    selections.set(id, { sourceDir, timer })
+    selections.set(id, { sourceDir, packId, timer })
+  }
+  const stripSensitivePathFields = (result) => {
+    if (!result || typeof result !== "object") return result
+    const { sourceDir: _sourceDir, path: _path, ...rest } = result
+    return rest
+  }
+  const openDirectoryPicker = async (event = null) => {
+    const options = { title: "选择动作帧文件夹", properties: ["openDirectory"] }
+    if (typeof showOpenDialogForEvent === "function") {
+      return showOpenDialogForEvent(event, options)
+    }
+    if (typeof dialog?.showOpenDialog !== "function") throw new Error("Shell dialog unavailable")
+    const parentWindow = event?.sender && BrowserWindow?.fromWebContents?.(event.sender)
+    if (parentWindow && !parentWindow.isDestroyed?.()) {
+      return dialog.showOpenDialog(parentWindow, options)
+    }
+    return dialog.showOpenDialog(options)
   }
 
-  const inspectFrames = async ({ actionId, path } = {}) => {
-    let sourceDir = path
+  const inspectAndRemember = async ({ sourceDir, actionId }) => {
+    const packId = getActivePackId()
+    const result = await actionImportService.inspectActionFrames({ sourceDir, actionId })
+    if (packId !== getActivePackId()) {
+      throw Object.assign(new Error("Active pet pack changed during inspection"), { code: "CONFLICT" })
+    }
+    const id = selectionId()
+    rememberSelection(id, sourceDir, packId)
+    return { canceled: false, selectionId: id, ...stripSensitivePathFields(result) }
+  }
+
+  const inspectFromIpc = async (event, payload = {}) => {
+    const safePayload = payload && typeof payload === "object" ? payload : {}
+    if (safePayload.path !== undefined) {
+      throw Object.assign(
+        new Error("Renderer-supplied frame paths are forbidden; use the native picker"),
+        { code: "VALIDATION_FAILED" }
+      )
+    }
+    const selected = await openDirectoryPicker(event)
+    if (selected?.canceled || !selected?.filePaths?.[0]) return { canceled: true }
+    return inspectAndRemember({ sourceDir: selected.filePaths[0], actionId: safePayload.actionId })
+  }
+
+  const inspectFrames = async (payload = {}) => {
+    const safePayload = payload && typeof payload === "object" ? payload : {}
+    let sourceDir = safePayload.path
+    if (sourceDir !== undefined && (typeof sourceDir !== "string" || !sourceDir.trim())) {
+      throw Object.assign(new Error("Invalid frame path"), { code: "VALIDATION_FAILED" })
+    }
     if (!sourceDir) {
-      if (typeof dialog?.showOpenDialog !== "function") throw new Error("Shell dialog unavailable")
-      const selected = await dialog.showOpenDialog({ title: "选择动作帧文件夹", properties: ["openDirectory"] })
+      const selected = await openDirectoryPicker(null)
       if (selected?.canceled || !selected?.filePaths?.[0]) return { canceled: true }
       sourceDir = selected.filePaths[0]
     }
-    const result = await actionImportService.inspectActionFrames({ sourceDir, actionId })
-    const id = selectionId()
-    rememberSelection(id, sourceDir)
-    return { canceled: false, selectionId: id, ...result }
+    return inspectAndRemember({ sourceDir, actionId: safePayload.actionId })
   }
 
   const resolveSelection = (id) => {
-    if (typeof id !== "string" || !selections.has(id)) throw new Error("Action frame selection does not exist")
-    return selections.get(id)
+    if (typeof id !== "string" || !id || !selections.has(id)) {
+      throw Object.assign(new Error("Action frame selection does not exist"), { code: "NOT_FOUND" })
+    }
+    const selection = selections.get(id)
+    if (selection.packId !== getActivePackId()) {
+      throw Object.assign(new Error("Active pet pack changed; select the frame folder again"), { code: "CONFLICT" })
+    }
+    return selection
   }
 
   const handle = async ({ operation, payload = {} } = {}) => {
@@ -109,23 +160,60 @@ function createActionsSidecarBridge({
       case "inspect-frames":
         return inspectFrames(payload)
       case "reinspect-frames": {
-        const selected = resolveSelection(payload.selectionId)
-        const result = await actionImportService.inspectActionFrames({ sourceDir: selected.sourceDir, actionId: payload.actionId })
-        return { canceled: false, selectionId: payload.selectionId, ...result }
+        const selected = resolveSelection(payload?.selectionId)
+        const result = await actionImportService.inspectActionFrames({
+          sourceDir: selected.sourceDir,
+          actionId: payload?.actionId,
+        })
+        if (selected.packId !== getActivePackId()) {
+          throw Object.assign(new Error("Active pet pack changed; select the frame folder again"), { code: "CONFLICT" })
+        }
+        return { canceled: false, selectionId: payload.selectionId, ...stripSensitivePathFields(result) }
       }
       case "clear-selection":
-        deleteSelection(payload.selectionId)
+        deleteSelection(payload?.selectionId)
         return { ok: true }
       case "import-frames": {
-        const selected = payload.selectionId ? resolveSelection(payload.selectionId) : { sourceDir: payload.path }
-        if (!selected?.sourceDir) throw new Error("Action frame selection is required")
+        if (payload?.path !== undefined && !allowDirectPath) {
+          throw Object.assign(new Error("Direct frame paths are forbidden; use a selectionId"), { code: "VALIDATION_FAILED" })
+        }
+        const hasSelectionId = Boolean(payload?.selectionId)
+        const selected = hasSelectionId
+          ? resolveSelection(payload.selectionId)
+          : (allowDirectPath && typeof payload?.path === "string" && payload.path.trim()
+              ? { sourceDir: payload.path, packId: getActivePackId() }
+              : resolveSelection(payload?.selectionId))
+        if (!selected?.sourceDir) {
+          throw Object.assign(new Error("Action frame selection does not exist"), { code: "NOT_FOUND" })
+        }
+        const inspectionResult = await actionImportService.inspectActionFrames({
+          sourceDir: selected.sourceDir,
+          actionId: payload?.actionId,
+        })
+        if (hasSelectionId) {
+          resolveSelection(payload.selectionId)
+        } else if (selected.packId !== getActivePackId()) {
+          throw Object.assign(new Error("Active pet pack changed; select the frame folder again"), { code: "CONFLICT" })
+        }
+        if (!inspectionResult?.inspection?.valid) {
+          return {
+            ok: false,
+            inspectionResult: {
+              canceled: false,
+              ...(hasSelectionId ? { selectionId: payload.selectionId } : {}),
+              ...stripSensitivePathFields(inspectionResult),
+            },
+          }
+        }
         let result
         try {
           result = await actionImportService.importActionFrames({
-            sourceDir: selected.sourceDir, actionId: payload.actionId, label: payload.label,
+            sourceDir: selected.sourceDir,
+            actionId: payload.actionId,
+            label: payload.label,
           })
         } finally {
-          if (payload.selectionId) deleteSelection(payload.selectionId)
+          if (hasSelectionId) deleteSelection(payload.selectionId)
         }
         const animations = reloadAndSendAnimations(getPetWindow, petService)
         refreshTriggerRuleRuntime()
@@ -142,7 +230,7 @@ function createActionsSidecarBridge({
     }
   }
 
-  return { handle }
+  return { handle, inspectFromIpc }
 }
 
 module.exports = { createActionsSidecarBridge }

@@ -160,3 +160,157 @@ test('configured web login remains available while the desktop Backend session i
   })
   assert.equal(forbidden.status, 403)
 })
+
+test('web login enforces same-origin CSRF checks, sliding-window failure throttle, and oldest-token eviction', async (t) => {
+  const ctx = await fixture()
+  const root2 = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-web-throttle-'))
+  const child2 = new EventEmitter()
+  child2.pid = 1235
+  child2.exitCode = null
+  child2.send = (message) => {
+    if (message.body.type !== 'init') return
+    setImmediate(() => child2.emit('message', {
+      v: 1,
+      id: 'ready',
+      at: Date.now(),
+      body: { type: 'ready', port: ctx.upstream.address().port, apiVersion: 'v1', pid: child2.pid, sessionToken: 'child-session-token-throttle-0123456789', startupMs: 1 }
+    }))
+  }
+  child2.kill = () => {
+    child2.exitCode = 0
+    setImmediate(() => child2.emit('exit', 0, 'SIGTERM'))
+  }
+  const throttledHost = (await hostModule).createBackendHost({
+    port: 0,
+    bridgePort: 48_343,
+    backendPort: 48_344,
+    dataDir: path.join(root2, 'data'),
+    webRoot: path.join(ctx.root, 'web'),
+    webPassword: 'mesh-password',
+    maxWebLoginFailures: 3,
+    webLoginFailureWindowMs: 60_000,
+    sessionTtlMs: 40,
+    fork: () => child2,
+    startupTimeoutMs: 1000,
+  })
+  const throttledAddr = await throttledHost.listen()
+  t.after(async () => {
+    await throttledHost.close()
+    await ctx.host.close()
+    await new Promise((resolve) => ctx.upstream.close(resolve))
+    fs.rmSync(ctx.root, { recursive: true, force: true })
+    fs.rmSync(root2, { recursive: true, force: true })
+  })
+
+  // CSRF checks on ctx.address
+  const crossSite = await request(ctx.address, '/__openpet/web/login', {
+    method: 'POST',
+    headers: { 'sec-fetch-site': 'cross-site' },
+    body: { password: 'mesh-password' },
+  })
+  assert.equal(crossSite.status, 403)
+
+  const crossOrigin = await request(ctx.address, '/__openpet/web/login', {
+    method: 'POST',
+    headers: { origin: 'http://evil.example' },
+    body: { password: 'mesh-password' },
+  })
+  assert.equal(crossOrigin.status, 403)
+
+  const sameOrigin = await request(ctx.address, '/__openpet/web/login', {
+    method: 'POST',
+    headers: { origin: `http://127.0.0.1:${ctx.address.port}` },
+    body: { password: 'mesh-password' },
+  })
+  assert.equal(sameOrigin.status, 200)
+
+  // Oldest token eviction at capacity 8 (already issued 1 token above, issue 8 more)
+  const session = await request(ctx.address, '/__openpet/session', {
+    method: 'POST',
+    body: { bridgeToken: 'b'.repeat(64), providerKeys: {}, localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 } },
+  })
+  assert.equal(session.status, 200)
+  const firstToken = JSON.parse(sameOrigin.body).data.token
+  const issued = [firstToken]
+  for (let i = 0; i < 8; i += 1) {
+    const res = await request(ctx.address, '/__openpet/web/login', {
+      method: 'POST',
+      body: { password: 'mesh-password' },
+    })
+    assert.equal(res.status, 200)
+    issued.push(JSON.parse(res.body).data.token)
+  }
+  assert.equal((await request(ctx.address, '/api/v1/health', { headers: { authorization: `Bearer ${firstToken}` } })).status, 401)
+  assert.equal((await request(ctx.address, '/api/v1/health', { headers: { authorization: `Bearer ${issued.at(-1)}` } })).status, 200)
+
+  // Failed login throttle (maxWebLoginFailures = 3)
+  for (let i = 0; i < 3; i += 1) {
+    const bad = await request(throttledAddr, '/__openpet/web/login', {
+      method: 'POST',
+      body: { password: 'wrong' },
+    })
+    assert.equal(bad.status, 401)
+  }
+  const throttled = await request(throttledAddr, '/__openpet/web/login', {
+    method: 'POST',
+    body: { password: 'mesh-password' },
+  })
+  assert.equal(throttled.status, 429)
+
+  // Web token requests do not extend sessionTtlMs via touch(active)
+  const s2 = await request(throttledAddr, '/__openpet/session', {
+    method: 'POST',
+    body: { bridgeToken: 'c'.repeat(64), providerKeys: {}, localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 } },
+  })
+  assert.equal(s2.status, 200)
+  const login2 = await request(ctx.address, '/__openpet/web/login', { method: 'POST', body: { password: 'mesh-password' } })
+  assert.equal(login2.status, 200)
+  // Create a fresh host with valid login on throttledAddr? throttledAddr is currently throttled for login,
+  // so log in via a 2nd web token on ctx? Wait: ctx has default sessionTtlMs (30s). Let's test touch on a dedicated host or unthrottled host:
+  const root3 = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-web-touch-'))
+  const child3 = new EventEmitter()
+  child3.pid = 1236
+  child3.exitCode = null
+  child3.send = (message) => {
+    if (message.body.type !== 'init') return
+    setImmediate(() => child3.emit('message', {
+      v: 1,
+      id: 'ready',
+      at: Date.now(),
+      body: { type: 'ready', port: ctx.upstream.address().port, apiVersion: 'v1', pid: child3.pid, sessionToken: 'child-session-token-touch-01234567890', startupMs: 1 }
+    }))
+  }
+  child3.kill = () => {
+    child3.exitCode = 0
+    setImmediate(() => child3.emit('exit', 0, 'SIGTERM'))
+  }
+  const touchHost = (await hostModule).createBackendHost({
+    port: 0,
+    bridgePort: 48_345,
+    backendPort: 48_346,
+    dataDir: path.join(root3, 'data'),
+    webRoot: path.join(ctx.root, 'web'),
+    webPassword: 'mesh-password',
+    sessionTtlMs: 80,
+    fork: () => child3,
+    startupTimeoutMs: 1000,
+  })
+  const touchAddr = await touchHost.listen()
+  t.after(async () => {
+    await touchHost.close()
+    fs.rmSync(root3, { recursive: true, force: true })
+  })
+  const s3 = await request(touchAddr, '/__openpet/session', {
+    method: 'POST',
+    body: { bridgeToken: 'd'.repeat(64), providerKeys: {}, localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 } },
+  })
+  assert.equal(s3.status, 200)
+  const wt3Res = await request(touchAddr, '/__openpet/web/login', { method: 'POST', body: { password: 'mesh-password' } })
+  const wt3 = JSON.parse(wt3Res.body).data.token
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    await request(touchAddr, '/__openpet/heartbeat', { method: 'POST', headers: { authorization: `Bearer ${wt3}` } })
+    await request(touchAddr, '/api/v1/health', { headers: { authorization: `Bearer ${wt3}` } })
+  }
+  assert.equal(touchHost.getState().status, 'idle')
+})

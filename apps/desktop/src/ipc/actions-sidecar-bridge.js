@@ -1,5 +1,4 @@
 const { randomUUID } = require('node:crypto')
-const path = require('node:path')
 const {
   createActionFrameImportResult,
   createActionTriggerProposalPreviewResult,
@@ -32,12 +31,14 @@ const createActionsSidecarBridge = ({
   const operations = {
     get: async () => createActionsViewState(),
     'inspect': async (payload = {}, event = null) => {
-      if (payload.path !== undefined && (typeof payload.path !== 'string' || !path.isAbsolute(payload.path))) throw Object.assign(new Error('Frame path must be absolute'), { code: 'VALIDATION_FAILED' })
-      const selected = payload.path ? { canceled: false, filePaths: [payload.path] } : await showOpenDialogForEvent(event, {
+      if (payload && payload.path !== undefined) {
+        throw Object.assign(new Error('Renderer-supplied frame paths are forbidden; use the native picker'), { code: 'VALIDATION_FAILED' })
+      }
+      const selected = await showOpenDialogForEvent(event, {
         title: '选择动作帧文件夹',
         properties: ['openDirectory']
       })
-      if (selected.canceled || !selected.filePaths[0]) return { canceled: true }
+      if (selected?.canceled || !selected?.filePaths?.[0]) return { canceled: true }
 
       const selectionId = createSelectionId()
       const sourceDir = selected.filePaths[0]

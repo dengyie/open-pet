@@ -20,6 +20,18 @@ const CREATOR_EXECUTION_TIMEOUT_MS = 43_560_000
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024
 const MAX_SESSION_BYTES = 1024 * 1024
 const MAX_WEB_LOGIN_BYTES = 16 * 1024
+const DEFAULT_MAX_WEB_LOGIN_FAILURES = 10
+const DEFAULT_WEB_LOGIN_FAILURE_WINDOW_MS = 60_000
+const HOP_BY_HOP_HEADERS = new Set([
+	"connection",
+	"keep-alive",
+	"transfer-encoding",
+	"proxy-authenticate",
+	"proxy-authorization",
+	"te",
+	"trailers",
+	"upgrade",
+])
 const REQUEST_TYPES = new Set([
 	"pet.command.request", "plugin.production.request", "dialog.request",
 	"settings.apply.request", "settings.command.request", "secrets.persist.request",
@@ -135,7 +147,7 @@ function isWebProxyRouteAllowed(method, pathname) {
 	return requestMethod === "POST" && /^\/api\/v1\/creator\/runs\/[A-Za-z0-9_-]{1,128}\/(?:retry-action|retry-identity|accept-identity|accept-action-candidate|import-actions)$/.test(decodedPathname)
 }
 
-async function readJson(request, limit) {
+async function readRequestBuffer(request, limit) {
 	const chunks = []
 	let size = 0
 	for await (const chunk of request) {
@@ -147,13 +159,28 @@ async function readJson(request, limit) {
 		}
 		chunks.push(chunk)
 	}
+	return Buffer.concat(chunks)
+}
+
+async function readJson(request, limit) {
+	const buffer = await readRequestBuffer(request, limit)
 	try {
-		return JSON.parse(Buffer.concat(chunks).toString("utf8"))
+		return JSON.parse(buffer.toString("utf8"))
 	} catch {
 		const error = new Error("request body must be valid JSON")
 		error.statusCode = 400
 		throw error
 	}
+}
+
+function isAllowedSameOrigin(request) {
+	if (String(request.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") return false
+	const origin = request.headers.origin
+	if (origin === undefined) return true
+	const host = typeof request.headers.host === "string" ? request.headers.host.trim().toLowerCase() : ""
+	if (!host || typeof origin !== "string") return false
+	const normalizedOrigin = origin.trim().toLowerCase()
+	return normalizedOrigin === `http://${host}` || normalizedOrigin === `https://${host}`
 }
 
 function validateHostOptions(options) {
@@ -187,8 +214,11 @@ function validateHostOptions(options) {
 		webPasswordFile,
 		webPassword: typeof options.webPassword === "string" ? options.webPassword : "",
 		webTokenTtlMs: options.webTokenTtlMs ?? DEFAULT_WEB_TOKEN_TTL_MS,
+		maxWebLoginFailures: Number.isInteger(options.maxWebLoginFailures) && options.maxWebLoginFailures > 0 ? options.maxWebLoginFailures : DEFAULT_MAX_WEB_LOGIN_FAILURES,
+		webLoginFailureWindowMs: Number.isInteger(options.webLoginFailureWindowMs) && options.webLoginFailureWindowMs > 0 ? options.webLoginFailureWindowMs : DEFAULT_WEB_LOGIN_FAILURE_WINDOW_MS,
 		sessionSecret: typeof options.sessionSecret === "string" ? options.sessionSecret : (process.env.OPENPET_HOST_SESSION_TOKEN ?? ""),
 		residentBackend: options.residentBackend === true,
+		allowUnauthenticatedSession: options.allowUnauthenticatedSession === true,
 		providerKeysFile,
 		fork: options.fork ?? nodeFork,
 		fetchImpl: options.fetchImpl ?? globalThis.fetch,
@@ -204,7 +234,15 @@ export function createBackendHost(options = {}) {
 	let closing = false
 	let idleTimer = null
 	const webTokens = new Map()
+	const webLoginFailures = []
 	let providerWriteQueue = Promise.resolve()
+
+	function pruneWebLoginFailures(nowMs = Date.now()) {
+		const cutoff = nowMs - config.webLoginFailureWindowMs
+		while (webLoginFailures.length > 0 && webLoginFailures[0] <= cutoff) {
+			webLoginFailures.shift()
+		}
+	}
 
 	async function readResidentProviderKeys() {
 		if (!config.providerKeysFile) return {}
@@ -345,6 +383,7 @@ export function createBackendHost(options = {}) {
 		active.bridgeToken = ""
 		active.desktopAttached = false
 		clearTimeout(idleTimer)
+		failPending(active, "desktop session detached")
 		log("info", "resident Backend desktop bridge detached", { reason })
 	}
 
@@ -594,6 +633,10 @@ export function createBackendHost(options = {}) {
 				sendJson(response, 403, { ok: false, error: "forbidden origin" })
 				return true
 			}
+			if (config.residentBackend && !config.sessionSecret && !config.allowUnauthenticatedSession) {
+				sendJson(response, 403, { ok: false, error: "session authentication token is required in resident mode" })
+				return true
+			}
 			if (config.sessionSecret) {
 				const authHeader = typeof request.headers.authorization === "string" ? request.headers.authorization : ""
 				const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : ""
@@ -612,6 +655,15 @@ export function createBackendHost(options = {}) {
 			return true
 		}
 		if (request.method === "POST" && pathname === "/__openpet/web/login") {
+			if (!isAllowedSameOrigin(request)) {
+				sendJson(response, 403, { ok: false, error: "forbidden origin" })
+				return true
+			}
+			pruneWebLoginFailures()
+			if (webLoginFailures.length >= config.maxWebLoginFailures) {
+				sendJson(response, 429, { ok: false, error: "too many failed login attempts" })
+				return true
+			}
 			let body
 			try { body = await readJson(request, MAX_WEB_LOGIN_BYTES) } catch (error) {
 				sendJson(response, error.statusCode || 400, { ok: false, error: error.message })
@@ -627,13 +679,14 @@ export function createBackendHost(options = {}) {
 				return true
 			}
 			if (Object.keys(body ?? {}).length !== 1 || password.length > 4096 || !safeEqual(password, configuredPassword)) {
+				webLoginFailures.push(Date.now())
 				sendJson(response, 401, { ok: false, error: "invalid web password" })
 				return true
 			}
 			for (const [issuedToken, expiresAt] of webTokens) if (expiresAt <= Date.now()) webTokens.delete(issuedToken)
-			if (webTokens.size >= 8) {
-				sendJson(response, 429, { ok: false, error: "too many active web sessions" })
-				return true
+			while (webTokens.size >= 8) {
+				const oldest = webTokens.keys().next().value
+				webTokens.delete(oldest)
 			}
 			const token = randomBytes(32).toString("hex")
 			const expiresAt = Date.now() + config.webTokenTtlMs
@@ -662,7 +715,7 @@ export function createBackendHost(options = {}) {
 			sendJson(response, 403, { ok: false, error: "web token cannot control the desktop session" })
 			return true
 		}
-		touch(active)
+		if (isSessionToken) touch(active)
 		if (request.method === "POST" && pathname === "/__openpet/heartbeat") {
 			sendJson(response, 200, { ok: true })
 			return true
@@ -741,54 +794,75 @@ export function createBackendHost(options = {}) {
 			})
 			return
 		}
-		if (!safeEqual(bearer, active.ready.sessionToken) && !isWebToken) {
+		const isSessionToken = safeEqual(bearer, active.ready.sessionToken)
+		if (!isSessionToken && !isWebToken) {
 			sendJson(response, 401, { ok: false, error: "unauthorized" })
 			return
 		}
-		touch(active)
+		if (isSessionToken) touch(active)
 		const headers = new Headers()
 		for (const [name, value] of Object.entries(request.headers)) {
-			if (typeof value === "string" && !["host", "connection", "content-length", "transfer-encoding", "authorization"].includes(name.toLowerCase())) headers.set(name, value)
+			const lower = name.toLowerCase()
+			if (typeof value === "string" && !HOP_BY_HOP_HEADERS.has(lower) && !["host", "content-length", "authorization"].includes(lower)) {
+				headers.set(name, value)
+			}
 		}
 		headers.set("authorization", `Bearer ${active.ready.sessionToken}`)
 		let body
 		if (!new Set(["GET", "HEAD"]).has(request.method || "GET")) {
 			try {
-				body = await readJson(request, MAX_REQUEST_BYTES)
+				const buffer = await readRequestBuffer(request, MAX_REQUEST_BYTES)
+				if (buffer.length > 0) {
+					try {
+						body = JSON.parse(buffer.toString("utf8"))
+					} catch {
+						const error = new Error("request body must be valid JSON")
+						error.statusCode = 400
+						throw error
+					}
+				}
 			} catch (error) {
 				sendJson(response, error.statusCode || 400, { ok: false, error: error.message })
 				return
 			}
 		}
+		const ac = new AbortController()
+		const onAborted = () => ac.abort()
+		const onClose = () => { if (!response.writableEnded) ac.abort() }
+		request.once("aborted", onAborted)
+		response.once("close", onClose)
 		try {
 			const upstream = await config.fetchImpl(`http://127.0.0.1:${active.ready.port}${pathname}${search}`, {
 				method: request.method,
 				headers,
 				...(body === undefined ? {} : { body: JSON.stringify(body) }),
-				signal: request.signal,
+				signal: ac.signal,
 			})
-			response.writeHead(upstream.status, Object.fromEntries(upstream.headers.entries()))
+			const responseHeaders = {}
+			for (const [name, value] of upstream.headers.entries()) {
+				if (!HOP_BY_HOP_HEADERS.has(name.toLowerCase())) responseHeaders[name] = value
+			}
+			response.writeHead(upstream.status, responseHeaders)
 			if (!upstream.body) {
 				response.end()
 				return
 			}
 			const [{ Readable }, { pipeline }] = await Promise.all([import("node:stream"), import("node:stream/promises")])
-			if (upstream.body) {
-				try {
-					await pipeline(Readable.fromWeb(upstream.body), response)
-				} catch (error) {
-					if (!response.headersSent) {
-						sendJson(response, 502, { ok: false, error: "proxy stream failed" })
-					} else if (!response.destroyed) {
-						response.destroy(error)
-					}
+			try {
+				await pipeline(Readable.fromWeb(upstream.body), response)
+			} catch (error) {
+				if (!response.headersSent && !response.destroyed) {
+					sendJson(response, 502, { ok: false, error: "proxy stream failed" })
+				} else if (!response.destroyed) {
+					response.destroy(error)
 				}
-			} else {
-				response.end()
 			}
 		} catch (error) {
-			if (!response.headersSent) sendJson(response, 502, { ok: false, error: "remote Backend proxy failed" })
-			else response.destroy(error)
+			if (!response.headersSent && !response.destroyed) sendJson(response, 502, { ok: false, error: "remote Backend proxy failed" })
+			else if (!response.destroyed) response.destroy(error)
+		} finally {
+			request.removeListener("aborted", onAborted)
+			response.removeListener("close", onClose)
 		}
 	}
 

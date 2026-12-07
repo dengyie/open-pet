@@ -50,7 +50,12 @@ export interface ActionsPaneProps {
   onRemovePetPack: (packId: string) => void | Promise<void>
   onApplyTriggerProposal: () => void | Promise<void>
   onAcceptTriggerProposal: (proposalId: string) => void | Promise<void>
-  onRejectTriggerProposal: (proposalId: string) => void | Promise<void>
+  rejectingProposalId: string | null
+  rejectProposalReason: string
+  setRejectProposalReason: (value: string) => void
+  startRejectTriggerProposal: (proposalId: string) => void
+  cancelRejectTriggerProposal: () => void
+  confirmRejectTriggerProposal: (proposalId: string) => void | Promise<void>
   onSetTriggerRuleStatus: (ruleId: string, status: ActionTriggerRuleStatus) => void | Promise<void>
   onUpdateTriggerRule: (payload: ActionTriggerRuleUpdateRequest) => boolean | void | Promise<boolean | void>
   onDeleteTriggerRule: (ruleId: string) => void | Promise<void>
@@ -643,14 +648,24 @@ function TriggerProposalInbox({
   proposals,
   actions,
   working,
+  rejectingProposalId,
+  rejectProposalReason,
+  onChangeRejectReason,
   onAccept,
-  onReject
+  onStartReject,
+  onCancelReject,
+  onConfirmReject
 }: {
   proposals: ActionTriggerProposalInboxItem[]
   actions: ActionEntry[]
   working: boolean
+  rejectingProposalId: string | null
+  rejectProposalReason: string
+  onChangeRejectReason: (value: string) => void
   onAccept: (proposalId: string) => void | Promise<void>
-  onReject: (proposalId: string) => void | Promise<void>
+  onStartReject: (proposalId: string) => void
+  onCancelReject: () => void
+  onConfirmReject: (proposalId: string) => void | Promise<void>
 }) {
   const sortedProposals = [...proposals].sort((left, right) => {
     if (left.status === 'pending' && right.status !== 'pending') return -1
@@ -711,14 +726,44 @@ function TriggerProposalInbox({
                 {proposal.rejectionReason ? <span>原因：{proposal.rejectionReason}</span> : null}
               </div>
               {isPending ? (
-                <div className="inline-action">
-                  <button type="button" className="ghost" disabled={working} onClick={() => onReject(proposal.id)}>
-                    拒绝
-                  </button>
-                  <button type="button" className="primary" disabled={working} onClick={() => onAccept(proposal.id)}>
-                    接受提案
-                  </button>
-                </div>
+                rejectingProposalId === proposal.id ? (
+                  <form
+                    className="trigger-review-copy"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      void onConfirmReject(proposal.id)
+                    }}
+                  >
+                    <label className="field-row trigger-review-row">
+                      <span className="field-label">拒绝原因</span>
+                      <input
+                        aria-label="拒绝原因"
+                        className="text-input"
+                        placeholder="拒绝原因（可选）"
+                        value={rejectProposalReason}
+                        disabled={working}
+                        onChange={(event) => onChangeRejectReason(event.target.value)}
+                      />
+                    </label>
+                    <div className="inline-action">
+                      <button type="submit" className="ghost" disabled={working}>
+                        确认拒绝
+                      </button>
+                      <button type="button" className="ghost" disabled={working} onClick={onCancelReject}>
+                        取消
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="inline-action">
+                    <button type="button" className="ghost" disabled={working} onClick={() => onStartReject(proposal.id)}>
+                      拒绝
+                    </button>
+                    <button type="button" className="primary" disabled={working} onClick={() => onAccept(proposal.id)}>
+                      接受提案
+                    </button>
+                  </div>
+                )
               ) : null}
             </div>
           )
@@ -931,7 +976,12 @@ export function ActionsPane({
   onRemovePetPack,
   onApplyTriggerProposal,
   onAcceptTriggerProposal,
-  onRejectTriggerProposal,
+  rejectingProposalId,
+  rejectProposalReason,
+  setRejectProposalReason,
+  startRejectTriggerProposal,
+  cancelRejectTriggerProposal,
+  confirmRejectTriggerProposal,
   onSetTriggerRuleStatus,
   onUpdateTriggerRule,
   onDeleteTriggerRule,
@@ -1104,8 +1154,13 @@ export function ActionsPane({
           proposals={actionsConfig.triggerProposalInbox || []}
           actions={actionsConfig.actions}
           working={working}
+          rejectingProposalId={rejectingProposalId}
+          rejectProposalReason={rejectProposalReason}
+          onChangeRejectReason={setRejectProposalReason}
           onAccept={onAcceptTriggerProposal}
-          onReject={onRejectTriggerProposal}
+          onStartReject={startRejectTriggerProposal}
+          onCancelReject={cancelRejectTriggerProposal}
+          onConfirmReject={confirmRejectTriggerProposal}
         />
         <TriggerRulesPanel
           rules={actionsConfig.triggerRules || []}

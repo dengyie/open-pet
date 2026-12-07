@@ -414,10 +414,16 @@ export function createAiTalkHttpApi(client: ApiClient = backendClient) {
 }
 
 const httpApi = createAiTalkHttpApi()
-const useDemoApi = () => import.meta.env?.DEV === true && !Boolean((globalThis as { openpetBackend?: unknown }).openpetBackend)
+const useDemoApi = () => {
+  if (!import.meta.env?.DEV) return false
+  return !Boolean((globalThis as { openpetBackend?: unknown }).openpetBackend)
+}
 type DemoTalkApi = typeof import('../../api/demo-control-center-api.ts').demoControlCenterAPI
-const getDemoTalkApi = async (): Promise<DemoTalkApi> => (await import('../../api/demo-control-center-api.ts')).demoControlCenterAPI as DemoTalkApi
-const fromDemo = <T>(operation: (api: DemoTalkApi) => Promise<T>): Promise<T> => getDemoTalkApi().then(operation)
+const fromDemo = async <T>(operation: (api: DemoTalkApi) => Promise<T>): Promise<T> => {
+  if (!import.meta.env?.DEV) throw new Error('Demo Control Center API is disabled in production builds')
+  const { demoControlCenterAPI } = await import('../../api/demo-control-center-api.ts')
+  return operation(demoControlCenterAPI as DemoTalkApi)
+}
 const demoTalkApi = {
   clearAiApiKey: () => fromDemo((api) => api.clearAiApiKey()),
 }

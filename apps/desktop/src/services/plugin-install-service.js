@@ -135,6 +135,12 @@ const hasExtensionEntries = (manifest) => Boolean(
   manifest.entries?.dashboards?.length
 )
 
+const hasNativeEntries = (manifest) => Boolean(
+  manifest.entries?.setup?.length ||
+  manifest.entries?.commands?.length ||
+  manifest.entries?.services?.length
+)
+
 const getSignatureReview = (rootPath, manifest, fileHashes) => {
   const signaturePath = path.join(rootPath, 'signature.json')
   const rawSignature = fs.existsSync(signaturePath)
@@ -301,7 +307,7 @@ const createPluginInstallService = ({
       fileCount: fileEntries.length,
       byteSize: fileEntries.reduce((total, relativePath) => total + fs.statSync(path.join(rootPath, relativePath)).size, 0),
       requiresReview: installMode === 'update' && hasRiskyDiff(permissionDiff),
-      riskLevel: blockStatus.blocked || signature.status === 'unsigned' || signature.errors.length || hasRiskyDiff(permissionDiff) ? 'review' : 'normal'
+      riskLevel: blockStatus.blocked || signature.status === 'unsigned' || signature.errors.length || hasRiskyDiff(permissionDiff) || hasNativeEntries(manifest) ? 'review' : 'normal'
     }
     pendingSelections.set(selectionId, {
       ...review,
@@ -353,6 +359,11 @@ const createPluginInstallService = ({
     const enabled = { ...(plugins.enabled || {}), [pluginId]: disable ? false : Boolean(plugins.enabled?.[pluginId]) }
     const config = { ...(plugins.config || {}) }
     const storage = { ...(plugins.storage || {}) }
+    const nativeExecutionApproved = plugins.nativeExecutionApproved ? { ...plugins.nativeExecutionApproved } : undefined
+    const previousPackageHash = plugins.installed?.[pluginId]?.packageHash || ''
+    if (nativeExecutionApproved && previousPackageHash !== packageHash) {
+      delete nativeExecutionApproved[pluginId]
+    }
     if (removeStorage) delete storage[pluginId]
     settingsService.save({
       ...settings,
@@ -361,6 +372,7 @@ const createPluginInstallService = ({
         enabled,
         config,
         storage,
+        ...(nativeExecutionApproved ? { nativeExecutionApproved } : {}),
         installed: {
           ...(plugins.installed || {}),
           [pluginId]: {
@@ -458,9 +470,11 @@ const createPluginInstallService = ({
     const config = { ...(plugins.config || {}) }
     const storage = { ...(plugins.storage || {}) }
     const installed = { ...(plugins.installed || {}) }
+    const nativeExecutionApproved = plugins.nativeExecutionApproved ? { ...plugins.nativeExecutionApproved } : undefined
     delete enabled[pluginId]
     delete config[pluginId]
     delete installed[pluginId]
+    if (nativeExecutionApproved) delete nativeExecutionApproved[pluginId]
     if (removeStorage) delete storage[pluginId]
     const nextSettings = {
       ...settings,
@@ -469,7 +483,8 @@ const createPluginInstallService = ({
         enabled,
         config,
         storage,
-        installed
+        installed,
+        ...(nativeExecutionApproved ? { nativeExecutionApproved } : {})
       }
     }
     const backupDir = path.join(pluginDir, `.${pluginId}.backup-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`)

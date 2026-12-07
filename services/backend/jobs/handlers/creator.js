@@ -22,6 +22,7 @@ function context(runnerContext, creator) {
 		report: runnerContext.report,
 		finalize: runnerContext.finalize,
 		cancelWithResult: runnerContext.cancelWithResult,
+		registerProcess: runnerContext.registerProcess,
 		creator,
 	}
 }

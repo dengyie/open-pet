@@ -107,7 +107,7 @@ const executeBehaviorDecision = (petService, decision) => {
     return { ...decision, result: petService.say({ text: decision.text, source: 'ai:behavior', sourceSurface: 'ai-behavior' }) }
   }
   if (decision.type === 'setEvent') {
-    return { ...decision, result: petService.setEvent({ event: decision.event, message: decision.message, source: 'ai:behavior' }) }
+    return { ...decision, result: petService.setEvent({ type: decision.event, message: decision.message, source: 'ai:behavior' }) }
   }
   if (decision.type === 'playAction') {
     return { ...decision, ...petService.playAction({ actionId: decision.actionId, source: 'ai:behavior' }) }
@@ -139,7 +139,7 @@ const resolvePetSaySourceSurface = ({ source = '', requestSource = '' } = {}) =>
  * 注册所有 IPC 处理器。接收依赖注入对象，各 handler 只通过注入的函数访问外部能力。
  */
 const registerIpcHandlers = ({ getPetWindow, petService, petPackService, aiService, aiTalkService = null, hatchPetAgentService, petUtteranceLogService = null, petBubbleChatWindowService = null, imageGenerationModelService, behaviorOrchestratorService, triggerRuleRuntimeService = null, creatorStudioDefaultFlowService = null, creatorWorkflowService = null, pluginService, pluginInstallService, pluginGithubImportService, localHttpService, actionService, actionImportService, cursorAssetService, systemCursorService, companionAudioLeaseService = null, appLogService, applyWindowScale, applyPetViewport = () => {},
-  clampToWorkArea, getMovementState, createSettingsWindow, petMovementPolicy, persistCanonicalSettings, petChatWindowService = null, sidecarRuntimeCoordinator = null, browserWindowService = BrowserWindow, dialogService = dialog, ipcMainService = ipcMain, screenService = screen, appService = app, showContextMenuWindow = showPetContextMenuWindow }) => {
+  clampToWorkArea, getMovementState, createSettingsWindow, petMovementPolicy, persistCanonicalSettings, petChatWindowService = null, sidecarRuntimeCoordinator = null, actionsSidecarBridge = null, browserWindowService = BrowserWindow, dialogService = dialog, ipcMainService = ipcMain, screenService = screen, appService = app, showContextMenuWindow = showPetContextMenuWindow }) => {
 
   const showOpenDialogForEvent = (event, options) => {
     const parentWindow = event?.sender && browserWindowService?.fromWebContents?.(event.sender)
@@ -161,14 +161,18 @@ const registerIpcHandlers = ({ getPetWindow, petService, petPackService, aiServi
     triggerRuleRuntimeService?.refresh?.()
   }
 
-  const actionsSidecarBridge = createActionsSidecarBridge({
+  const resolvedActionsSidecarBridge = actionsSidecarBridge || createActionsSidecarBridge({
     actionService, actionImportService, petService, getPetWindow,
     getActivePackId: () => petPackService.getActivePackId(),
     showOpenDialogForEvent,
     createActionsViewState: (animations = null) => createActionsViewState(petService, triggerRuleRuntimeService, animations),
     reloadAndSendAnimations, refreshTriggerRuleRuntime, recordAppLog
   })
-  ipcMainService.handle(IPC.ACTIONS_INSPECT_FRAMES, (event, payload) => actionsSidecarBridge.inspect(event, payload))
+  ipcMainService.handle(IPC.ACTIONS_INSPECT_FRAMES, (event, payload) => (
+    actionsSidecarBridge
+      ? resolvedActionsSidecarBridge.inspectFromIpc(event, payload)
+      : resolvedActionsSidecarBridge.inspect(event, payload)
+  ))
 
   const petChatFacade = createPetChatFacade({
     getPetWindow,
@@ -969,7 +973,7 @@ const registerIpcHandlers = ({ getPetWindow, petService, petPackService, aiServi
     presentAiChatResult,
     refreshAiState: () => petChatFacade.refreshPetPackScopedChatState({ reason: 'ai-backend-state' }),
     handlePetPackRequest,
-    handleActionsRequest: actionsSidecarBridge.handle,
+    handleActionsRequest: resolvedActionsSidecarBridge.handle,
     handleAiTalkRequest,
     handleSettingsCommand
   }
