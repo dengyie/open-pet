@@ -226,7 +226,6 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@electron/notarize": "^3.1.1",
     "@playwright/test": "^1.60.0",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",

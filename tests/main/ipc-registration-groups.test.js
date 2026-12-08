@@ -47,7 +47,7 @@ test('registerSystemIpc wires quit and settings-open channels', () => {
   assert.deepEqual(openedWith, [petWindow])
 })
 
-test('registerSettingsIpc wires settings preview and close flows', () => {
+test('registerSettingsIpc wires settings close and keeps legacy preview/cursor IPC retired', async () => {
   const ipcMain = createIpcMainStub()
   const previewCalls = []
   const sentMessages = []
@@ -61,7 +61,7 @@ test('registerSettingsIpc wires settings preview and close flows', () => {
     settingsWindow
   }
 
-  registerSettingsIpc({
+  const handleCommand = registerSettingsIpc({
     ipcMainService: ipcMain,
     petService: {
       previewSettings: (payload) => previewCalls.push(payload),
@@ -79,7 +79,9 @@ test('registerSettingsIpc wires settings preview and close flows', () => {
     recordAppLog: () => {}
   })
 
-  ipcMain.listeners.get(IPC.SETTINGS_PREVIEW_SCALE)(null, 1.25)
+  assert.equal(ipcMain.handlers.has('settings:import-cursor'), false)
+  assert.equal(ipcMain.listeners.has('settings:preview-scale'), false)
+  await handleCommand({ operation: 'preview-scale', payload: { scale: 1.25 } })
   ipcMain.listeners.get(IPC.SETTINGS_CLOSE)({ sender: { id: 'settings-web-contents' } })
 
   assert.deepEqual(previewCalls, [{ scale: 1.25 }])
@@ -294,13 +296,12 @@ test('registerAiIpc retains only image and Creator operations after AI HTTP cuto
     }
   })
 
-  assert.equal(ipcMain.handlers.size, 8)
-  for (const channel of ipcMain.handlers.keys()) assert.doesNotMatch(channel, /^ai[:\-]/)
-  assert.deepEqual(await ipcMain.handlers.get(IPC.IMAGE_GENERATION_GET_CONFIG)(), { kind: 'image-config', config: { provider: 'cloud' } })
-  assert.deepEqual(await ipcMain.handlers.get(IPC.IMAGE_GENERATION_CHECK_HEALTH)(null, {}), { kind: 'image-health', result: { ok: true } })
+  assert.equal(ipcMain.handlers.size, 2)
+  for (const channel of ipcMain.handlers.keys()) assert.doesNotMatch(channel, /^(?:ai|image-generation)[:\-]/)
+  assert.equal(ipcMain.handlers.has('image-generation:get-config'), false)
+  assert.equal(ipcMain.handlers.has('image-generation:check-health'), false)
   assert.deepEqual(behaviorAdapterCalls, [])
   assert.deepEqual(dryRunCalls, [])
-  assert.ok(ipcMain.handlers.has(IPC.IMAGE_GENERATION_CHECK_HEALTH))
   assert.equal(ipcMain.handlers.has('hatch-pet-agent:save-config'), false)
   assert.equal(ipcMain.handlers.has('hatch-pet-agent:save-api-key'), false)
   assert.deepEqual(await ipcMain.handlers.get(IPC.HATCH_PET_AGENT_CHECK_CAPABILITY)(), { ok: true })
@@ -308,7 +309,7 @@ test('registerAiIpc retains only image and Creator operations after AI HTTP cuto
   assert.deepEqual(hatchCalls, [['status', 'run-1']])
 })
 
-test('registerPluginIpc wires plugin lifecycle and package inspection handlers', async () => {
+test('registerPluginIpc wires native credential, dashboard, and package inspection handlers only', async () => {
   const ipcMain = createIpcMainStub()
 
   registerPluginIpc({
@@ -317,52 +318,29 @@ test('registerPluginIpc wires plugin lifecycle and package inspection handlers',
       showOpenDialog: async () => ({ canceled: false, filePaths: ['/tmp/focus-timer.openpet-plugin.zip'] })
     },
     pluginService: {
-      listPlugins: () => ({ items: [{ id: 'focus-timer' }] }),
-      setEnabled: (pluginId, enabled) => ({ pluginId, enabled }),
-      saveConfig: (pluginId, config) => ({ pluginId, config }),
-      runCommand: (pluginId, commandId, payload) => ({ pluginId, commandId, payload }),
-      runSetup: (pluginId, setupId) => ({ pluginId, setupId }),
-      openDashboard: (pluginId, dashboardId) => ({ pluginId, dashboardId }),
-      startService: (pluginId, serviceId) => ({ pluginId, serviceId, status: 'started' }),
-      stopService: (pluginId, serviceId) => ({ pluginId, serviceId, status: 'stopped' }),
-      checkServiceHealth: (pluginId, serviceId) => ({ pluginId, serviceId, ok: true }),
-      saveServiceHealthPolicy: (pluginId, serviceId, policy) => ({ pluginId, serviceId, policy }),
-      getLogs: (filters) => ({ filters }),
-      exportLogs: (filters) => ({ filters, exported: true }),
-      clearLogs: () => ({ ok: true }),
-      clearStorage: (pluginId) => ({ pluginId, ok: true })
+      saveImGatewayQqOfficialCredentials: (credentials) => ({ hasQqOfficialCredentials: Boolean(credentials?.appId) }),
+      clearImGatewayQqOfficialCredentials: () => ({ hasQqOfficialCredentials: false }),
+      saveImGatewayWecomCredentials: (credentials) => ({ hasWecomCredentials: Boolean(credentials?.corpSecret) }),
+      clearImGatewayWecomCredentials: () => ({ hasWecomCredentials: false }),
+      openDashboard: (pluginId, dashboardId) => ({ pluginId, dashboardId })
     },
     pluginInstallService: {
-      inspectPluginPackage: (filePath) => ({ selectionId: 'sel-1', filePath }),
-      clearPendingSelection: (selectionId) => ({ selectionId, ok: true }),
-      installPlugin: (selectionId) => ({ kind: 'install', selectionId }),
-      updatePlugin: (selectionId) => ({ kind: 'update', selectionId }),
-      uninstallPlugin: (pluginId, options) => ({ kind: 'uninstall', pluginId, options })
-    },
-    pluginGithubImportService: {
-      inspectRepositoryUrl: async (repositoryUrl) => ({ repositoryUrl, manifest: { id: 'focus-timer' } })
-    },
-    createPluginListView: (plugins) => ({ kind: 'plugin-list', plugins }),
-    createPluginMutationResult: (result, plugins) => ({ kind: 'plugin-mutation', result, plugins })
+      inspectPluginPackage: (filePath) => ({ selectionId: 'sel-1', filePath })
+    }
   })
 
-  const list = await ipcMain.handlers.get(IPC.PLUGINS_LIST)()
+  assert.equal(ipcMain.handlers.size, 6)
+  assert.equal(ipcMain.handlers.has('plugins:list'), false)
+  assert.equal(ipcMain.handlers.has('plugins:install'), false)
   const inspect = await ipcMain.handlers.get(IPC.PLUGINS_INSPECT_PACKAGE)()
-  const install = await ipcMain.handlers.get(IPC.PLUGINS_INSTALL)(null, { selectionId: 'sel-1' })
+  const dashboard = await ipcMain.handlers.get(IPC.PLUGINS_OPEN_DASHBOARD)(null, { pluginId: 'focus-timer', dashboardId: 'main' })
 
-  assert.deepEqual(list, { kind: 'plugin-list', plugins: { items: [{ id: 'focus-timer' }] } })
   assert.deepEqual(inspect, {
     canceled: false,
     selectionId: 'sel-1',
     filePath: '/tmp/focus-timer.openpet-plugin.zip'
   })
-  assert.deepEqual(install, {
-    kind: 'plugin-mutation',
-    result: { kind: 'install', selectionId: 'sel-1' },
-    plugins: { items: [{ id: 'focus-timer' }] }
-  })
-  assert.ok(ipcMain.handlers.has(IPC.PLUGINS_INSPECT_GITHUB_REPOSITORY))
-  assert.ok(ipcMain.handlers.has(IPC.PLUGINS_SAVE_SERVICE_HEALTH_POLICY))
+  assert.deepEqual(dashboard, { pluginId: 'focus-timer', dashboardId: 'main' })
 })
 
 test('registerCreatorIpc keeps only the native Creator reference picker', async () => {

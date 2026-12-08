@@ -8,19 +8,11 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 const IPC = {
   SETTINGS_CHANGED: 'settings:changed',
-  SETTINGS_IMPORT_CURSOR: 'settings:import-cursor',
-  SETTINGS_PREVIEW_SCALE: 'settings:preview-scale',
   SETTINGS_CLOSE: 'settings:close',
   PET_PACKS_INSPECT_DIRECTORY: 'pet-packs:inspect-directory',
   ACTIONS_INSPECT_FRAMES: 'actions:inspect-frames',
   HATCH_PET_AGENT_CHECK_CAPABILITY: 'hatch-pet-agent:check-capability',
   HATCH_PET_AGENT_GET_RUN_STATUS: 'hatch-pet-agent:get-run-status',
-  IMAGE_GENERATION_GET_CONFIG: 'image-generation:get-config',
-  IMAGE_GENERATION_SAVE_CONFIG: 'image-generation:save-config',
-  IMAGE_GENERATION_SAVE_API_KEY: 'image-generation:save-api-key',
-  IMAGE_GENERATION_CLEAR_API_KEY: 'image-generation:clear-api-key',
-  IMAGE_GENERATION_CHECK_HEALTH: 'image-generation:check-health',
-  IMAGE_GENERATION_DISCOVER_MODELS: 'image-generation:discover-models',
   PET_PLAY_ACTION: 'pet:play-action',
   PET_BUBBLE_CHAT_OPEN: 'pet-bubble-chat:open',
   COMPANION_GET_DIAGNOSTICS: 'companion:get-diagnostics',
@@ -46,18 +38,10 @@ const IPC = {
 }
 
 contextBridge.exposeInMainWorld('controlCenterAPI', {
-  importCursor: () => ipcRenderer.invoke(IPC.SETTINGS_IMPORT_CURSOR),
-  previewScale: (scale) => ipcRenderer.send(IPC.SETTINGS_PREVIEW_SCALE, scale),
   inspectPetPackDirectory: () => ipcRenderer.invoke(IPC.PET_PACKS_INSPECT_DIRECTORY),
   inspectActionFrames: (payload) => ipcRenderer.invoke(IPC.ACTIONS_INSPECT_FRAMES, payload),
   checkHatchPetAgentCapability: () => ipcRenderer.invoke(IPC.HATCH_PET_AGENT_CHECK_CAPABILITY),
   getHatchPetAgentRunStatus: (runId) => ipcRenderer.invoke(IPC.HATCH_PET_AGENT_GET_RUN_STATUS, { runId }),
-  getImageGenerationConfig: () => ipcRenderer.invoke(IPC.IMAGE_GENERATION_GET_CONFIG),
-  saveImageGenerationConfig: (config) => ipcRenderer.invoke(IPC.IMAGE_GENERATION_SAVE_CONFIG, config),
-  saveImageGenerationApiKey: (apiKey) => ipcRenderer.invoke(IPC.IMAGE_GENERATION_SAVE_API_KEY, apiKey),
-  clearImageGenerationApiKey: () => ipcRenderer.invoke(IPC.IMAGE_GENERATION_CLEAR_API_KEY),
-  checkImageGenerationHealth: (payload) => ipcRenderer.invoke(IPC.IMAGE_GENERATION_CHECK_HEALTH, payload),
-  discoverImageGenerationModels: () => ipcRenderer.invoke(IPC.IMAGE_GENERATION_DISCOVER_MODELS),
   getPetChatState: () => ipcRenderer.invoke(IPC.PET_CHAT_GET_STATE),
   openPetBubbleChat: () => ipcRenderer.invoke(IPC.PET_BUBBLE_CHAT_OPEN),
   openPetChatWindow: () => ipcRenderer.invoke(IPC.PET_CHAT_OPEN),

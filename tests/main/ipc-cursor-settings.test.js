@@ -899,11 +899,11 @@ test('pet cursor focus request focuses the pet window only when it is unfocused'
 })
 
 
-test('settings:import-cursor only offers PNG and WEBP files in the picker', async () => {
+test('settings import command only offers PNG and WEBP files and keeps legacy IPC retired', async () => {
   const ipcMain = createIpcMainStub()
   let dialogOptions = null
 
-  registerIpcHandlers(createRequiredServices({
+  const runtime = registerIpcHandlers(createRequiredServices({
     ipcMainService: ipcMain,
     petService: {
       onSay: () => {},
@@ -931,13 +931,14 @@ test('settings:import-cursor only offers PNG and WEBP files in the picker', asyn
     }
   }))
 
-  const result = await ipcMain.handlers.get(IPC.SETTINGS_IMPORT_CURSOR)({})
+  assert.equal(ipcMain.handlers.has('settings:import-cursor'), false)
+  const result = await runtime.handleSettingsCommand({ operation: 'import-cursor', payload: {} })
 
   assert.deepEqual(result, { canceled: true })
   assert.deepEqual(dialogOptions.filters, [{ name: 'Cursor Images', extensions: ['png', 'webp'] }])
 })
 
-test('settings:preview-scale lets the renderer drive viewport resizing', () => {
+test('settings preview command lets the reverse bridge drive viewport resizing while preview IPC stays retired', async () => {
   const ipcMain = createIpcMainStub()
   const previews = []
   const scaleCalls = []
@@ -949,7 +950,7 @@ test('settings:preview-scale lets the renderer drive viewport resizing', () => {
     }
   }
 
-  registerIpcHandlers(createRequiredServices({
+  const runtime = registerIpcHandlers(createRequiredServices({
     ipcMainService: ipcMain,
     getPetWindow: () => petWindow,
     applyWindowScale: (targetWindow, scale) => scaleCalls.push({ targetWindow, scale }),
@@ -971,7 +972,8 @@ test('settings:preview-scale lets the renderer drive viewport resizing', () => {
     cursorAssetService: {}
   }))
 
-  ipcMain.listeners.get(IPC.SETTINGS_PREVIEW_SCALE)(null, 1.25)
+  assert.equal(ipcMain.listeners.has('settings:preview-scale'), false)
+  await runtime.handleSettingsCommand({ operation: 'preview-scale', payload: { scale: 1.25 } })
 
   assert.deepEqual(previews, [{ scale: 1.25 }])
   assert.deepEqual(scaleCalls, [])

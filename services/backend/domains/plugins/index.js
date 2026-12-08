@@ -41,7 +41,7 @@ function escapeCsvCell(value) {
 	return /[",\n\r]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell
 }
 
-export function createPluginService({ db, jobs, logs, bridge, commandServer, dialog, root, userDataDir, settings, mutationAuthority, logger, now = Date.now, emit, processLedger: injectedProcessLedger, processRuntime: injectedProcessRuntime, runtimeBridgeServer, logWriter: injectedLogWriter } = {}) {
+export function createPluginService({ db, jobs, logs, bridge, commandServer, dialog, root, userDataDir, settings, mutationAuthority, logger, now = Date.now, emit, processLedger: injectedProcessLedger, processRuntime: injectedProcessRuntime, runtimeBridgeServer, logWriter: injectedLogWriter, lifecycle: injectedLifecycle, installer: injectedInstaller } = {}) {
 	if (typeof root !== "string" || !path.isAbsolute(root)) throw new TypeError("plugin root must be absolute")
 	const settingsStore = settings ?? createSettingsStore({ file: path.join(userDataDir, "backend", "settings.json"), logger })
 	const registry = createPluginRegistry({ userDataDir, settings: settingsStore, mutationAuthority, logger })
@@ -114,7 +114,7 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		return JSON.stringify(entries)
 	}
 	const audit = (level, message, details) => logger?.[level]?.(message, details)
-	const lifecycle = createPluginLifecycle({
+	const lifecycle = injectedLifecycle ?? createPluginLifecycle({
 		registry,
 		bridge,
 		commandServer,
@@ -124,7 +124,7 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		audit,
 		onStatus: (state) => publish("plugin.status-changed", state),
 	})
-	const installer = createPluginInstallService({
+	const installer = injectedInstaller ?? createPluginInstallService({
 		settingsService: registry.settingsService,
 		pluginDir: registry.pluginDir,
 	})
@@ -174,7 +174,12 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		publish("plugin.installed", { pluginId: result.pluginId, at: now() })
 		return plugin
 	}
-	const commitUpdate = (selectionId) => {
+	const commitUpdate = async (selectionId) => {
+		const targetPluginId = installer.getPendingSelectionPluginId?.(selectionId)
+		if (targetPluginId) {
+			const current = lifecycle.status(targetPluginId)
+			if (["starting", "running", "stopping"].includes(current.status)) await lifecycle.stop(targetPluginId)
+		}
 		let result
 		try { result = installer.updatePlugin(selectionId) } catch (error) { throw installError(error) }
 		const plugin = get(result.pluginId)

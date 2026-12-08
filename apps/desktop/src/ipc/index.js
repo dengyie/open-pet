@@ -34,24 +34,11 @@ const {
   normalizeLocalHttpConfig
 } = require('./pet-settings-adapter')
 const {
-  createAiBehaviorConfigView,
-  createAiBehaviorDecisionListView,
-  createAiBehaviorResultView,
   createAiConfigView,
   createAiMemoryProfileView,
   createAiPersonaDraftView,
   createAiPersonaProfileView,
-  createImageGenerationApiKeyResult,
-  createImageGenerationConfigView,
-  createImageGenerationHealthCheckResult,
   createPetPackMutationResult,
-  createPluginCommandRunResult,
-  createPluginListView,
-  createPluginMutationResult,
-  createPluginServiceControlResult,
-  createPluginServiceHealthCheckResult,
-  createPluginSetupRunResult,
-  createPluginViewState,
   createServiceStatusView
 } = require('../services/control-center-adapters')
 const { findSemanticAction } = require('../services/ai-action-orchestrator')
@@ -926,39 +913,14 @@ const registerIpcHandlers = ({ getPetWindow, petService, petPackService, aiServi
   }
   registerAiIpc({
     ipcMainService,
-    aiService,
-    aiTalkService,
-    hatchPetAgentService,
-    imageGenerationModelService,
-    behaviorOrchestratorService,
-    petService,
-    runAiChatRequest,
-    createAiConfigView,
-    createAiPersonaProfileView,
-    createAiPersonaDraftView,
-    createAiMemoryProfileView,
-    createImageGenerationConfigView,
-    createImageGenerationApiKeyResult,
-    createImageGenerationHealthCheckResult,
-    createAiBehaviorConfigView,
-    createAiBehaviorResultView,
-    createAiBehaviorDecisionListView
+    hatchPetAgentService
   })
 
   registerPluginIpc({
     ipcMainService,
     dialogService,
-    creatorStudioDefaultFlowService,
     pluginService,
-    pluginInstallService,
-    pluginGithubImportService,
-    createPluginListView,
-    createPluginMutationResult,
-    createPluginViewState,
-    createPluginCommandRunResult,
-    createPluginSetupRunResult,
-    createPluginServiceControlResult,
-    createPluginServiceHealthCheckResult
+    pluginInstallService
   })
   registerCreatorIpc({
     ipcMainService,

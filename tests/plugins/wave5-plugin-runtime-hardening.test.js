@@ -514,63 +514,86 @@ test('plugin-command-runner terminates full process tree on timeout and plugin-r
   assert.deepEqual(stopCalls, [{ pid: 9911, signal: 'SIGTERM' }])
 })
 
-test('registerPluginIpc awaits stopPluginRuntime before update/uninstall and guards null payloads', async () => {
+test('registerPluginIpc registers only retained native/credential handlers and backend plugins domain stops active runtimes before update/uninstall', async () => {
   const handlers = new Map()
-  const events = []
-  let stopResolved = false
+  const credentialCalls = []
 
   registerPluginIpc({
     ipcMainService: { handle: (channel, fn) => handlers.set(channel, fn) },
     dialogService: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
     pluginService: {
-      listPlugins: () => [],
-      setEnabled: (id, enabled) => ({ id, enabled }),
-      clearStorage: (id) => ({ id }),
-      stopPluginRuntime: async (pluginId) => {
-        events.push(['stop-start', pluginId])
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        stopResolved = true
-        events.push(['stop-done', pluginId])
-        return { ok: true }
-      }
+      saveImGatewayQqOfficialCredentials: (payload) => { credentialCalls.push(['qq-save', payload]); return { ok: true } },
+      clearImGatewayQqOfficialCredentials: () => { credentialCalls.push(['qq-clear']); return { ok: true } },
+      saveImGatewayWecomCredentials: (payload) => { credentialCalls.push(['wecom-save', payload]); return { ok: true } },
+      clearImGatewayWecomCredentials: () => { credentialCalls.push(['wecom-clear']); return { ok: true } },
+      openDashboard: (pluginId, dashboardId, options) => ({ pluginId, dashboardId, options })
     },
-    pluginInstallService: {
-      getPendingSelectionPluginId: () => 'focus-timer',
-      clearPendingSelection: () => ({ ok: true }),
-      installPlugin: () => ({ ok: true }),
-      updatePlugin: (selectionId) => {
-        events.push(['update', selectionId, stopResolved])
-        return { ok: true, pluginId: 'focus-timer' }
-      },
-      uninstallPlugin: (pluginId) => {
-        events.push(['uninstall', pluginId, stopResolved])
-        return { ok: true, pluginId }
-      }
-    },
-    createPluginListView: (v) => v,
-    createPluginMutationResult: (r) => r,
-    createPluginViewState: (v) => v,
-    createPluginCommandRunResult: (v) => v,
-    createPluginSetupRunResult: (v) => v,
-    createPluginServiceControlResult: (v) => v,
-    createPluginServiceHealthCheckResult: (v) => v
+    pluginInstallService: { inspectPluginPackage: () => ({ ok: true }) }
   })
 
-  await handlers.get(IPC.PLUGINS_UPDATE)(null, { selectionId: 'sel-1' })
-  stopResolved = false
-  await handlers.get(IPC.PLUGINS_UNINSTALL)(null, { pluginId: 'focus-timer' })
+  assert.equal(handlers.has('plugins:update'), false)
+  assert.equal(handlers.has('plugins:uninstall'), false)
+  assert.equal(handlers.has('plugins:set-enabled'), false)
+  assert.deepEqual(await handlers.get(IPC.PLUGINS_SAVE_IM_GATEWAY_QQ_CREDENTIALS)(null, null), { ok: true })
+  assert.deepEqual(await handlers.get(IPC.PLUGINS_OPEN_DASHBOARD)(null, null), { pluginId: undefined, dashboardId: undefined, options: {} })
+  assert.deepEqual(credentialCalls, [['qq-save', {}]])
 
-  assert.deepEqual(events, [
-    ['stop-start', 'focus-timer'],
-    ['stop-done', 'focus-timer'],
-    ['update', 'sel-1', true],
-    ['stop-start', 'focus-timer'],
-    ['stop-done', 'focus-timer'],
-    ['uninstall', 'focus-timer', true]
-  ])
+  const { createPluginService } = await import('../../services/backend/domains/plugins/index.js')
+  const tmpPluginDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-wave9-backend-plugin-'))
+  try {
+    const installedDir = path.join(tmpPluginDir, 'plugins', 'focus-timer')
+    fs.mkdirSync(installedDir, { recursive: true })
+    fs.writeFileSync(path.join(installedDir, 'plugin.json'), JSON.stringify({
+      id: 'focus-timer',
+      name: 'Focus Timer',
+      version: '1.0.0',
+      description: 'Focus timer fixture',
+      permissions: [],
+      commands: []
+    }))
+    const events = []
+    let stopResolved = false
+    const domain = createPluginService({
+      root: tmpPluginDir,
+      userDataDir: tmpPluginDir,
+      lifecycle: {
+        status: () => ({ status: 'running', pid: 4321 }),
+        stop: async (pluginId) => {
+          events.push(['stop-start', pluginId])
+          await new Promise((resolve) => setTimeout(resolve, 15))
+          stopResolved = true
+          events.push(['stop-done', pluginId])
+          return { ok: true }
+        },
+        stopAll: async () => ({ ok: true })
+      },
+      installer: {
+        getPendingSelectionPluginId: () => 'focus-timer',
+        updatePlugin: (selectionId) => {
+          events.push(['update', selectionId, stopResolved])
+          return { ok: true, pluginId: 'focus-timer' }
+        },
+        uninstallPlugin: (pluginId) => {
+          events.push(['uninstall', pluginId, stopResolved])
+          return { ok: true, pluginId }
+        }
+      }
+    })
 
-  assert.deepEqual(handlers.get(IPC.PLUGINS_SET_ENABLED)(null, null), { id: undefined, enabled: undefined })
-  assert.deepEqual(handlers.get(IPC.PLUGINS_CLEAR_STORAGE)(null, undefined), { id: undefined })
+    await domain.commitUpdate('sel-1')
+    stopResolved = false
+    await domain.remove('focus-timer')
+    assert.deepEqual(events, [
+      ['stop-start', 'focus-timer'],
+      ['stop-done', 'focus-timer'],
+      ['update', 'sel-1', true],
+      ['stop-start', 'focus-timer'],
+      ['stop-done', 'focus-timer'],
+      ['uninstall', 'focus-timer', true]
+    ])
+  } finally {
+    fs.rmSync(tmpPluginDir, { recursive: true, force: true })
+  }
 })
 
 test('backend process-runtime prevents immediate-exit zombies, sanitizes pipes, and waits briefly after SIGKILL', async (t) => {
