@@ -111,32 +111,38 @@ const defaultOrchestratePackagedApp = async ({
   spawnImpl = spawn,
   fsImpl = fs,
   env = process.env,
-  mkdtempSyncImpl = fs.mkdtempSync
+  mkdtempSyncImpl
 } = {}) => {
   const stdoutPath = path.join(archiveDir, 'packaged-create-ui-smoke-stdout.txt')
   const stderrPath = path.join(archiveDir, 'packaged-create-ui-smoke-stderr.txt')
   const runtimeArtifactPath = path.join(archiveDir, 'packaged-create-ui-smoke.json')
-  const userDataDir = mkdtempSyncImpl(path.join(path.resolve(archiveDir), 'user-data-'))
   const executable = process.platform === 'darwin' ? resolveMacExecutable(appPath) : path.resolve(appPath)
   if (!fsImpl.existsSync(executable)) {
     throw new Error(`Packaged app executable not found: ${executable}`)
   }
 
-  const child = spawnImpl(executable, [], {
-    env: {
-      ...env,
-      OPENPET_USER_DATA_DIR: userDataDir,
-      OPENPET_PACKAGED_CREATE_UI_SMOKE: '1',
-      OPENPET_PACKAGED_CREATE_UI_SMOKE_OUTPUT: runtimeArtifactPath,
-      OPENPET_PACKAGED_CREATE_UI_SMOKE_STDOUT: stdoutPath,
-      OPENPET_PACKAGED_CREATE_UI_SMOKE_STDERR: stderrPath,
-      OPENPET_PACKAGED_CREATE_UI_SMOKE_APP_PATH: path.basename(appPath || executable)
-    },
-    stdio: 'ignore',
-    detached: false
-  })
+  const explicitUserDataDir = String(env?.OPENPET_USER_DATA_DIR || '').trim()
+  const ownsTempUserDataDir = !explicitUserDataDir
+  const userDataDir = explicitUserDataDir
+    ? path.resolve(explicitUserDataDir)
+    : (mkdtempSyncImpl || fsImpl.mkdtempSync || fs.mkdtempSync)(path.join(os.tmpdir(), 'openpet-create-ui-smoke-user-data-'))
 
+  let child = null
   try {
+    child = spawnImpl(executable, [], {
+      env: {
+        ...env,
+        OPENPET_USER_DATA_DIR: userDataDir,
+        OPENPET_PACKAGED_CREATE_UI_SMOKE: '1',
+        OPENPET_PACKAGED_CREATE_UI_SMOKE_OUTPUT: runtimeArtifactPath,
+        OPENPET_PACKAGED_CREATE_UI_SMOKE_STDOUT: stdoutPath,
+        OPENPET_PACKAGED_CREATE_UI_SMOKE_STDERR: stderrPath,
+        OPENPET_PACKAGED_CREATE_UI_SMOKE_APP_PATH: path.basename(appPath || executable)
+      },
+      stdio: 'ignore',
+      detached: false
+    })
+
     const runtimeArtifact = await waitForJsonFile(runtimeArtifactPath, timeoutMs, fsImpl)
     return {
       runtimeArtifact,
@@ -148,6 +154,12 @@ const defaultOrchestratePackagedApp = async ({
     }
   } finally {
     if (child?.pid && typeof child.kill === 'function') child.kill()
+    const rmSyncImpl = fsImpl.rmSync || fs.rmSync
+    if (ownsTempUserDataDir && userDataDir && typeof rmSyncImpl === 'function') {
+      try {
+        rmSyncImpl(userDataDir, { recursive: true, force: true })
+      } catch (_) {}
+    }
   }
 }
 
@@ -296,6 +308,7 @@ if (require.main === module) {
 
 module.exports = {
   defaultArchiveDir,
+  defaultOrchestratePackagedApp,
   parseArgs,
   createPackagedCreateUiSmokeRun
 }

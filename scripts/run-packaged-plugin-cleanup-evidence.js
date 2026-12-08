@@ -1,4 +1,5 @@
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 const { execFileSync, spawn } = require('child_process')
 
@@ -202,12 +203,13 @@ const defaultOrchestratePackagedApp = async ({
   pluginSource,
   pluginId,
   hostApp,
-  now,
+  now = () => new Date(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
   spawnImpl = spawn,
   fsImpl = fs,
-  env = process.env
-}) => {
+  env = process.env,
+  mkdtempSyncImpl
+} = {}) => {
   const generatedAt = now().toISOString()
   const stdoutPath = path.join(archiveDir, 'packaged-plugin-cleanup-stdout.txt')
   const stderrPath = path.join(archiveDir, 'packaged-plugin-cleanup-stderr.txt')
@@ -217,21 +219,29 @@ const defaultOrchestratePackagedApp = async ({
     throw new Error(`Packaged app executable not found: ${executable}`)
   }
 
-  const child = spawnImpl(executable, [], {
-    env: {
-      ...env,
-      OPENPET_PACKAGED_PLUGIN_CLEANUP_EVIDENCE: '1',
-      OPENPET_PACKAGED_PLUGIN_CLEANUP_OUTPUT: runtimeArtifactPath,
-      OPENPET_PACKAGED_PLUGIN_CLEANUP_PLUGIN_SOURCE: path.resolve(pluginSource),
-      OPENPET_PACKAGED_PLUGIN_CLEANUP_APP_PATH: hostApp,
-      OPENPET_PACKAGED_PLUGIN_CLEANUP_STDOUT: stdoutPath,
-      OPENPET_PACKAGED_PLUGIN_CLEANUP_STDERR: stderrPath
-    },
-    stdio: 'ignore',
-    detached: false
-  })
+  const explicitUserDataDir = String(env?.OPENPET_USER_DATA_DIR || '').trim()
+  const ownsTempUserDataDir = !explicitUserDataDir
+  const userDataDir = explicitUserDataDir
+    ? path.resolve(explicitUserDataDir)
+    : (mkdtempSyncImpl || fsImpl.mkdtempSync || fs.mkdtempSync)(path.join(os.tmpdir(), 'openpet-plugin-cleanup-user-data-'))
 
+  let child = null
   try {
+    child = spawnImpl(executable, [], {
+      env: {
+        ...env,
+        OPENPET_USER_DATA_DIR: userDataDir,
+        OPENPET_PACKAGED_PLUGIN_CLEANUP_EVIDENCE: '1',
+        OPENPET_PACKAGED_PLUGIN_CLEANUP_OUTPUT: runtimeArtifactPath,
+        OPENPET_PACKAGED_PLUGIN_CLEANUP_PLUGIN_SOURCE: path.resolve(pluginSource),
+        OPENPET_PACKAGED_PLUGIN_CLEANUP_APP_PATH: hostApp,
+        OPENPET_PACKAGED_PLUGIN_CLEANUP_STDOUT: stdoutPath,
+        OPENPET_PACKAGED_PLUGIN_CLEANUP_STDERR: stderrPath
+      },
+      stdio: 'ignore',
+      detached: false
+    })
+
     const runtimeArtifact = await waitForJsonFile(runtimeArtifactPath, timeoutMs, fsImpl)
     return {
       runtimeArtifact,
@@ -242,6 +252,12 @@ const defaultOrchestratePackagedApp = async ({
     }
   } finally {
     if (child?.pid && typeof child.kill === 'function') child.kill()
+    const rmSyncImpl = fsImpl.rmSync || fs.rmSync
+    if (ownsTempUserDataDir && userDataDir && typeof rmSyncImpl === 'function') {
+      try {
+        rmSyncImpl(userDataDir, { recursive: true, force: true })
+      } catch (_) {}
+    }
   }
 }
 
@@ -407,5 +423,6 @@ if (require.main === module) {
 module.exports = {
   createPackagedPluginCleanupEvidenceRun,
   defaultArchiveDir,
+  defaultOrchestratePackagedApp,
   parseArgs
 }

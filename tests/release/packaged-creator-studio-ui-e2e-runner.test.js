@@ -6,6 +6,7 @@ const path = require('node:path')
 
 const {
   defaultArchiveDir,
+  defaultOrchestratePackagedApp,
   parseArgs,
   createPackagedCreatorStudioUiE2eRun
 } = require('../../scripts/run-packaged-creator-studio-ui-e2e')
@@ -280,4 +281,79 @@ test('createPackagedCreatorStudioUiE2eRun records provider backend requests in r
   assert.equal(result.runtimeArtifact.dashboard.backend, 'provider')
   assert.equal(result.summary.backendRequested, 'provider')
   assert.equal(result.summary.dashboardFlowOk, true)
+})
+
+test('defaultOrchestratePackagedApp isolates OPENPET_USER_DATA_DIR in os.tmpdir() and cleans it up when unset', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-creator-studio-ui-isolation-'))
+  const archiveDir = path.join(root, 'archive')
+  const fakeAppPath = path.join(root, 'OpenPet.exe')
+  fs.mkdirSync(archiveDir, { recursive: true })
+  fs.writeFileSync(fakeAppPath, 'binary')
+
+  let capturedEnv = null
+  let killCalled = false
+  try {
+    await defaultOrchestratePackagedApp({
+      archiveDir,
+      appPath: fakeAppPath,
+      env: { APPDATA: 'C:\\Users\\tester\\AppData\\Roaming' },
+      spawnImpl: (_executable, _args, options) => {
+        capturedEnv = options.env
+        assert.equal(fs.existsSync(capturedEnv.OPENPET_USER_DATA_DIR), true)
+        fs.writeFileSync(capturedEnv.OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_OUTPUT, JSON.stringify({
+          schemaVersion: 1,
+          pluginFound: true
+        }))
+        return { pid: 1234, kill: () => { killCalled = true } }
+      }
+    })
+
+    assert.equal(killCalled, true)
+    assert.equal(capturedEnv.APPDATA, 'C:\\Users\\tester\\AppData\\Roaming')
+    assert.equal(capturedEnv.OPENPET_USER_DATA_DIR.startsWith(os.tmpdir()), true)
+    assert.equal(capturedEnv.OPENPET_USER_DATA_DIR.startsWith(archiveDir), false)
+    assert.equal(fs.existsSync(capturedEnv.OPENPET_USER_DATA_DIR), false)
+    assert.equal(fs.readdirSync(archiveDir).some((name) => name.startsWith('user-data-')), false)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('defaultOrchestratePackagedApp passes through explicit OPENPET_USER_DATA_DIR without deleting it', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-creator-studio-ui-explicit-'))
+  const archiveDir = path.join(root, 'archive')
+  const explicitUserDataDir = path.join(root, 'explicit-user-data')
+  const fakeAppPath = path.join(root, 'OpenPet.exe')
+  fs.mkdirSync(archiveDir, { recursive: true })
+  fs.mkdirSync(explicitUserDataDir, { recursive: true })
+  fs.writeFileSync(path.join(explicitUserDataDir, 'marker.txt'), 'keep-me')
+  fs.writeFileSync(fakeAppPath, 'binary')
+
+  let capturedEnv = null
+  let mkdtempCalled = false
+  try {
+    await defaultOrchestratePackagedApp({
+      archiveDir,
+      appPath: fakeAppPath,
+      env: { OPENPET_USER_DATA_DIR: explicitUserDataDir },
+      mkdtempSyncImpl: () => {
+        mkdtempCalled = true
+        throw new Error('mkdtempSyncImpl should not be called when OPENPET_USER_DATA_DIR is set')
+      },
+      spawnImpl: (_executable, _args, options) => {
+        capturedEnv = options.env
+        fs.writeFileSync(capturedEnv.OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_OUTPUT, JSON.stringify({
+          schemaVersion: 1,
+          pluginFound: true
+        }))
+        return { pid: 1234, kill: () => {} }
+      }
+    })
+
+    assert.equal(mkdtempCalled, false)
+    assert.equal(capturedEnv.OPENPET_USER_DATA_DIR, path.resolve(explicitUserDataDir))
+    assert.equal(fs.existsSync(path.join(explicitUserDataDir, 'marker.txt')), true)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
