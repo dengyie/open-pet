@@ -24,14 +24,13 @@ describe("T25 plugin routes", () => {
 		assert.equal(router.routes().some((route) => route.includes("inspect-package")), false)
 	})
 
-	it("mechanically covers all 29 real plugin channels: 23 HTTP and 6 IPC", async () => {
+	it("retains 6 native/credential plugin IPC channels while covering all 23 retired HTTP channels", async () => {
 		const [{ IPC }, routes] = await Promise.all([
 			import("../../apps/desktop/src/shared/ipc-channels.js"),
 			import("../../services/backend/routes/plugins.js"),
 		])
 		const channels = Object.keys(IPC).filter((key) => key.startsWith("PLUGINS_"))
-		assert.equal(channels.length, 29)
-		assert.deepEqual(routes.PLUGIN_IPC_CHANNELS.slice().sort(), [
+		assert.deepEqual(channels.slice().sort(), [
 			"PLUGINS_CLEAR_IM_GATEWAY_QQ_CREDENTIALS",
 			"PLUGINS_CLEAR_IM_GATEWAY_WECOM_CREDENTIALS",
 			"PLUGINS_INSPECT_PACKAGE",
@@ -39,7 +38,13 @@ describe("T25 plugin routes", () => {
 			"PLUGINS_SAVE_IM_GATEWAY_QQ_CREDENTIALS",
 			"PLUGINS_SAVE_IM_GATEWAY_WECOM_CREDENTIALS",
 		])
-		assert.deepEqual(Object.keys(routes.PLUGIN_CHANNEL_ROUTES).slice().sort(), channels.filter((key) => !routes.PLUGIN_IPC_CHANNELS.includes(key)).sort())
+		assert.deepEqual(routes.PLUGIN_IPC_CHANNELS.slice().sort(), channels.slice().sort())
+		const httpKeys = Object.keys(routes.PLUGIN_CHANNEL_ROUTES)
+		assert.equal(httpKeys.length, 23)
+		for (const key of httpKeys) {
+			assert.equal(Object.hasOwn(IPC, key), false, `${key} should be retired from IPC`)
+			assert.equal(routes.PLUGIN_IPC_CHANNELS.includes(key), false)
+		}
 		for (const route of Object.values(routes.PLUGIN_CHANNEL_ROUTES)) assert.ok(routes.PLUGIN_ROUTES.includes(route), route)
 	})
 

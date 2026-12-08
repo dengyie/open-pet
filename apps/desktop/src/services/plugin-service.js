@@ -1,36 +1,15 @@
-const fs = require('fs')
-const os = require('os')
-const path = require('path')
 const { spawn } = require('child_process')
-const { usesCreatorVideoActionPipeline } = require('../../../../examples/plugins/creator-studio/lib/video-provider-capabilities')
 const { createServiceProcessTree } = require('./service-process-tree')
 const { normalizePluginManifest } = require('./plugins/manifest')
 const { coerceConfigValue, normalizeConfigSchema } = require('./plugins/config-schema')
-const { cloneJsonValue } = require('./plugin-json-utils')
-const { MAX_PLUGIN_LOG_ENTRIES, normalizePluginLog, filterLogs, exportLogs } = require('./plugin-log-store')
-const { normalizeNetworkRequest, readLimitedResponseText, requestPluginNetwork, connectPinnedHttps } = require('./plugin-network-client')
-const { LOCAL_PLUGIN_COMMAND_TIMEOUT_MS, runLocalPluginCommand } = require('./local-plugin-runner-client')
+const { connectPinnedHttps } = require('./plugin-network-client')
+const { LOCAL_PLUGIN_COMMAND_TIMEOUT_MS } = require('./local-plugin-runner-client')
 const { readLocalPluginManifests } = require('./plugin-discovery')
-const {
-  createPluginBridgeKey,
-  createPluginBridgeRunId,
-  createPluginBridgeToken,
-  createPluginCommandBridgeServer
-} = require('./plugin-command-bridge-server')
+const { createPluginCommandBridgeServer } = require('./plugin-command-bridge-server')
 const { createPluginRuntimeBridgeServer, PLUGIN_BRIDGE_HOST } = require('./plugin-runtime-bridge-server')
-const { runPluginCommandEntryProcess } = require('./plugin-command-runner')
-const {
-  createPluginEntryCwdResolver,
-  createPluginProcessEnv,
-  resolvePluginProcessLaunch
-} = require('./plugin-process-support')
-const {
-  sanitizePluginCommandResultValue,
-  sanitizePluginCommandText
-} = require('./plugin-runtime-safety')
+const { createPluginEntryCwdResolver } = require('./plugin-process-support')
 const { createPluginRuntimeControl } = require('./plugin-runtime-control')
 const { createPluginRuntimeRegistry } = require('./plugin-runtime-registry')
-const { ACTIVE_PLUGIN_RUNTIME_STATUSES } = require('./plugin-runtime-status')
 const { createPluginRuntimeStopSupport } = require('./plugin-runtime-stop-support')
 const {
   getPluginSignatureStatus: derivePluginSignatureStatus,
@@ -41,274 +20,107 @@ const {
   decorateEntriesWithRuntime: decoratePluginEntriesWithRuntime,
   listPlugins: listPluginState
 } = require('./plugin-service-state')
-const {
-  IM_GATEWAY_PLUGIN_ID,
-  IM_GATEWAY_SERVICE_ID,
-  createPluginImGatewaySupport
-} = require('./plugin-im-gateway-support')
-const {
-  assertDirectoryHasNoSymlinks,
-  ensurePluginCreatorDirs,
-  resolvePluginAssetPath,
-  resolvePluginDataPath,
-  sanitizeCreatorModelReferenceImages,
-  normalizeCreatorImageTraceContext,
-  createCreatorAssetImportSupport
-} = require('./plugin-creator-asset-import')
+const { IM_GATEWAY_PLUGIN_ID, createPluginImGatewaySupport } = require('./plugin-im-gateway-support')
+const { ensurePluginCreatorDirs, createCreatorAssetImportSupport } = require('./plugin-creator-asset-import')
 const {
   PLUGIN_SERVICE_HEALTH_TIMEOUT_MS,
   MIN_PLUGIN_SERVICE_HEALTH_INTERVAL_MS,
   DEFAULT_PLUGIN_SERVICE_HEALTH_INTERVAL_MS,
   MAX_PLUGIN_SERVICE_HEALTH_INTERVAL_MS,
   AGENT_AWARENESS_PLUGIN_ID,
-  AGENT_AWARENESS_SERVICE_ID,
   createServiceHealthView,
-  isAgentAwarenessHealthTarget,
   clearRuntimeHealthSchedule,
   createPluginHealthMonitor
 } = require('./plugin-health-monitor')
 const { createPluginStorageStore } = require('./plugin-storage-store')
 const { createPluginDashboardLauncher } = require('./plugin-dashboard-launcher')
-
-const SDK_REGISTERED_COMMANDS = Symbol('openpet.registeredCommands')
-const PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS = 1500
-const PLUGIN_SETUP_TIMEOUT_MS = 120000
-const DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS = 50
-// 需要覆盖单个运行时的 stop 宽限期（1500ms SIGTERM→SIGKILL）加上落盘余量。
-const PLUGIN_STOP_ALL_TIMEOUT_MS = 5000
-const CREATOR_STUDIO_PLUGIN_ID = 'openpet.creator-studio'
-const CREATOR_NATIVE_APPROVAL_REVOKED = {
-  reason: 'Creator Studio native execution approval was revoked',
-  code: 'CREATOR_NATIVE_APPROVAL_REVOKED',
-  signal: 'SIGKILL'
-}
-const TRIGGER_PROPOSAL_TYPES = new Set(['manual', 'click', 'random', 'state', 'event', 'unbound'])
-const createPluginServiceKey = (pluginId, serviceId) => `${pluginId}:${serviceId}`
-const parsePluginServiceKey = (key) => {
-  const [pluginId = '', runtimeId = ''] = String(key || '').split(':')
-  return { pluginId, runtimeId }
-}
-
-const ACTIVE_SERVICE_STATUSES = ACTIVE_PLUGIN_RUNTIME_STATUSES
-const ACTIVE_SETUP_STATUSES = ACTIVE_PLUGIN_RUNTIME_STATUSES
-const DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS = 5000
-const DEFAULT_AGENT_AWARENESS_SIGNAL_WINDOW_MS = 15 * 60 * 1000
-const DEFAULT_AGENT_AWARENESS_SIGNAL_MAX_FILES = 24
-const DEFAULT_AGENT_AWARENESS_SIGNAL_MAX_DEPTH = 5
+const {
+  PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS,
+  PLUGIN_SETUP_TIMEOUT_MS,
+  DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS,
+  CREATOR_STUDIO_PLUGIN_ID,
+  CREATOR_NATIVE_APPROVAL_REVOKED,
+  ACTIVE_SERVICE_STATUSES,
+  DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS,
+  SERVICE_BRIDGE_ROUTE_PATTERN,
+  SERVICE_BRIDGE_READ_ONLY_ROUTES,
+  SERVICE_BRIDGE_JSON_ROUTES,
+  createPluginServiceKey,
+  parsePluginServiceKey
+} = require('./plugin-service/constants')
+const { createPluginLogManager } = require('./plugin-service/log-manager')
+const { defaultProbeAgentAwarenessActivity, createAgentAwarenessAutostart } = require('./plugin-service/agent-awareness-autostart')
+const { createTriggerProposalSupport } = require('./plugin-service/trigger-proposals')
+const { createPluginBridgeHandlerImplementations } = require('./plugin-service/bridge-handlers')
+const { createPluginSdkFactory } = require('./plugin-service/sdk-factory')
+const { createPluginCommandExecutor } = require('./plugin-service/command-runner')
+const { createPluginSetupRunner } = require('./plugin-service/setup-runner')
+const { createPluginServiceLifecycle } = require('./plugin-service/service-lifecycle')
 
 const defaultServiceProcessTree = createServiceProcessTree()
-const SERVICE_BRIDGE_ROUTE_PATTERN = /^\/plugins\/bridge\/([^/]+)\/([^/]+)\/([^/]+)(\/context|\/pet\/say|\/pet\/action|\/pet\/event|\/pet\/attention|\/ai\/chat|\/creator\/repair)$/
-const SERVICE_BRIDGE_READ_ONLY_ROUTES = new Map([
-  ['/context', 'context']
-])
-const SERVICE_BRIDGE_JSON_ROUTES = new Map([
-  ['/pet/say', 'petSay'],
-  ['/pet/action', 'petAction'],
-  ['/pet/event', 'petEvent'],
-  ['/pet/attention', 'petAttention'],
-  ['/ai/chat', 'aiChat'],
-  ['/creator/repair', 'creatorRepair']
-])
 
-const resolveCodexSignalHome = ({
-  codexHome = process.env.OPENPET_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
-} = {}) => codexHome
-
-const createAgentAwarenessServiceEnv = ({
-  pluginId,
-  serviceId,
-  codexHome = resolveCodexSignalHome()
-} = {}) => {
-  if (pluginId !== AGENT_AWARENESS_PLUGIN_ID || serviceId !== AGENT_AWARENESS_SERVICE_ID) return {}
-  return {
-    OPENPET_CODEX_HOME: codexHome,
-    CODEX_HOME: codexHome
-  }
-}
-
-const listLatestCodexSignalFiles = ({
-  codexHome = resolveCodexSignalHome(),
-  maxFiles = DEFAULT_AGENT_AWARENESS_SIGNAL_MAX_FILES,
-  maxDepth = DEFAULT_AGENT_AWARENESS_SIGNAL_MAX_DEPTH
-} = {}) => {
-  const roots = [
-    path.join(codexHome, 'sessions'),
-    path.join(codexHome, 'archived_sessions')
-  ]
-  const files = []
-  const walk = (dirPath, depth) => {
-    let entries = []
-    try {
-      entries = fs.readdirSync(dirPath, { withFileTypes: true })
-    } catch (_) {
-      return
-    }
-    for (const entry of entries) {
-      const target = path.join(dirPath, entry.name)
-      if (entry.isDirectory()) {
-        if (depth < maxDepth) walk(target, depth + 1)
-        continue
-      }
-      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
-      try {
-        const stat = fs.statSync(target)
-        files.push({ filePath: target, mtimeMs: stat.mtimeMs })
-      } catch (_) {}
-    }
-  }
-  for (const root of roots) walk(root, 0)
-  return files.sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, maxFiles)
-}
-
-const defaultProbeAgentAwarenessActivity = ({
-  codexHome = resolveCodexSignalHome(),
-  nowMs = () => Date.now(),
-  recentWindowMs = DEFAULT_AGENT_AWARENESS_SIGNAL_WINDOW_MS
-} = {}) => {
-  const [latestFile] = listLatestCodexSignalFiles({ codexHome })
-  if (!latestFile || !Number.isFinite(latestFile.mtimeMs)) {
-    return { active: false, signalSource: 'codex-rollout', observedAt: '' }
-  }
-  const ageMs = Math.max(0, Number(nowMs()) - latestFile.mtimeMs)
-  return {
-    active: ageMs <= recentWindowMs,
-    signalSource: 'codex-rollout',
-    observedAt: new Date(latestFile.mtimeMs).toISOString()
-  }
-}
-
-const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-
-const normalizePageNumber = (value) => {
-  const numeric = Number(value)
-  return Number.isInteger(numeric) && numeric > 0 ? numeric : 1
-}
-
-const normalizePageSize = (value, fallback = 50) => {
-  const numeric = Number(value)
-  return Number.isInteger(numeric) && numeric > 0 ? Math.min(numeric, 200) : fallback
-}
-
-const paginateLogs = (entries, request = {}) => {
-  const pageSize = normalizePageSize(request.pageSize)
-  const page = normalizePageNumber(request.page)
-  const total = entries.length
-  const totalPages = Math.max(1, Math.ceil(total / pageSize))
-  const safePage = Math.min(page, totalPages)
-  const start = (safePage - 1) * pageSize
-  return {
-    entries: entries.slice(start, start + pageSize),
-    page: safePage,
-    pageSize,
-    total,
-    totalPages
-  }
-}
-
-const toSafeProposalSegment = (value, fallback = 'unknown') => {
-  const normalized = String(value || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32)
-  return normalized || fallback
-}
-
-const createPluginService = ({ projectRoot = process.cwd(), settingsService, petService, actionService, actionImportService, petPackService, aiService, aiTalkService, imageGenerationModelService, videoGenerationModelService = null, secretService = null, hatchPetAgentService = null, fetchImpl = globalThis.fetch, resolveAddress, pluginNetworkConnect = connectPinnedHttps, pluginNetworkTimeoutMs = 10000, serviceHealthTimeoutMs, healthCheckTimeoutMs = serviceHealthTimeoutMs ?? PLUGIN_SERVICE_HEALTH_TIMEOUT_MS, serviceStopGracePeriodMs = PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS, setupTimeoutMs = PLUGIN_SETUP_TIMEOUT_MS, logFlushDelayMs = DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS, commandProcessTimeoutMs = LOCAL_PLUGIN_COMMAND_TIMEOUT_MS, openExternal = async () => { throw new Error('Dashboard opener is not available') }, selectCreatorAssetFrameFolder = async () => { throw new Error('Creator asset folder picker is not available') }, onPetPackActivated = () => {}, spawnServiceProcess = spawn, spawnSetupProcess = spawnServiceProcess, spawnCommandProcess = spawnServiceProcess, killServiceProcess = process.kill, signalServiceProcessTree = defaultServiceProcessTree.signalServiceProcessTree, setServiceHealthTimer = setTimeout, clearServiceHealthTimer = clearTimeout, probeAgentAwarenessActivity = defaultProbeAgentAwarenessActivity, setAgentAwarenessAutostartTimer = setInterval, clearAgentAwarenessAutostartTimer = clearInterval, agentAwarenessAutostartIntervalMs = DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS, pluginDirs = [], officialPlugins = [], readCreatorNativeApproval = null, getCreatorStudioRepairToken = null, getPluginBlockStatus = () => ({ blocked: false, reasons: [] }) }) => {
+const createPluginService = ({
+  projectRoot = process.cwd(),
+  settingsService,
+  petService,
+  actionService,
+  actionImportService,
+  petPackService,
+  aiService,
+  aiTalkService,
+  imageGenerationModelService,
+  videoGenerationModelService = null,
+  secretService = null,
+  hatchPetAgentService = null,
+  fetchImpl = globalThis.fetch,
+  resolveAddress,
+  pluginNetworkConnect = connectPinnedHttps,
+  pluginNetworkTimeoutMs = 10000,
+  serviceHealthTimeoutMs,
+  healthCheckTimeoutMs = serviceHealthTimeoutMs ?? PLUGIN_SERVICE_HEALTH_TIMEOUT_MS,
+  serviceStopGracePeriodMs = PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS,
+  setupTimeoutMs = PLUGIN_SETUP_TIMEOUT_MS,
+  logFlushDelayMs = DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS,
+  commandProcessTimeoutMs = LOCAL_PLUGIN_COMMAND_TIMEOUT_MS,
+  openExternal = async () => { throw new Error('Dashboard opener is not available') },
+  selectCreatorAssetFrameFolder = async () => { throw new Error('Creator asset folder picker is not available') },
+  onPetPackActivated = () => {},
+  spawnServiceProcess = spawn,
+  spawnSetupProcess = spawnServiceProcess,
+  spawnCommandProcess = spawnServiceProcess,
+  killServiceProcess = process.kill,
+  signalServiceProcessTree = defaultServiceProcessTree.signalServiceProcessTree,
+  setServiceHealthTimer = setTimeout,
+  clearServiceHealthTimer = clearTimeout,
+  probeAgentAwarenessActivity = defaultProbeAgentAwarenessActivity,
+  setAgentAwarenessAutostartTimer = setInterval,
+  clearAgentAwarenessAutostartTimer = clearInterval,
+  agentAwarenessAutostartIntervalMs = DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS,
+  pluginDirs = [],
+  officialPlugins = [],
+  readCreatorNativeApproval = null,
+  getCreatorStudioRepairToken = null,
+  getPluginBlockStatus = () => ({ blocked: false, reasons: [] })
+}) => {
   let effectiveHatchPetAgentService = hatchPetAgentService
   if (!settingsService) throw new Error('settingsService is required')
   if (!petService) throw new Error('petService is required')
+
   const commandBridgeRuntimes = new Map()
   const serviceBridgeRuntimes = new Map()
-  const pendingServiceStarts = new Set()
-  let agentAwarenessAutostartTimer = null
-  let lastAgentAwarenessSignalKey = ''
   const runtimeStopSupport = createPluginRuntimeStopSupport({
     killProcess: killServiceProcess,
     signalProcessTree: signalServiceProcessTree
   })
 
-  let logFlushTimer = null
-  let logFlushPending = false
-  let logStoreCache = null
-
-  const readPersistedLogStore = () => {
-    const logs = settingsService.get().plugins?.logs
-    return Array.isArray(logs) ? logs.map(normalizePluginLog) : []
-  }
-
-  const getLogStore = () => {
-    if (logFlushPending && Array.isArray(logStoreCache)) {
-      return logStoreCache.map((entry) => ({ ...entry }))
-    }
-    return readPersistedLogStore()
-  }
-
-  const saveLogStore = (logs) => {
-    const settings = settingsService.get()
-    settingsService.save({
-      ...settings,
-      plugins: {
-        ...(settings.plugins || {}),
-        logs: logs.slice(0, MAX_PLUGIN_LOG_ENTRIES).map((entry, index) => normalizePluginLog(entry, index))
-      }
-    })
-  }
-
-  const flushLogStore = () => {
-    if (logFlushTimer) {
-      clearTimeout(logFlushTimer)
-      logFlushTimer = null
-    }
-    if (!logFlushPending || !Array.isArray(logStoreCache)) return
-    const pending = logStoreCache
-    logFlushPending = false
-    logStoreCache = null
-    saveLogStore(pending)
-  }
-
-  const scheduleLogFlush = () => {
-    if (logFlushTimer) return
-    const delayMs = Number.isFinite(Number(logFlushDelayMs))
-      ? Math.max(0, Number(logFlushDelayMs))
-      : DEFAULT_PLUGIN_LOG_FLUSH_DELAY_MS
-    logFlushTimer = setTimeout(() => {
-      logFlushTimer = null
-      try {
-        flushLogStore()
-      } catch (_) {}
-    }, delayMs)
-    logFlushTimer?.unref?.()
-  }
-
-  const appendLog = ({ level = 'info', pluginId = '', commandId = '', message = '', deferSave = false } = {}) => {
-    const logs = logFlushPending && Array.isArray(logStoreCache) ? logStoreCache : readPersistedLogStore()
-    const maxLogId = logs.reduce((maxId, entry) => Math.max(maxId, entry.id), 0)
-    const entry = {
-      id: maxLogId + 1,
-      timestamp: new Date().toISOString(),
-      level: ['error', 'warn'].includes(level) ? level : 'info',
-      pluginId,
-      commandId,
-      message: String(message || '')
-    }
-    logs.unshift(entry)
-    if (logs.length > MAX_PLUGIN_LOG_ENTRIES) logs.length = MAX_PLUGIN_LOG_ENTRIES
-    if (deferSave) {
-      logStoreCache = logs
-      logFlushPending = true
-      scheduleLogFlush()
-    } else {
-      if (logFlushTimer) {
-        clearTimeout(logFlushTimer)
-        logFlushTimer = null
-      }
-      logFlushPending = false
-      logStoreCache = null
-      saveLogStore(logs)
-    }
-    return entry
-  }
+  const {
+    appendLog,
+    getLogs,
+    getLogPage,
+    exportLogs: exportLogEntries,
+    clearLogs,
+    flushLogStore
+  } = createPluginLogManager({ settingsService, logFlushDelayMs })
 
   const creatorAssetImportSupport = createCreatorAssetImportSupport({
     actionImportService,
@@ -316,489 +128,6 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     selectCreatorAssetFrameFolder,
     appendLog
   })
-
-  const createPluginBridgeContext = () => {
-    const snapshot = petService.getSnapshot?.() || {}
-    const settings = snapshot.settings || {}
-    const actions = snapshot.actions || {}
-    return {
-      petName: String(settings.name || 'OpenPet'),
-      selectedPetId: String(settings.petPacks?.activePackId || 'legacy-cat'),
-      currentActionId: String(actions.defaultAction || ''),
-      personality: {
-        tone: 'friendly',
-        tags: ['companion', 'playful']
-      }
-    }
-  }
-
-  const createPluginPetBridgeHandlers = (plugin, commandId) => ({
-    context: async () => {
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge context requested' })
-      return { ok: true, context: createPluginBridgeContext() }
-    },
-    petSay: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'pet:say')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge pet.say invoked' })
-      return {
-        ok: true,
-        result: petService.say({
-          text: payload.text,
-          ttlMs: payload.ttlMs,
-          source: `plugin:${plugin.manifest.id}:bridge`,
-          sourceSurface: 'plugin-bridge'
-        })
-      }
-    },
-    petAction: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'pet:action')
-      const actionId = String(payload.actionId || '')
-      appendLog({
-        pluginId: plugin.manifest.id,
-        commandId,
-        level: 'info',
-        message: `Bridge pet.action invoked: ${actionId}`.slice(0, 240)
-      })
-      return {
-        ok: true,
-        result: petService.playAction({
-          actionId,
-          source: `plugin:${plugin.manifest.id}:bridge`
-        })
-      }
-    },
-    petEvent: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'pet:event')
-      const eventType = String(payload.type || '')
-      appendLog({
-        pluginId: plugin.manifest.id,
-        commandId,
-        level: 'info',
-        message: `Bridge pet.event invoked: ${eventType}`.slice(0, 240)
-      })
-      return {
-        ok: true,
-        result: petService.setEvent({
-          type: payload.type,
-          message: payload.message,
-          ttlMs: payload.ttlMs,
-          source: `plugin:${plugin.manifest.id}:bridge`
-        })
-      }
-    },
-    petAttention: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'pet:attention')
-      const serviceId = String(commandId || '').replace(/^service:/, '')
-      if (!isAgentAwarenessHealthTarget({ pluginId: plugin.manifest.id, serviceId })) {
-        throw new Error('pet:attention is reserved for the Agent Awareness service')
-      }
-      const allowedKeys = new Set(['sessionKey', 'status', 'eventId', 'ttlMs', 'activeTurn'])
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some((key) => !allowedKeys.has(key))) {
-        throw new TypeError('Agent attention payload contains unsupported fields')
-      }
-      return {
-        ok: true,
-        result: petService.submitAttentionState({
-          sessionKey: payload.sessionKey,
-          status: payload.status,
-          eventId: payload.eventId,
-          ttlMs: payload.ttlMs,
-          activeTurn: payload.activeTurn
-        })
-      }
-    }
-  })
-
-  const createPluginBridgeHandlers = (plugin, commandId, bridgeRunId = '', bridgeState = { importedActionIds: new Set() }) => ({
-    ...createPluginPetBridgeHandlers(plugin, commandId),
-    creatorActionsRead: async () => {
-      assertPermission(plugin.manifest, 'actions:read')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.actions read invoked' })
-      if (!actionService?.getPreviewConfig && !actionService?.getConfig) {
-        throw new Error('Creator action read is not available')
-      }
-      const actions = actionService?.getPreviewConfig?.()
-        || actionService?.getConfig?.()
-        || { defaultAction: '', clickAction: '', actions: [] }
-      return { ok: true, actions }
-    },
-    creatorActionsValidate: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'actions:write')
-      if (!actionService?.validateCreatorActionMutation) throw new Error('Creator action validation is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.actions validate invoked' })
-      return { ok: true, validation: actionService.validateCreatorActionMutation(payload) }
-    },
-    creatorActionsApply: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'actions:write')
-      if (!actionService?.applyCreatorActionMutation) throw new Error('Creator action apply is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.actions apply invoked' })
-      const actions = actionService.applyCreatorActionMutation(payload)
-      return { ok: true, actions }
-    },
-    creatorTriggerProposalSubmit: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'trigger-proposals:write')
-      if (!actionService?.submitTriggerProposal) throw new Error('Creator trigger proposal inbox is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.trigger-proposals submit invoked' })
-      const result = actionService.submitTriggerProposal({
-        ...payload,
-        sourcePluginId: plugin.manifest.id,
-        sourceCommandId: commandId,
-        sourceRunId: payload.sourceRunId || bridgeRunId
-      })
-      return { ok: true, proposal: result.proposal, actions: result.animations }
-    },
-    creatorPackManifestRead: async () => {
-      assertPermission(plugin.manifest, 'pack-manifest:read')
-      if (!petPackService?.getActiveCreatorPackManifest) throw new Error('Creator pack manifest read is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.pack-manifest read invoked' })
-      return { ok: true, manifest: petPackService.getActiveCreatorPackManifest() }
-    },
-    creatorPackManifestValidate: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'pack-manifest:write')
-      if (!petPackService?.validateActiveCreatorPackManifestMutation) throw new Error('Creator pack manifest validation is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.pack-manifest validate invoked' })
-      return { ok: true, validation: petPackService.validateActiveCreatorPackManifestMutation(payload) }
-    },
-    creatorPackManifestApply: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'pack-manifest:write')
-      if (!petPackService?.applyActiveCreatorPackManifestMutation) throw new Error('Creator pack manifest apply is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.pack-manifest apply invoked' })
-      return { ok: true, manifest: petPackService.applyActiveCreatorPackManifestMutation(payload) }
-    },
-    creatorAssetsInspectFrames: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'assets:inspect')
-      return creatorAssetImportSupport.inspectFrames({ plugin, commandId, payload })
-    },
-    creatorAssetsImportFrames: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'assets:generate')
-      return creatorAssetImportSupport.importFrames({ plugin, commandId, payload, bridgeState })
-    },
-    creatorAssetsPickFramesInspect: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'assets:inspect')
-      return creatorAssetImportSupport.pickFramesInspect({ plugin, commandId, payload })
-    },
-    creatorAssetsPickFramesImport: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'assets:generate')
-      return creatorAssetImportSupport.pickFramesImport({ plugin, commandId, payload, bridgeState })
-    },
-    creatorPetPackInspectOutput: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'pet-pack:import')
-      if (!petPackService?.inspectPackSource) throw new Error('Creator pet pack inspection is not available')
-      const sourcePath = payload.dataRelativePath
-        ? resolvePluginDataPath(plugin.manifest, payload.dataRelativePath)
-        : resolvePluginAssetPath(plugin.manifest, payload.relativePath)
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.pet-pack inspect-output invoked' })
-      return { ok: true, inspection: await petPackService.inspectPackSource(sourcePath) }
-    },
-    creatorPetPackImportOutput: async (payload = {}) => {
-      assertPermission(plugin.manifest, 'pet-pack:import')
-      if (!petPackService?.importPack) throw new Error('Creator pet pack import is not available')
-      const selectionId = String(payload.selectionId || '')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.pet-pack import-output invoked' })
-      const expectedInstalledPackageHash = String(payload.expectedInstalledPackageHash || '')
-      const imported = await petPackService.importPack(selectionId, { expectedInstalledPackageHash })
-      const activated = payload.activate && imported?.pack?.id && petPackService?.setActivePack
-        ? await petPackService.setActivePack(imported.pack.id)
-        : null
-      if (activated) {
-        onPetPackActivated({
-          pluginId: plugin.manifest.id,
-          commandId,
-          packId: imported.pack.id,
-          imported,
-          activated
-        })
-      }
-      return { ok: true, imported, activated }
-    },
-    creatorModelSettingsRead: async () => {
-      assertPermission(plugin.manifest, 'model:image-generate')
-      if (!imageGenerationModelService?.getConfig) throw new Error('Creator model settings are not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.model-settings read invoked' })
-      const config = imageGenerationModelService.getConfig()
-      const videoConfig = videoGenerationModelService?.getConfig?.() || null
-      return {
-        ok: true,
-        config: {
-          provider: config.provider,
-          baseUrl: config.baseUrl,
-          model: config.model,
-          organization: config.organization,
-          project: config.project,
-          timeoutMs: config.timeoutMs,
-          maxConcurrentJobs: config.maxConcurrentJobs,
-          hasApiKey: config.hasApiKey,
-          modelCatalog: config.modelCatalog,
-          creatorWorkflowModelPolicy: config.creatorWorkflowModelPolicy,
-          ...(videoConfig ? {
-            videoGeneration: {
-              provider: videoConfig.provider,
-              baseUrl: videoConfig.baseUrl,
-              model: videoConfig.model,
-              timeoutMs: videoConfig.timeoutMs,
-              maxConcurrentJobs: videoConfig.maxConcurrentJobs,
-              hasApiKey: videoConfig.hasApiKey,
-              modelCatalog: videoConfig.modelCatalog
-            }
-          } : {})
-        }
-      }
-    },
-    creatorModelHealthCheck: async () => {
-      assertPermission(plugin.manifest, 'model:image-generate')
-      if (!imageGenerationModelService?.checkHealth) throw new Error('Creator model health check is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.model-health-check invoked' })
-      return { ok: true, result: await imageGenerationModelService.checkHealth({}) }
-    },
-    creatorModelImageGenerate: async (payload = {}, { signal } = {}) => {
-      assertPermission(plugin.manifest, 'model:image-generate')
-      if (!imageGenerationModelService?.generateImage) throw new Error('Creator model image generation is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.model-image-generate invoked' })
-      const {
-        backend: _ignoredBackend,
-        provider: _ignoredProvider,
-        baseUrl: _ignoredBaseUrl,
-        apiKeyRef: _ignoredApiKeyRef,
-        model: _ignoredModel,
-        runId: rawRunId,
-        ...providerPayload
-      } = payload
-      const ignoredOwnerFields = ['provider', 'baseUrl', 'apiKeyRef', 'model']
-        .filter((field) => Object.hasOwn(payload, field))
-      if (ignoredOwnerFields.length) {
-        appendLog({
-          pluginId: plugin.manifest.id,
-          commandId,
-          level: 'warn',
-          message: `Bridge ignored Provider owner-controlled fields: ${ignoredOwnerFields.join(', ')}`
-        })
-      }
-      const runId = String(rawRunId || '').trim()
-      providerPayload.traceContext = normalizeCreatorImageTraceContext({
-        runId,
-        traceContext: payload.traceContext
-      })
-      const canAccountProviderCall = Boolean(
-        plugin.manifest.id === CREATOR_STUDIO_PLUGIN_ID &&
-        runId &&
-        effectiveHatchPetAgentService?.reserveProviderCall &&
-        effectiveHatchPetAgentService?.recordProviderCall
-      )
-      const matchesRetry = (retry) => canAccountProviderCall && retry?.runId === runId &&
-        retry.actionId === providerPayload.traceContext.actionId
-      const imageRetry = matchesRetry(bridgeState.actionImageRetry) ? bridgeState.actionImageRetry : null
-      const evaluatorRetry = matchesRetry(bridgeState.actionEvaluatorRetry) ? bridgeState.actionEvaluatorRetry : null
-      const canUseRetryAllowance = (imageRetry || evaluatorRetry) && !usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())
-      const actionImageRetry = canUseRetryAllowance ? imageRetry : null
-      const actionEvaluatorRetry = canUseRetryAllowance ? evaluatorRetry : null
-      const runProviderAttempt = async (operation, { timeoutMs } = {}) => {
-        const reservation = canAccountProviderCall
-          ? effectiveHatchPetAgentService.reserveProviderCall({
-              runId,
-              timeoutMs: Math.max(0, Number(timeoutMs) || 0),
-              ...(actionImageRetry ? { actionImageRetry } : {}),
-              ...(actionEvaluatorRetry ? { actionEvaluatorRetry } : {})
-            })
-          : null
-        let result
-        try {
-          result = await operation()
-        } catch (error) {
-          if (reservation) {
-            const httpStatus = String(error?.message || '').match(/HTTP\s+(\d{3})/i)?.[1]
-            effectiveHatchPetAgentService.recordProviderCall({
-              runId,
-              reservationId: reservation.reservationId,
-              budgetLedger: reservation.budgetLedger,
-              ok: false,
-              code: httpStatus ? `http-${httpStatus}` : String(error?.code || 'provider-request-error').slice(0, 80)
-            })
-          }
-          throw error
-        }
-        if (reservation) {
-          effectiveHatchPetAgentService.recordProviderCall({
-            runId,
-            reservationId: reservation.reservationId,
-            budgetLedger: reservation.budgetLedger,
-            ok: true,
-            code: 'ok',
-            estimatedCost: result?.usage?.estimatedCostUsd ?? null
-          })
-        }
-        return result
-      }
-      const generate = (options) => imageGenerationModelService.generateImage({
-        ...providerPayload,
-        signal,
-        referenceImages: sanitizeCreatorModelReferenceImages(plugin.manifest, payload.referenceImages),
-        output: {
-          ...(payload.output || {}),
-          dataDir: ensurePluginCreatorDirs(plugin.manifest).dataDir
-        }
-      }, options)
-      const result = actionImageRetry
-        ? await generate({ runProviderAttempt })
-        : await runProviderAttempt(() => generate(), { timeoutMs: payload.timeoutMs })
-      return {
-        ok: true,
-        result
-      }
-    },
-    creatorModelVideoGenerate: async (payload = {}, { signal = null } = {}) => {
-      assertPermission(plugin.manifest, 'model:image-generate')
-      if (!videoGenerationModelService?.generateVideo) throw new Error('Creator model video generation is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.model-video-generate invoked' })
-      const {
-        backend: _ignoredBackend,
-        provider: _ignoredProvider,
-        baseUrl: _ignoredBaseUrl,
-        apiKeyRef: _ignoredApiKeyRef,
-        model: _ignoredModel,
-        runId: rawRunId,
-        ...providerPayload
-      } = payload
-      const runId = String(rawRunId || '').trim()
-      const canAccountProviderCall = Boolean(
-        plugin.manifest.id === CREATOR_STUDIO_PLUGIN_ID &&
-        payload.resumeTask === undefined &&
-        runId &&
-        effectiveHatchPetAgentService?.reserveProviderCall &&
-        effectiveHatchPetAgentService?.recordProviderCall
-      )
-      const reservation = canAccountProviderCall
-        ? effectiveHatchPetAgentService.reserveProviderCall({
-            runId,
-            timeoutMs: Math.max(0, Number(payload.timeoutMs) || 0)
-          })
-        : null
-      let result
-      try {
-        result = await videoGenerationModelService.generateVideo({
-          ...providerPayload,
-          runId,
-          signal,
-          referenceImages: sanitizeCreatorModelReferenceImages(plugin.manifest, payload.referenceImages, {
-            allowEmpty: Boolean(payload?.resumeTask)
-          }),
-          output: {
-            ...(payload.output || {}),
-            dataDir: ensurePluginCreatorDirs(plugin.manifest).dataDir
-          }
-        })
-      } catch (error) {
-        if (reservation) {
-          const httpStatus = String(error?.message || '').match(/HTTP\s+(\d{3})/i)?.[1]
-          effectiveHatchPetAgentService.recordProviderCall({
-            runId,
-            reservationId: reservation.reservationId,
-            budgetLedger: reservation.budgetLedger,
-            ok: false,
-            code: httpStatus ? `http-${httpStatus}` : String(error?.code || 'provider-request-error').slice(0, 80)
-          })
-        }
-        throw error
-      }
-      if (reservation) {
-        effectiveHatchPetAgentService.recordProviderCall({
-          runId,
-          reservationId: reservation.reservationId,
-          budgetLedger: reservation.budgetLedger,
-          ok: true,
-          code: 'ok',
-          estimatedCost: result?.usage?.estimatedCostUsd ?? null
-        })
-      }
-      return { ok: true, result }
-    },
-    creatorHatchPetPlan: async (payload = {}, { signal = null } = {}) => {
-      assertPermission(plugin.manifest, 'model:image-generate')
-      if (plugin.manifest.id !== CREATOR_STUDIO_PLUGIN_ID) throw new Error(`Plugin ${plugin.manifest.id} does not have Creator Studio hatch-pet planning ownership`)
-      if (!effectiveHatchPetAgentService?.planSprite) throw new Error('Creator hatch-pet planning is not available')
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.hatch-pet plan invoked' })
-      return {
-        ok: true,
-        result: await effectiveHatchPetAgentService.planSprite({
-          runId: String(payload.runId || ''),
-          userIntent: String(payload.userIntent || ''),
-          signal
-        })
-      }
-    },
-    creatorHatchPetEvaluate: async (payload = {}, { signal = null } = {}) => {
-      assertPermission(plugin.manifest, 'model:image-generate')
-      if (plugin.manifest.id !== CREATOR_STUDIO_PLUGIN_ID) throw new Error(`Plugin ${plugin.manifest.id} does not have Creator Studio hatch-pet evaluation ownership`)
-      if (!effectiveHatchPetAgentService?.evaluateSprite) throw new Error('Creator hatch-pet evaluation is not available')
-      const board = payload.board && typeof payload.board === 'object' ? payload.board : {}
-      const boardPath = resolvePluginDataPath(plugin.manifest, board.relativePath)
-      if (!fs.statSync(boardPath).isFile()) throw new Error('Creator hatch-pet review board must be a file')
-      const actionEvaluatorRetry = !usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())
-        ? bridgeState.actionEvaluatorRetry : null
-      appendLog({ pluginId: plugin.manifest.id, commandId, level: 'info', message: 'Bridge creator.hatch-pet evaluate invoked' })
-      return {
-        ok: true,
-        result: await effectiveHatchPetAgentService.evaluateSprite({
-          runId: String(payload.runId || ''),
-          scope: String(payload.scope || ''),
-          board: {
-            path: boardPath,
-            relativePath: String(board.relativePath || ''),
-            sha256: String(board.sha256 || ''),
-            regions: Array.isArray(board.regions) ? board.regions : []
-          },
-          qa: payload.qa && typeof payload.qa === 'object' ? payload.qa : {},
-          ...(actionEvaluatorRetry ? { actionEvaluatorRetry, finalPackageActionId: payload.finalPackageActionId } : {}),
-          signal
-        })
-      }
-    }
-  })
-
-  const createPluginServiceBridgeHandlers = (plugin, serviceId, bridgeRunId = '') => {
-    return {
-      ...createPluginPetBridgeHandlers(plugin, `service:${serviceId}`),
-      creatorRepair: async ({ command, runId, actionId } = {}) => {
-        if (plugin.manifest.id !== CREATOR_STUDIO_PLUGIN_ID || serviceId !== 'studio') {
-          throw new Error(`Plugin ${plugin.manifest.id} does not have Creator Studio repair ownership`)
-        }
-        assertPermission(plugin.manifest, 'model:image-generate')
-        if (command !== 'retry-action' && command !== 'retry-identity') throw new Error('Invalid Creator repair command')
-        if (typeof runId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(runId)) throw new Error('Invalid Creator repair run id')
-        if (command === 'retry-action' && (typeof actionId !== 'string' || !/^[a-z][a-z-]*$/.test(actionId))) {
-          throw new Error('Invalid Creator repair action id')
-        }
-        await effectiveHatchPetAgentService?.renewBudgetWindow?.({ runId, reason: command, force: true })
-        const { result } = await runCommand(plugin.manifest.id, command, { runId, ...(command === 'retry-action' ? { actionId } : {}) })
-        return { ok: true, result }
-      },
-      aiChat: async (payload = {}, { signal = null } = {}) => {
-        assertPermission(plugin.manifest, 'ai:chat')
-        if (!aiTalkService?.chatFromEntrypoint) throw new Error('AI talk service is not available')
-        const message = typeof payload?.message === 'string' ? payload.message.trim() : ''
-        const conversationKey = typeof payload?.conversationKey === 'string' ? payload.conversationKey.trim() : ''
-        if (!message) throw new Error('AI chat message is empty')
-        if (!conversationKey) throw new Error('AI chat conversationKey is required')
-        if (conversationKey.length > 160 || !/^[A-Za-z0-9:_-]+$/.test(conversationKey)) {
-          throw new Error('AI chat conversationKey is invalid')
-        }
-        appendLog({ pluginId: plugin.manifest.id, commandId: `service:${serviceId}`, level: 'info', message: 'Bridge ai.chat invoked' })
-        const result = await aiTalkService.chatFromEntrypoint({
-          message,
-          conversationId: `plugin:${plugin.manifest.id}:service:${serviceId}:${conversationKey}`,
-          entrypoint: plugin.manifest.id === IM_GATEWAY_PLUGIN_ID ? 'im-gateway' : 'plugin-service',
-          requestId: typeof payload?.requestId === 'string' ? payload.requestId.trim().slice(0, 120) : '',
-          signal
-        })
-        return {
-          ok: true,
-          result: {
-            reply: typeof result?.reply === 'string' ? result.reply : '',
-            requestId: typeof result?.requestId === 'string' ? result.requestId.slice(0, 120) : ''
-          }
-        }
-      }
-    }
-  }
 
   const commandBridgeServer = createPluginCommandBridgeServer({
     appendLog,
@@ -825,9 +154,7 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
   ]
 
   const getEnabledMap = () => settingsService.get().plugins?.enabled || {}
-
   const getConfigMap = () => settingsService.get().plugins?.config || {}
-
   const getInstalledMap = () => settingsService.get().plugins?.installed || {}
 
   const normalizeServiceHealthPolicy = (policy = {}) => normalizePluginServiceHealthPolicy(policy, {
@@ -837,7 +164,6 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
   })
 
   const getServiceHealthPolicyMap = () => settingsService.get().plugins?.serviceHealthPolicies || {}
-
   const getPluginServiceHealthPolicy = (pluginId, serviceId) => normalizeServiceHealthPolicy(
     getServiceHealthPolicyMap()?.[pluginId]?.[serviceId]
   )
@@ -861,9 +187,7 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
   // (macOS seatbelt / Linux bwrap) lands, this gate is the only thing standing
   // between an installed declaration plugin and arbitrary code execution.
   const getNativeExecutionApprovalMap = () => settingsService.get().plugins?.nativeExecutionApproved || {}
-
   const isNativeExecutionApproved = (pluginId) => getNativeExecutionApprovalMap()[pluginId] === true
-
   const assertNativeExecutionAllowed = (manifestOrId, approved) => {
     const pluginId = typeof manifestOrId === 'string' ? manifestOrId : manifestOrId?.id
     if ((approved ?? isNativeExecutionApproved(pluginId)) !== true) {
@@ -872,6 +196,15 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
   }
 
   const getPluginSignatureStatus = (manifest) => derivePluginSignatureStatus(manifest, getInstalledMap()[manifest.id])
+  const getPluginDefinition = (pluginId) => getPlugins().find((candidate) => candidate.manifest.id === pluginId) || null
+  const normalizePluginConfig = (schema, config = {}) => normalizePluginServiceConfig(schema, config, coerceConfigValue)
+  const getPluginConfig = (pluginId, schema) => normalizePluginConfig(schema, getConfigMap()[pluginId] || {})
+
+  const assertPermission = (manifest, permission) => {
+    if (!manifest.permissions.includes(permission)) {
+      throw new Error(`Plugin ${manifest.id} does not have ${permission} permission`)
+    }
+  }
 
   const storageStore = createPluginStorageStore({
     settingsService,
@@ -881,58 +214,69 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
   })
   const { getPluginStorageStats, clearStorage } = storageStore
 
-  const normalizePluginConfig = (schema, config = {}) => normalizePluginServiceConfig(schema, config, coerceConfigValue)
-
-  const getPluginConfig = (pluginId, schema) => normalizePluginConfig(schema, getConfigMap()[pluginId] || {})
-
-  const assertPermission = (manifest, permission) => {
-    if (!manifest.permissions.includes(permission)) {
-      throw new Error(`Plugin ${manifest.id} does not have ${permission} permission`)
-    }
-  }
-
-  const runPluginNetworkRequest = async (manifest, payload) => {
-    assertPermission(manifest, 'network')
-    const { url, request } = normalizeNetworkRequest(manifest, payload)
-    const response = await requestPluginNetwork({
-      manifest,
-      url,
-      request,
-      resolveAddress,
-      connect: pluginNetworkConnect,
-      timeoutMs: pluginNetworkTimeoutMs
-    })
-    const text = await readLimitedResponseText(response)
-    return {
-      ok: Boolean(response.ok),
-      status: response.status,
-      url: response.url || url,
-      headers: {
-        'content-type': response.headers?.get?.('content-type') || ''
-      },
-      text
-    }
-  }
-
-  const runPluginAiChat = async (manifest, payload = {}) => {
-    assertPermission(manifest, 'ai:chat')
-    if (!aiService?.chat) throw new Error('AI service is not available')
-    const message = typeof payload === 'string' ? payload : payload.message
-    const conversationId = typeof payload === 'object' && payload?.conversationId
-      ? `plugin:${manifest.id}:${payload.conversationId}`
-      : `plugin:${manifest.id}`
-    return aiService.chat({ message, conversationId })
-  }
-
-  const getPluginDefinition = (pluginId) => getPlugins().find((candidate) => candidate.manifest.id === pluginId) || null
-
   const createRuntimeView = (runtime, serviceEntry = {}) => buildPluginRuntimeView(
     runtime,
     serviceEntry,
     createServiceHealthView
   )
-
   const createSetupRuntimeView = (runtime = {}) => buildPluginSetupRuntimeView(runtime)
+
+  const clearServiceHealthSchedule = (runtime) => clearRuntimeHealthSchedule(runtime, clearServiceHealthTimer)
+
+  const runtimeControl = createPluginRuntimeControl({
+    appendLog,
+    stopServiceProcess: runtimeStopSupport.stopDetachedProcess,
+    forceStopServiceProcess: runtimeStopSupport.forceStopDetachedProcess,
+    stopRuntimeProcessWithFallback: runtimeStopSupport.stopRuntimeProcessWithFallback,
+    clearServiceHealthSchedule,
+    clearTimeoutImpl: clearServiceHealthTimer,
+    serviceStopGracePeriodMs
+  })
+  const {
+    ensureStopWaiter,
+    resolveStopWaiter,
+    clearServiceStopTimer,
+    stopPluginServiceRuntime,
+    stopPluginSetupRuntime,
+    stopPluginCommandRuntime
+  } = runtimeControl
+
+  const serviceRuntimeRegistry = createPluginRuntimeRegistry({
+    runtimeIdKey: 'serviceId',
+    alreadyRunningMessage: 'Plugin service is already running',
+    stopRuntime: stopPluginServiceRuntime
+  })
+  const setupRuntimeRegistry = createPluginRuntimeRegistry({
+    runtimeIdKey: 'setupId',
+    alreadyRunningMessage: 'Plugin setup is already running',
+    stopRuntime: stopPluginSetupRuntime
+  })
+  const commandRuntimeRegistry = createPluginRuntimeRegistry({
+    runtimeIdKey: 'commandId',
+    alreadyRunningMessage: 'Plugin command is already running',
+    stopRuntime: stopPluginCommandRuntime
+  })
+  const createRuntimeRegistryMapView = (registry) => ({
+    get: (runtimeKey) => {
+      const { pluginId, runtimeId } = parsePluginServiceKey(runtimeKey)
+      return registry.getRuntime(pluginId, runtimeId)
+    }
+  })
+  const serviceRuntimes = createRuntimeRegistryMapView(serviceRuntimeRegistry)
+  const setupRuntimes = createRuntimeRegistryMapView(setupRuntimeRegistry)
+  const commandRuntimes = {
+    ...createRuntimeRegistryMapView(commandRuntimeRegistry),
+    set: (_runtimeKey, runtime) => commandRuntimeRegistry.setRuntime(runtime),
+    delete: (runtimeKey) => {
+      const { pluginId, runtimeId } = parsePluginServiceKey(runtimeKey)
+      return commandRuntimeRegistry.deleteRuntime(pluginId, runtimeId)
+    }
+  }
+
+  const getPluginServiceRuntime = (pluginId, serviceId) => serviceRuntimes.get(createPluginServiceKey(pluginId, serviceId))
+  const getPluginSetupRuntime = (pluginId, setupId) => setupRuntimes.get(createPluginServiceKey(pluginId, setupId))
+  const setServiceRuntime = (_pluginId, _serviceId, runtime) => serviceRuntimeRegistry.setRuntime(runtime)
+  const setSetupRuntime = (_pluginId, _setupId, runtime) => setupRuntimeRegistry.setRuntime(runtime)
 
   const decorateEntriesWithRuntime = (manifest) => decoratePluginEntriesWithRuntime({
     manifest,
@@ -960,33 +304,20 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     if (!serviceEntry) throw new Error(`Plugin service not found: ${serviceId}`)
     return serviceEntry
   }
-
   const getSetupEntry = (plugin, setupId) => {
     const setupEntry = (plugin.manifest.entries?.setup || []).find((entry) => entry.id === setupId)
     if (!setupEntry) throw new Error(`Plugin setup entry not found: ${setupId}`)
     return setupEntry
   }
-
   const getCommandEntry = (plugin, commandId) => {
     const commandEntry = (plugin.manifest.entries?.commands || []).find((entry) => entry.id === commandId)
     if (!commandEntry) throw new Error(`Plugin command entry not found: ${commandId}`)
     return commandEntry
   }
 
-  const resolveServiceRuntimeDeclaration = (serviceEntry) => {
-    const override = serviceEntry.platforms?.[process.platform] || {}
-    return {
-      command: override.command || serviceEntry.command,
-      cwd: override.cwd || serviceEntry.cwd || '.'
-    }
-  }
-
   const resolvePluginEntryCwd = createPluginEntryCwdResolver()
-
   const resolveServiceCwd = (manifest, cwd) => resolvePluginEntryCwd(manifest, cwd, 'service')
-
   const resolveSetupCwd = (manifest, cwd) => resolvePluginEntryCwd(manifest, cwd, 'setup')
-
   const resolveCommandCwd = (manifest, cwd) => resolvePluginEntryCwd(manifest, cwd, 'command')
 
   const findPluginForService = (pluginId, { requireEnabled = true } = {}) => {
@@ -997,195 +328,13 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     return plugin
   }
 
-  const getPluginServiceRuntime = (pluginId, serviceId) => serviceRuntimes.get(createPluginServiceKey(pluginId, serviceId))
-
-  const getPluginSetupRuntime = (pluginId, setupId) => setupRuntimes.get(createPluginServiceKey(pluginId, setupId))
-
-  const expireServiceBridgeRuntime = (runtime) => {
-    if (!runtime?.bridgeRuntimeKey) return
-    serviceBridgeRuntimes.delete(runtime.bridgeRuntimeKey)
-    runtime.bridgeRuntimeKey = ''
-    serviceBridgeServer.unrefWhenIdle()
-  }
-
-  const expirePluginServiceBridgeRuntimes = (pluginId) => {
-    for (const runtime of serviceRuntimeRegistry.listRuntimes()) {
-      if (runtime?.pluginId === pluginId) expireServiceBridgeRuntime(runtime)
-    }
-  }
-
-  const setServiceRuntime = (pluginId, serviceId, runtime) => {
-    return serviceRuntimeRegistry.setRuntime(runtime)
-  }
-
-  const setSetupRuntime = (pluginId, setupId, runtime) => {
-    return setupRuntimeRegistry.setRuntime(runtime)
-  }
-
-  const getOrCreateServiceRuntime = (pluginId, serviceId, serviceEntry) => {
-    const existingRuntime = getPluginServiceRuntime(pluginId, serviceId)
-    if (existingRuntime) return existingRuntime
-    return setServiceRuntime(pluginId, serviceId, {
-      pluginId,
-      serviceId,
-      status: 'stopped',
-      pid: 0,
-      startedAt: '',
-      stoppedAt: '',
-      command: '',
-      cwd: '',
-      exitCode: null,
-      signal: '',
-      error: '',
-      child: null,
-      stopTimer: null,
-      healthTimer: null,
-      healthChecking: false,
-      stopGracePeriodMs: Number.isFinite(Number(serviceStopGracePeriodMs)) ? Math.max(0, Number(serviceStopGracePeriodMs)) : PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS,
-      health: createServiceHealthView({}, serviceEntry)
-    })
-  }
-
-  const clearServiceHealthSchedule = (runtime) => clearRuntimeHealthSchedule(runtime, clearServiceHealthTimer)
-
-  const stopServiceProcess = runtimeStopSupport.stopDetachedProcess
-  const forceStopServiceProcess = runtimeStopSupport.forceStopDetachedProcess
-  const stopRuntimeProcessWithFallback = runtimeStopSupport.stopRuntimeProcessWithFallback
-  const runtimeControl = createPluginRuntimeControl({
-    appendLog,
-    stopServiceProcess,
-    forceStopServiceProcess,
-    stopRuntimeProcessWithFallback,
-    clearServiceHealthSchedule,
-    clearTimeoutImpl: clearServiceHealthTimer,
-    serviceStopGracePeriodMs
-  })
-  const {
-    ensureStopWaiter,
-    resolveStopWaiter,
-    clearServiceStopTimer,
-    stopPluginServiceRuntime,
-    stopPluginSetupRuntime,
-    stopPluginCommandRuntime
-  } = runtimeControl
-  const serviceRuntimeRegistry = createPluginRuntimeRegistry({
-    runtimeIdKey: 'serviceId',
-    alreadyRunningMessage: 'Plugin service is already running',
-    stopRuntime: stopPluginServiceRuntime
-  })
-  const setupRuntimeRegistry = createPluginRuntimeRegistry({
-    runtimeIdKey: 'setupId',
-    alreadyRunningMessage: 'Plugin setup is already running',
-    stopRuntime: stopPluginSetupRuntime
-  })
-  const commandRuntimeRegistry = createPluginRuntimeRegistry({
-    runtimeIdKey: 'commandId',
-    alreadyRunningMessage: 'Plugin command is already running',
-    stopRuntime: stopPluginCommandRuntime
-  })
-  const createRuntimeRegistryMapView = (registry) => ({
-    get: (runtimeKey) => {
-      const { pluginId, runtimeId } = parsePluginServiceKey(runtimeKey)
-      return registry.getRuntime(pluginId, runtimeId)
-    }
-  })
-  const serviceRuntimes = createRuntimeRegistryMapView(serviceRuntimeRegistry)
-  const setupRuntimes = createRuntimeRegistryMapView(setupRuntimeRegistry)
-  const commandRuntimes = {
-    get: (runtimeKey) => {
-      const { pluginId, runtimeId } = parsePluginServiceKey(runtimeKey)
-      return commandRuntimeRegistry.getRuntime(pluginId, runtimeId)
-    },
-    set: (_runtimeKey, runtime) => commandRuntimeRegistry.setRuntime(runtime),
-    delete: (runtimeKey) => {
-      const { pluginId, runtimeId } = parsePluginServiceKey(runtimeKey)
-      return commandRuntimeRegistry.deleteRuntime(pluginId, runtimeId)
-    }
-  }
-
-  const {
-    getImGatewaySecretState,
-    assertImGatewayRuntimeMutationAllowed,
-    saveImGatewayTelegramBotToken,
-    clearImGatewayTelegramBotToken,
-    saveImGatewayQqOfficialCredentials,
-    clearImGatewayQqOfficialCredentials,
-    saveImGatewayWecomCredentials,
-    clearImGatewayWecomCredentials,
-    createImGatewayServiceEnv
-  } = createPluginImGatewaySupport({
+  const imGatewaySupport = createPluginImGatewaySupport({
     secretService,
     getPluginServiceRuntime,
     activeServiceStatuses: ACTIVE_SERVICE_STATUSES,
     getPluginConfig,
     appendLog
   })
-
-  const {
-    scheduleServiceHealthCheck,
-    checkServiceHealth
-  } = createPluginHealthMonitor({
-    fetchImpl,
-    healthCheckTimeoutMs,
-    setServiceHealthTimer,
-    clearServiceHealthTimer,
-    findPluginForService,
-    getServiceEntry,
-    getPluginServiceRuntime,
-    getOrCreateServiceRuntime,
-    getPluginServiceHealthPolicy,
-    createRuntimeView,
-    appendLog
-  })
-
-  const stopPluginServices = (pluginId, options = {}) => {
-    expirePluginServiceBridgeRuntimes(pluginId)
-    serviceRuntimeRegistry.stopPlugin(pluginId, options)
-    if (pluginId === AGENT_AWARENESS_PLUGIN_ID) petService.clearIntentSource?.('agent-awareness')
-  }
-
-  const stopPluginSetups = (pluginId, options = {}) => {
-    setupRuntimeRegistry.stopPlugin(pluginId, options)
-  }
-
-  const stopPluginCommands = (pluginId, options = {}) => {
-    commandRuntimeRegistry.stopPlugin(pluginId, options)
-  }
-
-  const stopPluginRuntime = async (pluginId, options = {}) => {
-    if (!pluginId) return { ok: true }
-    const setupWaiters = setupRuntimeRegistry.listRuntimes()
-      .filter((runtime) => runtime?.pluginId === pluginId && ACTIVE_SETUP_STATUSES.has(runtime?.status))
-      .map((runtime) => ensureStopWaiter(runtime))
-      .filter(Boolean)
-    const commandWaiters = commandRuntimeRegistry.listRuntimes()
-      .filter((runtime) => runtime?.pluginId === pluginId && ACTIVE_SETUP_STATUSES.has(runtime?.status))
-      .map((runtime) => ensureStopWaiter(runtime))
-      .filter(Boolean)
-    const serviceWaiters = serviceRuntimeRegistry.listRuntimes()
-      .filter((runtime) => runtime?.pluginId === pluginId && ACTIVE_SERVICE_STATUSES.has(runtime?.status))
-      .map((runtime) => ensureStopWaiter(runtime))
-      .filter(Boolean)
-
-    stopPluginCommands(pluginId, options)
-    stopPluginServices(pluginId, options)
-    stopPluginSetups(pluginId, options)
-
-    const waitForShutdown = Promise.allSettled([
-      ...serviceWaiters,
-      ...setupWaiters,
-      ...commandWaiters
-    ])
-    await Promise.race([
-      waitForShutdown,
-      new Promise((resolve) => {
-        const timeoutId = setTimeout(resolve, PLUGIN_STOP_ALL_TIMEOUT_MS)
-        timeoutId?.unref?.()
-        waitForShutdown.finally(() => clearTimeout(timeoutId))
-      })
-    ])
-    return { ok: true }
-  }
 
   let creatorApprovalEpoch = 0
   const captureCreatorApprovalGuard = (pluginId) => {
@@ -1197,22 +346,294 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
       }
     }
   }
+
+  let runCommandRef = null
+  const bridgeImpl = createPluginBridgeHandlerImplementations({
+    petService,
+    actionService,
+    petPackService,
+    aiTalkService,
+    imageGenerationModelService,
+    videoGenerationModelService,
+    getHatchPetAgentService: () => effectiveHatchPetAgentService,
+    getPluginDefinition,
+    onPetPackActivated,
+    creatorAssetImportSupport,
+    appendLog,
+    runCommand: (...args) => runCommandRef(...args)
+  })
+
+  const createPluginPetBridgeHandlers = (plugin, commandId) => ({
+    context: async () => bridgeImpl.context(plugin, commandId),
+    petSay: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'pet:say')
+      return bridgeImpl.petSay(plugin, commandId, payload)
+    },
+    petAction: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'pet:action')
+      return bridgeImpl.petAction(plugin, commandId, payload)
+    },
+    petEvent: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'pet:event')
+      return bridgeImpl.petEvent(plugin, commandId, payload)
+    },
+    petAttention: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'pet:attention')
+      return bridgeImpl.petAttention(plugin, commandId, payload)
+    }
+  })
+
+  const createPluginBridgeHandlers = (plugin, commandId, bridgeRunId = '', bridgeState = { importedActionIds: new Set() }) => ({
+    ...createPluginPetBridgeHandlers(plugin, commandId),
+    creatorActionsRead: async () => {
+      assertPermission(plugin.manifest, 'actions:read')
+      return bridgeImpl.creatorActionsRead(plugin, commandId)
+    },
+    creatorActionsValidate: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'actions:write')
+      return bridgeImpl.creatorActionsValidate(plugin, commandId, payload)
+    },
+    creatorActionsApply: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'actions:write')
+      return bridgeImpl.creatorActionsApply(plugin, commandId, payload)
+    },
+    creatorTriggerProposalSubmit: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'trigger-proposals:write')
+      return bridgeImpl.creatorTriggerProposalSubmit(plugin, commandId, bridgeRunId, payload)
+    },
+    creatorPackManifestRead: async () => {
+      assertPermission(plugin.manifest, 'pack-manifest:read')
+      return bridgeImpl.creatorPackManifestRead(plugin, commandId)
+    },
+    creatorPackManifestValidate: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'pack-manifest:write')
+      return bridgeImpl.creatorPackManifestValidate(plugin, commandId, payload)
+    },
+    creatorPackManifestApply: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'pack-manifest:write')
+      return bridgeImpl.creatorPackManifestApply(plugin, commandId, payload)
+    },
+    creatorAssetsInspectFrames: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'assets:inspect')
+      return bridgeImpl.creatorAssetsInspectFrames(plugin, commandId, payload)
+    },
+    creatorAssetsImportFrames: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'assets:generate')
+      return bridgeImpl.creatorAssetsImportFrames(plugin, commandId, bridgeState, payload)
+    },
+    creatorAssetsPickFramesInspect: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'assets:inspect')
+      return bridgeImpl.creatorAssetsPickFramesInspect(plugin, commandId, payload)
+    },
+    creatorAssetsPickFramesImport: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'assets:generate')
+      return bridgeImpl.creatorAssetsPickFramesImport(plugin, commandId, bridgeState, payload)
+    },
+    creatorPetPackInspectOutput: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'pet-pack:import')
+      return bridgeImpl.creatorPetPackInspectOutput(plugin, commandId, payload)
+    },
+    creatorPetPackImportOutput: async (payload = {}) => {
+      assertPermission(plugin.manifest, 'pet-pack:import')
+      return bridgeImpl.creatorPetPackImportOutput(plugin, commandId, payload)
+    },
+    creatorModelSettingsRead: async () => {
+      assertPermission(plugin.manifest, 'model:image-generate')
+      return bridgeImpl.creatorModelSettingsRead(plugin, commandId)
+    },
+    creatorModelHealthCheck: async () => {
+      assertPermission(plugin.manifest, 'model:image-generate')
+      return bridgeImpl.creatorModelHealthCheck(plugin, commandId)
+    },
+    creatorModelImageGenerate: async (payload = {}, options = {}) => {
+      assertPermission(plugin.manifest, 'model:image-generate')
+      return bridgeImpl.creatorModelImageGenerate(plugin, commandId, bridgeState, payload, options)
+    },
+    creatorModelVideoGenerate: async (payload = {}, options = {}) => {
+      assertPermission(plugin.manifest, 'model:image-generate')
+      return bridgeImpl.creatorModelVideoGenerate(plugin, commandId, payload, options)
+    },
+    creatorHatchPetPlan: async (payload = {}, options = {}) => {
+      assertPermission(plugin.manifest, 'model:image-generate')
+      return bridgeImpl.creatorHatchPetPlan(plugin, commandId, payload, options)
+    },
+    creatorHatchPetEvaluate: async (payload = {}, options = {}) => {
+      assertPermission(plugin.manifest, 'model:image-generate')
+      return bridgeImpl.creatorHatchPetEvaluate(plugin, commandId, bridgeState, payload, options)
+    }
+  })
+
+  const createPluginServiceBridgeHandlers = (plugin, serviceId) => ({
+    ...createPluginPetBridgeHandlers(plugin, `service:${serviceId}`),
+    creatorRepair: async (payload = {}) => {
+      if (plugin.manifest.id !== CREATOR_STUDIO_PLUGIN_ID || serviceId !== 'studio') {
+        throw new Error(`Plugin ${plugin.manifest.id} does not have Creator Studio repair ownership`)
+      }
+      assertPermission(plugin.manifest, 'model:image-generate')
+      return bridgeImpl.creatorRepair(plugin, serviceId, payload)
+    },
+    aiChat: async (payload = {}, options = {}) => {
+      assertPermission(plugin.manifest, 'ai:chat')
+      return bridgeImpl.aiChat(plugin, serviceId, payload, options)
+    }
+  })
+
+  let healthMonitor = null
+  let stopAgentAwarenessAutostartRef = () => {}
+
+  const serviceLifecycle = createPluginServiceLifecycle({
+    getPlugins,
+    findPluginForService,
+    getServiceEntry,
+    getEnabledMap,
+    assertPluginAllowed,
+    assertNativeExecutionAllowed,
+    readCreatorNativeApproval,
+    captureCreatorApprovalGuard,
+    resolveServiceCwd,
+    getPluginServiceRuntime,
+    setServiceRuntime,
+    serviceRuntimeRegistry,
+    setupRuntimeRegistry,
+    commandRuntimeRegistry,
+    serviceBridgeRuntimes,
+    commandBridgeRuntimes,
+    serviceBridgeServer,
+    commandBridgeServer,
+    createPluginServiceBridgeHandlers,
+    createImGatewayServiceEnv: imGatewaySupport.createImGatewayServiceEnv,
+    scheduleServiceHealthCheck: (...args) => healthMonitor.scheduleServiceHealthCheck(...args),
+    clearServiceHealthSchedule,
+    clearServiceStopTimer,
+    stopPluginServiceRuntime,
+    stopPluginSetupRuntime,
+    stopPluginCommandRuntime,
+    ensureStopWaiter,
+    resolveStopWaiter,
+    createRuntimeView,
+    spawnServiceProcess,
+    petService,
+    appendLog,
+    flushLogStore,
+    stopAgentAwarenessAutostartMonitor: () => stopAgentAwarenessAutostartRef(),
+    serviceStopGracePeriodMs
+  })
+
+  healthMonitor = createPluginHealthMonitor({
+    fetchImpl,
+    healthCheckTimeoutMs,
+    setServiceHealthTimer,
+    clearServiceHealthTimer,
+    findPluginForService,
+    getServiceEntry,
+    getPluginServiceRuntime,
+    getOrCreateServiceRuntime: serviceLifecycle.getOrCreateServiceRuntime,
+    getPluginServiceHealthPolicy,
+    createRuntimeView,
+    appendLog
+  })
+
+  const {
+    maybeAutostartAgentAwareness,
+    pollAgentAwarenessAutostart,
+    ensureAgentAwarenessAutostartMonitor,
+    stopAgentAwarenessAutostartMonitor
+  } = createAgentAwarenessAutostart({
+    probeAgentAwarenessActivity,
+    setAgentAwarenessAutostartTimer,
+    clearAgentAwarenessAutostartTimer,
+    agentAwarenessAutostartIntervalMs,
+    getPluginDefinition,
+    getEnabledMap,
+    isNativeExecutionApproved,
+    getPluginConfig,
+    getPluginServiceRuntime,
+    startService: serviceLifecycle.startService,
+    appendLog
+  })
+  stopAgentAwarenessAutostartRef = stopAgentAwarenessAutostartMonitor
+
+  const { createSdk } = createPluginSdkFactory({
+    storageStore,
+    getPluginConfig,
+    assertPermission,
+    petService,
+    aiService,
+    resolveAddress,
+    pluginNetworkConnect,
+    pluginNetworkTimeoutMs
+  })
+
+  const { attachQueuedTriggerProposal } = createTriggerProposalSupport({ actionService, appendLog })
+
+  const { runCommand } = createPluginCommandExecutor({
+    projectRoot,
+    getPlugins,
+    getEnabledMap,
+    assertPluginAllowed,
+    getPluginConfig,
+    createSdk,
+    readCreatorNativeApproval,
+    captureCreatorApprovalGuard,
+    assertNativeExecutionAllowed,
+    getCommandEntry,
+    resolveCommandCwd,
+    commandRuntimeRegistry,
+    commandRuntimes,
+    commandBridgeRuntimes,
+    commandBridgeServer,
+    createPluginBridgeHandlers,
+    spawnCommandProcess,
+    stopRuntimeProcessWithFallback: runtimeStopSupport.stopRuntimeProcessWithFallback,
+    resolveStopWaiter,
+    appendLog,
+    commandProcessTimeoutMs,
+    getHatchPetAgentService: () => effectiveHatchPetAgentService,
+    videoGenerationModelService,
+    attachQueuedTriggerProposal
+  })
+  runCommandRef = runCommand
+
+  const { runSetup } = createPluginSetupRunner({
+    findPluginForService,
+    assertNativeExecutionAllowed,
+    getSetupEntry,
+    getPluginSetupRuntime,
+    setSetupRuntime,
+    resolveSetupCwd,
+    spawnSetupProcess,
+    stopRuntimeProcessWithFallback: runtimeStopSupport.stopRuntimeProcessWithFallback,
+    resolveStopWaiter,
+    createSetupRuntimeView,
+    appendLog,
+    setupTimeoutMs
+  })
+
+  const { openDashboard } = createPluginDashboardLauncher({
+    getPluginDefinition,
+    assertPluginAllowed,
+    isPluginEnabled: (pluginId) => Boolean(getEnabledMap()[pluginId]),
+    openExternal,
+    getCreatorStudioRepairToken,
+    appendLog
+  })
+
   const revokeCreatorNativeExecution = () => {
     creatorApprovalEpoch += 1
-    stopPluginCommands(CREATOR_STUDIO_PLUGIN_ID, CREATOR_NATIVE_APPROVAL_REVOKED)
-    stopPluginServices(CREATOR_STUDIO_PLUGIN_ID)
-    stopPluginSetups(CREATOR_STUDIO_PLUGIN_ID)
+    serviceLifecycle.stopPluginCommands(CREATOR_STUDIO_PLUGIN_ID, CREATOR_NATIVE_APPROVAL_REVOKED)
+    serviceLifecycle.stopPluginServices(CREATOR_STUDIO_PLUGIN_ID)
+    serviceLifecycle.stopPluginSetups(CREATOR_STUDIO_PLUGIN_ID)
   }
 
   const setEnabled = (pluginId, enabled) => {
     if (enabled) assertPluginAllowed(pluginId)
     if (!enabled) {
-      stopPluginCommands(pluginId)
-      stopPluginServices(pluginId)
-      stopPluginSetups(pluginId)
+      serviceLifecycle.stopPluginCommands(pluginId)
+      serviceLifecycle.stopPluginServices(pluginId)
+      serviceLifecycle.stopPluginSetups(pluginId)
     }
     const settings = settingsService.get()
-    const nextSettings = {
+    settingsService.save({
       ...settings,
       plugins: {
         ...(settings.plugins || {}),
@@ -1221,8 +642,7 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
           [pluginId]: Boolean(enabled)
         }
       }
-    }
-    settingsService.save(nextSettings)
+    })
     appendLog({
       pluginId,
       level: 'info',
@@ -1243,9 +663,9 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     if (!approved && pluginId === CREATOR_STUDIO_PLUGIN_ID) {
       revokeCreatorNativeExecution()
     } else if (!approved) {
-      stopPluginCommands(pluginId)
-      stopPluginServices(pluginId)
-      stopPluginSetups(pluginId)
+      serviceLifecycle.stopPluginCommands(pluginId)
+      serviceLifecycle.stopPluginServices(pluginId)
+      serviceLifecycle.stopPluginSetups(pluginId)
     }
     const settings = settingsService.get()
     settingsService.save({
@@ -1274,7 +694,7 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     if (!plugin) throw new Error(`Plugin not found: ${pluginId}`)
     if (!plugin.configSchema) throw new Error('Plugin does not declare a config schema')
     if (pluginId === IM_GATEWAY_PLUGIN_ID) {
-      assertImGatewayRuntimeMutationAllowed('Stop IM Gateway before changing its configuration')
+      imGatewaySupport.assertImGatewayRuntimeMutationAllowed('Stop IM Gateway before changing its configuration')
     }
     const normalizedConfig = normalizePluginConfig(plugin.configSchema, config)
     const settings = settingsService.get()
@@ -1318,7 +738,7 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     const runtime = getPluginServiceRuntime(pluginId, serviceId)
     if (runtime) {
       clearServiceHealthSchedule(runtime)
-      scheduleServiceHealthCheck(pluginId, serviceId, runtime, serviceEntry)
+      healthMonitor.scheduleServiceHealthCheck(pluginId, serviceId, runtime, serviceEntry)
     }
     appendLog({
       pluginId,
@@ -1329,720 +749,6 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     return listPlugins().find((candidate) => candidate.id === pluginId)
   }
 
-  const getExistingTriggerProposalItem = (proposalId) => {
-    const currentConfig = actionService?.getConfig?.() || actionService?.getPreviewConfig?.() || {}
-    const inbox = Array.isArray(currentConfig.triggerProposalInbox) ? currentConfig.triggerProposalInbox : []
-    return inbox.find((item) => item?.id === proposalId) || null
-  }
-
-  const buildImportedTriggerProposalSubmission = ({ pluginId, commandId, parsedResult, importedActionIds }) => {
-    if (!actionService?.submitTriggerProposal || !isRecord(parsedResult)) return null
-    const candidate = isRecord(parsedResult.triggerProposal) ? parsedResult.triggerProposal : null
-    if (!candidate) return null
-    const type = String(candidate.type || '')
-    if (!TRIGGER_PROPOSAL_TYPES.has(type)) return null
-    const observedActionIds = Array.isArray(importedActionIds) ? importedActionIds.filter(Boolean) : []
-    if (observedActionIds.length < 1) return null
-    const run = isRecord(parsedResult.run) ? parsedResult.run : null
-    const runActionId = typeof run?.importedActionId === 'string' ? run.importedActionId : ''
-    const candidateActionId = typeof candidate.actionId === 'string' ? candidate.actionId : ''
-    const actionId = observedActionIds.includes(candidateActionId)
-      ? candidateActionId
-      : (observedActionIds.includes(runActionId) ? runActionId : (observedActionIds.length === 1 ? observedActionIds[0] : ''))
-    if (!actionId || !observedActionIds.includes(actionId)) return null
-    const runId = typeof run?.runId === 'string' ? run.runId : ''
-    return {
-      id: [
-        'proposal',
-        'auto',
-        toSafeProposalSegment(pluginId),
-        toSafeProposalSegment(commandId),
-        toSafeProposalSegment(runId, 'no-run'),
-        toSafeProposalSegment(type),
-        toSafeProposalSegment(actionId)
-      ].join(':').slice(0, 160),
-      actionId,
-      type,
-      binding: typeof candidate.binding === 'string' ? candidate.binding : '',
-      sourcePluginId: pluginId,
-      sourceRunId: runId,
-      sourceCommandId: commandId,
-      message: typeof candidate.notes === 'string' && candidate.notes
-        ? candidate.notes
-        : (typeof candidate.message === 'string' ? candidate.message : '')
-    }
-  }
-
-  const attachQueuedTriggerProposal = ({ pluginId, commandId, parsedResult, importedActionIds }) => {
-    const submission = buildImportedTriggerProposalSubmission({ pluginId, commandId, parsedResult, importedActionIds })
-    if (!submission) return parsedResult
-    const existingProposal = getExistingTriggerProposalItem(submission.id)
-    const proposal = existingProposal || actionService.submitTriggerProposal(submission).proposal
-    appendLog({
-      pluginId,
-      commandId,
-      level: 'info',
-      message: existingProposal
-        ? `Trigger proposal already queued: ${proposal.id}`
-        : `Trigger proposal queued: ${proposal.id}`
-    })
-    return isRecord(parsedResult)
-      ? { ...parsedResult, proposal }
-      : parsedResult
-  }
-
-  const createSdk = (plugin) => {
-    const manifest = plugin.manifest
-    const registeredCommands = {}
-
-    return {
-      [SDK_REGISTERED_COMMANDS]: () => registeredCommands,
-      config: {
-        get: (key) => {
-          const config = getPluginConfig(manifest.id, plugin.configSchema)
-          return key ? config[key] : { ...config }
-        }
-      },
-      storage: storageStore.createSdkStorage(manifest, assertPermission),
-      pet: {
-        say: async (payload) => {
-          assertPermission(manifest, 'pet:say')
-          const normalizedPayload = typeof payload === 'string' ? { text: payload } : { ...payload }
-          return petService.say({ ...normalizedPayload, source: `plugin:${manifest.id}`, sourceSurface: 'plugin-runtime' })
-        },
-        playAction: async (actionIdOrPayload) => {
-          assertPermission(manifest, 'pet:action')
-          const payload = typeof actionIdOrPayload === 'string'
-            ? { actionId: actionIdOrPayload }
-            : { ...actionIdOrPayload }
-          return petService.playAction({ ...payload, source: `plugin:${manifest.id}` })
-        },
-        setEvent: async (payload) => {
-          assertPermission(manifest, 'pet:event')
-          return petService.setEvent({ ...payload, source: `plugin:${manifest.id}` })
-        }
-      },
-      ai: {
-        chat: async (payload) => runPluginAiChat(manifest, payload)
-      },
-      network: {
-        fetch: async (url, options = {}) => runPluginNetworkRequest(manifest, { url, options })
-      },
-      commands: {
-        register: (command) => {
-          if (!command?.id) throw new Error('Plugin command id is required')
-          if (typeof command.handler !== 'function') throw new Error(`Plugin command handler is required: ${command.id}`)
-          registeredCommands[command.id] = command.handler
-          return command.id
-        }
-      }
-    }
-  }
-
-  const runCommandEntryProcess = async ({ plugin, commandEntry, commandId, payload, config, beforeSpawn, signal }) => {
-    const pluginId = plugin.manifest.id
-    const runtimeKey = createPluginServiceKey(pluginId, commandId)
-    commandRuntimeRegistry.assertNotActive(pluginId, commandId)
-    const bridgeState = {
-      importedActionIds: new Set()
-    }
-    return runPluginCommandEntryProcess({
-      plugin,
-      projectRoot,
-      commandEntry,
-      commandId,
-      payload,
-      config,
-      runtimeKey,
-      commandRuntimes,
-      commandBridgeRuntimes,
-      commandBridgeServer,
-      createPluginBridgeRunId,
-      createPluginBridgeToken,
-      createPluginBridgeKey,
-      createPluginBridgeHandlers: (targetPlugin, targetCommandId, bridgeRunId) => createPluginBridgeHandlers(targetPlugin, targetCommandId, bridgeRunId, bridgeState),
-      createPluginCreatorDirs: ensurePluginCreatorDirs,
-      cloneJsonValue,
-      resolveCommandCwd,
-      beforeSpawn: () => {
-        beforeSpawn?.()
-        commandRuntimeRegistry.assertNotActive(pluginId, commandId)
-        if (pluginId === CREATOR_STUDIO_PLUGIN_ID && commandId === 'retry-action' &&
-          typeof payload?.runId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(payload.runId)) {
-          const retryScope = {
-            runId: payload.runId,
-            actionId: payload.actionId,
-            retryId: `retry-${createPluginBridgeRunId()}`
-          }
-          bridgeState.actionImageRetry = effectiveHatchPetAgentService?.openActionImageRetry?.(retryScope)
-          if (!usesCreatorVideoActionPipeline(videoGenerationModelService?.getConfig?.())) {
-            bridgeState.actionEvaluatorRetry = effectiveHatchPetAgentService?.openActionEvaluatorRetry?.(retryScope)
-          }
-        }
-      },
-      signal,
-      spawnCommandProcess,
-      stopRuntimeProcessWithFallback,
-      resolveStopWaiter,
-      appendLog,
-      commandProcessTimeoutMs,
-      transformParsedResult: (parsedResult) => attachQueuedTriggerProposal({
-        pluginId,
-        commandId,
-        parsedResult,
-        importedActionIds: Array.from(bridgeState.importedActionIds)
-      })
-    })
-  }
-
-  const runCommand = async (pluginId, commandId, payload = {}, { signal } = {}) => {
-    try {
-      signal?.throwIfAborted()
-      const plugin = getPlugins().find((candidate) => candidate.manifest.id === pluginId)
-      if (!plugin) throw new Error(`Plugin not found: ${pluginId}`)
-      assertPluginAllowed(plugin.manifest)
-      if (!getEnabledMap()[pluginId]) throw new Error('Plugin is disabled')
-      appendLog({ pluginId, commandId, level: 'info', message: 'Command started' })
-      let result
-      const sdk = createSdk(plugin)
-      if (typeof plugin.activate === 'function') {
-        const returnedCommands = plugin.activate(sdk) || {}
-        const commands = {
-          ...returnedCommands,
-          ...(sdk[SDK_REGISTERED_COMMANDS]?.() || {})
-        }
-        const handler = commands[commandId]
-        if (typeof handler !== 'function') throw new Error(`Plugin command not found: ${commandId}`)
-        result = await handler(payload)
-      } else if (plugin.mainPath) {
-        result = await runLocalPluginCommand({
-          plugin,
-          sdk,
-          commandId,
-          payload,
-          config: getPluginConfig(plugin.manifest.id, plugin.configSchema)
-        })
-      } else if (plugin.manifest.entries?.commands?.length) {
-        const isCreator = pluginId === CREATOR_STUDIO_PLUGIN_ID
-        const assertCreatorApprovalCurrent = captureCreatorApprovalGuard(pluginId)
-        const approved = isCreator && readCreatorNativeApproval
-          ? (await readCreatorNativeApproval(pluginId)) === true
-          : undefined
-        assertCreatorApprovalCurrent?.()
-        assertNativeExecutionAllowed(plugin.manifest, approved)
-        const commandEntry = getCommandEntry(plugin, commandId)
-        result = await runCommandEntryProcess({
-          plugin,
-          commandEntry,
-          commandId,
-          payload,
-          config: getPluginConfig(plugin.manifest.id, plugin.configSchema),
-          beforeSpawn: assertCreatorApprovalCurrent,
-          signal
-        })
-      } else {
-        throw new Error('Plugin is not runnable')
-      }
-      result = sanitizePluginCommandResultValue(result)
-      appendLog({ pluginId, commandId, level: 'info', message: 'Command completed' })
-      return result
-    } catch (error) {
-      if (signal?.aborted || error?.openpetLogged) throw error
-      const sanitizedMessage = sanitizePluginCommandText(error?.message || 'Command failed')
-      if (error && typeof error === 'object') error.message = sanitizedMessage
-      appendLog({
-        pluginId,
-        commandId,
-        level: 'error',
-        message: sanitizedMessage
-      })
-      throw error
-    }
-  }
-
-  const runSetup = (pluginId, setupId) => {
-    const commandId = `setup:${setupId || ''}`
-    try {
-      const plugin = findPluginForService(pluginId)
-      assertNativeExecutionAllowed(plugin.manifest)
-      const setupEntry = getSetupEntry(plugin, setupId)
-      const existingRuntime = getPluginSetupRuntime(pluginId, setupId)
-      if (ACTIVE_SETUP_STATUSES.has(existingRuntime?.status)) throw new Error('Plugin setup is already running')
-      const { file, args, runAsNode } = resolvePluginProcessLaunch(setupEntry.command)
-      const cwd = resolveSetupCwd(plugin.manifest, setupEntry.cwd)
-      const child = spawnSetupProcess(file, args, {
-        cwd,
-        detached: false,
-        env: createPluginProcessEnv({ runAsNode }),
-        shell: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true
-      })
-      const runtime = setSetupRuntime(pluginId, setupId, {
-        pluginId,
-        setupId,
-        status: 'running',
-        pid: Number(child.pid) || 0,
-        lastRunAt: new Date().toISOString(),
-        exitCode: null,
-        error: '',
-        child,
-        failStop: null,
-        stopCompleted: null,
-        resolveStopCompleted: null
-      })
-
-      appendLog({ pluginId, commandId, level: 'info', message: 'Setup started' })
-
-      return new Promise((resolve, reject) => {
-        let settled = false
-        let timeoutId = null
-        const settle = (callback) => {
-          if (settled) return
-          settled = true
-          if (timeoutId) {
-            clearTimeout(timeoutId)
-            timeoutId = null
-          }
-          callback()
-        }
-        runtime.failStop = (error) => {
-          settle(() => {
-            resolveStopWaiter(runtime)
-            reject(error)
-          })
-        }
-
-        const effectiveTimeoutMs = Number.isFinite(Number(setupEntry?.timeoutMs))
-          ? Math.max(0, Number(setupEntry.timeoutMs))
-          : Number.isFinite(Number(setupTimeoutMs))
-            ? Math.max(0, Number(setupTimeoutMs))
-            : PLUGIN_SETUP_TIMEOUT_MS
-        if (effectiveTimeoutMs > 0) {
-          timeoutId = setTimeout(() => {
-            settle(() => {
-              try {
-                stopRuntimeProcessWithFallback(runtime, 'SIGKILL')
-              } catch (_) {}
-              const timeoutMessage = `Plugin setup timed out after ${effectiveTimeoutMs}ms`
-              runtime.status = 'failed'
-              runtime.error = timeoutMessage
-              runtime.exitCode = null
-              runtime.lastRunAt = new Date().toISOString()
-              resolveStopWaiter(runtime)
-              appendLog({ pluginId, commandId, level: 'error', message: timeoutMessage })
-              reject(new Error(timeoutMessage))
-            })
-          }, effectiveTimeoutMs)
-          timeoutId?.unref?.()
-        }
-
-        child.stdout?.on?.('data', (chunk) => {
-          const message = sanitizePluginCommandText(chunk)
-          if (message) appendLog({ pluginId, commandId, level: 'info', message: `Setup stdout: ${message}`.slice(0, 500), deferSave: true })
-        })
-        child.stderr?.on?.('data', (chunk) => {
-          const message = sanitizePluginCommandText(chunk)
-          if (message) appendLog({ pluginId, commandId, level: 'error', message: `Setup stderr: ${message}`.slice(0, 500), deferSave: true })
-        })
-        child.on?.('error', (error) => {
-          settle(() => {
-            const sanitizedError = sanitizePluginCommandText(error?.message || 'Plugin setup failed')
-            runtime.status = 'failed'
-            runtime.error = sanitizedError
-            runtime.exitCode = null
-            runtime.lastRunAt = new Date().toISOString()
-            resolveStopWaiter(runtime)
-            appendLog({ pluginId, commandId, level: 'error', message: sanitizedError })
-            reject(new Error(sanitizedError))
-          })
-        })
-        child.on?.('exit', (code, signal) => {
-          settle(() => {
-            const exitCode = Number.isFinite(Number(code)) ? Number(code) : null
-            const stopRequested = runtime.status === 'stopping'
-            runtime.status = stopRequested
-              ? 'failed'
-              : (exitCode === 0 && !signal ? 'succeeded' : 'failed')
-            runtime.exitCode = exitCode
-            runtime.error = stopRequested
-              ? 'Setup stopped'
-              : (runtime.status === 'failed' ? (signal ? `Setup exited with signal ${signal}` : `Setup exited with code ${exitCode ?? 'unknown'}`) : '')
-            runtime.lastRunAt = new Date().toISOString()
-            resolveStopWaiter(runtime)
-            appendLog({
-              pluginId,
-              commandId,
-              level: runtime.status === 'failed' ? 'error' : 'info',
-              message: stopRequested ? 'Setup stopped' : (runtime.status === 'failed' ? 'Setup failed' : 'Setup completed')
-            })
-            resolve({
-              ok: true,
-              pluginId,
-              setupId,
-              runtime: createSetupRuntimeView(runtime)
-            })
-          })
-        })
-      })
-    } catch (error) {
-      appendLog({ pluginId, commandId, level: 'error', message: sanitizePluginCommandText(error?.message || 'Setup failed') })
-      throw error
-    }
-  }
-
-  const { openDashboard } = createPluginDashboardLauncher({
-    getPluginDefinition,
-    assertPluginAllowed,
-    isPluginEnabled: (pluginId) => Boolean(getEnabledMap()[pluginId]),
-    openExternal,
-    getCreatorStudioRepairToken,
-    appendLog
-  })
-
-  const startService = (pluginId, serviceId) => {
-    const commandId = `service:${serviceId || ''}`
-    const serviceStartKey = createPluginServiceKey(pluginId, serviceId)
-    const readLiveApproval = pluginId === CREATOR_STUDIO_PLUGIN_ID && readCreatorNativeApproval
-    const assertCreatorApprovalCurrent = captureCreatorApprovalGuard(pluginId)
-    let plugin
-    let serviceEntry
-    let declaration
-    let file
-    let args
-    let runAsNode = false
-    let cwd
-    let existingRuntime
-    try {
-      plugin = findPluginForService(pluginId)
-      if (!readLiveApproval) assertNativeExecutionAllowed(plugin.manifest)
-      serviceEntry = getServiceEntry(plugin, serviceId)
-      existingRuntime = getPluginServiceRuntime(pluginId, serviceId)
-      if (ACTIVE_SERVICE_STATUSES.has(existingRuntime?.status)) throw new Error('Plugin service is already running')
-      if (pendingServiceStarts.has(serviceStartKey)) throw new Error('Plugin service is already running')
-      declaration = resolveServiceRuntimeDeclaration(serviceEntry)
-      ;({ file, args, runAsNode } = resolvePluginProcessLaunch(declaration.command))
-      cwd = resolveServiceCwd(plugin.manifest, declaration.cwd)
-    } catch (error) {
-      appendLog({ pluginId, commandId, level: 'error', message: sanitizePluginCommandText(error?.message || 'Service start failed') })
-      throw error
-    }
-
-    pendingServiceStarts.add(serviceStartKey)
-    return (async () => {
-      let bridgeRuntimeKey = ''
-      try {
-        const approved = readLiveApproval ? (await readLiveApproval(pluginId)) === true : undefined
-        assertCreatorApprovalCurrent?.()
-        if (readLiveApproval) assertNativeExecutionAllowed(plugin.manifest, approved)
-        await serviceBridgeServer.ensureStarted()
-        assertCreatorApprovalCurrent?.()
-        assertPluginAllowed(plugin.manifest)
-        assertNativeExecutionAllowed(plugin.manifest, approved)
-        if (!getEnabledMap()[pluginId]) throw new Error('Plugin is disabled')
-        if (ACTIVE_SERVICE_STATUSES.has(getPluginServiceRuntime(pluginId, serviceId)?.status)) {
-          throw new Error('Plugin service is already running')
-        }
-        const bridgeRunId = createPluginBridgeRunId()
-        const bridgeToken = createPluginBridgeToken()
-        bridgeRuntimeKey = createPluginBridgeKey(pluginId, serviceId, bridgeRunId)
-        const bridgeBaseUrl = serviceBridgeServer.createBridgeBaseUrl({
-          pluginId,
-          runtimeId: serviceId,
-          runId: bridgeRunId
-        })
-        const bridgeHandlers = createPluginServiceBridgeHandlers(plugin, serviceId, bridgeRunId)
-        serviceBridgeRuntimes.set(bridgeRuntimeKey, {
-          pluginId,
-          serviceId,
-          runId: bridgeRunId,
-          token: bridgeToken,
-          status: 'running',
-          logCommandId: commandId,
-          handlers: bridgeHandlers
-        })
-        const serviceDirs = ensurePluginCreatorDirs(plugin.manifest)
-        const child = spawnServiceProcess(file, args, {
-          cwd,
-          detached: true,
-          env: {
-            ...createPluginProcessEnv({ runAsNode }),
-            OPENPET_DATA_DIR: serviceDirs.dataDir,
-            OPENPET_CACHE_DIR: serviceDirs.cacheDir,
-            OPENPET_LOG_DIR: serviceDirs.logDir,
-            ...createAgentAwarenessServiceEnv({ pluginId, serviceId }),
-            OPENPET_SERVICE_BRIDGE_URL: bridgeBaseUrl,
-            OPENPET_SERVICE_BRIDGE_TOKEN: bridgeToken,
-            ...createImGatewayServiceEnv(plugin, serviceId)
-          },
-          shell: false,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: true
-        })
-        const runtime = setServiceRuntime(pluginId, serviceId, {
-          pluginId,
-          serviceId,
-          status: 'running',
-          pid: Number(child.pid) || 0,
-          startedAt: new Date().toISOString(),
-          stoppedAt: '',
-          command: declaration.command,
-          cwd,
-          exitCode: null,
-          signal: '',
-          error: '',
-          child,
-          stopTimer: null,
-          stopCompleted: null,
-          resolveStopCompleted: null,
-          healthTimer: null,
-          healthChecking: false,
-          bridgeRuntimeKey,
-          stopGracePeriodMs: Number.isFinite(Number(serviceStopGracePeriodMs)) ? Math.max(0, Number(serviceStopGracePeriodMs)) : PLUGIN_SERVICE_STOP_GRACE_PERIOD_MS,
-          health: existingRuntime?.health || createServiceHealthView({}, serviceEntry)
-        })
-
-        child.stdout?.on?.('data', (chunk) => {
-          const message = sanitizePluginCommandText(chunk)
-          if (message) appendLog({ pluginId, commandId, level: 'info', message: `Service stdout: ${message}`.slice(0, 500), deferSave: true })
-        })
-        child.stderr?.on?.('data', (chunk) => {
-          const message = sanitizePluginCommandText(chunk)
-          if (message) appendLog({ pluginId, commandId, level: 'error', message: `Service stderr: ${message}`.slice(0, 500), deferSave: true })
-        })
-        child.on?.('error', (error) => {
-          expireServiceBridgeRuntime(runtime)
-          clearServiceHealthSchedule(runtime)
-          runtime.status = 'failed'
-          runtime.error = sanitizePluginCommandText(error?.message || 'Plugin service failed')
-          runtime.stoppedAt = new Date().toISOString()
-          resolveStopWaiter(runtime)
-          appendLog({ pluginId, commandId, level: 'error', message: runtime.error })
-        })
-        child.on?.('exit', (code, signal) => {
-          expireServiceBridgeRuntime(runtime)
-          clearServiceStopTimer(runtime)
-          clearServiceHealthSchedule(runtime)
-          const stoppedByRequest = runtime.status === 'stopping'
-          let forcedStop = false
-          if (runtime.status === 'stopping') {
-            forcedStop = /force kill/i.test(String(runtime.error || ''))
-            const windowsTaskkillExit = process.platform === 'win32' && Number(code) === 1 && !signal
-            runtime.status = forcedStop
-              ? 'failed'
-              : (Number.isFinite(Number(code)) && Number(code) !== 0 && !signal && !windowsTaskkillExit ? 'failed' : 'stopped')
-          } else if (runtime.status === 'running') {
-            runtime.status = code === 0 && !signal ? 'exited' : 'failed'
-          }
-          runtime.exitCode = Number.isFinite(Number(code)) ? Number(code) : null
-          runtime.signal = signal || ''
-          runtime.child = null
-          runtime.stoppedAt = runtime.stoppedAt || new Date().toISOString()
-          resolveStopWaiter(runtime)
-          if (stoppedByRequest) {
-            appendLog({
-              pluginId,
-              commandId,
-              level: runtime.status === 'failed' ? 'error' : 'info',
-              message: runtime.status === 'stopped'
-                ? 'Service stopped'
-                : (forcedStop ? 'Service exited after force stop' : 'Service exited')
-            })
-          } else {
-            appendLog({
-              pluginId,
-              commandId,
-              level: runtime.status === 'failed' ? 'error' : 'info',
-              message: 'Service exited'
-            })
-          }
-        })
-
-        appendLog({ pluginId, commandId, level: 'info', message: 'Service started' })
-        scheduleServiceHealthCheck(pluginId, serviceId, runtime, serviceEntry)
-        return {
-          ok: true,
-          pluginId,
-          serviceId,
-          runtime: createRuntimeView(runtime, serviceEntry)
-        }
-      } catch (error) {
-        if (typeof bridgeRuntimeKey === 'string' && bridgeRuntimeKey) {
-          serviceBridgeRuntimes.delete(bridgeRuntimeKey)
-        }
-        appendLog({ pluginId, commandId, level: 'error', message: sanitizePluginCommandText(error?.message || 'Service start failed') })
-        throw error
-      } finally {
-        pendingServiceStarts.delete(serviceStartKey)
-      }
-    })()
-  }
-
-  const stopService = (pluginId, serviceId) => {
-    const plugin = getPlugins().find((candidate) => candidate.manifest.id === pluginId)
-    if (!plugin) throw new Error(`Plugin not found: ${pluginId}`)
-    const serviceEntry = getServiceEntry(plugin, serviceId)
-    const runtime = getPluginServiceRuntime(pluginId, serviceId)
-    if (!runtime || runtime.status !== 'running') throw new Error('Plugin service is not running')
-    expireServiceBridgeRuntime(runtime)
-    stopPluginServiceRuntime(pluginId, serviceId, runtime)
-    if (isAgentAwarenessHealthTarget({ pluginId, serviceId })) petService.clearIntentSource?.('agent-awareness')
-    return {
-      ok: true,
-      pluginId,
-      serviceId,
-      runtime: createRuntimeView(runtime, serviceEntry)
-    }
-  }
-
-  const maybeAutostartAgentAwareness = async ({
-    pluginId = AGENT_AWARENESS_PLUGIN_ID,
-    serviceId = AGENT_AWARENESS_SERVICE_ID,
-    signalSource = 'codex-rollout',
-    observedAt = ''
-  } = {}) => {
-    if (pluginId !== AGENT_AWARENESS_PLUGIN_ID || serviceId !== AGENT_AWARENESS_SERVICE_ID) {
-      return { started: false, reason: 'not-agent-awareness', signalSource, observedAt }
-    }
-    const plugin = getPluginDefinition(pluginId)
-    if (!plugin) return { started: false, reason: 'plugin-not-found', signalSource, observedAt }
-    if (!getEnabledMap()[pluginId]) return { started: false, reason: 'plugin-disabled', signalSource, observedAt }
-    if (!isNativeExecutionApproved(pluginId)) {
-      return { started: false, reason: 'native-execution-not-approved', signalSource, observedAt }
-    }
-    const config = getPluginConfig(pluginId, plugin.configSchema)
-    if (config.autoStartOnCodexSignal !== true) {
-      return { started: false, reason: 'opt-in-disabled', signalSource, observedAt }
-    }
-    if (ACTIVE_SERVICE_STATUSES.has(getPluginServiceRuntime(pluginId, serviceId)?.status)) {
-      return { started: false, reason: 'already-active', signalSource, observedAt }
-    }
-    await startService(pluginId, serviceId)
-    appendLog({
-      pluginId,
-      commandId: `service:${serviceId}`,
-      level: 'info',
-      message: `Agent Awareness auto-started from ${signalSource}`
-    })
-    return { started: true, reason: 'started', signalSource, observedAt }
-  }
-
-  const pollAgentAwarenessAutostart = async () => {
-    const signal = await Promise.resolve(probeAgentAwarenessActivity({
-      codexHome: resolveCodexSignalHome(),
-      nowMs: () => Date.now()
-    }))
-    if (!signal?.active) {
-      return { started: false, reason: 'no-signal', signalSource: signal?.signalSource || 'codex-rollout', observedAt: signal?.observedAt || '' }
-    }
-    const signalSource = String(signal.signalSource || 'codex-rollout')
-    const observedAt = String(signal.observedAt || '')
-    const signalKey = `${signalSource}:${observedAt}`
-    if (signalKey && signalKey === lastAgentAwarenessSignalKey) {
-      return { started: false, reason: 'signal-already-handled', signalSource, observedAt }
-    }
-    const result = await maybeAutostartAgentAwareness({
-      pluginId: AGENT_AWARENESS_PLUGIN_ID,
-      serviceId: AGENT_AWARENESS_SERVICE_ID,
-      signalSource,
-      observedAt
-    })
-    if (signalKey && (result.started || result.reason === 'already-active')) {
-      lastAgentAwarenessSignalKey = signalKey
-    }
-    return result
-  }
-
-  const ensureAgentAwarenessAutostartMonitor = () => {
-    if (agentAwarenessAutostartTimer || typeof setAgentAwarenessAutostartTimer !== 'function') return
-    agentAwarenessAutostartTimer = setAgentAwarenessAutostartTimer(() => {
-      pollAgentAwarenessAutostart().catch((error) => {
-        appendLog({
-          pluginId: AGENT_AWARENESS_PLUGIN_ID,
-          commandId: `service:${AGENT_AWARENESS_SERVICE_ID}`,
-          level: 'error',
-          message: sanitizePluginCommandText(error?.message || 'Agent Awareness auto-start check failed')
-        })
-      })
-    }, Math.max(1000, Number(agentAwarenessAutostartIntervalMs) || DEFAULT_AGENT_AWARENESS_AUTOSTART_INTERVAL_MS))
-    agentAwarenessAutostartTimer?.unref?.()
-  }
-
-  const getLogs = (filters = {}) => filterLogs(getLogStore(), filters).map((entry) => ({ ...entry }))
-  const getLogPage = (filters = {}) => paginateLogs(getLogs(filters), filters)
-
-  const exportLogEntries = ({ format = 'json', ...filters } = {}) => exportLogs(getLogs(filters), format)
-
-  const clearLogs = () => {
-    if (logFlushTimer) {
-      clearTimeout(logFlushTimer)
-      logFlushTimer = null
-    }
-    logFlushPending = false
-    logStoreCache = null
-    saveLogStore([])
-    return getLogs()
-  }
-
-  const stopAllServices = async () => {
-    if (agentAwarenessAutostartTimer) {
-      clearAgentAwarenessAutostartTimer(agentAwarenessAutostartTimer)
-      agentAwarenessAutostartTimer = null
-    }
-    try {
-      const setupWaiters = setupRuntimeRegistry.listRuntimes()
-        .filter((runtime) => runtime?.status === 'running')
-        .map((runtime) => ensureStopWaiter(runtime))
-        .filter(Boolean)
-      const commandWaiters = commandRuntimeRegistry.listRuntimes()
-        .filter((runtime) => runtime?.status === 'running')
-        .map((runtime) => ensureStopWaiter(runtime))
-        .filter(Boolean)
-
-      for (const runtime of serviceRuntimeRegistry.listRuntimes()) {
-        stopPluginServiceRuntime(runtime.pluginId, runtime.serviceId, runtime, { log: false })
-      }
-      for (const runtime of setupRuntimeRegistry.listRuntimes()) {
-        stopPluginSetupRuntime(runtime.pluginId, runtime.setupId, runtime, { log: false })
-      }
-      for (const runtime of commandRuntimeRegistry.listRuntimes()) {
-        stopPluginCommandRuntime(runtime.pluginId, runtime.commandId, runtime, { log: false })
-      }
-
-      const serviceWaiters = serviceRuntimeRegistry.listRuntimes()
-        .filter((runtime) => runtime?.status === 'stopping' && runtime.stopCompleted instanceof Promise)
-        .map((runtime) => runtime.stopCompleted)
-
-      const waitForShutdown = Promise.allSettled([
-        ...serviceWaiters,
-        ...setupWaiters,
-        ...commandWaiters
-      ])
-
-      // 先等运行时退出、再关桥接服务器：优雅关停中的插件可能还要通过
-      // bridge 落盘最后的状态，提前 close/expire 会让这些请求被拒或 401。
-      await Promise.race([
-        waitForShutdown,
-        new Promise((resolve) => {
-          const timeoutId = setTimeout(resolve, PLUGIN_STOP_ALL_TIMEOUT_MS)
-          timeoutId?.unref?.()
-          waitForShutdown.finally(() => clearTimeout(timeoutId))
-        })
-      ])
-    } finally {
-      for (const runtime of serviceRuntimeRegistry.listRuntimes()) {
-        expireServiceBridgeRuntime(runtime)
-      }
-      flushLogStore()
-      commandBridgeRuntimes.clear()
-      serviceBridgeRuntimes.clear()
-      commandBridgeServer.close()
-      serviceBridgeServer.close()
-    }
-
-    return { ok: true }
-  }
-
   const getPluginCreatorDataDir = (pluginId) => {
     const plugin = getPluginDefinition(pluginId)
     if (!plugin) throw new Error(`Plugin not found: ${pluginId}`)
@@ -2051,31 +757,6 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
 
   const setHatchPetAgentService = (service) => {
     effectiveHatchPetAgentService = service || null
-  }
-
-  const runCreatorSpriteEvaluation = async (payload = {}, { signal } = {}) => {
-    signal?.throwIfAborted()
-    if (!effectiveHatchPetAgentService?.evaluateSprite) throw new Error('Creator hatch-pet evaluation is not available')
-    const plugin = getPluginDefinition(CREATOR_STUDIO_PLUGIN_ID)
-    if (!plugin) throw new Error('Creator Studio plugin is not available')
-    const board = payload.board && typeof payload.board === 'object' ? payload.board : {}
-    const boardPath = resolvePluginDataPath(plugin.manifest, board.relativePath)
-    if (!fs.statSync(boardPath).isFile()) throw new Error('Creator hatch-pet review board must be a file')
-    return {
-      ok: true,
-      result: await effectiveHatchPetAgentService.evaluateSprite({
-        runId: String(payload.runId || ''),
-        scope: String(payload.scope || ''),
-        board: {
-          path: boardPath,
-          relativePath: String(board.relativePath || ''),
-          sha256: String(board.sha256 || ''),
-          regions: Array.isArray(board.regions) ? board.regions : []
-        },
-        qa: payload.qa && typeof payload.qa === 'object' ? payload.qa : {},
-        signal
-      })
-    }
   }
 
   ensureAgentAwarenessAutostartMonitor()
@@ -2089,11 +770,11 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     runCommand,
     runSetup,
     openDashboard,
-    startService,
-    stopService,
-    stopPluginRuntime,
-    checkServiceHealth,
-    stopAllServices,
+    startService: serviceLifecycle.startService,
+    stopService: serviceLifecycle.stopService,
+    stopPluginRuntime: serviceLifecycle.stopPluginRuntime,
+    checkServiceHealth: healthMonitor.checkServiceHealth,
+    stopAllServices: serviceLifecycle.stopAllServices,
     getLogs,
     getLogPage,
     exportLogs: exportLogEntries,
@@ -2105,14 +786,14 @@ const createPluginService = ({ projectRoot = process.cwd(), settingsService, pet
     getPluginDefinition,
     getPluginCreatorDataDir,
     setHatchPetAgentService,
-    runCreatorSpriteEvaluation,
-    getImGatewaySecretState,
-    saveImGatewayTelegramBotToken,
-    clearImGatewayTelegramBotToken,
-    saveImGatewayQqOfficialCredentials,
-    clearImGatewayQqOfficialCredentials,
-    saveImGatewayWecomCredentials,
-    clearImGatewayWecomCredentials
+    runCreatorSpriteEvaluation: bridgeImpl.runCreatorSpriteEvaluation,
+    getImGatewaySecretState: imGatewaySupport.getImGatewaySecretState,
+    saveImGatewayTelegramBotToken: imGatewaySupport.saveImGatewayTelegramBotToken,
+    clearImGatewayTelegramBotToken: imGatewaySupport.clearImGatewayTelegramBotToken,
+    saveImGatewayQqOfficialCredentials: imGatewaySupport.saveImGatewayQqOfficialCredentials,
+    clearImGatewayQqOfficialCredentials: imGatewaySupport.clearImGatewayQqOfficialCredentials,
+    saveImGatewayWecomCredentials: imGatewaySupport.saveImGatewayWecomCredentials,
+    clearImGatewayWecomCredentials: imGatewaySupport.clearImGatewayWecomCredentials
   }
 }
 
