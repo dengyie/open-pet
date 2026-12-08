@@ -1,4 +1,5 @@
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 const { execFileSync, spawn } = require('child_process')
 
@@ -120,7 +121,8 @@ const defaultOrchestratePackagedApp = async ({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   spawnImpl = spawn,
   fsImpl = fs,
-  env = process.env
+  env = process.env,
+  mkdtempSyncImpl
 } = {}) => {
   const stdoutPath = path.join(archiveDir, 'packaged-creator-studio-stdout.txt')
   const stderrPath = path.join(archiveDir, 'packaged-creator-studio-stderr.txt')
@@ -130,21 +132,29 @@ const defaultOrchestratePackagedApp = async ({
     throw new Error(`Packaged app executable not found: ${executable}`)
   }
 
-  const child = spawnImpl(executable, [], {
-    env: {
-      ...env,
-      OPENPET_PACKAGED_CREATOR_STUDIO_EVIDENCE: '1',
-      OPENPET_PACKAGED_CREATOR_STUDIO_OUTPUT: runtimeArtifactPath,
-      OPENPET_PACKAGED_CREATOR_STUDIO_STDOUT: stdoutPath,
-      OPENPET_PACKAGED_CREATOR_STUDIO_STDERR: stderrPath,
-      OPENPET_PACKAGED_CREATOR_STUDIO_APP_PATH: path.basename(appPath || executable),
-      OPENPET_PACKAGED_CREATOR_STUDIO_BACKEND: backend
-    },
-    stdio: 'ignore',
-    detached: false
-  })
+  const explicitUserDataDir = String(env?.OPENPET_USER_DATA_DIR || '').trim()
+  const ownsTempUserDataDir = !explicitUserDataDir
+  const userDataDir = explicitUserDataDir
+    ? path.resolve(explicitUserDataDir)
+    : (mkdtempSyncImpl || fsImpl.mkdtempSync || fs.mkdtempSync)(path.join(os.tmpdir(), 'openpet-creator-studio-user-data-'))
 
+  let child = null
   try {
+    child = spawnImpl(executable, [], {
+      env: {
+        ...env,
+        OPENPET_USER_DATA_DIR: userDataDir,
+        OPENPET_PACKAGED_CREATOR_STUDIO_EVIDENCE: '1',
+        OPENPET_PACKAGED_CREATOR_STUDIO_OUTPUT: runtimeArtifactPath,
+        OPENPET_PACKAGED_CREATOR_STUDIO_STDOUT: stdoutPath,
+        OPENPET_PACKAGED_CREATOR_STUDIO_STDERR: stderrPath,
+        OPENPET_PACKAGED_CREATOR_STUDIO_APP_PATH: path.basename(appPath || executable),
+        OPENPET_PACKAGED_CREATOR_STUDIO_BACKEND: backend
+      },
+      stdio: 'ignore',
+      detached: false
+    })
+
     const runtimeArtifact = await waitForJsonFile(runtimeArtifactPath, timeoutMs, fsImpl)
     return {
       runtimeArtifact,
@@ -155,6 +165,12 @@ const defaultOrchestratePackagedApp = async ({
     }
   } finally {
     if (child?.pid && typeof child.kill === 'function') child.kill()
+    const rmSyncImpl = fsImpl.rmSync || fs.rmSync
+    if (ownsTempUserDataDir && userDataDir && typeof rmSyncImpl === 'function') {
+      try {
+        rmSyncImpl(userDataDir, { recursive: true, force: true })
+      } catch (_) {}
+    }
   }
 }
 
@@ -286,5 +302,6 @@ if (require.main === module) {
 module.exports = {
   createPackagedCreatorStudioEvidenceRun,
   defaultArchiveDir,
+  defaultOrchestratePackagedApp,
   parseArgs
 }

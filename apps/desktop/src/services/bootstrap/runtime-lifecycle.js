@@ -293,6 +293,7 @@ const registerPetWindowLifecycle = ({
   maybeRunPackagedRuntimeSmoke = noop,
   maybeRunPackagedPluginCleanupEvidence = noop,
   maybeRunPackagedCreatorStudioEvidence = noop,
+  ensureCreatorStudioNativeApproval = null,
   maybeRunPackagedCreatorStudioUiE2e = noop,
   maybeRunPackagedCreateUiSmoke = noop
 }) => {
@@ -305,7 +306,11 @@ const registerPetWindowLifecycle = ({
     ))
     maybeRunPackagedRuntimeSmoke({ app, petWindow: activePetWindow, petService, petPackService, petBubbleChatWindowService })
     maybeRunPackagedPluginCleanupEvidence({ app, pluginInstallService, pluginService })
-    maybeRunPackagedCreatorStudioEvidence({ app, pluginService })
+    maybeRunPackagedCreatorStudioEvidence({
+      app,
+      pluginService,
+      ...(ensureCreatorStudioNativeApproval ? { ensureNativeExecutionApproved: ensureCreatorStudioNativeApproval } : {})
+    })
     maybeRunPackagedCreatorStudioUiE2e({
       app,
       pluginService,

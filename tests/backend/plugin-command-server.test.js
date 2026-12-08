@@ -204,7 +204,7 @@ test("video command bridge keeps a pending response alive and retains paid-task 
 		" let text = ''; let beats = 0",
 		" for await (const chunk of response.body) {",
 		"  const part = Buffer.from(chunk).toString(); text += part",
-		`  if (/^\\s+$/.test(part)) fs.writeFileSync(${JSON.stringify(observed)}, JSON.stringify(++beats))`,
+		`  if (/^\\s+$/.test(part)) { ++beats; fs.appendFileSync(${JSON.stringify(observed)}, '1\\n') }`,
 		" }",
 		" console.log(JSON.stringify({ ok: true, observed: JSON.parse(text), beats }))",
 		"})().catch(error => { console.error(error.message); process.exitCode = 1 })",
@@ -216,7 +216,13 @@ test("video command bridge keeps a pending response alive and retains paid-task 
 			config: () => ({}),
 			runtimeDirs: () => ({ dataDir: root, cacheDir: root, logDir: root }),
 			handleCommandCapability: async () => {
-				await eventually(() => fs.existsSync(observed) && JSON.parse(fs.readFileSync(observed, "utf8")) >= 2, { timeoutMs: 1_000 })
+				await eventually(() => {
+					try {
+						return fs.readFileSync(observed, "utf8").trim().split(/\r?\n/).filter(Boolean).length >= 2
+					} catch {
+						return false
+					}
+				}, { timeoutMs: 1_000 })
 				throw Object.assign(new Error("Accepted video cannot be read"), {
 					code: "video_provider_unavailable", retryable: false, taskId: "paid-task-1", stage: "poll", providerTaskStatus: "failed", status: 409, upstreamCode: "safe-code", providerRequestId: "req_123",
 					apiKey: "must-not-cross-the-bridge", arbitrary: { secret: "must-not-cross-the-bridge" },

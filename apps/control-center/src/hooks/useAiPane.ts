@@ -5,61 +5,43 @@ import { aiTalkApi } from '../features/ai/talk-api.ts'
 import { nextPetPackActivationEventId } from '../features/pet-packs/api.ts'
 import { useSse } from './useSse.ts'
 import {
-  cloneAiConfig,
   cloneAiTalkTraceSummary,
   cloneChatMessages,
   cloneImageGenerationConfig,
-  cloneVideoGenerationConfig,
   clonePetChatState,
-  defaultAiConfig,
   defaultImageGenerationConfig,
-  defaultVideoGenerationConfig,
   defaultPetChatState
 } from '../lib/defaults.ts'
 import { messageFromError } from '../lib/errors.ts'
 import {
-  buildProviderConfigSavePayload,
   buildImageGenerationConfigSavePayload,
-  getProviderConfigChanges,
   getImageGenerationConfigChanges,
   hasImageGenerationConfigChanges,
-  hasProviderConfigChanges,
-  normalizeProviderBaseUrl,
-  validateImageProviderConfig,
-  validateProviderConfig
+  validateImageProviderConfig
 } from '../lib/ai-provider-config.ts'
-import {
-  applySavedAiConfigState,
-  applySavedImageGenerationConfigState
-} from '../lib/provider-config-state.ts'
+import { applySavedImageGenerationConfigState } from '../lib/provider-config-state.ts'
 import { formatProviderModelCatalogMeta } from '../lib/provider-model-catalog.ts'
 import { mergeSavedFields, shouldApplySaveResponse } from '../lib/async-save-state.mjs'
 import {
-  buildHatchPetAgentConfigSaveRequest,
   cloneHatchPetAgentConfig,
-  createChatModelDiscoveryFromConnectionTest,
   createImageModelDiscoveryFromHealth,
-  defaultHatchPetAgentConfig,
-  formatConnectionStatus,
   formatImageGenerationHealthStatus,
   formatModelDiscoveryStatus,
   getImageTransparencyCompatibilityHint,
   getMainConversationId
 } from './ai/formatters.ts'
 import { useAiBehaviorActions } from './ai/useAiBehaviorActions.ts'
+import { useAiHatchSettingsActions } from './ai/useAiHatchSettingsActions.ts'
 import { useAiPersonaMemoryActions } from './ai/useAiPersonaMemoryActions.ts'
+import { useAiProviderSettingsActions } from './ai/useAiProviderSettingsActions.ts'
+import { useAiVideoProviderActions } from './ai/useAiVideoProviderActions.ts'
 import type {
-  AiConfigViewState,
-  AiConnectionTestResult,
   ChatMessage,
-  HatchPetAgentCapabilityResult,
   HatchPetAgentConfigView,
-  ImageGenerationHealthCheckResult,
   ImageGenerationConfigViewState,
-  VideoGenerationConfigViewState,
-  ProviderModelDiscoveryResult,
+  ImageGenerationHealthCheckResult,
   PetChatStateViewState,
-  VisionConfigViewState
+  ProviderModelDiscoveryResult
 } from '@openpet/shared/src/openpet-contracts.ts'
 import type { AiPaneProps } from '../panes/AiPane.tsx'
 
@@ -73,37 +55,19 @@ export function useAiPane(activeTab = 'ai') {
     savingOperationCountRef.current = Math.max(0, savingOperationCountRef.current + (nextSaving ? 1 : -1))
     setSavingState(savingOperationCountRef.current > 0)
   }
-  const [config, setConfig] = useState<AiConfigViewState>(defaultAiConfig)
-  const [activeConfig, setActiveConfig] = useState<AiConfigViewState>(defaultAiConfig)
+
+  const [status, setStatus] = useState('')
   const [imageGenerationConfig, setImageGenerationConfig] = useState<ImageGenerationConfigViewState>(defaultImageGenerationConfig)
   const [activeImageGenerationConfig, setActiveImageGenerationConfig] = useState<ImageGenerationConfigViewState>(defaultImageGenerationConfig)
-  const [videoGenerationConfig, setVideoGenerationConfig] = useState<VideoGenerationConfigViewState>(defaultVideoGenerationConfig)
-  const [activeVideoGenerationConfig, setActiveVideoGenerationConfig] = useState<VideoGenerationConfigViewState>(defaultVideoGenerationConfig)
-  const [hatchPetAgentConfig, setHatchPetAgentConfig] = useState<HatchPetAgentConfigView>(defaultHatchPetAgentConfig)
-  const [activeHatchPetAgentConfig, setActiveHatchPetAgentConfig] = useState<HatchPetAgentConfigView>(defaultHatchPetAgentConfig)
-  const [apiKeyDraft, setApiKeyDraft] = useState('')
-  const [visionApiKeyDraft, setVisionApiKeyDraft] = useState('')
   const [imageApiKeyDraft, setImageApiKeyDraft] = useState('')
-  const [videoApiKeyDraft, setVideoApiKeyDraft] = useState('')
-  const [hatchPetAgentApiKeyDraft, setHatchPetAgentApiKeyDraft] = useState('')
-  const [status, setStatus] = useState('')
-  const [connectionStatus, setConnectionStatus] = useState('')
-  const [visionStatus, setVisionStatus] = useState('')
-  const [connectionTestResult, setConnectionTestResult] = useState<AiConnectionTestResult | null>(null)
   const [imageStatus, setImageStatus] = useState('')
   const [imageHealthStatus, setImageHealthStatus] = useState('')
   const [imageHealthResult, setImageHealthResult] = useState<ImageGenerationHealthCheckResult | null>(null)
-  const [hatchPetAgentStatus, setHatchPetAgentStatus] = useState('')
-  const [hatchPetAgentCapabilityResult, setHatchPetAgentCapabilityResult] = useState<HatchPetAgentCapabilityResult | null>(null)
-  const [chatStatus, setChatStatus] = useState('')
-  const [chatModelDiscovery, setChatModelDiscovery] = useState<ProviderModelDiscoveryResult | null>(null)
-  const [chatModelDiscoveryStatus, setChatModelDiscoveryStatus] = useState('')
-  const [visionModelDiscovery, setVisionModelDiscovery] = useState<ProviderModelDiscoveryResult | null>(null)
-  const [visionModelDiscoveryStatus, setVisionModelDiscoveryStatus] = useState('')
   const [imageModelDiscovery, setImageModelDiscovery] = useState<ProviderModelDiscoveryResult | null>(null)
   const [imageModelDiscoveryStatus, setImageModelDiscoveryStatus] = useState('')
-  const [videoModelDiscovery, setVideoModelDiscovery] = useState<ProviderModelDiscoveryResult | null>(null)
-  const [videoModelDiscoveryStatus, setVideoModelDiscoveryStatus] = useState('')
+  const imageSaveRevisionRef = useRef({ submitted: 0, applied: 0 })
+
+  const [chatStatus, setChatStatus] = useState('')
   const [chatDraft, setChatDraft] = useState('')
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
   const [petChatState, setPetChatState] = useState<PetChatStateViewState>(defaultPetChatState)
@@ -111,10 +75,6 @@ export function useAiPane(activeTab = 'ai') {
   const [conversationId, setConversationId] = useState('')
   const [conversationStatus, setConversationStatus] = useState('')
   const [chatting, setChatting] = useState(false)
-  const saveRevisionRef = useRef({ provider: 0, image: 0 })
-  const appliedSaveRevisionRef = useRef({ provider: 0, image: 0 })
-  const behaviorActions = useAiBehaviorActions({ setSaving, setConfig })
-  const personaMemory = useAiPersonaMemoryActions({ setSaving, setStatus })
 
   const applyPetChatState = (state: PetChatStateViewState) => {
     const nextState = clonePetChatState(state)
@@ -126,23 +86,12 @@ export function useAiPane(activeTab = 'ai') {
 
   const loadPetChatState = async () => applyPetChatState(await api.getPetChatState())
 
-  const loadAiConfig = async ({ preserveDraft = false } = {}) => {
-    const nextConfig = cloneAiConfig(await aiHttpApi.getAiConfig())
-    setConfig((current) => applySavedAiConfigState({
-      draftConfig: current,
-      savedConfig: nextConfig,
-      preserveDraft
-    }).config)
-    setActiveConfig(nextConfig)
-    return nextConfig
-  }
-
-  const loadHatchPetAgentConfig = async ({ preserveDraft = false } = {}) => {
-    const nextConfig = cloneHatchPetAgentConfig(await aiHttpApi.getHatchPetAgentConfig())
-    setHatchPetAgentConfig((current) => preserveDraft ? current : nextConfig)
-    setActiveHatchPetAgentConfig(nextConfig)
-    return nextConfig
-  }
+  const providerSettings = useAiProviderSettingsActions({ setSaving, setStatus, loadPetChatState })
+  const behaviorActions = useAiBehaviorActions({ setSaving, setConfig: providerSettings.setConfig })
+  const personaMemory = useAiPersonaMemoryActions({ setSaving, setStatus })
+  const hatchSettings = useAiHatchSettingsActions({ setSaving })
+  const videoSettings = useAiVideoProviderActions({ setSaving, setStatus })
+  const { activeHatchPetAgentConfig } = hatchSettings
 
   const loadImageGenerationConfig = async ({ preserveDraft = false } = {}) => {
     const nextConfig = cloneImageGenerationConfig(await aiTalkApi.getImageConfig())
@@ -152,13 +101,6 @@ export function useAiPane(activeTab = 'ai') {
       preserveDraft
     }).imageGenerationConfig)
     setActiveImageGenerationConfig(nextConfig)
-    return nextConfig
-  }
-
-  const loadVideoGenerationConfig = async ({ preserveDraft = false } = {}) => {
-    const nextConfig = cloneVideoGenerationConfig(await aiTalkApi.getVideoConfig())
-    setVideoGenerationConfig((current) => preserveDraft ? cloneVideoGenerationConfig({ ...current, apiKeyRef: nextConfig.apiKeyRef, hasApiKey: nextConfig.hasApiKey, apiKeyPreview: nextConfig.apiKeyPreview, modelCatalog: nextConfig.modelCatalog }) : nextConfig)
-    setActiveVideoGenerationConfig(nextConfig)
     return nextConfig
   }
 
@@ -246,20 +188,14 @@ export function useAiPane(activeTab = 'ai') {
       aiHttpApi.getAiBehavior()
     ]).then(([loadedConfig, loadedPersonaProfile, loadedMemoryProfile, loadedImageGenerationConfig, loadedVideoGenerationConfig, loadedHatchPetAgentConfig, loadedPetChatState, loadedBehavior]) => {
       if (!mounted) return
-      const nextConfig = cloneAiConfig(loadedConfig)
-      setConfig(nextConfig)
-      setActiveConfig(nextConfig)
+      providerSettings.applyInitialAiConfig(loadedConfig)
       personaMemory.applyPersonaProfile(loadedPersonaProfile)
       personaMemory.applyMemoryProfile(loadedMemoryProfile)
       const nextImageGenerationConfig = cloneImageGenerationConfig(loadedImageGenerationConfig)
       setImageGenerationConfig(nextImageGenerationConfig)
       setActiveImageGenerationConfig(nextImageGenerationConfig)
-      const nextVideoGenerationConfig = cloneVideoGenerationConfig(loadedVideoGenerationConfig)
-      setVideoGenerationConfig(nextVideoGenerationConfig)
-      setActiveVideoGenerationConfig(nextVideoGenerationConfig)
-      const nextHatchPetAgentConfig = cloneHatchPetAgentConfig(loadedHatchPetAgentConfig)
-      setHatchPetAgentConfig(nextHatchPetAgentConfig)
-      setActiveHatchPetAgentConfig(nextHatchPetAgentConfig)
+      videoSettings.applyInitialVideoGenerationConfig(loadedVideoGenerationConfig)
+      hatchSettings.applyInitialHatchPetAgentConfig(loadedHatchPetAgentConfig)
       const nextPetChatState = applyPetChatState(loadedPetChatState)
       behaviorActions.applyBehaviorState(loadedBehavior || loadedConfig?.behavior, { syncConfig: false })
       setLoading(false)
@@ -308,158 +244,8 @@ export function useAiPane(activeTab = 'ai') {
     }
   }, [activeTab])
 
-  const saveProviderConfigDraft = async () => {
-    const submittedConfig = cloneAiConfig(config)
-    const submittedActiveConfig = cloneAiConfig(activeConfig)
-    const revision = ++saveRevisionRef.current.provider
-    const validationError = validateProviderConfig(submittedConfig)
-    if (validationError) throw new Error(validationError)
-    const changedFields = getProviderConfigChanges(submittedConfig, submittedActiveConfig)
-    const savedConfig = cloneAiConfig(await aiHttpApi.saveAiConfig(buildProviderConfigSavePayload(submittedConfig, submittedActiveConfig)))
-    if (!shouldApplySaveResponse(revision, appliedSaveRevisionRef.current.provider)) {
-      return { savedConfig, changedFields, applied: false }
-    }
-    appliedSaveRevisionRef.current.provider = revision
-    setConfig((current) => cloneAiConfig(mergeSavedFields({
-      current,
-      submitted: submittedConfig,
-      saved: savedConfig,
-      fields: ['provider', 'baseUrl', 'model', 'systemPrompt', 'vision']
-    })))
-    setActiveConfig(savedConfig)
-    return { savedConfig, changedFields, applied: true }
-  }
-
-  const saveApiKeyDraft = async () => {
-    const key = apiKeyDraft.trim()
-    if (!key) {
-      if (apiKeyDraft) throw new Error('API Key 不能为空')
-      return null
-    }
-    const result = await aiHttpApi.saveAiApiKey(key)
-    setConfig((current) => ({ ...current, apiKeyRef: result.apiKeyRef, hasApiKey: result.hasApiKey }))
-    setActiveConfig((current) => ({ ...current, apiKeyRef: result.apiKeyRef, hasApiKey: result.hasApiKey }))
-    setApiKeyDraft('')
-    return result
-  }
-
-  const hasUnsavedConfigChanges = hasProviderConfigChanges(config, activeConfig)
-  const hasUnsavedApiKeyDraft = Boolean(apiKeyDraft.trim())
-  const hasUnsavedVisionApiKeyDraft = Boolean(visionApiKeyDraft.trim())
   const hasUnsavedImageGenerationChanges = hasImageGenerationConfigChanges(imageGenerationConfig, activeImageGenerationConfig)
   const hasUnsavedImageApiKeyDraft = Boolean(imageApiKeyDraft.trim())
-  const hatchPetAgentConfigDirty = JSON.stringify(buildHatchPetAgentConfigSaveRequest(hatchPetAgentConfig)) !==
-    JSON.stringify(buildHatchPetAgentConfigSaveRequest(activeHatchPetAgentConfig))
-
-  const onSave = async () => {
-    setSaving(true)
-    setStatus('')
-    setConnectionStatus('保存聊天 Provider 中')
-    try {
-      const { changedFields, applied } = await saveProviderConfigDraft()
-      if (!applied) return
-      await loadPetChatState()
-      setConnectionTestResult(null)
-      setChatModelDiscovery(null)
-      setChatModelDiscoveryStatus('')
-      setVisionModelDiscovery(null)
-      setVisionModelDiscoveryStatus('')
-      setConnectionStatus(changedFields.length ? `AI 配置已保存：${changedFields.join(' / ')}` : 'AI 配置已保存')
-    } catch (error) {
-      setConnectionStatus(messageFromError(error, '保存失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onSaveHatchPetAgentConfig = async () => {
-    setSaving(true)
-    setHatchPetAgentStatus('保存 Hatch Pet Agent 配置中')
-    try {
-      if (hatchPetAgentConfig.configMode === 'override') {
-        if (!hatchPetAgentConfig.provider.trim()) throw new Error('Hatch Pet Agent Provider 不能为空')
-        if (!hatchPetAgentConfig.model.trim()) throw new Error('Hatch Pet Agent Model 不能为空')
-        const parsedBaseUrl = new URL(hatchPetAgentConfig.baseUrl)
-        if (!['http:', 'https:'].includes(parsedBaseUrl.protocol)) {
-          throw new Error('Hatch Pet Agent Base URL 必须使用 HTTP 或 HTTPS')
-        }
-      }
-      const saved = cloneHatchPetAgentConfig(await aiHttpApi.saveHatchPetAgentConfig(
-        buildHatchPetAgentConfigSaveRequest(hatchPetAgentConfig)
-      ))
-      setHatchPetAgentConfig(saved)
-      setActiveHatchPetAgentConfig(saved)
-      setHatchPetAgentCapabilityResult(null)
-      setHatchPetAgentStatus('Hatch Pet Agent 配置已保存')
-    } catch (error) {
-      setHatchPetAgentStatus(messageFromError(error, 'Hatch Pet Agent 配置保存失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onSaveHatchPetAgentApiKey = async () => {
-    const apiKey = hatchPetAgentApiKeyDraft.trim()
-    if (!apiKey) {
-      setHatchPetAgentStatus('Hatch Pet Agent API Key 不能为空')
-      return
-    }
-    setSaving(true)
-    setHatchPetAgentStatus('保存 Hatch Pet Agent API Key 中')
-    try {
-      const result = await aiHttpApi.saveHatchPetAgentApiKey(apiKey)
-      setHatchPetAgentApiKeyDraft('')
-      await loadHatchPetAgentConfig({ preserveDraft: true })
-      setHatchPetAgentConfig((current) => current.configMode === 'override'
-        ? cloneHatchPetAgentConfig({ ...current, hasApiKey: result.hasApiKey })
-        : current)
-      setHatchPetAgentCapabilityResult(null)
-      setHatchPetAgentStatus('Hatch Pet Agent API Key 已保存')
-    } catch (error) {
-      setHatchPetAgentStatus(messageFromError(error, 'Hatch Pet Agent API Key 保存失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onClearHatchPetAgentApiKey = async () => {
-    setSaving(true)
-    setHatchPetAgentStatus('清除 Hatch Pet Agent API Key 中')
-    try {
-      const result = await aiHttpApi.clearHatchPetAgentApiKey()
-      setHatchPetAgentApiKeyDraft('')
-      await loadHatchPetAgentConfig({ preserveDraft: true })
-      setHatchPetAgentConfig((current) => current.configMode === 'override'
-        ? cloneHatchPetAgentConfig({ ...current, hasApiKey: result.hasApiKey })
-        : current)
-      setHatchPetAgentCapabilityResult(null)
-      setHatchPetAgentStatus('Hatch Pet Agent API Key 已清除')
-    } catch (error) {
-      setHatchPetAgentStatus(messageFromError(error, 'Hatch Pet Agent API Key 清除失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onCheckHatchPetAgentCapability = async () => {
-    if (hatchPetAgentConfigDirty || hatchPetAgentApiKeyDraft.trim()) {
-      setHatchPetAgentCapabilityResult(null)
-      setHatchPetAgentStatus('请先保存 Hatch Pet Agent 配置和密钥草稿，再检查 capability。')
-      return
-    }
-    setSaving(true)
-    setHatchPetAgentStatus('检查 Hatch Pet Agent capability 中')
-    setHatchPetAgentCapabilityResult(null)
-    try {
-      const result = await aiTalkApi.checkHatchCapability()
-      setHatchPetAgentCapabilityResult(result)
-      setHatchPetAgentStatus(result.message || (result.ok ? 'Capability supported' : 'Capability unsupported'))
-    } catch (error) {
-      setHatchPetAgentStatus(messageFromError(error, 'Hatch Pet Agent capability 检查失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
 
   const onSaveImageGeneration = async () => {
     setSaving(true)
@@ -469,15 +255,15 @@ export function useAiPane(activeTab = 'ai') {
     try {
       const submittedConfig = cloneImageGenerationConfig(imageGenerationConfig)
       const submittedActiveConfig = cloneImageGenerationConfig(activeImageGenerationConfig)
-      const revision = ++saveRevisionRef.current.image
+      const revision = ++imageSaveRevisionRef.current.submitted
       const validationError = validateImageProviderConfig(submittedConfig)
       if (validationError) throw new Error(validationError)
       const changedFields = getImageGenerationConfigChanges(submittedConfig, submittedActiveConfig)
       const savedConfig = cloneImageGenerationConfig(await aiTalkApi.saveImageConfig(
         buildImageGenerationConfigSavePayload(submittedConfig, submittedActiveConfig)
       ))
-      if (!shouldApplySaveResponse(revision, appliedSaveRevisionRef.current.image)) return
-      appliedSaveRevisionRef.current.image = revision
+      if (!shouldApplySaveResponse(revision, imageSaveRevisionRef.current.applied)) return
+      imageSaveRevisionRef.current.applied = revision
       setImageGenerationConfig((current) => cloneImageGenerationConfig(mergeSavedFields({
         current,
         submitted: submittedConfig,
@@ -494,220 +280,54 @@ export function useAiPane(activeTab = 'ai') {
     }
   }
 
-  const onSaveVideoGeneration = async () => {
-    setSaving(true)
-    setStatus('')
-    try {
-      const next = cloneVideoGenerationConfig(videoGenerationConfig)
-      if (!next.baseUrl.trim() || !next.model.trim()) throw new Error('视频 Provider Base URL 和 Model 不能为空')
-      const saved = cloneVideoGenerationConfig(await aiTalkApi.saveVideoConfig({
-        provider: next.provider,
-        baseUrl: normalizeProviderBaseUrl(next.baseUrl),
-        model: next.model.trim(),
-        timeoutMs: next.timeoutMs,
-        maxConcurrentJobs: next.maxConcurrentJobs
-      }))
-      setVideoGenerationConfig(saved)
-      setActiveVideoGenerationConfig(saved)
-      setVideoModelDiscovery(null)
-      setVideoModelDiscoveryStatus('')
-      setStatus('视频 Provider 配置已保存')
-    } catch (error) {
-      setStatus(messageFromError(error, '视频 Provider 配置保存失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onSaveApiKey = async () => {
-    setSaving(true)
-    setStatus('')
-    setConnectionStatus('保存 API Key 中')
-    try {
-      const result = await saveApiKeyDraft()
-      if (!result) {
-        setConnectionStatus('API Key 未修改')
-      } else {
-        await loadPetChatState()
-        setConnectionTestResult(null)
-        setChatModelDiscovery(null)
-        setChatModelDiscoveryStatus('')
-        setVisionModelDiscovery(null)
-        setVisionModelDiscoveryStatus('')
-        setConnectionStatus(result.updatedAt ? `API Key 已保存 · ${new Date(result.updatedAt).toLocaleString()}` : 'API Key 已保存')
-      }
-    } catch (error) {
-      setConnectionStatus(messageFromError(error, '保存失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onSaveImageGenerationApiKey = async () => {
+  const mutateImageApiKey = async ({
+    successStatus,
+    errorFallback,
+    execute
+  }: {
+    successStatus: string
+    errorFallback: string
+    execute: () => Promise<{ hasApiKey: boolean; apiKeyPreview: string }>
+  }) => {
     setSaving(true)
     setImageStatus('')
     setImageHealthStatus('')
     setImageHealthResult(null)
     try {
+      const result = await execute()
+      const applyKeyResult = (current: ImageGenerationConfigViewState) => cloneImageGenerationConfig({
+        ...current,
+        hasApiKey: result.hasApiKey,
+        apiKeyPreview: result.apiKeyPreview
+      })
+      setImageGenerationConfig(applyKeyResult)
+      setActiveImageGenerationConfig(applyKeyResult)
+      setImageApiKeyDraft('')
+      setImageModelDiscovery(null)
+      setImageModelDiscoveryStatus('')
+      setImageStatus(successStatus)
+    } catch (error) {
+      setImageStatus(messageFromError(error, errorFallback))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const onSaveImageGenerationApiKey = () => mutateImageApiKey({
+    successStatus: '图片 API Key 已保存',
+    errorFallback: '图片 API Key 保存失败',
+    execute: async () => {
       const key = imageApiKeyDraft.trim()
       if (!key) throw new Error('图片 API Key 不能为空')
-      const result = await aiTalkApi.saveImageApiKey(key)
-      const applyKeyResult = (current: ImageGenerationConfigViewState) => cloneImageGenerationConfig({
-        ...current,
-        hasApiKey: result.hasApiKey,
-        apiKeyPreview: result.apiKeyPreview
-      })
-      setImageGenerationConfig(applyKeyResult)
-      setActiveImageGenerationConfig(applyKeyResult)
-      setImageApiKeyDraft('')
-      setImageModelDiscovery(null)
-      setImageModelDiscoveryStatus('')
-      setImageStatus('图片 API Key 已保存')
-    } catch (error) {
-      setImageStatus(messageFromError(error, '图片 API Key 保存失败'))
-    } finally {
-      setSaving(false)
+      return aiTalkApi.saveImageApiKey(key)
     }
-  }
+  })
 
-  const onSaveVideoGenerationApiKey = async () => {
-    setSaving(true)
-    try {
-      const key = videoApiKeyDraft.trim()
-      if (!key) throw new Error('视频 API Key 不能为空')
-      const result = await aiTalkApi.saveVideoApiKey(key)
-      const apply = (current: VideoGenerationConfigViewState) => cloneVideoGenerationConfig({ ...current, hasApiKey: result.hasApiKey, apiKeyPreview: result.apiKeyPreview })
-      setVideoGenerationConfig(apply)
-      setActiveVideoGenerationConfig(apply)
-      setVideoApiKeyDraft('')
-      setVideoModelDiscovery(null)
-      setVideoModelDiscoveryStatus('')
-      setStatus('视频 API Key 已保存')
-    } catch (error) {
-      setStatus(messageFromError(error, '视频 API Key 保存失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onClearVideoGenerationApiKey = async () => {
-    setSaving(true)
-    try {
-      const result = await aiTalkApi.clearVideoApiKey()
-      const apply = (current: VideoGenerationConfigViewState) => cloneVideoGenerationConfig({ ...current, hasApiKey: result.hasApiKey, apiKeyPreview: result.apiKeyPreview })
-      setVideoGenerationConfig(apply)
-      setActiveVideoGenerationConfig(apply)
-      setVideoApiKeyDraft('')
-      setVideoModelDiscovery(null)
-      setVideoModelDiscoveryStatus('')
-      setStatus('视频 API Key 已清除')
-    } catch (error) {
-      setStatus(messageFromError(error, '视频 API Key 清除失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onDiscoverVideoGenerationModels = async () => {
-    if (videoApiKeyDraft.trim()) {
-      setVideoModelDiscoveryStatus('当前视频 API Key 草稿未保存；请先保存密钥后再刷新模型。')
-      return
-    }
-    setSaving(true)
-    setVideoModelDiscoveryStatus('视频模型探测中')
-    try {
-      const result = await aiTalkApi.discoverVideoModels()
-      setVideoModelDiscovery(result)
-      const config = result.ok ? await loadVideoGenerationConfig({ preserveDraft: true }) : activeVideoGenerationConfig
-      setVideoModelDiscoveryStatus(`${result.ok ? `视频 Provider 已发现 ${result.models.length} 个模型` : (result.message || '视频模型探测失败')} ${formatProviderModelCatalogMeta(config.modelCatalog)}`.trim())
-    } catch (error) {
-      setVideoModelDiscovery(null)
-      setVideoModelDiscoveryStatus(messageFromError(error, '视频模型探测失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onSaveVisionApiKey = async () => {
-    setSaving(true)
-    setVisionStatus('保存 Vision API Key 中')
-    try {
-      const key = visionApiKeyDraft.trim()
-      if (!key) throw new Error('Vision API Key 不能为空')
-      const result = await aiHttpApi.saveAiVisionApiKey(key)
-      const applyResult = (current: AiConfigViewState) => cloneAiConfig({
-        ...current,
-        vision: {
-          ...current.vision,
-          apiKeyRef: result.apiKeyRef,
-          hasApiKey: result.hasApiKey,
-          effectiveHasApiKey: current.vision.mode === 'override' ? result.hasApiKey : current.vision.effectiveHasApiKey
-        }
-      })
-      setConfig(applyResult)
-      setActiveConfig(applyResult)
-      setVisionApiKeyDraft('')
-      setVisionModelDiscovery(null)
-      setVisionModelDiscoveryStatus('')
-      setVisionStatus(result.updatedAt ? `Vision API Key 已保存 · ${new Date(result.updatedAt).toLocaleString()}` : 'Vision API Key 已保存')
-    } catch (error) {
-      setVisionStatus(messageFromError(error, 'Vision API Key 保存失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onClearVisionApiKey = async () => {
-    setSaving(true)
-    setVisionStatus('清除 Vision API Key 中')
-    try {
-      const result = await aiHttpApi.clearAiVisionApiKey()
-      const applyResult = (current: AiConfigViewState) => cloneAiConfig({
-        ...current,
-        vision: {
-          ...current.vision,
-          apiKeyRef: result.apiKeyRef,
-          hasApiKey: result.hasApiKey,
-          effectiveHasApiKey: current.vision.mode === 'override' ? result.hasApiKey : current.vision.effectiveHasApiKey
-        }
-      })
-      setConfig(applyResult)
-      setActiveConfig(applyResult)
-      setVisionApiKeyDraft('')
-      setVisionModelDiscovery(null)
-      setVisionModelDiscoveryStatus('')
-      setVisionStatus('Vision API Key 已清除')
-    } catch (error) {
-      setVisionStatus(messageFromError(error, 'Vision API Key 清除失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onClearImageGenerationApiKey = async () => {
-    setSaving(true)
-    setImageStatus('')
-    setImageHealthStatus('')
-    setImageHealthResult(null)
-    try {
-      const result = await aiTalkApi.clearImageApiKey()
-      const applyKeyResult = (current: ImageGenerationConfigViewState) => cloneImageGenerationConfig({
-        ...current,
-        hasApiKey: result.hasApiKey,
-        apiKeyPreview: result.apiKeyPreview
-      })
-      setImageGenerationConfig(applyKeyResult)
-      setActiveImageGenerationConfig(applyKeyResult)
-      setImageApiKeyDraft('')
-      setImageModelDiscovery(null)
-      setImageModelDiscoveryStatus('')
-      setImageStatus('图片 API Key 已清除')
-    } catch (error) {
-      setImageStatus(messageFromError(error, '图片 API Key 清除失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
+  const onClearImageGenerationApiKey = () => mutateImageApiKey({
+    successStatus: '图片 API Key 已清除',
+    errorFallback: '图片 API Key 清除失败',
+    execute: () => aiTalkApi.clearImageApiKey()
+  })
 
   const onCheckImageGenerationHealth = async () => {
     if (hasUnsavedImageGenerationChanges) {
@@ -743,54 +363,6 @@ export function useAiPane(activeTab = 'ai') {
     }
   }
 
-  const onDiscoverAiModels = async () => {
-    if (hasUnsavedConfigChanges || hasUnsavedApiKeyDraft) {
-      setChatModelDiscoveryStatus('当前聊天 Provider 配置有未保存修改；请先保存聊天配置和密钥后再刷新模型。')
-      return
-    }
-    setSaving(true)
-    setChatModelDiscoveryStatus('聊天模型探测中')
-    try {
-      const result = await aiHttpApi.discoverAiModels()
-      const nextActiveConfig = result.ok && result.code === 'ok'
-        ? await loadAiConfig({ preserveDraft: true })
-        : activeConfig
-      setChatModelDiscovery(result)
-      setChatModelDiscoveryStatus(`${formatModelDiscoveryStatus('聊天 Provider', result)} ${formatProviderModelCatalogMeta(nextActiveConfig.modelCatalog)}`.trim())
-    } catch (error) {
-      setChatModelDiscovery(null)
-      setChatModelDiscoveryStatus(messageFromError(error, '聊天模型探测失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onDiscoverVisionModels = async () => {
-    if (config.vision.mode !== 'override') {
-      setVisionModelDiscoveryStatus('当前 Vision 跟随聊天模型；无需单独刷新模型列表。')
-      return
-    }
-    if (hasUnsavedConfigChanges || hasUnsavedVisionApiKeyDraft) {
-      setVisionModelDiscoveryStatus('当前 Vision Provider 配置有未保存修改；请先保存聊天 Provider 和 Vision 密钥后再刷新模型。')
-      return
-    }
-    setSaving(true)
-    setVisionModelDiscoveryStatus('Vision 模型探测中')
-    try {
-      const result = await aiHttpApi.discoverAiVisionModels()
-      const nextActiveConfig = result.ok && result.code === 'ok'
-        ? await loadAiConfig({ preserveDraft: true })
-        : activeConfig
-      setVisionModelDiscovery(result)
-      setVisionModelDiscoveryStatus(`${formatModelDiscoveryStatus('Vision Provider', result)} ${formatProviderModelCatalogMeta(nextActiveConfig.vision.modelCatalog)}`.trim())
-    } catch (error) {
-      setVisionModelDiscovery(null)
-      setVisionModelDiscoveryStatus(messageFromError(error, 'Vision 模型探测失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
   const onDiscoverImageGenerationModels = async () => {
     if (hasUnsavedImageGenerationChanges || imageApiKeyDraft.trim()) {
       setImageModelDiscoveryStatus('当前图片 Provider 配置有未保存修改；请先保存图片配置和密钥后再刷新模型。')
@@ -808,32 +380,6 @@ export function useAiPane(activeTab = 'ai') {
     } catch (error) {
       setImageModelDiscovery(null)
       setImageModelDiscoveryStatus(messageFromError(error, '图片模型探测失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onTest = async () => {
-    setSaving(true)
-    setConnectionStatus('测试中')
-    setConnectionTestResult(null)
-    try {
-      const result = await aiHttpApi.testAiConnection()
-      const nextActiveConfig = result.modelsProbe === 'ok'
-        ? await loadAiConfig({ preserveDraft: true })
-        : activeConfig
-      setConnectionTestResult(result)
-      const discovery = createChatModelDiscoveryFromConnectionTest(result)
-      setChatModelDiscovery(discovery)
-      setChatModelDiscoveryStatus(`${formatModelDiscoveryStatus('聊天 Provider', discovery)} ${formatProviderModelCatalogMeta(nextActiveConfig.modelCatalog)}`.trim())
-      setConnectionStatus(formatConnectionStatus({
-        result,
-        hasUnsavedConfigChanges,
-        hasUnsavedApiKeyDraft
-      }))
-    } catch (error) {
-      setConnectionTestResult(null)
-      setConnectionStatus(messageFromError(error, '连接失败'))
     } finally {
       setSaving(false)
     }
@@ -910,58 +456,72 @@ export function useAiPane(activeTab = 'ai') {
     }
   }
 
+  const onChangeHatchPetAgent = (partial: Partial<HatchPetAgentConfigView>) => {
+    hatchSettings.setHatchPetAgentConfig((current) => cloneHatchPetAgentConfig({
+      ...current,
+      ...partial,
+      ...(partial.configMode === 'override' && current.configMode !== 'override'
+        ? { hasApiKey: activeHatchPetAgentConfig.configMode === 'override' && activeHatchPetAgentConfig.hasApiKey }
+        : {}),
+      budgets: {
+        ...current.budgets,
+        ...(partial.budgets || {})
+      }
+    }))
+  }
+
   const paneProps = {
-    config,
-    activeConfig,
+    config: providerSettings.config,
+    activeConfig: providerSettings.activeConfig,
     imageGenerationConfig,
     activeImageGenerationConfig,
-    videoGenerationConfig,
-    activeVideoGenerationConfig,
-    hatchPetAgentConfig,
+    videoGenerationConfig: videoSettings.videoGenerationConfig,
+    activeVideoGenerationConfig: videoSettings.activeVideoGenerationConfig,
+    hatchPetAgentConfig: hatchSettings.hatchPetAgentConfig,
     activeHatchPetAgentConfig,
-    hatchPetAgentConfigDirty,
-    hatchPetAgentApiKeyDraft,
-    hatchPetAgentStatus,
-    hatchPetAgentCapabilityResult,
+    hatchPetAgentConfigDirty: hatchSettings.hatchPetAgentConfigDirty,
+    hatchPetAgentApiKeyDraft: hatchSettings.hatchPetAgentApiKeyDraft,
+    hatchPetAgentStatus: hatchSettings.hatchPetAgentStatus,
+    hatchPetAgentCapabilityResult: hatchSettings.hatchPetAgentCapabilityResult,
     personaProfile: personaMemory.personaProfile,
     memoryProfile: personaMemory.memoryProfile,
     personaDraft: personaMemory.personaDraft,
-    providerConfigDirty: hasProviderConfigChanges(config, activeConfig),
-    providerConfigChanges: getProviderConfigChanges(config, activeConfig),
-    providerConfigValidationError: validateProviderConfig(config),
-    connectionTestResult,
-    chatModelDiscovery,
-    chatModelDiscoveryStatus,
-    visionModelDiscovery,
-    visionModelDiscoveryStatus,
+    providerConfigDirty: providerSettings.providerConfigDirty,
+    providerConfigChanges: providerSettings.providerConfigChanges,
+    providerConfigValidationError: providerSettings.providerConfigValidationError,
+    connectionTestResult: providerSettings.connectionTestResult,
+    chatModelDiscovery: providerSettings.chatModelDiscovery,
+    chatModelDiscoveryStatus: providerSettings.chatModelDiscoveryStatus,
+    visionModelDiscovery: providerSettings.visionModelDiscovery,
+    visionModelDiscoveryStatus: providerSettings.visionModelDiscoveryStatus,
     imageProviderValidationError: validateImageProviderConfig(imageGenerationConfig),
     imageModelDiscovery,
     imageModelDiscoveryStatus,
-    videoModelDiscovery,
-    videoModelDiscoveryStatus,
+    videoModelDiscovery: videoSettings.videoModelDiscovery,
+    videoModelDiscoveryStatus: videoSettings.videoModelDiscoveryStatus,
     imageTransparencyCompatibilityHint: getImageTransparencyCompatibilityHint(imageGenerationConfig.model),
     saving,
     status,
-    connectionStatus,
-    visionStatus,
+    connectionStatus: providerSettings.connectionStatus,
+    visionStatus: providerSettings.visionStatus,
     imageStatus,
     imageHealthStatus,
     imageHealthResult,
     chatStatus,
-    hasUnsavedConfigChanges,
-    hasUnsavedApiKeyDraft,
-    hasUnsavedVisionApiKeyDraft,
+    hasUnsavedConfigChanges: providerSettings.hasUnsavedConfigChanges,
+    hasUnsavedApiKeyDraft: providerSettings.hasUnsavedApiKeyDraft,
+    hasUnsavedVisionApiKeyDraft: providerSettings.hasUnsavedVisionApiKeyDraft,
     hasUnsavedImageGenerationChanges,
     hasUnsavedImageApiKeyDraft,
-    apiKeyDraft,
-    setApiKeyDraft,
-    visionApiKeyDraft,
-    setVisionApiKeyDraft,
+    apiKeyDraft: providerSettings.apiKeyDraft,
+    setApiKeyDraft: providerSettings.setApiKeyDraft,
+    visionApiKeyDraft: providerSettings.visionApiKeyDraft,
+    setVisionApiKeyDraft: providerSettings.setVisionApiKeyDraft,
     imageApiKeyDraft,
     setImageApiKeyDraft,
-    videoApiKeyDraft,
-    setVideoApiKeyDraft,
-    setHatchPetAgentApiKeyDraft,
+    videoApiKeyDraft: videoSettings.videoApiKeyDraft,
+    setVideoApiKeyDraft: videoSettings.setVideoApiKeyDraft,
+    setHatchPetAgentApiKeyDraft: hatchSettings.setHatchPetAgentApiKeyDraft,
     onChangePersonaDraft: personaMemory.onChangePersonaDraft,
     personaGenerationInstruction: personaMemory.personaGenerationInstruction,
     setPersonaGenerationInstruction: personaMemory.setPersonaGenerationInstruction,
@@ -987,70 +547,40 @@ export function useAiPane(activeTab = 'ai') {
     setReplayDraft: behaviorActions.setReplayDraft,
     setBehaviorRulesText: behaviorActions.setBehaviorRulesText,
     onChangeBehavior: behaviorActions.onChangeBehavior,
-    onChange: (partial: Partial<AiConfigViewState>) => setConfig((current) => ({ ...current, ...partial })),
-    onChangeVision: (partial: Partial<VisionConfigViewState>) => setConfig((current) => {
-      const shouldHydrateFromChat = partial.mode === 'override' && current.vision.mode !== 'override'
-      const baseVision = shouldHydrateFromChat
-        ? {
-            ...current.vision,
-            provider: current.provider,
-            baseUrl: current.baseUrl,
-            model: current.model
-          }
-        : current.vision
-      return cloneAiConfig({
-        ...current,
-        vision: {
-          ...baseVision,
-          ...partial
-        }
-      })
-    }),
+    onChange: providerSettings.onChange,
+    onChangeVision: providerSettings.onChangeVision,
     onChangeImageGeneration: (partial: Partial<ImageGenerationConfigViewState>) => setImageGenerationConfig((current) => cloneImageGenerationConfig({
       ...current,
       ...partial
     })),
-    onChangeVideoGeneration: (partial: Partial<VideoGenerationConfigViewState>) => setVideoGenerationConfig((current) => cloneVideoGenerationConfig({
-      ...current,
-      ...partial
-    })),
-    onChangeHatchPetAgent: (partial: Partial<HatchPetAgentConfigView>) => setHatchPetAgentConfig((current) => cloneHatchPetAgentConfig({
-      ...current,
-      ...partial,
-      ...(partial.configMode === 'override' && current.configMode !== 'override'
-        ? { hasApiKey: activeHatchPetAgentConfig.configMode === 'override' && activeHatchPetAgentConfig.hasApiKey }
-        : {}),
-      budgets: {
-        ...current.budgets,
-        ...(partial.budgets || {})
-      }
-    })),
-    onSave,
-    onSaveHatchPetAgentConfig,
-    onSaveHatchPetAgentApiKey,
-    onClearHatchPetAgentApiKey,
-    onCheckHatchPetAgentCapability,
+    onChangeVideoGeneration: videoSettings.onChangeVideoGeneration,
+    onChangeHatchPetAgent,
+    onSave: providerSettings.onSave,
+    onSaveHatchPetAgentConfig: hatchSettings.onSaveHatchPetAgentConfig,
+    onSaveHatchPetAgentApiKey: hatchSettings.onSaveHatchPetAgentApiKey,
+    onClearHatchPetAgentApiKey: hatchSettings.onClearHatchPetAgentApiKey,
+    onCheckHatchPetAgentCapability: hatchSettings.onCheckHatchPetAgentCapability,
     onSaveImageGeneration,
-    onSaveVideoGeneration,
+    onSaveVideoGeneration: videoSettings.onSaveVideoGeneration,
     onSavePersonaOverride: personaMemory.onSavePersonaOverride,
     onResetPersonaOverride: personaMemory.onResetPersonaOverride,
     onGeneratePersonaDraft: personaMemory.onGeneratePersonaDraft,
     onApplyGeneratedPersonaDraft: personaMemory.onApplyGeneratedPersonaDraft,
     onDismissGeneratedPersonaDraft: personaMemory.onDismissGeneratedPersonaDraft,
     onSaveBehavior: behaviorActions.onSaveBehavior,
-    onSaveApiKey,
-    onSaveVisionApiKey,
-    onClearVisionApiKey,
+    onSaveApiKey: providerSettings.onSaveApiKey,
+    onSaveVisionApiKey: providerSettings.onSaveVisionApiKey,
+    onClearVisionApiKey: providerSettings.onClearVisionApiKey,
     onSaveImageGenerationApiKey,
     onClearImageGenerationApiKey,
-    onSaveVideoGenerationApiKey,
-    onClearVideoGenerationApiKey,
+    onSaveVideoGenerationApiKey: videoSettings.onSaveVideoGenerationApiKey,
+    onClearVideoGenerationApiKey: videoSettings.onClearVideoGenerationApiKey,
     onCheckImageGenerationHealth,
-    onDiscoverAiModels,
-    onDiscoverVisionModels,
+    onDiscoverAiModels: providerSettings.onDiscoverAiModels,
+    onDiscoverVisionModels: providerSettings.onDiscoverVisionModels,
     onDiscoverImageGenerationModels,
-    onDiscoverVideoGenerationModels,
-    onTest,
+    onDiscoverVideoGenerationModels: videoSettings.onDiscoverVideoGenerationModels,
+    onTest: providerSettings.onTest,
     onDryRunBehavior: behaviorActions.onDryRunBehavior,
     onReplayBehaviorDecision: behaviorActions.onReplayBehaviorDecision,
     onChangeTraceDiagnosticsFilters: personaMemory.onChangeTraceDiagnosticsFilters,

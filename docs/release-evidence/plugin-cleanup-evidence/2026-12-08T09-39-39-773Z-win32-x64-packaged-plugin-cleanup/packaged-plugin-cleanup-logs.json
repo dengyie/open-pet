@@ -1,0 +1,162 @@
+[
+  {
+    "id": 20,
+    "timestamp": "2026-12-08T09:39:51.077Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "service:companion",
+    "message": "Service stopped"
+  },
+  {
+    "id": 19,
+    "timestamp": "2026-12-08T09:39:51.072Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "service:companion",
+    "message": "Service stop requested"
+  },
+  {
+    "id": 18,
+    "timestamp": "2026-12-08T09:39:50.880Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "service:companion",
+    "message": "Service started"
+  },
+  {
+    "id": 17,
+    "timestamp": "2026-12-08T09:39:50.858Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "",
+    "message": "Plugin enabled"
+  },
+  {
+    "id": 16,
+    "timestamp": "2026-12-08T09:39:48.253Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "announce",
+    "message": "Command stdout: command fixture heartbeat"
+  },
+  {
+    "id": 15,
+    "timestamp": "2026-12-08T09:39:48.249Z",
+    "level": "error",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "announce",
+    "message": "Plugin command timed out after 5000ms"
+  },
+  {
+    "id": 14,
+    "timestamp": "2026-12-08T09:39:47.155Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "announce",
+    "message": "Command stdout: command fixture heartbeat"
+  },
+  {
+    "id": 13,
+    "timestamp": "2026-12-08T09:39:46.155Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "announce",
+    "message": "Command stdout: command fixture heartbeat"
+  },
+  {
+    "id": 12,
+    "timestamp": "2026-12-08T09:39:45.154Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "announce",
+    "message": "Command stdout: command fixture heartbeat"
+  },
+  {
+    "id": 11,
+    "timestamp": "2026-12-08T09:39:44.140Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "announce",
+    "message": "Command stdout: command fixture heartbeat"
+  },
+  {
+    "id": 10,
+    "timestamp": "2026-12-08T09:39:43.009Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "",
+    "message": "Plugin disabled"
+  },
+  {
+    "id": 9,
+    "timestamp": "2026-12-08T09:39:43.001Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "announce",
+    "message": "Command started"
+  },
+  {
+    "id": 8,
+    "timestamp": "2026-12-08T09:39:42.988Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "",
+    "message": "Plugin enabled"
+  },
+  {
+    "id": 7,
+    "timestamp": "2026-12-08T09:39:42.981Z",
+    "level": "error",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "setup:prepare",
+    "message": "Setup stopped"
+  },
+  {
+    "id": 6,
+    "timestamp": "2026-12-08T09:39:42.964Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "",
+    "message": "Plugin disabled"
+  },
+  {
+    "id": 5,
+    "timestamp": "2026-12-08T09:39:42.956Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "setup:prepare",
+    "message": "Setup stop requested"
+  },
+  {
+    "id": 4,
+    "timestamp": "2026-12-08T09:39:42.600Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "setup:prepare",
+    "message": "Setup started"
+  },
+  {
+    "id": 3,
+    "timestamp": "2026-12-08T09:39:42.574Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "",
+    "message": "Plugin enabled"
+  },
+  {
+    "id": 2,
+    "timestamp": "2026-12-08T09:39:42.562Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "",
+    "message": "Plugin native execution approved"
+  },
+  {
+    "id": 1,
+    "timestamp": "2026-12-08T09:39:42.545Z",
+    "level": "info",
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "commandId": "",
+    "message": "Plugin enabled"
+  }
+]

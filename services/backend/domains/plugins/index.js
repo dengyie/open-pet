@@ -114,9 +114,34 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		return JSON.stringify(entries)
 	}
 	const audit = (level, message, details) => logger?.[level]?.(message, details)
+	const productionRequest = (operation, payload) => {
+		if (typeof bridge?.request !== "function") throw new ApiError("BACKEND_UNAVAILABLE", "Plugin production service is unavailable")
+		return Promise.resolve(bridge.request({ type: "plugin.production.request", operation, ...payload })).then((reply) => {
+			const body = reply?.body ?? reply
+			if (body?.type !== "plugin.production.result") {
+				throw new ApiError("INTERNAL", "Invalid plugin production response")
+			}
+			if (body.requestId !== reply?.id) {
+				throw new ApiError("INTERNAL", "Plugin production response correlation failed")
+			}
+			if (body.ok !== true) {
+				throw new ApiError("BACKEND_UNAVAILABLE", body.error || "Plugin production service failed")
+			}
+			return body.result
+		})
+	}
+	const lifecycleBridge = bridge && typeof bridge.command !== "function" && typeof bridge.request === "function"
+		? Object.assign(Object.create(bridge), {
+			command: ({ plugin, name, args }) => productionRequest("command", {
+				pluginId: plugin.id,
+				command: name,
+				args: args && typeof args === "object" && !Array.isArray(args) ? args : {},
+			}),
+		})
+		: bridge
 	const lifecycle = injectedLifecycle ?? createPluginLifecycle({
 		registry,
-		bridge,
+		bridge: lifecycleBridge,
 		commandServer,
 		processRuntime,
 		processLedger,
@@ -137,26 +162,46 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true })
 		return dirs
 	}
-	const productionRequest = (operation, payload) => {
-		if (typeof bridge?.request !== "function") throw new ApiError("BACKEND_UNAVAILABLE", "Plugin production service is unavailable")
-		return Promise.resolve(bridge.request({ type: "plugin.production.request", operation, ...payload })).then((reply) => {
-			const body = reply?.body ?? reply
-			if (body?.type !== "plugin.production.result") {
-				throw new ApiError("INTERNAL", "Invalid plugin production response")
-			}
-			if (body.requestId !== reply?.id) {
-				throw new ApiError("INTERNAL", "Plugin production response correlation failed")
-			}
-			if (body.ok !== true) {
-				throw new ApiError("BACKEND_UNAVAILABLE", body.error || "Plugin production service failed")
-			}
-			return body.result
-		})
-	}
 	const clearStorage = (id) => productionRequest("storage.clear", { pluginId: id })
 
-	const list = () => registry.list().map((plugin) => ({ ...plugin, runtime: lifecycle.status(plugin.id) }))
-	const get = (id) => ({ ...registry.get(id), runtime: lifecycle.status(id) })
+	const serviceRuntimeOverlay = new Map()
+	const serviceOverlayKey = (pluginId, serviceId) => `${pluginId}:${serviceId}`
+	const recordServiceOverlay = (pluginId, serviceId, patch) => {
+		const key = serviceOverlayKey(pluginId, serviceId)
+		const current = serviceRuntimeOverlay.get(key) ?? {}
+		serviceRuntimeOverlay.set(key, {
+			...current,
+			...(patch.runtime !== undefined ? { runtime: structuredClone(patch.runtime) } : {}),
+			...(patch.healthPolicy !== undefined ? { healthPolicy: structuredClone(patch.healthPolicy) } : {}),
+		})
+	}
+	const clearPluginServiceOverlay = (pluginId) => {
+		const prefix = `${pluginId}:`
+		for (const key of serviceRuntimeOverlay.keys()) {
+			if (key.startsWith(prefix)) serviceRuntimeOverlay.delete(key)
+		}
+	}
+	const applyServiceRuntimeOverlay = (plugin) => {
+		if (!plugin?.entries?.services?.length) return plugin
+		return {
+			...plugin,
+			entries: {
+				...plugin.entries,
+				services: plugin.entries.services.map((service) => {
+					const overlay = serviceRuntimeOverlay.get(serviceOverlayKey(plugin.id, service.id))
+					if (!overlay) return service
+					return {
+						...service,
+						...(overlay.runtime ? { runtime: structuredClone(overlay.runtime) } : {}),
+						...(overlay.healthPolicy ? { healthPolicy: structuredClone(overlay.healthPolicy) } : {}),
+					}
+				}),
+			},
+		}
+	}
+
+	const list = () => registry.list().map((plugin) => applyServiceRuntimeOverlay({ ...plugin, runtime: lifecycle.status(plugin.id) }))
+	const get = (id) => applyServiceRuntimeOverlay({ ...registry.get(id), runtime: lifecycle.status(id) })
 	const inspectManifest = (sourcePath) => publicManifestInspection(inspectPluginManifest(sourcePath))
 	const inspectInstall = async (source, context = {}) => {
 		let selectionId
@@ -224,6 +269,7 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		const current = lifecycle.status(id)
 		if (["starting", "running", "stopping"].includes(current.status)) await lifecycle.stop(id)
 		const result = installer.uninstallPlugin(id, options)
+		clearPluginServiceOverlay(id)
 		audit("info", "Plugin removed", { pluginId: id })
 		publish("plugin.removed", { pluginId: id, at: now() })
 		return result
@@ -251,6 +297,22 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		return result
 	}
 
+	const stop = async (id) => {
+		const result = await lifecycle.stop(id)
+		clearPluginServiceOverlay(id)
+		return result
+	}
+	const setEnabled = (id, enabled) => {
+		const res = lifecycle.setEnabled(id, enabled)
+		if (!enabled) clearPluginServiceOverlay(id)
+		return res && typeof res.then === "function" ? res.then(applyServiceRuntimeOverlay) : applyServiceRuntimeOverlay(res)
+	}
+	const setNativeExecutionApproved = (id, approved) => {
+		const res = lifecycle.setNativeExecutionApproved(id, approved)
+		if (!approved) clearPluginServiceOverlay(id)
+		return res && typeof res.then === "function" ? res.then(applyServiceRuntimeOverlay) : applyServiceRuntimeOverlay(res)
+	}
+
 	return {
 		list,
 		get,
@@ -264,10 +326,10 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		clearInstallSelection: installer.clearPendingSelection,
 		remove,
 		start: lifecycle.start,
-		stop: lifecycle.stop,
+		stop,
 		status: lifecycle.status,
-		setEnabled: lifecycle.setEnabled,
-		setNativeExecutionApproved: lifecycle.setNativeExecutionApproved,
+		setEnabled,
+		setNativeExecutionApproved,
 		commandInput: commandServer?.takeInput,
 		config: registry.config,
 		setConfig: registry.setConfig,
@@ -287,11 +349,32 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		runSetup: (pluginId, setupId) => productionRequest("setup", { pluginId, setupId }),
 		serviceStart: async (pluginId, serviceId) => {
 			if (pluginId === "openpet.creator-studio") lifecycle.assertNativeApproval(pluginId)
-			return productionRequest("service.start", { pluginId, serviceId })
+			const result = await productionRequest("service.start", { pluginId, serviceId })
+			if (result?.runtime) recordServiceOverlay(pluginId, serviceId, { runtime: result.runtime })
+			return result
 		},
-		serviceStop: (pluginId, serviceId) => productionRequest("service.stop", { pluginId, serviceId }),
-		serviceHealth: (pluginId, serviceId) => productionRequest("service.health", { pluginId, serviceId }),
-		saveServiceHealthPolicy: (pluginId, serviceId, policy) => productionRequest("service.health-policy", { pluginId, serviceId, policy }),
+		serviceStop: async (pluginId, serviceId) => {
+			const result = await productionRequest("service.stop", { pluginId, serviceId })
+			recordServiceOverlay(pluginId, serviceId, { runtime: result?.runtime ?? { status: "stopped" } })
+			return result
+		},
+		serviceHealth: async (pluginId, serviceId) => {
+			const result = await productionRequest("service.health", { pluginId, serviceId })
+			if (result?.runtime) {
+				recordServiceOverlay(pluginId, serviceId, { runtime: result.runtime })
+			} else if (result?.health) {
+				const prev = serviceRuntimeOverlay.get(serviceOverlayKey(pluginId, serviceId))?.runtime ?? {}
+				recordServiceOverlay(pluginId, serviceId, { runtime: { ...prev, health: result.health } })
+			}
+			return result
+		},
+		saveServiceHealthPolicy: async (pluginId, serviceId, policy) => {
+			const result = await productionRequest("service.health-policy", { pluginId, serviceId, policy })
+			if (result?.healthPolicy !== undefined || policy !== undefined) {
+				recordServiceOverlay(pluginId, serviceId, { healthPolicy: result?.healthPolicy ?? policy })
+			}
+			return result
+		},
 		getSecretState: () => productionRequest("secret.state", {}),
 		saveSecret: (_id, token) => productionRequest("secret.save", { token }),
 		clearSecret: () => productionRequest("secret.clear", {}),

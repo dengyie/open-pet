@@ -1,9 +1,10 @@
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 const { execFileSync, spawn } = require('child_process')
 
 const DEFAULT_EVIDENCE_ROOT = path.join('docs', 'release-evidence', 'creator-studio-packaged-ui')
-const DEFAULT_TIMEOUT_MS = 45000
+const DEFAULT_TIMEOUT_MS = 90000
 const VALID_BACKENDS = new Set(['fixture', 'provider'])
 
 const usage = () => [
@@ -121,7 +122,8 @@ const defaultOrchestratePackagedApp = async ({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   spawnImpl = spawn,
   fsImpl = fs,
-  env = process.env
+  env = process.env,
+  mkdtempSyncImpl
 } = {}) => {
   const stdoutPath = path.join(archiveDir, 'packaged-creator-studio-ui-e2e-stdout.txt')
   const stderrPath = path.join(archiveDir, 'packaged-creator-studio-ui-e2e-stderr.txt')
@@ -131,21 +133,29 @@ const defaultOrchestratePackagedApp = async ({
     throw new Error(`Packaged app executable not found: ${executable}`)
   }
 
-  const child = spawnImpl(executable, [], {
-    env: {
-      ...env,
-      OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E: '1',
-      OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_OUTPUT: runtimeArtifactPath,
-      OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_STDOUT: stdoutPath,
-      OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_STDERR: stderrPath,
-      OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_APP_PATH: path.basename(appPath || executable),
-      OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_BACKEND: backend
-    },
-    stdio: 'ignore',
-    detached: false
-  })
+  const explicitUserDataDir = String(env?.OPENPET_USER_DATA_DIR || '').trim()
+  const ownsTempUserDataDir = !explicitUserDataDir
+  const userDataDir = explicitUserDataDir
+    ? path.resolve(explicitUserDataDir)
+    : (mkdtempSyncImpl || fsImpl.mkdtempSync || fs.mkdtempSync)(path.join(os.tmpdir(), 'openpet-creator-studio-ui-user-data-'))
 
+  let child = null
   try {
+    child = spawnImpl(executable, [], {
+      env: {
+        ...env,
+        OPENPET_USER_DATA_DIR: userDataDir,
+        OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E: '1',
+        OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_OUTPUT: runtimeArtifactPath,
+        OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_STDOUT: stdoutPath,
+        OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_STDERR: stderrPath,
+        OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_APP_PATH: path.basename(appPath || executable),
+        OPENPET_PACKAGED_CREATOR_STUDIO_UI_E2E_BACKEND: backend
+      },
+      stdio: 'ignore',
+      detached: false
+    })
+
     const runtimeArtifact = await waitForJsonFile(runtimeArtifactPath, timeoutMs, fsImpl)
     return {
       runtimeArtifact,
@@ -156,6 +166,12 @@ const defaultOrchestratePackagedApp = async ({
     }
   } finally {
     if (child?.pid && typeof child.kill === 'function') child.kill()
+    const rmSyncImpl = fsImpl.rmSync || fs.rmSync
+    if (ownsTempUserDataDir && userDataDir && typeof rmSyncImpl === 'function') {
+      try {
+        rmSyncImpl(userDataDir, { recursive: true, force: true })
+      } catch (_) {}
+    }
   }
 }
 

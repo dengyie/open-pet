@@ -20,6 +20,28 @@ const isReadOnlyWriteError = (error) => (
   error?.code === 'EPERM'
 )
 
+/**
+ * Recursively copy a bundled directory without `fs.cpSync`, which fails with ENOENT on
+ * Electron ASAR virtual directories in Node 24 / Electron 42.
+ */
+const copyDirectoryAsarSafe = (sourceDir, targetDir, { deferFileNames = [] } = {}) => {
+  fs.mkdirSync(targetDir, { recursive: true })
+  const deferred = new Set(deferFileNames)
+  const entries = fs.readdirSync(sourceDir)
+  const regularEntries = entries.filter((name) => !deferred.has(name))
+  const deferredEntries = entries.filter((name) => deferred.has(name))
+  for (const name of [...regularEntries, ...deferredEntries]) {
+    const sourcePath = path.join(sourceDir, name)
+    const targetPath = path.join(targetDir, name)
+    const stat = fs.statSync(sourcePath)
+    if (stat.isDirectory()) {
+      copyDirectoryAsarSafe(sourcePath, targetPath)
+    } else if (stat.isFile()) {
+      fs.writeFileSync(targetPath, fs.readFileSync(sourcePath))
+    }
+  }
+}
+
 const createCoreServices = ({
   app,
   projectRoot,
@@ -75,7 +97,7 @@ const createCoreServices = ({
     if (fs.existsSync(targetAnimations)) return legacyOverlayCatDir
     fs.mkdirSync(legacyOverlayCatDir, { recursive: true })
     if (fs.existsSync(path.join(bundledCatDir, 'animations.json'))) {
-      fs.cpSync(bundledCatDir, legacyOverlayCatDir, { recursive: true })
+      copyDirectoryAsarSafe(bundledCatDir, legacyOverlayCatDir, { deferFileNames: ['animations.json'] })
     }
     return legacyOverlayCatDir
   }
@@ -293,5 +315,6 @@ const createCoreServices = ({
 }
 
 module.exports = {
+  copyDirectoryAsarSafe,
   createCoreServices
 }

@@ -596,6 +596,7 @@ export const PLUGIN_PRODUCTION_OPERATIONS = [
   "secret.qq.save",
   "secret.qq.clear",
   "creator.default-flow",
+  "command",
 ] as const
 export type PluginProductionOperation = (typeof PLUGIN_PRODUCTION_OPERATIONS)[number]
 
@@ -611,6 +612,8 @@ export const backendToShellSchema = z.discriminatedUnion("type", [
     pluginId: z.string().min(1).optional(),
     serviceId: z.string().min(1).optional(),
     setupId: z.string().min(1).optional(),
+    command: z.string().min(1).optional(),
+    args: z.record(z.string(), z.unknown()).optional(),
     prompt: z.string().min(1).optional(),
     token: z.string().min(1).optional(),
     credentials: z.record(z.string(), z.unknown()).optional(),
@@ -630,6 +633,7 @@ export const backendToShellSchema = z.discriminatedUnion("type", [
       "secret.qq.save": ["credentials"],
       "secret.qq.clear": [],
       "creator.default-flow": ["prompt"],
+      command: ["pluginId", "command", "args"],
     }[value.operation]
     const allowed = new Set(["type", "operation", ...required])
     for (const key of Object.keys(value)) {

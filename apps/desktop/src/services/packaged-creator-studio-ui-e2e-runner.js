@@ -42,8 +42,8 @@ const parseDashboardCompletionSnapshot = ({
   const normalizedApprovalStatusText = normalizeDashboardText(approvalStatusText)
   const normalizedSnapshotText = normalizeDashboardText(snapshotText)
   const normalizedImportText = normalizeDashboardText(importText)
-  const taskStatusMatch = normalizedSnapshotText.match(/\bTask:\s*([^/]+?)\s*\/\s*Step:/i)
-  const importCommandMatch = normalizedImportText.match(/\bCommand ID:\s*([A-Za-z0-9:_-]+)/i)
+  const taskStatusMatch = normalizedSnapshotText.match(/Task:\s*([^\s/]+?)\s*\/\s*Step:/i)
+  const importCommandMatch = normalizedImportText.match(/Command ID:\s*([A-Za-z0-9:_-]+?)(?=Payload\b|Continue\b|\s|$)/i)
 
   return {
     status: /\bRun approved\./i.test(normalizedApprovalStatusText) ? 'approved' : '',
@@ -190,11 +190,36 @@ const defaultDriveControlCenterBootstrap = async ({
     })()`)
   }
 
+  const nativeApprovalState = await controlCenterWindow.webContents.executeJavaScript(`(() => {
+    const toggle = document.querySelector('[role="switch"][aria-label="Allow native process execution for Creator Studio"]')
+    if (!toggle) return { exists: false, checked: true }
+    return { exists: true, checked: toggle.getAttribute('aria-checked') === 'true' }
+  })()`, true)
+  if (nativeApprovalState.exists && !nativeApprovalState.checked) {
+    await waitForWebContentsCondition(controlCenterWindow, `(() => {
+      const toggle = document.querySelector('[role="switch"][aria-label="Allow native process execution for Creator Studio"]')
+      if (!toggle) return { ok: false, error: 'Creator Studio native execution toggle was not found' }
+      toggle.click()
+      return { ok: true }
+    })()`)
+    await waitForWebContentsCondition(controlCenterWindow, `(() => {
+      const toggle = document.querySelector('[role="switch"][aria-label="Allow native process execution for Creator Studio"]')
+      return toggle?.getAttribute('aria-checked') === 'true'
+        ? { ok: true }
+        : { ok: false, error: 'Creator Studio native execution was not approved in the UI' }
+    })()`)
+  }
+
   const clickPluginRowButton = async (buttonText, errorLabel) => {
     await waitForWebContentsCondition(controlCenterWindow, `(() => {
       const row = [...document.querySelectorAll('.plugin-row')].find((candidate) => candidate.textContent.includes('Creator Studio'))
       if (!row) return { ok: false, error: 'Creator Studio plugin row was not visible' }
-      const button = [...row.querySelectorAll('button')].find((candidate) => candidate.textContent.trim() === ${JSON.stringify(buttonText)})
+      const disclosure = row.querySelector('details.plugin-management-disclosure')
+      if (disclosure && !disclosure.open) disclosure.open = true
+      const button = [...row.querySelectorAll('button')].find((candidate) => (
+        candidate.textContent.trim() === ${JSON.stringify(buttonText)} ||
+        candidate.getAttribute('aria-label') === ${JSON.stringify(buttonText)}
+      ))
       if (!button) return { ok: false, error: ${JSON.stringify(errorLabel)} }
       if (button.disabled) return { ok: false, error: ${JSON.stringify(`${buttonText} button is disabled`)} }
       button.click()
@@ -210,12 +235,22 @@ const defaultDriveControlCenterBootstrap = async ({
       : { ok: false, error: 'Creator Studio service did not reach running state in the UI' }
   })()`)
 
-  await clickPluginRowButton('Check Creator Studio Service Health', 'Check Creator Studio Service Health button was not found')
   await waitForWebContentsCondition(controlCenterWindow, `(() => {
     const row = [...document.querySelectorAll('.plugin-row')].find((candidate) => candidate.textContent.includes('Creator Studio'))
-    return row && row.textContent.includes('Health: healthy')
-      ? { ok: true }
-      : { ok: false, error: 'Creator Studio service health did not become healthy in the UI' }
+    if (!row) return { ok: false, error: 'Creator Studio plugin row was not visible' }
+    const disclosure = row.querySelector('details.plugin-management-disclosure')
+    if (disclosure && !disclosure.open) disclosure.open = true
+    const button = [...row.querySelectorAll('button')].find((candidate) => (
+      candidate.textContent.trim() === 'Check Creator Studio Service Health' ||
+      candidate.getAttribute('aria-label') === 'Check Creator Studio Service Health'
+    ))
+    if (row.textContent.includes('Health: healthy') && button && !button.disabled) return { ok: true }
+    const now = Date.now()
+    if (button && !button.disabled && now - (window.__openpetLastHealthClickAt || 0) >= 450) {
+      window.__openpetLastHealthClickAt = now
+      button.click()
+    }
+    return { ok: false, error: 'Creator Studio service health did not become healthy in the UI' }
   })()`)
 
   const dashboardEntry = findEntryById((pluginService.listPlugins?.() || []).find((candidate) => candidate?.id === pluginId)?.entries?.dashboards, dashboardId)
@@ -352,9 +387,9 @@ const defaultDriveDashboard = async ({
   })()`)
 
   const runState = await dashboardWindow.webContents.executeJavaScript(`(() => {
-    const approvalStatusText = document.getElementById('status-line')?.textContent || ''
-    const snapshotText = document.getElementById('run-snapshot-panel')?.textContent || ''
-    const importText = document.getElementById('import-handoff-panel')?.textContent || ''
+    const approvalStatusText = document.getElementById('status-line')?.innerText || document.getElementById('status-line')?.textContent || ''
+    const snapshotText = document.getElementById('run-snapshot-panel')?.innerText || document.getElementById('run-snapshot-panel')?.textContent || ''
+    const importText = document.getElementById('import-handoff-panel')?.innerText || document.getElementById('import-handoff-panel')?.textContent || ''
     return {
       approvalStatusText,
       snapshotText,
@@ -392,9 +427,18 @@ const defaultDriveControlCenterImport = async ({
   if (!runId) throw new Error('Run ID is required for import flow')
 
   await waitForWebContentsCondition(controlCenterWindow, `(() => {
-    const input = document.getElementById(${JSON.stringify(`plugin-command-payload-${pluginId}`)})
+    const row = [...document.querySelectorAll('.plugin-row')].find((candidate) => candidate.textContent.includes('Creator Studio'))
+    const disclosure = row?.querySelector('details.plugin-management-disclosure')
+    if (disclosure && !disclosure.open) disclosure.open = true
+    const input = document.getElementById(${JSON.stringify(`plugin-command-payload-${pluginId}`)}) ||
+      row?.querySelector('input[aria-label="可选命令 Payload JSON"]')
     if (!input) return { ok: false, error: 'Creator Studio command payload input was not found' }
-    input.value = ${JSON.stringify(JSON.stringify({ runId }))}
+    const payloadJson = ${JSON.stringify(JSON.stringify({ runId }))}
+    const previousValue = input.value
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    if (nativeSetter) nativeSetter.call(input, payloadJson)
+    else input.value = payloadJson
+    if (input._valueTracker) input._valueTracker.setValue(previousValue)
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.dispatchEvent(new Event('change', { bubbles: true }))
     return { ok: true }
@@ -403,6 +447,8 @@ const defaultDriveControlCenterImport = async ({
   await waitForWebContentsCondition(controlCenterWindow, `(() => {
     const row = [...document.querySelectorAll('.plugin-row')].find((candidate) => candidate.textContent.includes('Creator Studio'))
     if (!row) return { ok: false, error: 'Creator Studio plugin row was not visible during import' }
+    const disclosure = row.querySelector('details.plugin-management-disclosure')
+    if (disclosure && !disclosure.open) disclosure.open = true
     const button = [...row.querySelectorAll('button')].find((candidate) => candidate.textContent.trim() === 'Import Approved Action')
     if (!button) return { ok: false, error: 'Import Approved Action button was not found' }
     if (button.disabled) return { ok: false, error: 'Import Approved Action button is disabled' }
@@ -410,14 +456,43 @@ const defaultDriveControlCenterImport = async ({
     return { ok: true }
   })()`)
 
-  const importState = await waitForWebContentsCondition(controlCenterWindow, `(() => {
+  const importState = await waitForWebContentsCondition(controlCenterWindow, `(async () => {
     const row = [...document.querySelectorAll('.plugin-row')].find((candidate) => candidate.textContent.includes('Creator Studio'))
     const status = document.querySelector('.status-line')?.textContent || ''
     const text = row?.textContent || ''
-    if (!status.includes('Imported action') || !text.includes('import-approved-action')) {
-      return { ok: false, error: 'Creator Studio import command has not completed in the Control Center yet' }
+    if (status.includes('Imported action') && text.includes('import-approved-action')) {
+      return { ok: true, text, status }
     }
-    return { ok: true, text, status }
+    const queuedMatch = status.match(/任务已排队：([A-Za-z0-9.:_-]+)/)
+    if (queuedMatch) {
+      const backend = window.openpetBackend?.getBackend?.()
+      if (backend?.baseUrl) {
+        const rawBase = String(backend.baseUrl).replace(/[/]+$/, '')
+        const apiBase = rawBase.endsWith('/api/v1') ? rawBase : (rawBase + '/api/v1')
+        const authToken = backend.sessionToken || backend.token
+        const headers = authToken ? { Authorization: 'Bearer ' + authToken } : {}
+        const response = await fetch(apiBase + '/jobs/' + encodeURIComponent(queuedMatch[1]), { headers })
+        if (response.ok) {
+          const payload = await response.json()
+          const job = payload?.data || payload?.job || payload
+          if (job?.status === 'failed' || job?.status === 'canceled') {
+            return { ok: false, error: job?.error?.message || 'Creator Studio import job failed' }
+          }
+          if (job?.status === 'succeeded') {
+            const cmdResult = job.result?.result || job.result || {}
+            const proposal = cmdResult.triggerProposalSubmission?.proposal || cmdResult.triggerProposal || {}
+            return {
+              ok: true,
+              text,
+              status: cmdResult.message || status,
+              importedActionId: String(cmdResult.run?.importedActionId || cmdResult.imported?.actionId || ''),
+              triggerProposalSummary: proposal?.id ? ('已提交 · ' + proposal.id) : String(proposal?.type || '')
+            }
+          }
+        }
+      }
+    }
+    return { ok: false, error: 'Creator Studio import command has not completed in the Control Center yet' }
   })()`, DEFAULT_TIMEOUT_MS * 2)
 
   const importedActionMatch = importState.text.match(/已导入动作\s*([A-Za-z0-9:_-]+)/)
@@ -426,8 +501,8 @@ const defaultDriveControlCenterImport = async ({
     importRequested: true,
     importCommandId,
     importOk: true,
-    importedActionId: importedActionMatch ? importedActionMatch[1] : '',
-    triggerProposalSummary: triggerProposalMatch ? triggerProposalMatch[1].trim() : ''
+    importedActionId: importState.importedActionId || (importedActionMatch ? importedActionMatch[1] : ''),
+    triggerProposalSummary: importState.triggerProposalSummary || (triggerProposalMatch ? triggerProposalMatch[1].trim() : '')
   }
 }
 

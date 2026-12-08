@@ -58,6 +58,7 @@ const installAndEnablePlugin = async ({ pluginInstallService, pluginService, plu
   const review = await pluginInstallService.inspectPluginPackage(pluginSource)
   const installed = pluginInstallService.installPlugin(review.selectionId)
   pluginService.setEnabled(installed.pluginId, true)
+  pluginService.setNativeExecutionApproved?.(installed.pluginId, true)
   return installed.pluginId
 }
 

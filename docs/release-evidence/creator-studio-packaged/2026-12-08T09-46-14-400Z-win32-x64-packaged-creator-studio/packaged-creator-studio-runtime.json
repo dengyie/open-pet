@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-08T09:46:14.989Z",
+  "pluginId": "openpet.creator-studio",
+  "hostApp": "OpenPet.exe",
+  "pluginFound": true,
+  "pluginEnabledBefore": true,
+  "dashboard": {
+    "present": true,
+    "id": "main",
+    "title": "Creator Studio",
+    "url": "http://127.0.0.1:8794"
+  },
+  "service": {
+    "present": true,
+    "id": "studio",
+    "title": "Creator Studio Service",
+    "startRequested": true,
+    "stopRequested": true,
+    "healthOk": true,
+    "healthStatus": "healthy",
+    "statusBeforeStart": "stopped",
+    "statusAfterStart": "running",
+    "statusAfterStop": "stopping"
+  },
+  "command": {
+    "requested": true,
+    "commandId": "draft-task",
+    "backend": "fixture",
+    "ok": true,
+    "runId": "2026-12-08-pet-79fd9fa5-fc1e-46e5-af6a-346ae17d6a9e",
+    "status": "draft",
+    "taskStatus": "needs_input",
+    "mode": "single-action"
+  }
+}
