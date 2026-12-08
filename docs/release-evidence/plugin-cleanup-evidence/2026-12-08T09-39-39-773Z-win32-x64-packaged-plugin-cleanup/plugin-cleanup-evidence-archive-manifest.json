@@ -1,0 +1,194 @@
+{
+  "generatedAt": "2026-12-08T09:39:51.295Z",
+  "ok": true,
+  "cleanupReady": false,
+  "archive": {
+    "archiveDir": "docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup",
+    "outputPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/plugin-cleanup-evidence-archive-manifest.json"
+  },
+  "files": [
+    {
+      "role": "report",
+      "path": "plugin-cleanup-evidence-report.json",
+      "exists": true,
+      "bytes": 2793,
+      "sha256": "504e79178ad093ba537b1963970f2c335dc3a49385104f28041ec46b76b78d88"
+    },
+    {
+      "role": "collector",
+      "path": "plugin-cleanup-evidence-collector.sh",
+      "exists": true,
+      "bytes": 4852,
+      "sha256": "926f225ded9fa5609e5edeb3f041fc9b8ab50efd41224af86b3d52ab171c41c0"
+    }
+  ],
+  "collector": {
+    "path": "plugin-cleanup-evidence-collector.sh",
+    "conservativeWording": true,
+    "avoidsPassShortcut": true
+  },
+  "evidence": {
+    "evidenceDir": "plugin-cleanup-evidence-collected",
+    "requiredFiles": [
+      "environment.txt",
+      "report-structure-validation.txt",
+      "cleanup-controlled-fixture-output.json",
+      "cleanup-controlled-fixture-stderr.txt",
+      "cleanup-controlled-fixture-status.txt",
+      "manual-checks.md",
+      "update-report-commands.md"
+    ],
+    "requiredFilesPresent": true,
+    "files": [
+      {
+        "role": "evidence",
+        "file": "cleanup-controlled-fixture-output.json",
+        "path": "plugin-cleanup-evidence-collected/cleanup-controlled-fixture-output.json",
+        "bytes": 312,
+        "sha256": "610bbaae026989220e90e4a504fb8d40ef984921fb3cb112668e00b13a97ebb1"
+      },
+      {
+        "role": "evidence",
+        "file": "cleanup-controlled-fixture-status.txt",
+        "path": "plugin-cleanup-evidence-collected/cleanup-controlled-fixture-status.txt",
+        "bytes": 80,
+        "sha256": "6f034732fc5cbab08d26e94fc03a453e23a7d986ac8c416989a7856d76372a50"
+      },
+      {
+        "role": "evidence",
+        "file": "cleanup-controlled-fixture-stderr.txt",
+        "path": "plugin-cleanup-evidence-collected/cleanup-controlled-fixture-stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "role": "evidence",
+        "file": "environment.txt",
+        "path": "plugin-cleanup-evidence-collected/environment.txt",
+        "bytes": 261,
+        "sha256": "734879a2094f6deaa6deffdaccab5aca32fa505fe80a0fdc644c21a98f3b906b"
+      },
+      {
+        "role": "evidence",
+        "file": "manual-checks.md",
+        "path": "plugin-cleanup-evidence-collected/manual-checks.md",
+        "bytes": 1962,
+        "sha256": "a89cc6098634ff1049c4c43dc7367f0aa48a8d3e8738028c158c40b67a46e446"
+      },
+      {
+        "role": "evidence",
+        "file": "report-structure-validation.txt",
+        "path": "plugin-cleanup-evidence-collected/report-structure-validation.txt",
+        "bytes": 95,
+        "sha256": "bceae47b345fb2e464706141a9869523c267ad46c757b5ad46599ce356e97339"
+      },
+      {
+        "role": "evidence",
+        "file": "update-report-commands.md",
+        "path": "plugin-cleanup-evidence-collected/update-report-commands.md",
+        "bytes": 860,
+        "sha256": "3a09ec46300c043f5c3bd0c398aabe2354093c13b2d1588e6d089744a47eab19"
+      }
+    ]
+  },
+  "report": {
+    "path": "plugin-cleanup-evidence-report.json",
+    "schemaVersion": "openpet-plugin-cleanup-evidence/v1",
+    "generatedAt": "2026-12-08T09:39:39.774Z",
+    "source": "scripts/create-plugin-cleanup-evidence-report.js",
+    "environment": {
+      "platform": "win32",
+      "arch": "x64",
+      "node": "v24.21.0",
+      "machine": "<redacted-host>",
+      "runner": "",
+      "evidence": ""
+    },
+    "scenario": {
+      "pluginId": "openpet.cleanup-evidence-fixture",
+      "hostApp": "OpenPet.exe",
+      "notes": ""
+    },
+    "structuralValidation": {
+      "ok": true,
+      "errors": [],
+      "warnings": [],
+      "summary": {
+        "passed": 3,
+        "total": 8,
+        "cleanupReady": false
+      }
+    },
+    "readinessValidation": {
+      "ok": false,
+      "errors": [
+        "environment.evidence is required",
+        "service-tree-fallback-cleanup must pass before plugin cleanup readiness can be claimed",
+        "service-force-stop must pass before plugin cleanup readiness can be claimed",
+        "setup-tree-fallback-cleanup must pass before plugin cleanup readiness can be claimed",
+        "command-exit-confirmed-stop must pass before plugin cleanup readiness can be claimed",
+        "command-tree-fallback-cleanup must pass before plugin cleanup readiness can be claimed"
+      ],
+      "warnings": [],
+      "summary": {
+        "passed": 3,
+        "total": 8,
+        "cleanupReady": false
+      }
+    },
+    "checks": [
+      {
+        "id": "service-exit-confirmed-stop",
+        "status": "pass",
+        "evidence": "Packaged app: OpenPet.exe; Plugin: openpet.cleanup-evidence-fixture; Observed path: service stop exit confirmation; Transcript: docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-service.txt",
+        "notes": "Packaged app service stop remained observable until child exit confirmation."
+      },
+      {
+        "id": "service-process-group-cleanup",
+        "status": "pass",
+        "evidence": "Packaged app: OpenPet.exe; Plugin: openpet.cleanup-evidence-fixture; Observed path: service process-group cleanup; Transcript: docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-service.txt",
+        "notes": "Packaged app service stop attempted process-group cleanup."
+      },
+      {
+        "id": "service-tree-fallback-cleanup",
+        "status": "pending",
+        "evidence": "",
+        "notes": "Service tree fallback cleanup was not observed in this packaged run."
+      },
+      {
+        "id": "service-force-stop",
+        "status": "pending",
+        "evidence": "",
+        "notes": "Service force stop was not observed in this packaged run."
+      },
+      {
+        "id": "setup-exit-confirmed-stop",
+        "status": "pass",
+        "evidence": "Packaged app: OpenPet.exe; Plugin: openpet.cleanup-evidence-fixture; Observed path: setup stop exit confirmation; Transcript: docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-setup.txt",
+        "notes": "Packaged app setup stop remained observable until child exit confirmation."
+      },
+      {
+        "id": "setup-tree-fallback-cleanup",
+        "status": "pending",
+        "evidence": "",
+        "notes": "Setup tree fallback cleanup was not observed in this packaged run."
+      },
+      {
+        "id": "command-exit-confirmed-stop",
+        "status": "pending",
+        "evidence": "",
+        "notes": "Declaration command exit confirmation was not observed in this packaged run."
+      },
+      {
+        "id": "command-tree-fallback-cleanup",
+        "status": "pending",
+        "evidence": "",
+        "notes": "Declaration command tree fallback cleanup was not observed in this packaged run."
+      }
+    ]
+  },
+  "errors": [],
+  "warnings": [
+    "archive is valid but does not prove plugin cleanup readiness until every required check passes with evidence"
+  ]
+}

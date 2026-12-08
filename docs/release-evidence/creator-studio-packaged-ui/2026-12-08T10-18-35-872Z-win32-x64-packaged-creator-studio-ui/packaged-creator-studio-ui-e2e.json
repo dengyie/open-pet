@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-08T10:18:38.105Z",
+  "pluginId": "openpet.creator-studio",
+  "hostApp": "OpenPet.exe",
+  "pluginFound": true,
+  "pluginEnabledBefore": true,
+  "controlCenter": {
+    "opened": true,
+    "pluginsTabActivated": true,
+    "pluginEnabledAfter": true,
+    "serviceStarted": true,
+    "serviceHealthOk": true,
+    "dashboardOpenRequested": true,
+    "dashboardUrl": "http://127.0.0.1:8794"
+  },
+  "dashboard": {
+    "loaded": true,
+    "title": "Creator Studio",
+    "backend": "fixture",
+    "draftOk": true,
+    "questionAnswered": true,
+    "confirmed": true,
+    "generated": true,
+    "approved": true,
+    "runId": "2026-12-08-pet-013fea15-e313-4ef0-aa18-4490d6acade2",
+    "status": "approved",
+    "taskStatus": "confirmed",
+    "importCommand": "import-approved-action",
+    "qaSummary": "Frame QA written: runs/2026-12-08-pet-013fea15-e313-4ef0-aa18-4490d6acade2/qa/action-frame-validation.json",
+    "handoffSummary": "Approved. Ready for host-owned import: Import Approved ActionOpen Control Center -> Plugins and run Import Approved Action for run 2026-12-08-pet-013fea15-e313-4ef0-aa18-4490d6acade2.The dashboard cannot import directly because the OpenPet bridge token is command-scoped and only issued to explicit plugin command runs.Command ID: import-approved-actionPayload JSON: {\"runId\":\"2026-12-08-pet-013fea15-e313-4ef0-aa18-4490d6acade2\"}Continue in Control Center at Control Center -> Plugins."
+  },
+  "importResult": {
+    "importRequested": true,
+    "importCommandId": "import-approved-action",
+    "importOk": true,
+    "importedActionId": "action-5ca07a8b",
+    "triggerProposalSummary": "已提交 · proposal:click:action-5ca07a8b:20261208T101842266Z"
+  }
+}

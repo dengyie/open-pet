@@ -1,0 +1,4 @@
+CollectedAt: 2026-12-08T09:39:42.525Z
+HostApp: OpenPet.exe
+PluginId: openpet.cleanup-evidence-fixture
+RuntimeArtifact: docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-runtime.json

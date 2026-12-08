@@ -1,0 +1,5 @@
+discovered openpet.creator-studio
+control center flow completed
+dashboard flow completed for 2026-12-08-pet-013fea15-e313-4ef0-aa18-4490d6acade2
+control center import completed for 2026-12-08-pet-013fea15-e313-4ef0-aa18-4490d6acade2
+packaged creator studio ui e2e completed

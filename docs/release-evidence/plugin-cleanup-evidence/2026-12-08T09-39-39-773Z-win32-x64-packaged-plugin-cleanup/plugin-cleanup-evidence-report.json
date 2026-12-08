@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "openpet-plugin-cleanup-evidence/v1",
+  "generatedAt": "2026-12-08T09:39:39.774Z",
+  "source": "scripts/create-plugin-cleanup-evidence-report.js",
+  "environment": {
+    "platform": "win32",
+    "arch": "x64",
+    "node": "v24.21.0",
+    "machine": "<redacted-host>",
+    "runner": "",
+    "evidence": ""
+  },
+  "scenario": {
+    "pluginId": "openpet.cleanup-evidence-fixture",
+    "hostApp": "OpenPet.exe",
+    "notes": ""
+  },
+  "checks": [
+    {
+      "id": "service-exit-confirmed-stop",
+      "status": "pass",
+      "evidence": "Packaged app: OpenPet.exe; Plugin: openpet.cleanup-evidence-fixture; Observed path: service stop exit confirmation; Transcript: docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-service.txt",
+      "notes": "Packaged app service stop remained observable until child exit confirmation."
+    },
+    {
+      "id": "service-process-group-cleanup",
+      "status": "pass",
+      "evidence": "Packaged app: OpenPet.exe; Plugin: openpet.cleanup-evidence-fixture; Observed path: service process-group cleanup; Transcript: docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-service.txt",
+      "notes": "Packaged app service stop attempted process-group cleanup."
+    },
+    {
+      "id": "service-tree-fallback-cleanup",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Service tree fallback cleanup was not observed in this packaged run."
+    },
+    {
+      "id": "service-force-stop",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Service force stop was not observed in this packaged run."
+    },
+    {
+      "id": "setup-exit-confirmed-stop",
+      "status": "pass",
+      "evidence": "Packaged app: OpenPet.exe; Plugin: openpet.cleanup-evidence-fixture; Observed path: setup stop exit confirmation; Transcript: docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-setup.txt",
+      "notes": "Packaged app setup stop remained observable until child exit confirmation."
+    },
+    {
+      "id": "setup-tree-fallback-cleanup",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Setup tree fallback cleanup was not observed in this packaged run."
+    },
+    {
+      "id": "command-exit-confirmed-stop",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Declaration command exit confirmation was not observed in this packaged run."
+    },
+    {
+      "id": "command-tree-fallback-cleanup",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Declaration command tree fallback cleanup was not observed in this packaged run."
+    }
+  ]
+}

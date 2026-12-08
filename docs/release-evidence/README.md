@@ -30,7 +30,10 @@ Creator Studio provider smoke archives prove provider reachability, command/data
 - Plugin author rehearsal: [`plugin-author-rehearsal/`](./plugin-author-rehearsal/)
 - Plugin remote-source rehearsal: [`plugin-remote-source-submission-rehearsal/`](./plugin-remote-source-submission-rehearsal/)
 - Plugin real-world rehearsal: [`plugin-real-world-submission-rehearsal/`](./plugin-real-world-submission-rehearsal/)
-- Plugin cleanup evidence: [`plugin-cleanup-evidence/`](./plugin-cleanup-evidence/)
+- Plugin cleanup evidence: [`plugin-cleanup-evidence/`](./plugin-cleanup-evidence/) (latest Windows x64 packaged cleanup: [`2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/`](./plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/))
+- Packaged Create UI smoke: [`create-packaged-ui/`](./create-packaged-ui/) ([`2026-12-08T09-51-48-237Z-win32-x64-packaged-create-ui/`](./create-packaged-ui/2026-12-08T09-51-48-237Z-win32-x64-packaged-create-ui/))
+- Packaged Creator Studio evidence: [`creator-studio-packaged/`](./creator-studio-packaged/) ([`2026-12-08T09-46-14-400Z-win32-x64-packaged-creator-studio/`](./creator-studio-packaged/2026-12-08T09-46-14-400Z-win32-x64-packaged-creator-studio/))
+- Packaged Creator Studio UI E2E: [`creator-studio-packaged-ui/`](./creator-studio-packaged-ui/) ([`2026-12-08T10-18-35-872Z-win32-x64-packaged-creator-studio-ui/`](./creator-studio-packaged-ui/2026-12-08T10-18-35-872Z-win32-x64-packaged-creator-studio-ui/))
 
 ## Synthetic Coverage Boundaries
 

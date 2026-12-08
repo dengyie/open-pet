@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-08T09:51:53.084Z",
+  "hostApp": "OpenPet.exe",
+  "controlCenter": {
+    "opened": true,
+    "createTabActivated": true,
+    "pluginsTabActivated": true
+  },
+  "initialCreate": {
+    "visible": true,
+    "providerReady": false,
+    "providerText": "Image Provider not readyImage generation API key is missingGo to AI -> 模型 Provider -> 图片模型, save a working model, then return to Create.Provider openai-compatibleModel gpt-image-2Code missing_api_key",
+    "providerCode": "missing_api_key",
+    "providerModel": "gpt-image-2",
+    "creatorStudioReady": false,
+    "creatorStudioText": "Advanced Creator Studio details are optionalCreator Studio Service 当前未启动；你仍然可以直接生成并导入，只有查看高级任务详情时才需要启动它。",
+    "generateButtonDisabled": true
+  },
+  "afterStudioStart": {
+    "pluginEnabled": true,
+    "serviceStarted": true,
+    "visible": true,
+    "providerReady": false,
+    "providerText": "Image Provider not readyImage generation API key is missingGo to AI -> 模型 Provider -> 图片模型, save a working model, then return to Create.Provider openai-compatibleModel gpt-image-2Code missing_api_key",
+    "providerCode": "missing_api_key",
+    "providerModel": "gpt-image-2",
+    "creatorStudioReady": true,
+    "creatorStudioText": "",
+    "generateButtonDisabled": true
+  }
+}

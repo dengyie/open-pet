@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-08T09:39:42.525Z",
+  "pluginId": "openpet.cleanup-evidence-fixture",
+  "hostApp": "OpenPet.exe",
+  "setup": {
+    "requested": true,
+    "stopRequested": true,
+    "exitConfirmed": true,
+    "treeCleanupAttempted": false,
+    "transcriptPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-setup.txt"
+  },
+  "command": {
+    "requested": true,
+    "stopRequested": false,
+    "exitConfirmed": false,
+    "treeCleanupAttempted": false,
+    "transcriptPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-command.txt"
+  },
+  "service": {
+    "requested": true,
+    "stopRequested": true,
+    "exitConfirmed": true,
+    "processGroupCleanupAttempted": true,
+    "treeCleanupAttempted": false,
+    "forceStopAttempted": false,
+    "transcriptPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-service.txt"
+  },
+  "logPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-logs.json"
+}
