@@ -105,7 +105,20 @@ const openTab = async (controlCenterWindow, buttonText) => {
 const collectCreateSnapshot = async (controlCenterWindow) => {
   if (!controlCenterWindow?.webContents) throw new Error('Control Center window is required')
   return controlCenterWindow.webContents.executeJavaScript(`(async () => {
-    const state = await window.controlCenterAPI.getCreatorState()
+    const state = typeof window.controlCenterAPI?.getCreatorState === 'function'
+      ? await window.controlCenterAPI.getCreatorState()
+      : await (async () => {
+          const backend = window.openpetBackend?.getBackend?.()
+          if (!backend?.baseUrl) return null
+          const rawBase = String(backend.baseUrl).replace(/[/]+$/, '')
+          const apiBase = rawBase.endsWith('/api/v1') ? rawBase : (rawBase + '/api/v1')
+          const authToken = backend.sessionToken || backend.token
+          const headers = authToken ? { Authorization: 'Bearer ' + authToken } : {}
+          const response = await fetch(apiBase + '/creator/state', { headers })
+          if (!response.ok) return null
+          const payload = await response.json()
+          return payload?.data ?? payload
+        })()
     const providerNode = document.querySelector('[data-testid="creator-provider-status"]')
     const workflowNode = document.querySelector('[data-testid="creator-workflow-status"]')
     const button = document.querySelector('[data-testid="creator-generate-new-character"]')
@@ -135,9 +148,11 @@ const defaultDriveControlCenter = async ({
   await openTab(controlCenterWindow, 'Create')
   await waitForWebContentsCondition(controlCenterWindow, `(() => {
     const heading = document.querySelector('.pane h1')
-    return heading?.textContent?.trim() === 'Create'
+    const providerNode = document.querySelector('[data-testid="creator-provider-status"]')
+    const hasCreatorSource = typeof window.controlCenterAPI?.getCreatorState === 'function' || Boolean(window.openpetBackend?.getBackend?.()?.baseUrl)
+    return heading?.textContent?.trim() === 'Create' && providerNode && hasCreatorSource
       ? { ok: true }
-      : { ok: false, error: 'Create pane heading was not visible' }
+      : { ok: false, error: 'Create pane heading or backend state was not visible' }
   })()`)
   const initialCreate = await collectCreateSnapshot(controlCenterWindow)
 
@@ -167,9 +182,31 @@ const defaultDriveControlCenter = async ({
     })()`)
   }
 
+  const nativeApprovalState = await controlCenterWindow.webContents.executeJavaScript(`(() => {
+    const toggle = document.querySelector('[role="switch"][aria-label="Allow native process execution for Creator Studio"]')
+    if (!toggle) return { exists: false, checked: true }
+    return { exists: true, checked: toggle.getAttribute('aria-checked') === 'true' }
+  })()`, true)
+  if (nativeApprovalState.exists && !nativeApprovalState.checked) {
+    await waitForWebContentsCondition(controlCenterWindow, `(() => {
+      const toggle = document.querySelector('[role="switch"][aria-label="Allow native process execution for Creator Studio"]')
+      if (!toggle) return { ok: false, error: 'Creator Studio native execution toggle was not found' }
+      toggle.click()
+      return { ok: true }
+    })()`)
+    await waitForWebContentsCondition(controlCenterWindow, `(() => {
+      const toggle = document.querySelector('[role="switch"][aria-label="Allow native process execution for Creator Studio"]')
+      return toggle?.getAttribute('aria-checked') === 'true'
+        ? { ok: true }
+        : { ok: false, error: 'Creator Studio native execution was not approved in the UI' }
+    })()`)
+  }
+
   await waitForWebContentsCondition(controlCenterWindow, `(() => {
     const row = [...document.querySelectorAll('.plugin-row')].find((candidate) => candidate.textContent.includes('Creator Studio'))
     if (!row) return { ok: false, error: 'Creator Studio plugin row was not visible' }
+    const disclosure = row.querySelector('details.plugin-management-disclosure')
+    if (disclosure && !disclosure.open) disclosure.open = true
     const button = [...row.querySelectorAll('button')].find((candidate) => candidate.textContent.trim() === 'Start Creator Studio Service')
     if (!button) return { ok: false, error: 'Start Creator Studio Service button was not found' }
     if (button.disabled) return { ok: false, error: 'Start Creator Studio Service button is disabled' }
@@ -179,6 +216,8 @@ const defaultDriveControlCenter = async ({
 
   await waitForWebContentsCondition(controlCenterWindow, `(() => {
     const row = [...document.querySelectorAll('.plugin-row')].find((candidate) => candidate.textContent.includes('Creator Studio'))
+    const disclosure = row?.querySelector('details.plugin-management-disclosure')
+    if (disclosure && !disclosure.open) disclosure.open = true
     return row && row.textContent.includes('Service status: running')
       ? { ok: true }
       : { ok: false, error: 'Creator Studio service did not reach running state in the UI' }
@@ -187,7 +226,8 @@ const defaultDriveControlCenter = async ({
   await openTab(controlCenterWindow, 'Create')
   await waitForWebContentsCondition(controlCenterWindow, `(() => {
     const heading = document.querySelector('.pane h1')
-    return heading?.textContent?.trim() === 'Create'
+    const providerNode = document.querySelector('[data-testid="creator-provider-status"]')
+    return heading?.textContent?.trim() === 'Create' && providerNode
       ? { ok: true }
       : { ok: false, error: 'Create pane was not visible after starting Creator Studio' }
   })()`)

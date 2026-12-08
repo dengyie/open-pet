@@ -294,6 +294,7 @@ const createOpenPetRuntime = ({
         case 'secret.qq.save': return pluginService.saveImGatewayQqOfficialCredentials(request.credentials || {})
         case 'secret.qq.clear': return pluginService.clearImGatewayQqOfficialCredentials()
         case 'creator.default-flow': return creatorStudioDefaultFlowService.runDefaultFlow({ prompt: request.prompt })
+        case 'command': return pluginService.runCommand(pluginId, String(request.command || '').trim(), request.args || {})
         default: throw new Error('Unsupported plugin production operation')
       }
     },
@@ -679,6 +680,29 @@ const createOpenPetRuntime = ({
     maybeRunPackagedRuntimeSmoke,
     maybeRunPackagedPluginCleanupEvidence,
     maybeRunPackagedCreatorStudioEvidence,
+    ensureCreatorStudioNativeApproval: async (pluginId) => {
+      const fetchFn = fetchImpl || globalThis.fetch
+      if (typeof fetchFn !== 'function') return
+      const deadline = Date.now() + 10000
+      let backend = sidecarRuntimeCoordinator.getBackend()
+      while (!backend && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        backend = sidecarRuntimeCoordinator.getBackend()
+      }
+      if (!backend?.baseUrl || !backend?.sessionToken) return
+      const rawBase = String(backend.baseUrl).replace(/\/+$/, '')
+      const apiBase = rawBase.endsWith('/api/v1') ? rawBase : `${rawBase}/api/v1`
+      const headers = {
+        Authorization: `Bearer ${backend.sessionToken}`,
+        'Content-Type': 'application/json'
+      }
+      await fetchFn(`${apiBase}/plugins/${encodeURIComponent(pluginId)}/enable`, {
+        method: 'POST', headers, body: JSON.stringify({ enabled: true })
+      }).catch(() => {})
+      await fetchFn(`${apiBase}/plugins/${encodeURIComponent(pluginId)}/native-approval`, {
+        method: 'POST', headers, body: JSON.stringify({ approved: true })
+      }).catch(() => {})
+    },
     maybeRunPackagedCreatorStudioUiE2e,
     maybeRunPackagedCreateUiSmoke
   })

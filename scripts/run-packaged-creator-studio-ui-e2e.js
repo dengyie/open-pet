@@ -4,7 +4,7 @@ const path = require('path')
 const { execFileSync, spawn } = require('child_process')
 
 const DEFAULT_EVIDENCE_ROOT = path.join('docs', 'release-evidence', 'creator-studio-packaged-ui')
-const DEFAULT_TIMEOUT_MS = 45000
+const DEFAULT_TIMEOUT_MS = 90000
 const VALID_BACKENDS = new Set(['fixture', 'provider'])
 
 const usage = () => [

@@ -315,6 +315,7 @@ const createModelDiscoveryHandlers = ({
     let response
     let linkedSignal = null
     let discoveryResult = null
+    let caughtStatus = 0
     const completeDiscovery = (result) => {
       discoveryResult = result
       return result
@@ -363,6 +364,7 @@ const createModelDiscoveryHandlers = ({
         message: 'AI provider model discovery succeeded'
       })
     } catch (error) {
+      caughtStatus = Number(error?.providerStatus) || 0
       const classified = classifyConnectionError(error)
       return completeDiscovery({
         ok: false,
@@ -391,7 +393,7 @@ const createModelDiscoveryHandlers = ({
           ...baseResult,
           durationMs: Date.now() - startedAt,
           elapsedMs: Date.now() - startedAt,
-          status: response?.status || 0,
+          status: response?.status || caughtStatus || 0,
           modelCount: Array.isArray(discoveryResult?.models) ? discoveryResult.models.length : 0,
           errorCode: succeeded ? '' : String(discoveryResult?.code || 'model_discovery_error'),
           errorMessage: succeeded ? '' : sanitizeDiagnosticText(discoveryResult?.message || 'AI provider model discovery failed')
@@ -520,7 +522,7 @@ const createModelDiscoveryHandlers = ({
         models: [],
         code: classified.code,
         message: classified.message
-      }, { status: response?.status || 0 })
+      }, { status: Number(error?.providerStatus) || response?.status || 0 })
     } finally {
       linkedSignal?.clear()
     }

@@ -266,7 +266,7 @@ const createPackagedPluginCleanupEvidenceRun = async ({
   pluginSource,
   archiveDir = '',
   pluginId = 'openpet.cleanup-evidence-fixture',
-  hostApp = 'OpenPet.app',
+  hostApp = '',
   now = () => new Date(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
   createReportImpl = defaultCreateReport,
@@ -276,6 +276,7 @@ const createPackagedPluginCleanupEvidenceRun = async ({
 } = {}) => {
   if (!appPath) throw new Error('--app is required')
   if (!pluginSource) throw new Error('--plugin-source is required')
+  const resolvedHostApp = hostApp || path.basename(String(appPath || '').trim()) || 'OpenPet.app'
 
   const selectedArchiveDir = archiveDir || defaultArchiveDir({ now })
   const paths = resolveArchivePaths({ archiveDir: selectedArchiveDir })
@@ -284,7 +285,7 @@ const createPackagedPluginCleanupEvidenceRun = async ({
 
   const report = createReportImpl({
     pluginId,
-    hostApp,
+    hostApp: resolvedHostApp,
     now
   })
   const reportPath = writeReport({ report, outputPath: paths.reportPath, fsImpl })
@@ -296,7 +297,7 @@ const createPackagedPluginCleanupEvidenceRun = async ({
       appPath,
       pluginSource,
       pluginId,
-      hostApp,
+      hostApp: resolvedHostApp,
       now,
       timeoutMs,
       fsImpl

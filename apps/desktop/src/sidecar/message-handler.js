@@ -22,6 +22,7 @@ const PLUGIN_PRODUCTION_REQUEST_FIELDS = Object.freeze({
 	"secret.qq.save": ["credentials"],
 	"secret.qq.clear": [],
 	"creator.default-flow": ["prompt"],
+	command: ["pluginId", "command", "args"],
 })
 
 function exactKeys(value, keys) {
@@ -59,8 +60,8 @@ function normalizePluginProductionRequest(value) {
 	if (!exactKeys(value, ["type", "operation", ...required])) return null
 	for (const field of required) {
 		const fieldValue = value[field]
-		if (["pluginId", "serviceId", "setupId", "token", "prompt"].includes(field) && !nonEmptyString(fieldValue)) return null
-		if (["credentials", "policy"].includes(field) && !isPlainObject(fieldValue)) return null
+		if (["pluginId", "serviceId", "setupId", "token", "prompt", "command"].includes(field) && !nonEmptyString(fieldValue)) return null
+		if (["credentials", "policy", "args"].includes(field) && !isPlainObject(fieldValue)) return null
 	}
 	return structuredClone(value)
 }

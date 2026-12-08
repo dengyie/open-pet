@@ -141,7 +141,10 @@ export function createPluginLifecycle({ registry, bridge, commandServer, process
 	const command = async (id, name, args = {}, context = {}) => {
 		const definition = registry.definition(id)
 		assertNativeApproval(id, definition)
-		if (status(id).status !== "running" || !registry.get(id).enabled) {
+		if (!registry.get(id).enabled) {
+			throw new ApiError("CONFLICT", "Plugin is disabled", { details: { pluginId: id } })
+		}
+		if (definition?.mainPath && status(id).status !== "running") {
 			throw new ApiError("CONFLICT", "Plugin is not running", { details: { pluginId: id } })
 		}
 		audit?.("info", "Plugin command requested", { pluginId: id, command: name })

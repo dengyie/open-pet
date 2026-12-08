@@ -89,6 +89,7 @@ const createEmptyArtifact = ({ pluginId, hostApp }) => ({
 const runPackagedCreatorStudioEvidence = async ({
   app,
   pluginService,
+  ensureNativeExecutionApproved = null,
   env = process.env
 } = {}) => {
   if (!isPackagedCreatorStudioEvidenceEnabled(env)) return null
@@ -132,6 +133,13 @@ const runPackagedCreatorStudioEvidence = async ({
     if (!artifact.pluginEnabledBefore) {
       pluginService.setEnabled?.(pluginId, true)
       stdout.push(`enabled ${pluginId}`)
+    }
+    if (!plugin.nativeExecutionApproved && typeof pluginService.setNativeExecutionApproved === 'function') {
+      pluginService.setNativeExecutionApproved(pluginId, true)
+      stdout.push(`approved native execution for ${pluginId}`)
+    }
+    if (typeof ensureNativeExecutionApproved === 'function') {
+      await ensureNativeExecutionApproved(pluginId)
     }
 
     if (serviceEntry) {

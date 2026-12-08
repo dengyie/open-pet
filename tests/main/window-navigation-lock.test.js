@@ -102,8 +102,12 @@ test('every main-process window applies navigation hardening', () => {
   const fs = require('fs')
   const path = require('path')
   const mainDir = path.join(__dirname, '..', '..', 'apps', 'desktop', 'src', 'windows')
-  const files = fs.readdirSync(mainDir)
-    .filter((name) => name.endsWith('.js'))
+  const collectWindowJsFiles = (dir, prefix = '') => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.isDirectory()) return collectWindowJsFiles(path.join(dir, entry.name), rel)
+    return entry.name.endsWith('.js') ? [rel] : []
+  })
+  const files = collectWindowJsFiles(mainDir)
     .map((name) => ({ name, source: fs.readFileSync(path.join(mainDir, name), 'utf8') }))
     .filter(({ source }) => /new (session\.)?BrowserWindow\(/.test(source))
 
