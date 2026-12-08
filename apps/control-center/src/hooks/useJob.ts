@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Job, JobProgress } from '@openpet/contracts'
 import { shouldRefreshOnSseState } from '../features/jobs/policy.ts'
-import { requestBackend, useSse } from './useSse.ts'
+import { requestBackend, shouldRefreshOnSseEvent, useSse } from './useSse.ts'
 
 export function useJob(jobId: string | null): { job: Job | null; progress: JobProgress | null; cancel: () => void } {
   const [job, setJob] = useState<Job | null>(null)
@@ -22,7 +22,9 @@ export function useJob(jobId: string | null): { job: Job | null; progress: JobPr
   }, [jobId])
 
   useEffect(() => { void refresh() }, [refresh])
-  useEffect(() => { if (events.lastEventId) void refresh() }, [events.lastEventId, refresh])
+  useEffect(() => {
+    if (shouldRefreshOnSseEvent('jobs', events)) void refresh()
+  }, [events.lastEventId, events.lastEventName, events.lastEventTopic, events.lastEventData, refresh])
   useEffect(() => {
     const previous = previousSseState.current
     previousSseState.current = events.state

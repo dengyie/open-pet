@@ -359,7 +359,7 @@ const createCatalogService = ({
     if (selection.kind === 'plugin') {
       if (selection.pluginInstallMode === 'update') {
         const pluginId = pluginInstallService.getPendingSelectionPluginId?.(selection.pluginSelectionId) || selection.itemId
-        if (pluginId) pluginService.stopPluginRuntime?.(pluginId)
+        if (pluginId) await pluginService.stopPluginRuntime?.(pluginId)
       }
       result = selection.pluginInstallMode === 'update'
         ? pluginInstallService.updatePlugin(selection.pluginSelectionId, { sourcePackageHash: selection.sourcePackageHash })

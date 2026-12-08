@@ -202,6 +202,7 @@ test('resident host keeps Backend online across desktop session end and persists
     dataDir,
     providerKeysFile,
     residentBackend: true,
+    sessionSecret: 'resident-host-secret',
     sessionTtlMs: 15,
     startupTimeoutMs: 1000,
     fork: () => child,
@@ -219,6 +220,7 @@ test('resident host keeps Backend online across desktop session end and persists
 
     const attached = await call(address, '/__openpet/session', {
       method: 'POST',
+      headers: { authorization: 'Bearer resident-host-secret' },
       body: {
         bridgeToken: 'c'.repeat(64),
         providerKeys: { 'ai.default': 'desktop-provider-secret' },
@@ -302,6 +304,61 @@ test('resident host rejects provider key files with group or world permissions',
     await assert.rejects(host.listen(), /permissions/i)
     assert.equal(forked, false)
   } finally {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('resident host rejects POST /__openpet/session with 403 when sessionSecret is omitted', async () => {
+  const { createBackendHost } = await hostModule
+  const root = await mkdtemp(path.join(os.tmpdir(), 'openpet-resident-unauth-'))
+  const dataDir = path.join(root, 'data')
+  await mkdir(dataDir, { mode: 0o700 })
+  const previousEnvSecret = process.env.OPENPET_HOST_SESSION_TOKEN
+  delete process.env.OPENPET_HOST_SESSION_TOKEN
+  const child = new EventEmitter()
+  child.pid = 9235
+  child.exitCode = null
+  child.send = (envelope) => {
+    if (envelope.body.type === 'init') {
+      setImmediate(() => child.emit('message', {
+        v: 1,
+        id: 'resident-ready',
+        at: Date.now(),
+        body: { type: 'ready', port: 48_399, apiVersion: 'v1', pid: child.pid, sessionToken: 'resident-session-token-01234567890123456789', startupMs: 1 }
+      }))
+    }
+  }
+  child.kill = (signal) => {
+    child.exitCode = signal === 'SIGKILL' ? 137 : 0
+    setImmediate(() => child.emit('exit', child.exitCode, signal))
+  }
+  const host = createBackendHost({
+    port: 0,
+    bridgePort: 48_341,
+    backendPort: 48_342,
+    dataDir,
+    residentBackend: true,
+    startupTimeoutMs: 1000,
+    fork: () => child,
+  })
+  try {
+    const address = await host.listen()
+    const rejected = await call(address, '/__openpet/session', {
+      method: 'POST',
+      body: {
+        bridgeToken: 'd'.repeat(64),
+        providerKeys: {},
+        localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 }
+      }
+    })
+    assert.equal(rejected.status, 403)
+    assert.deepEqual(JSON.parse(rejected.body), {
+      ok: false,
+      error: 'session authentication token is required in resident mode',
+    })
+  } finally {
+    if (previousEnvSecret !== undefined) process.env.OPENPET_HOST_SESSION_TOKEN = previousEnvSecret
     await host.close()
     await rm(root, { recursive: true, force: true })
   }

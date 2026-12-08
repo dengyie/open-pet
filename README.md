@@ -7,7 +7,7 @@ An Electron desktop pet platform with a visual Control Center, AI chat, plugins,
 [![Tests](https://img.shields.io/badge/tests-core%20%2B%20ui-success)](./tests)
 [![Build](https://img.shields.io/badge/build-passing-success)](./package.json)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-1.0.1--rc.3-blue.svg)](./package.json)
+[![Version](https://img.shields.io/badge/version-1.0.1-blue.svg)](./package.json)
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
@@ -15,11 +15,11 @@ An Electron desktop pet platform with a visual Control Center, AI chat, plugins,
 
 OpenPet puts a small animated pet on your desktop and gives it a real platform behind the scenes. The pet can walk, speak, play actions, switch character packs, react to AI replies, and grow through a developer-first local extension ecosystem.
 
-The current delivery target is a demo. The repository contains an Electron Shell, a forked Backend sidecar, a React Control Center, bundled pet packs, OpenAI-compatible AI settings, local extension runtime controls, loopback-only automation APIs, and release evidence tooling. Native/window services remain under `src/main/`, while migrated management and long-running work lives under `services/backend/`.
+The current delivery target is a demo. The repository contains an Electron Shell, a forked Backend sidecar, a React Control Center (`apps/control-center/`), a standalone web control client (`apps/web-control/`), bundled pet packs, OpenAI-compatible AI settings, local extension runtime controls, loopback-only automation APIs, and release evidence tooling. Native/window services remain under `apps/desktop/src/`, while migrated management and long-running work lives under `services/backend/`.
 
 The current demo release track is macOS-first. macOS and Windows packages use unsigned or locally self-signed builds; the project will not purchase Apple Developer ID, notarization, Windows publisher certificates, or third-party signing services. Self-signing does not establish Gatekeeper approval, SmartScreen reputation, or publisher trust. Target-platform runtime smoke remains useful for checking demo flows.
 
-Remote Backend deployment is documented in [docs/deployment/openpet-mesh-backend.md](docs/deployment/openpet-mesh-backend.md). The Guangzhou service is loopback-only over the existing EasyTier `ssh gz-cvm` alias; macOS and Windows development builds use self-signed artifacts.
+Remote Backend deployment is documented in [docs/deployment/openpet-mesh-backend.md](docs/deployment/openpet-mesh-backend.md). Self-hosted mesh Backend hosts bind loopback-only ports and connect over a configured SSH tunnel (for example via EasyTier private mesh forwarding; `sshAlias` is configurable in Service settings); macOS and Windows development builds use self-signed artifacts.
 
 ## What You Get
 
@@ -31,6 +31,7 @@ Remote Backend deployment is documented in [docs/deployment/openpet-mesh-backend
 - Creator Studio workflows for prompt planning, image-backed atlas generation, frame repair, approval, dashboard review, and pet/action import.
 - Developer-first local extension model with current legacy SDK compatibility, explicit command/dashboard/service controls, creator-tools action, pack-manifest, package-local asset, user-approved picker asset bridges, cleanup evidence tooling, validation, logs, catalog install, and uninstall flow.
 - Optional loopback-only HTTP and MCP endpoints for local tools and agents.
+- Native platform helpers for whole-computer custom cursors (macOS helper and Windows `build/native/x64/OpenPetSystemCursor.exe`) and Windows plugin process-tree isolation (`build/native/x64/OpenPetJobRunner.exe`).
 - Gradual TypeScript migration baseline covering shared contracts and the Control Center API facade.
 
 ## Quick Start
@@ -61,7 +62,7 @@ npm run test:control-center  # Playwright UI regression suite
 npm run typecheck            # TypeScript no-emit check
 npm run check:syntax         # Node syntax + typecheck + Control Center build
 npm run build:contracts      # Build @openpet/contracts before API contract checks
-npm run check:api-contract   # 140 IPC accounting and current REST route reconciliation (120/119)
+npm run check:api-contract   # IPC accounting, contract, and REST route reconciliation
 npm run check:channel-retirement
 npm run check:docs-drift
 npm run pack                 # electron-builder directory package
@@ -73,7 +74,7 @@ npm run dist                 # macOS DMG/ZIP on macOS
 OpenPet is split into a small pet renderer, an Electron Shell, a forked Backend sidecar, and an embedded Control Center.
 
 ```text
-main.js + src/main/bootstrap/
+apps/desktop/main.js + apps/desktop/src/services/bootstrap/
   Electron Shell composition root and lifecycle
 
 apps/desktop/src/sidecar/
@@ -85,14 +86,20 @@ services/backend/
 packages/contracts/
   TypeScript/Zod bridge, settings, Job, event, and response contracts
 
-src/main/services/
-  Active Shell/native services and migration-era services still called by main.js
+apps/desktop/src/services/ + apps/desktop/src/native/
+  Active Shell/native services and migration-era services still called by apps/desktop/main.js
 
-src/control-center/
-  React + Vite UI embedded in Electron (current Control Center location)
+apps/control-center/
+  React + Vite UI embedded in Electron (Control Center)
 
-src/main/pet-pack/
+apps/web-control/
+  Standalone React + Vite web control client for remote/self-hosted Backend access
+
+apps/desktop/src/pet/pet-pack/
   Shell-side pet.json schema, loader, importer, and native asset operations
+
+build/native/x64/
+  Windows native helpers: OpenPetSystemCursor.exe (whole-computer cursor) and OpenPetJobRunner.exe (Windows Job Object plugin runner), compiled from native/ via npm run build:system-cursor
 ```
 
 Important project rules:

@@ -18,7 +18,7 @@ interface StatusLineProps {
 /** 页面底部状态行 */
 export function StatusLine({ children }: StatusLineProps) {
   if (!children) return null
-  return <div className="status-line">{children}</div>
+  return <div className="status-line" role="status" aria-live="polite">{children}</div>
 }
 
 interface EmptyStateProps {

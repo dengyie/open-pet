@@ -36,7 +36,6 @@ export function createConversationsRepository({ db } = {}) {
       selected[name] = keys === null ? state[name] : Object.fromEntries(keys.filter((key) => Object.hasOwn(state[name], key)).map((key) => [key, state[name][key]]))
       return collections[name][0]
     }) : AI_TABLES
-    const projected = projectConversationState(selected)
     return db.transaction(() => {
       const previous = scope ? Object.fromEntries(Object.entries(scope).map(([name, keys]) => {
         const [table, column] = collections[name]
@@ -45,6 +44,7 @@ export function createConversationsRepository({ db } = {}) {
           : [...new Set(keys)].flatMap((key) => prepare(`SELECT * FROM ${table} WHERE ${column} = ?${table === "traces" ? " AND owner = 'ai-talk'" : ""}`).all(key))
         return [table, rows]
       })) : readAiRows({ prepare })
+      const projected = projectConversationState(selected, { previous })
       let changes = 0
       // The fixed table order preserves foreign-key ordering, even if scope
       // properties were supplied in another order.

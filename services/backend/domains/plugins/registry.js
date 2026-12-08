@@ -6,7 +6,7 @@ import { ApiError } from "../../http/middleware.js"
 import { inspectPluginManifest, publicManifestInspection } from "./manifest.js"
 
 const require = createRequire(import.meta.url)
-const { coerceConfigValue } = require("../../../../apps/desktop/src/services/plugins/config-schema.js")
+const { coerceConfigValue } = require("../../../../packages/shared/runtime/plugin-config-schema.cjs")
 
 function isRecord(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -116,18 +116,24 @@ export function createPluginRegistry({ userDataDir, settings, logger, mutationAu
 	const pluginSettings = () => settings.read().values.plugins ?? {}
 	const requiresNative = (item) => publicManifestInspection(item).requiresNativeExecution
 	const isNativeApproved = (id) => pluginSettings().nativeExecutionApproved?.[id] === true
-	const config = (id) => {
-		const item = requireDefinition(id)
-		return normalizeConfig(item.configSchema, pluginSettings().config?.[id] ?? {})
+	const configForDefinition = (item, currentPluginSettings = pluginSettings()) => (
+		normalizeConfig(item.configSchema, currentPluginSettings.config?.[item.manifest.id] ?? {})
+	)
+	const config = (id) => configForDefinition(requireDefinition(id))
+	const view = (item, currentPluginSettings = pluginSettings()) => {
+		const inspection = publicManifestInspection(item)
+		const requiresNativeExecution = inspection.requiresNativeExecution
+		return {
+			...inspection.manifest,
+			configSchema: item.configSchema ? structuredClone(item.configSchema) : null,
+			config: configForDefinition(item, currentPluginSettings),
+			enabled: currentPluginSettings.enabled?.[item.manifest.id] === true,
+			requiresNativeExecution,
+			nativeExecutionApproved: requiresNativeExecution
+				? currentPluginSettings.nativeExecutionApproved?.[item.manifest.id] === true
+				: false,
+		}
 	}
-	const view = (item) => ({
-		...publicManifestInspection(item).manifest,
-		configSchema: item.configSchema ? structuredClone(item.configSchema) : null,
-		config: config(item.manifest.id),
-		enabled: pluginSettings().enabled?.[item.manifest.id] === true,
-		requiresNativeExecution: requiresNative(item),
-		nativeExecutionApproved: requiresNative(item) ? isNativeApproved(item.manifest.id) : false,
-	})
 	const updateSection = (section, mutate) => {
 		for (let attempt = 0; attempt < 4; attempt += 1) {
 			const current = settings.read()
@@ -153,7 +159,10 @@ export function createPluginRegistry({ userDataDir, settings, logger, mutationAu
 		return get(id)
 	}
 	const get = (id) => view(requireDefinition(id))
-	const list = () => definitions().map(view)
+	const list = () => {
+		const currentPluginSettings = pluginSettings()
+		return definitions().map((item) => view(item, currentPluginSettings))
+	}
 	const setConfig = (id, patch = {}) => {
 		const item = requireDefinition(id)
 		if (!item.configSchema) throw new ApiError("VALIDATION_FAILED", "Plugin does not declare a config schema")

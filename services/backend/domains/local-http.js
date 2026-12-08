@@ -76,6 +76,19 @@ export function createLocalHttpManager({ settings, logger, now = () => new Date(
 		const nextToken = token === undefined ? createLocalHttpToken() : validate({ token }).token
 		if (config.enabled) await service.start({ host: config.host, port: config.port, token: nextToken })
 		config.token = nextToken
+		if (typeof shell?.request === "function") {
+			try {
+				const reply = await shell.request(
+					{ type: "secrets.persist.request", providerId: "local-http.token", value: nextToken },
+					{ expectedType: "secrets.persist.result" },
+				)
+				if (reply?.body?.ok !== true) {
+					logger?.warn?.("Persisting rotated local-http token failed", { error: reply?.body?.error ?? null })
+				}
+			} catch (error) {
+				logger?.warn?.("Persisting rotated local-http token failed", { error: String(error) })
+			}
+		}
 		return { tokenConfigured: true, rotated: true }
 	}
 	const getConfig = () => safeConfig(config, status())

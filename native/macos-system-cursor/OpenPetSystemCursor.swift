@@ -382,15 +382,16 @@ private final class CursorPrivateAPI {
 private final class CursorRegistrationStore {
     private let api: CursorPrivateAPI
     let targets: [CursorTarget]
+    private(set) var activeTargets: [CursorTarget] = []
 
     init(api: CursorPrivateAPI) {
         self.api = api
         targets = api.discoverTargets()
     }
 
-    func restoreStaleBackups() throws {
+    private func restoreTargets(_ candidateTargets: [CursorTarget]) throws {
         var failures: [String] = []
-        for target in targets where api.isRegistered(target.backupIdentifier) {
+        for target in candidateTargets where api.isRegistered(target.backupIdentifier) {
             do {
                 let backup = try api.copyRegisteredSnapshot(target.backupIdentifier)
                 try api.register(backup, as: target.identifier, instantly: true)
@@ -409,21 +410,39 @@ private final class CursorRegistrationStore {
         guard failures.isEmpty else { throw CursorHelperError.restoreFailed(failures) }
     }
 
+    func restoreStaleBackups() throws {
+        try restoreTargets(targets)
+    }
+
     func createBackups() throws {
         try restoreStaleBackups()
-        var created: [String] = []
+        activeTargets = []
+        var created: [(target: CursorTarget, backupIdentifier: String)] = []
         do {
             for target in targets {
-                let snapshot = try api.copySnapshot(for: target)
-                try api.register(snapshot, as: target.backupIdentifier, instantly: false)
-                guard api.isRegistered(target.backupIdentifier) else {
-                    throw CursorHelperError.cursorDataUnavailable(target.backupIdentifier)
+                do {
+                    let snapshot = try api.copySnapshot(for: target)
+                    try api.register(snapshot, as: target.backupIdentifier, instantly: false)
+                    guard api.isRegistered(target.backupIdentifier) else {
+                        throw CursorHelperError.cursorDataUnavailable(target.backupIdentifier)
+                    }
+                    created.append((target: target, backupIdentifier: target.backupIdentifier))
+                } catch {
+                    if case .auxiliary = target {
+                        try? api.remove(target.backupIdentifier)
+                        continue
+                    }
+                    throw error
                 }
-                created.append(target.backupIdentifier)
             }
+            guard !created.isEmpty else {
+                throw CursorHelperError.privateApiUnavailable("No macOS cursor identifiers could be backed up")
+            }
+            activeTargets = created.map { $0.target }
         } catch {
-            for identifier in created.reversed() {
-                try? api.remove(identifier)
+            activeTargets = []
+            for entry in created.reversed() {
+                try? api.remove(entry.backupIdentifier)
             }
             throw error
         }
@@ -431,7 +450,7 @@ private final class CursorRegistrationStore {
 
     func apply(_ replacement: CursorReplacement) throws {
         try api.register(replacement.snapshot, as: activeCursorName, instantly: false)
-        for target in targets {
+        for target in activeTargets {
             try api.register(replacement.snapshot, as: target.identifier, instantly: true)
         }
         api.releaseDockCursorOverride()
@@ -439,7 +458,7 @@ private final class CursorRegistrationStore {
     }
 
     func restoreBackups() throws {
-        try restoreStaleBackups()
+        try restoreTargets(activeTargets.isEmpty ? targets : activeTargets)
     }
 }
 
@@ -562,6 +581,10 @@ private final class CursorReplacementController: NSObject, NSApplicationDelegate
         cleanup()
     }
 
+    private struct VersionOnly: Decodable {
+        let version: String?
+    }
+
     private func loadCurrentReplacement() throws -> CursorReplacement {
         let data = try Data(contentsOf: URL(fileURLWithPath: configPath))
         let config = try JSONDecoder().decode(CursorConfig.self, from: data).validated()
@@ -582,18 +605,66 @@ private final class CursorReplacementController: NSObject, NSApplicationDelegate
         } catch {
             throw CursorHelperError.watchdogFailed("Unable to start cursor restore watchdog: \(error.localizedDescription)")
         }
-        let readyData = output.fileHandleForReading.availableData
-        let readyLine = String(data: readyData, encoding: .utf8) ?? ""
-        guard readyLine.contains("\"event\":\"watchdog-ready\"") else {
-            let errorData = errorOutput.fileHandleForReading.readDataToEndOfFile()
+
+        var readyBuffer = Data()
+        var readyLine = ""
+        var timedOut = false
+        let fd = output.fileHandleForReading.fileDescriptor
+        let deadline = ProcessInfo.processInfo.systemUptime + 5.0
+
+        while !readyLine.contains("\"event\":\"watchdog-ready\"") {
+            let remainingSeconds = deadline - ProcessInfo.processInfo.systemUptime
+            if remainingSeconds <= 0 {
+                timedOut = true
+                break
+            }
+            let timeoutMs = Int32(max(1, min(5000, Int(ceil(remainingSeconds * 1000.0)))))
+            var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let pollResult = Darwin.poll(&descriptor, 1, timeoutMs)
+            if pollResult < 0 {
+                if errno == EINTR {
+                    continue
+                }
+                break
+            }
+            if pollResult == 0 {
+                timedOut = true
+                break
+            }
+            if (descriptor.revents & Int16(POLLIN)) != 0 || (descriptor.revents & Int16(POLLHUP)) != 0 {
+                var chunk = [UInt8](repeating: 0, count: 4096)
+                let bytesRead = Darwin.read(fd, &chunk, chunk.count)
+                if bytesRead < 0 {
+                    if errno == EINTR {
+                        continue
+                    }
+                    break
+                }
+                if bytesRead == 0 {
+                    break
+                }
+                readyBuffer.append(chunk, count: bytesRead)
+                readyLine = String(data: readyBuffer, encoding: .utf8) ?? ""
+            } else if (descriptor.revents & Int16(POLLERR)) != 0 || (descriptor.revents & Int16(POLLNVAL)) != 0 {
+                break
+            }
+        }
+
+        guard !timedOut, readyLine.contains("\"event\":\"watchdog-ready\"") else {
             if process.isRunning {
                 process.terminate()
                 process.waitUntilExit()
             }
+            let errorData = errorOutput.fileHandleForReading.readDataToEndOfFile()
             let message = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw CursorHelperError.watchdogFailed(message?.isEmpty == false
-                ? message!
-                : "Cursor restore watchdog exited before becoming ready")
+            if let message = message, !message.isEmpty {
+                throw CursorHelperError.watchdogFailed(message)
+            }
+            throw CursorHelperError.watchdogFailed(
+                timedOut
+                    ? "Timed out waiting for cursor restore watchdog to become ready"
+                    : "Cursor restore watchdog exited before becoming ready"
+            )
         }
         watchdog = process
     }
@@ -646,8 +717,14 @@ private final class CursorReplacementController: NSObject, NSApplicationDelegate
 
     private func reloadConfig() {
         guard let store else { return }
+        var attemptedVersion = ""
+        var configData: Data?
         do {
-            let replacement = try loadCurrentReplacement()
+            let data = try Data(contentsOf: URL(fileURLWithPath: configPath))
+            configData = data
+            let config = try JSONDecoder().decode(CursorConfig.self, from: data).validated()
+            attemptedVersion = config.version
+            let replacement = try loadReplacement(from: config)
             do {
                 try store.apply(replacement)
                 currentReplacement = replacement
@@ -659,7 +736,7 @@ private final class CursorReplacementController: NSObject, NSApplicationDelegate
                     } catch let rollbackError {
                         emitProtocolEvent([
                             "event": "error",
-                            "version": replacement.version,
+                            "version": attemptedVersion,
                             "message": "Cursor update failed and rollback failed: \(rollbackError.localizedDescription)"
                         ])
                         shutdown()
@@ -669,10 +746,15 @@ private final class CursorReplacementController: NSObject, NSApplicationDelegate
                 throw error
             }
         } catch {
-            let version = (try? loadCurrentReplacement().version) ?? ""
+            if attemptedVersion.isEmpty,
+               let configData = configData,
+               let versionOnly = try? JSONDecoder().decode(VersionOnly.self, from: configData),
+               let version = versionOnly.version {
+                attemptedVersion = version
+            }
             emitProtocolEvent([
                 "event": "error",
-                "version": version,
+                "version": attemptedVersion,
                 "message": error.localizedDescription
             ])
         }

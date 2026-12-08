@@ -1,20 +1,21 @@
 const fs = require('fs')
 const path = require('path')
+const { isPathInside } = require('./json-file-utils')
 const { normalizePluginManifest } = require('./plugins/manifest')
 const { normalizeConfigSchema } = require('./plugins/config-schema')
 
 const resolveLocalPluginFile = (manifest, fieldName) => {
   const relativePath = manifest[fieldName]
   if (!relativePath) return ''
-  const targetPath = path.resolve(manifest.basePath, relativePath)
   const basePath = path.resolve(manifest.basePath)
-  if (targetPath !== basePath && !targetPath.startsWith(`${basePath}${path.sep}`)) {
+  const targetPath = path.resolve(basePath, relativePath)
+  if (!isPathInside(basePath, targetPath)) {
     throw new Error(`Plugin ${fieldName} must stay inside the plugin directory`)
   }
   if (fs.existsSync(targetPath)) {
     const realTargetPath = fs.realpathSync(targetPath)
     const realBasePath = fs.realpathSync(basePath)
-    if (realTargetPath !== realBasePath && !realTargetPath.startsWith(`${realBasePath}${path.sep}`)) {
+    if (!isPathInside(realBasePath, realTargetPath)) {
       throw new Error(`Plugin ${fieldName} must stay inside the plugin directory`)
     }
   }
@@ -35,7 +36,7 @@ const readLocalPluginManifests = (pluginDirs = []) => {
     if (!rootDir || !fs.existsSync(rootDir)) continue
     const entries = fs.readdirSync(rootDir, { withFileTypes: true })
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
       const basePath = path.join(rootDir, entry.name)
       const manifestPath = path.join(basePath, 'plugin.json')
       if (!fs.existsSync(manifestPath)) continue

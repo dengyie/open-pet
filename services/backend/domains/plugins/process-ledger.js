@@ -4,14 +4,21 @@ import { createRequire } from "node:module"
 import { execFileSync } from "node:child_process"
 
 const require = createRequire(import.meta.url)
-const { createServiceProcessTree } = require("../../../../apps/desktop/src/services/service-process-tree.js")
-const { renameWithWindowsRetrySync } = require("../../../../apps/desktop/src/services/json-file-utils.js")
+const { createServiceProcessTree } = require("../../../../packages/shared/runtime/service-process-tree.cjs")
+const { renameWithWindowsRetrySync } = require("../../../../packages/shared/runtime/json-file-utils.cjs")
 
 export const PID_LEDGER_FILE = "pids.json"
 
 const INSPECTION_TIMEOUT_MS = 1_000
 const WINDOWS_INSPECTION_TIMEOUT_MS = 5_000
 const INSPECTION_MAX_BUFFER = 64 * 1024
+const SWEEP_GRACE_MS = 150
+const SWEEP_POST_KILL_WAIT_MS = 50
+const SWEEP_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4))
+
+function waitSync(ms) {
+	if (ms > 0) Atomics.wait(SWEEP_WAIT_BUFFER, 0, 0, ms)
+}
 
 function clone(value) {
 	return structuredClone(value)
@@ -103,21 +110,27 @@ export function createProcessLedger({
 	signalProcessTree,
 	isAlive,
 	kill,
+	sweepGraceMs = SWEEP_GRACE_MS,
+	postKillWaitMs = SWEEP_POST_KILL_WAIT_MS,
 } = {}) {
 	if (typeof userDataDir !== "string" || !path.isAbsolute(userDataDir)) throw new TypeError("process ledger userDataDir must be absolute")
 	const file = path.join(userDataDir, "backend", PID_LEDGER_FILE)
 	const tree = signalProcessTree ? null : createServiceProcessTree({ platform, execFileSyncImpl, killProcessImpl: killProcess })
 	const inspect = (pid) => inspectProcessIdentity(pid, { platform, execFileSyncImpl })
-	const alive = isAlive || ((entry) => {
-		try { killProcess(entry.pid, 0) } catch (error) {
+	const isPidSignalable = (pid) => {
+		try { killProcess(pid, 0); return true } catch (error) {
 			if (error?.code === "ESRCH") return false
 			if (error?.code !== "EPERM") throw error
+			return true
 		}
+	}
+	const alive = isAlive || ((entry) => {
+		if (!isPidSignalable(entry.pid)) return false
 		return inspect(entry.pid)
 	})
-	const terminate = kill || ((pid) => {
-		if (typeof signalProcessTree === "function") return signalProcessTree(pid, "SIGTERM")
-		return tree.signalServiceProcessTree(pid, "SIGTERM")
+	const terminate = kill || ((pid, signal = "SIGTERM") => {
+		if (typeof signalProcessTree === "function") return signalProcessTree(pid, signal)
+		return tree.signalServiceProcessTree(pid, signal)
 	})
 	const read = () => readEntries(file, logger)
 	const persist = (entries) => writeEntries(file, entries)
@@ -153,6 +166,24 @@ export function createProcessLedger({
 			const remaining = []
 			let checked = 0
 			let killed = 0
+			const graceMs = Number.isFinite(Number(sweepGraceMs)) ? Math.max(0, Number(sweepGraceMs)) : SWEEP_GRACE_MS
+			const killWaitMs = Number.isFinite(Number(postKillWaitMs)) ? Math.max(0, Number(postKillWaitMs)) : SWEEP_POST_KILL_WAIT_MS
+			const waitForExit = (entry, maxWaitMs) => {
+				if (maxWaitMs <= 0) return alive(entry)
+				const deadline = Date.now() + maxWaitMs
+				if (!isAlive) {
+					while (isPidSignalable(entry.pid) && Date.now() < deadline) {
+						waitSync(Math.min(20, Math.max(1, deadline - Date.now())))
+					}
+					return alive(entry)
+				}
+				let current = alive(entry)
+				while (current && sameProcess(entry, current) && Date.now() < deadline) {
+					waitSync(Math.min(20, Math.max(1, deadline - Date.now())))
+					current = alive(entry)
+				}
+				return current
+			}
 			for (const entry of read()) {
 				checked += 1
 				let observed
@@ -166,16 +197,39 @@ export function createProcessLedger({
 					logger?.warn?.("跳过疑似 PID 复用的插件进程", { pid: entry.pid })
 					continue
 				}
-				try { terminate(entry.pid) } catch (error) {
-					logger?.warn?.("清理插件孤儿进程失败", { pid: entry.pid, error: String(error) })
-					remaining.push(entry)
-					continue
+				try { terminate(entry.pid, "SIGTERM") } catch (error) {
+					if (error?.code !== "ESRCH") {
+						logger?.warn?.("清理插件孤儿进程失败", { pid: entry.pid, error: String(error) })
+						remaining.push(entry)
+						continue
+					}
 				}
 				let after
-				try { after = alive(entry) } catch (error) {
+				try {
+					after = isAlive ? alive(entry) : (isPidSignalable(entry.pid) ? waitForExit(entry, graceMs) : false)
+					if (isAlive && after && sameProcess(entry, after) && graceMs > 0) {
+						after = waitForExit(entry, graceMs)
+					}
+				} catch (error) {
 					logger?.warn?.("复核插件孤儿进程失败", { pid: entry.pid, error: String(error) })
 					remaining.push(entry)
 					continue
+				}
+				if (after && sameProcess(entry, after)) {
+					try { terminate(entry.pid, "SIGKILL") } catch (error) {
+						if (error?.code !== "ESRCH") {
+							logger?.warn?.("强制清理插件孤儿进程失败", { pid: entry.pid, error: String(error) })
+							remaining.push(entry)
+							continue
+						}
+					}
+					try {
+						after = waitForExit(entry, killWaitMs)
+					} catch (error) {
+						logger?.warn?.("复核插件孤儿进程失败", { pid: entry.pid, error: String(error) })
+						remaining.push(entry)
+						continue
+					}
 				}
 				if (after && sameProcess(entry, after)) remaining.push(entry)
 				else killed += 1

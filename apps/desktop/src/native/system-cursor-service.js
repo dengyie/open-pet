@@ -28,7 +28,7 @@ const buildPlatformSystemCursorHelper = (options = {}) => (
 
 const normalizePositiveNumber = (value, fallback = 0) => {
   const number = Number(value)
-  return Number.isFinite(number) && number >= 0 ? number : fallback
+  return Number.isFinite(number) && number > 0 ? number : fallback
 }
 
 const decodeDataUrl = (assetUrl) => {
@@ -154,7 +154,7 @@ const createSystemCursorService = ({
       if (message?.event === 'error' && (!message.version || message.version === waiter.version)) {
         context.waiters.delete(waiter)
         clearTimeout(waiter.timeoutId)
-        waiter.reject(new Error(message.message || 'macOS system cursor helper reported an error'))
+        waiter.reject(new Error(message.message || 'system cursor helper reported an error'))
         continue
       }
       if (message?.event !== waiter.event || message?.version !== waiter.version) continue
@@ -176,7 +176,7 @@ const createSystemCursorService = ({
     const waiter = { event, version, resolve, reject, timeoutId: null }
     waiter.timeoutId = setTimeout(() => {
       context.waiters.delete(waiter)
-      reject(new Error(`macOS system cursor helper timed out waiting for ${event}`))
+      reject(new Error(`system cursor helper timed out waiting for ${event}`))
     }, protocolTimeoutMs)
     waiter.timeoutId.unref?.()
     context.waiters.add(waiter)
@@ -204,7 +204,7 @@ const createSystemCursorService = ({
         record({
           level: 'warn',
           event: 'system-cursor.helper.protocol.invalid',
-          message: 'macOS system cursor helper emitted an invalid protocol line'
+          message: 'system cursor helper emitted an invalid protocol line'
         })
         return
       }
@@ -218,7 +218,7 @@ const createSystemCursorService = ({
       record({
         level: 'error',
         event: 'system-cursor.helper.exited',
-        message: 'macOS system cursor helper exited unexpectedly',
+        message: 'system cursor helper exited unexpectedly',
         details: {
           code,
           signal: signal || '',
@@ -246,7 +246,7 @@ const createSystemCursorService = ({
       const wasReady = context.ready
       const expected = expectedChildren.has(nextChild)
       if (wasCurrent) currentContext = null
-      rejectProtocolWaiters(context, new Error(`macOS system cursor helper exited before reporting ready (code ${code ?? 'null'}, signal ${signal || 'none'})`))
+      rejectProtocolWaiters(context, new Error(`system cursor helper exited before reporting ready (code ${code ?? 'null'}, signal ${signal || 'none'})`))
       if (!expected && wasReady) reportUnexpected({ code, signal })
     }
     nextChild.once('error', (error) => {
@@ -265,7 +265,7 @@ const createSystemCursorService = ({
           record({
             level: 'error',
             event: 'system-cursor.helper.cleanup.failed',
-            message: cleanupError.message || 'Failed to reclaim macOS system cursor helper after an error',
+            message: cleanupError.message || 'Failed to reclaim system cursor helper after an error',
             details: { error: error.message || '', stderr: context.stderrTail }
           })
           throw cleanupError
@@ -400,7 +400,7 @@ const createSystemCursorService = ({
           throw new Error('Failed to update whole-computer cursor')
         }
       } else if (!context.child.kill('SIGHUP')) {
-        rejectProtocolWaiters(context, new Error('Failed to notify macOS system cursor helper about an update'))
+        rejectProtocolWaiters(context, new Error('Failed to notify system cursor helper about an update'))
         throw new Error('Failed to update whole-computer cursor')
       }
       await updatePromise
@@ -427,7 +427,7 @@ const createSystemCursorService = ({
     const readyPromise = waitForProtocol(context, 'ready', version)
     try {
       await readyPromise
-      if (currentContext !== context || context.exited) throw new Error('macOS system cursor helper changed during startup')
+      if (currentContext !== context || context.exited) throw new Error('system cursor helper changed during startup')
       context.ready = true
       record({
         level: 'info',

@@ -98,3 +98,57 @@ test('mcp transport preserves JSON-RPC errors for asynchronous Shell failures', 
   })
   assert.deepEqual(result.body, { jsonrpc: '2.0', id: 2, error: { code: -32602, message: 'Shell pet command failed' } })
 })
+
+test('mcp transport handles notifications with 202 empty body and ping with empty result', () => {
+  const service = createMcpTransportService({
+    petService: { getSnapshot: () => ({}) }
+  })
+  const initialized = service.handleJsonRpc(createRequest(), { jsonrpc: '2.0', id: 1, method: 'initialize' })
+  const request = createRequest(initialized.headers['Mcp-Session-Id'])
+
+  const notifyInitialized = service.handleJsonRpc(request, { jsonrpc: '2.0', method: 'notifications/initialized' })
+  assert.equal(notifyInitialized.statusCode, 202)
+  assert.equal(notifyInitialized.body, null)
+
+  const notifyCustom = service.handleJsonRpc(request, { jsonrpc: '2.0', method: 'notifications/progress' })
+  assert.equal(notifyCustom.statusCode, 202)
+  assert.equal(notifyCustom.body, null)
+
+  const withId = service.handleJsonRpc(request, { jsonrpc: '2.0', id: 9, method: 'notifications/initialized' })
+  assert.equal(withId.statusCode, 200)
+  assert.equal(withId.body.error.code, -32601)
+
+  const pinged = service.handleJsonRpc(request, { jsonrpc: '2.0', id: 5, method: 'ping' })
+  assert.equal(pinged.statusCode, 200)
+  assert.deepEqual(pinged.body, { jsonrpc: '2.0', id: 5, result: {} })
+})
+
+test('mcp transport deletes individual sessions and evicts least recently used sessions', () => {
+  let now = 1000
+  const service = createMcpTransportService({
+    petService: { getSnapshot: () => ({}) },
+    maxSessions: 2,
+    sessionTtlMs: 100,
+    nowMs: () => now
+  })
+
+  const s1 = service.handleJsonRpc(createRequest(), { jsonrpc: '2.0', id: 1, method: 'initialize' }).headers['Mcp-Session-Id']
+  now += 1
+  const s2 = service.handleJsonRpc(createRequest(), { jsonrpc: '2.0', id: 2, method: 'initialize' }).headers['Mcp-Session-Id']
+  now += 1
+  // Touch s1 so s2 becomes the least recently used session.
+  const ping1 = service.handleJsonRpc(createRequest(s1), { jsonrpc: '2.0', id: 3, method: 'ping' })
+  assert.equal(ping1.statusCode, 200)
+
+  now += 1
+  const s3 = service.handleJsonRpc(createRequest(), { jsonrpc: '2.0', id: 4, method: 'initialize' }).headers['Mcp-Session-Id']
+
+  assert.equal(service.hasSession(createRequest(s1)), true)
+  assert.equal(service.hasSession(createRequest(s2)), false)
+  assert.equal(service.hasSession(createRequest(s3)), true)
+
+  assert.equal(service.deleteSession(createRequest(s1)), true)
+  assert.equal(service.deleteSession(createRequest(s1)), false)
+  assert.equal(service.hasSession(createRequest(s1)), false)
+  assert.equal(service.hasSession(createRequest(s3)), true)
+})

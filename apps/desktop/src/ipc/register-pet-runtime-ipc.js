@@ -24,12 +24,14 @@ const registerPetRuntimeIpc = ({
   recordAppLog,
   requestAppQuit,
   sanitizeDetails,
-  sendToPetWindow
+  sendToPetWindow,
+  systemCursorService = null
 }) => {
   ipcMainService.handle(IPC.PET_GET_ANIMATIONS, () => petService.getAnimations())
 
   ipcMainService.handle(IPC.PET_GET_BOUNDS, (event) => {
     const win = browserWindowService.fromWebContents(event.sender)
+    if (!win || win.isDestroyed?.()) return null
     return win.getBounds()
   })
 
@@ -89,7 +91,7 @@ const registerPetRuntimeIpc = ({
     const savedSettings = persistCanonicalSettings
       ? petService.applySettings(nextSettings)
       : petService.saveSettings(nextSettings)
-    sendToPetWindow(getPetWindow, IPC.SETTINGS_CHANGED, createPetRendererSettings(savedSettings))
+    sendToPetWindow(getPetWindow, IPC.SETTINGS_CHANGED, createPetRendererSettings(savedSettings, systemCursorService?.getStatus?.()))
     petBubbleChatWindowService?.syncToPetWindow?.()
     if (persistCanonicalSettings) {
       try {

@@ -15,10 +15,10 @@ import { createPluginProcessRuntime } from "./process-runtime.js"
 import { createPluginLogWriter } from "./plugin-log-writer.js"
 
 const require = createRequire(import.meta.url)
-const { createPluginInstallService } = require("../../../../apps/desktop/src/services/plugin-install-service.js")
-const { createPluginGithubImportService } = require("../../../../apps/desktop/src/services/plugin-github-import-service.js")
-const { syncBundledPlugins } = require("../../../../apps/desktop/src/services/bundled-plugin-sync-service.js")
-const { sanitizeLogText } = require("../../../../apps/desktop/src/services/log-safety.js")
+const { createPluginInstallService } = require("../../../../packages/shared/runtime/plugin-install-service.cjs")
+const { createPluginGithubImportService } = require("../../../../packages/shared/runtime/plugin-github-import-service.cjs")
+const { syncBundledPlugins } = require("../../../../packages/shared/runtime/bundled-plugin-sync-service.cjs")
+const { sanitizeLogText } = require("../../../../packages/shared/runtime/log-safety.cjs")
 
 const PLUGIN_EVENTS = new Set(EVENT_NAMES.filter((name) => name.startsWith("plugin.")))
 
@@ -293,7 +293,6 @@ export function createPluginService({ db, jobs, logs, bridge, commandServer, dia
 		saveQqCredentials: (_id, credentials) => productionRequest("secret.qq.save", { credentials }),
 		clearQqCredentials: () => productionRequest("secret.qq.clear", {}),
 		creatorDefaultFlow: (_id, prompt) => productionRequest("creator.default-flow", { prompt }),
-		clearInstallSelection: installer.clearPendingSelection,
 		command: lifecycle.command,
 		runCreatorBackendCommand: lifecycle.runCreatorBackendCommand,
 		dispatchCommand: commandServer?.dispatch,

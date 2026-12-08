@@ -5850,7 +5850,15 @@ test('plugin service force-stop falls back to tree cleanup when process group ki
     { pid: -4321, signal: 'SIGTERM' },
     { pid: -4321, signal: 'SIGKILL' }
   ])
-  assert.deepEqual(treeSignals, [{ pid: 4321, signal: 'SIGKILL' }])
+  assert.deepEqual(
+    treeSignals,
+    process.platform === 'win32'
+      ? [{ pid: 4321, signal: 'SIGKILL' }]
+      : [
+          { pid: 4321, signal: 'SIGTERM' },
+          { pid: 4321, signal: 'SIGKILL' }
+        ]
+  )
   assert.deepEqual(child.killCalls, [])
 })
 

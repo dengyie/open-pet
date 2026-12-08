@@ -90,7 +90,11 @@ async function persistSettingsPaths({ getBackend, fetchImpl, requestBackend, set
 			version = (await fetchSnapshot(backend, fetchImpl)).version
 			reply = await requestBackend({ type: "settings.persist.request", ifVersion: version, patch: trustedPatch })
 		}
-		if (reply?.body?.ok !== true) throw new Error(`Backend trusted settings persistence failed: ${reply?.body?.error || "unknown error"}`)
+		if (reply?.body?.ok !== true) {
+			const error = new Error(`Backend trusted settings persistence failed: ${reply?.body?.error || "unknown error"}`)
+			if (reply?.body?.errorCode) error.code = reply.body.errorCode
+			throw error
+		}
 		version = reply.body.version
 		trustedChangedPaths = Array.isArray(reply.body.changedPaths) ? reply.body.changedPaths : []
 		delete patch["petBehavior.home.anchor"]
@@ -106,7 +110,11 @@ async function persistSettingsPaths({ getBackend, fetchImpl, requestBackend, set
 		const latest = await fetchSnapshot(backend, fetchImpl)
 		response = await send(latest.version)
 	}
-	if (!response.ok) throw new Error(`Backend settings normalization failed: ${response.status}`)
+	if (!response.ok) {
+		const error = new Error(`Backend settings normalization failed: ${response.status}`)
+		error.status = response.status
+		throw error
+	}
 	return response.json()
 }
 
@@ -193,14 +201,15 @@ function createSettingsSidecarBridge({ getBackend, fetchImpl = globalThis.fetch,
 	}
 
 	const hydrate = () => {
-		operation = operation.then(async () => {
+		const run = async () => {
 			const backend = getBackend()
 			if (!backend) return null
 			const snapshot = await fetchSnapshot(backend, fetchImpl)
 			if (getBackend()?.sessionToken !== backend.sessionToken) return null
 			applyBackendImageConfig?.(getPath(snapshot.values, IMAGE_CONFIG_PATH))
 			return apply(snapshot, CANONICAL_PATHS)
-		})
+		}
+		operation = operation.then(run, run)
 		return operation
 	}
 

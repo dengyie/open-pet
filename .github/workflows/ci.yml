@@ -39,6 +39,12 @@ jobs:
       - name: Build contracts
         run: npm run build:contracts
 
+      - name: Check browser contracts
+        run: npm run check:browser-contracts
+
+      - name: Check preload bundle size
+        run: npm run check:preload-size
+
       - name: Check channel retirement ledger
         run: npm run check:channel-retirement
 
@@ -51,11 +57,14 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Run core and Control Center regression baseline
-        run: npm run test:core:all
+      - name: Run Control Center Playwright suite
+        run: npm run test:control-center
 
-      - name: Build Control Center
-        run: npm run build:control-center
+      - name: Run Web Control Playwright suite
+        run: npm run test:web-control
+
+      - name: Build Web Control
+        run: npm run build:web-control
 
       - name: Check production dependency audit
         run: npm audit --omit=dev --audit-level=high

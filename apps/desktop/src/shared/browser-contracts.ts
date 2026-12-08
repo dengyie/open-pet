@@ -186,8 +186,8 @@ export const jobSchema = v.object({
     status: v.picklist(JOB_STATUSES),
     progress: v.nullable(jobProgressSchema),
     cancelable: v.boolean(),
-    attempt: v.pipe(v.pipe(v.number(), v.integer()), v.minValue(1)),
-    maxAttempts: v.pipe(v.pipe(v.number(), v.integer()), v.minValue(1)),
+    attempt: v.pipe(v.pipe(v.number(), v.integer()), v.gtValue(0)),
+    maxAttempts: v.pipe(v.pipe(v.number(), v.integer()), v.gtValue(0)),
     resourceKey: v.optional(v.nullable(v.string())),
     createdAt: v.string(),
     startedAt: v.nullable(v.string()),
@@ -205,7 +205,7 @@ export const jobCreatedSchema = v.object({
     kind: v.picklist(JOB_KINDS),
     status: v.literal("queued"),
     createdAt: v.string(),
-    estimatedMs: v.nullable(v.pipe(v.pipe(v.number(), v.integer()), v.minValue(1))),
+    estimatedMs: v.nullable(v.pipe(v.pipe(v.number(), v.integer()), v.gtValue(0))),
     pollUrl: v.pipe(v.string(), v.minLength(1)),
 });
 export type JobCreated = v.InferOutput<typeof jobCreatedSchema>;
@@ -296,7 +296,7 @@ export type JobsRecovered = v.InferOutput<typeof jobsRecoveredSchema>;
 /** 背压丢帧通告。前端收到即视为本地缓存不再可信,需全量重拉受影响 topic。 */
 export const eventsDroppedSchema = v.object({
     topic: v.picklist(SSE_TOPICS),
-    dropped: v.pipe(v.pipe(v.number(), v.integer()), v.minValue(1)),
+    dropped: v.pipe(v.pipe(v.number(), v.integer()), v.gtValue(0)),
     since: v.string(),
 });
 export type EventsDropped = v.InferOutput<typeof eventsDroppedSchema>;
@@ -369,7 +369,7 @@ export const settingsSchemaResponseSchema = v.strictObject({
     writablePaths: v.array(v.string()),
     trustedPaths: v.array(v.string()),
     scalePreview: v.strictObject({ min: v.number(), max: v.number(), step: v.number() }),
-    cursorImport: v.strictObject({ extensions: v.array(v.string()), maxBytes: v.pipe(v.pipe(v.number(), v.integer()), v.minValue(1)) }),
+    cursorImport: v.strictObject({ extensions: v.array(v.string()), maxBytes: v.pipe(v.pipe(v.number(), v.integer()), v.gtValue(0)) }),
 });
 /** 密钥类字段的对外形状:任何响应体都不得含明文 */
 export const secretStatusSchema = v.object({

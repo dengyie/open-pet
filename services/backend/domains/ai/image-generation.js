@@ -5,8 +5,8 @@ import { createRequire } from "node:module"
 import { ApiError } from "../../http/middleware.js"
 
 const require = createRequire(import.meta.url)
-const { renameWithWindowsRetrySync } = require("../../../../apps/desktop/src/services/json-file-utils.js")
-const { createImageGenerationModelService } = require("../../../../apps/desktop/src/services/image-generation-model-service.js")
+const { renameWithWindowsRetrySync } = require("../../../../packages/shared/runtime/json-file-utils.cjs")
+const { createImageGenerationModelService } = require("../../../../packages/shared/runtime/image-generation-model-service.cjs")
 const { createVideoGenerationModelService } = require("../../../../apps/desktop/src/services/video-generation-model-service.js")
 
 const WEB_IMAGE_ROOT = "creator-web"
@@ -109,6 +109,8 @@ function settingsAdapter(settings, { applyImageConfig, applyModelConfig, mutatio
 			const before = settings.read()
 			const hadPrevious = Boolean(before?.values?.models && Object.hasOwn(before.values.models, capability))
 			const previousValue = hadPrevious ? structuredClone(before.values.models[capability]) : undefined
+			const hadPreviousModels = Boolean(before?.values && Object.hasOwn(before.values, "models"))
+			const previousModels = hadPreviousModels ? structuredClone(before.values.models) : undefined
 			const deferEvents = typeof mutationCoordinator?.waitForTrusted === "function" && typeof emitSettingsChanged === "function"
 			const result = deferEvents
 				? await settings.patch({ ifVersion: before.version, patch: { [settingPath]: next } }, { publish: false })
@@ -117,12 +119,15 @@ function settingsAdapter(settings, { applyImageConfig, applyModelConfig, mutatio
 				await applySync({ settingPath, capability, version: result.version, config: next })
 			} catch (error) {
 				if (deferEvents) await mutationCoordinator.waitForTrusted()
-				if (hadPrevious) {
-					try {
-						const current = settings.read()
-						await settings.patch({ ifVersion: current.version, patch: { [settingPath]: previousValue } }, deferEvents ? { publish: false } : undefined)
-					} catch {}
-				}
+				try {
+					const current = settings.read()
+					const rollbackPatch = hadPrevious
+						? { [settingPath]: previousValue }
+						: hadPreviousModels
+							? { models: previousModels }
+							: { models: undefined }
+					await settings.patch({ ifVersion: current.version, patch: rollbackPatch }, deferEvents ? { publish: false } : undefined)
+				} catch {}
 				if (deferEvents) mutationCoordinator.consumeDeferredEvents?.()
 				throw error
 			}

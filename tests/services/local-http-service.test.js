@@ -88,6 +88,23 @@ const getAvailablePort = () => new Promise((resolve, reject) => {
   })
 })
 
+const requestRaw = ({ host = '127.0.0.1', port, method = 'GET', path = '/api/status', headers = {}, body } = {}) => new Promise((resolve, reject) => {
+  const req = http.request({ host, port, method, path, headers }, (res) => {
+    const chunks = []
+    res.on('data', (chunk) => chunks.push(chunk))
+    res.on('end', () => {
+      resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        text: Buffer.concat(chunks).toString('utf8')
+      })
+    })
+  })
+  req.on('error', reject)
+  if (body !== undefined) req.write(body)
+  req.end()
+})
+
 const requestJson = async (url, { method = 'GET', body, token, headers = {} } = {}) => {
   const response = await fetch(url, {
     method,
@@ -436,7 +453,7 @@ test('local http service records access logs without token values', async () => 
 
   try {
     const started = await service.start({ enabled: true, host: '127.0.0.1', port: 0, token: TEST_TOKEN })
-    await requestJson(`http://${started.host}:${started.port}/api/status`)
+    await requestJson(`http://${started.host}:${started.port}/api/status`, { token: TEST_TOKEN })
     await requestJson(`http://${started.host}:${started.port}/api/pet/say`, {
       method: 'POST',
       body: { text: 'nope' },
@@ -446,7 +463,7 @@ test('local http service records access logs without token values', async () => 
     const logs = service.getLogs()
     assert.equal(logs.length, 2)
     assert.deepEqual(logs.map((log) => [log.method, log.path, log.statusCode, log.authorized]), [
-      ['GET', '/api/status', 200, false],
+      ['GET', '/api/status', 200, true],
       ['POST', '/api/pet/say', 401, false]
     ])
     assert.equal(JSON.stringify(logs).includes(TEST_TOKEN), false)
@@ -923,4 +940,190 @@ test('local http service enforces the body limit in bytes rather than characters
   } finally {
     await service.stop()
   }
+})
+
+test('local http service blocks DNS rebinding via non-loopback Host and Origin headers', async () => {
+  const service = createLocalHttpService({
+    petService: {
+      getSnapshot: () => ({ ok: true }),
+      say: () => {}
+    }
+  })
+
+  try {
+    const started = await service.start({ enabled: true, host: '127.0.0.1', port: 0, token: TEST_TOKEN })
+
+    for (const hostHeader of [`127.0.0.1:${started.port}`, `localhost:${started.port}`, `[::1]:${started.port}`, '[::1]']) {
+      const ok = await requestRaw({ port: started.port, headers: { Host: hostHeader } })
+      assert.equal(ok.status, 200, `expected 200 for Host ${hostHeader}`)
+    }
+
+    for (const hostHeader of ['evil.com', `evil.com:${started.port}`, '127.0.0.1.evil.com', 'evil.com@127.0.0.1', '[::1]:99999']) {
+      const blocked = await requestRaw({ port: started.port, headers: { Host: hostHeader } })
+      assert.equal(blocked.status, 403, `expected 403 for Host ${hostHeader}`)
+    }
+
+    for (const originHeader of ['null', 'http://localhost:5173', 'https://127.0.0.1:8443', 'http://[::1]:3000', 'https://[::1]']) {
+      const ok = await requestRaw({
+        port: started.port,
+        headers: { Host: `127.0.0.1:${started.port}`, Origin: originHeader }
+      })
+      assert.equal(ok.status, 200, `expected 200 for Origin ${originHeader}`)
+    }
+
+    for (const originHeader of ['http://evil.com', 'https://localhost.evil.com', 'http://user@127.0.0.1', 'http://127.0.0.1/path', 'ws://127.0.0.1:3000', '']) {
+      const blocked = await requestRaw({
+        port: started.port,
+        headers: { Host: `127.0.0.1:${started.port}`, Origin: originHeader }
+      })
+      assert.equal(blocked.status, 403, `expected 403 for Origin ${originHeader}`)
+    }
+  } finally {
+    await service.stop()
+  }
+})
+
+test('local http service supports MCP notifications, ping, and DELETE /mcp session revocation', async () => {
+  const service = createLocalHttpService({
+    petService: {
+      getSnapshot: () => ({})
+    }
+  })
+
+  try {
+    const started = await service.start({ enabled: true, host: '127.0.0.1', port: 0, token: TEST_TOKEN })
+    const endpoint = `http://${started.host}:${started.port}/mcp`
+
+    const init1 = await requestJson(endpoint, {
+      method: 'POST',
+      token: TEST_TOKEN,
+      body: { jsonrpc: '2.0', id: 1, method: 'initialize' }
+    })
+    const init2 = await requestJson(endpoint, {
+      method: 'POST',
+      token: TEST_TOKEN,
+      body: { jsonrpc: '2.0', id: 2, method: 'initialize' }
+    })
+    const session1 = init1.headers.get('mcp-session-id')
+    const session2 = init2.headers.get('mcp-session-id')
+
+    const notifyRes = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        'Content-Type': 'application/json',
+        'Mcp-Session-Id': session1
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    })
+    assert.equal(notifyRes.status, 202)
+    assert.equal(await notifyRes.text(), '')
+
+    const pingRes = await requestJson(endpoint, {
+      method: 'POST',
+      token: TEST_TOKEN,
+      headers: { 'Mcp-Session-Id': session1 },
+      body: { jsonrpc: '2.0', id: 3, method: 'ping' }
+    })
+    assert.equal(pingRes.status, 200)
+    assert.deepEqual(pingRes.body, { jsonrpc: '2.0', id: 3, result: {} })
+
+    const unauthDelete = await requestJson(endpoint, {
+      method: 'DELETE',
+      headers: { 'Mcp-Session-Id': session1 }
+    })
+    assert.equal(unauthDelete.status, 401)
+
+    const deleted = await requestJson(endpoint, {
+      method: 'DELETE',
+      token: TEST_TOKEN,
+      headers: { 'Mcp-Session-Id': session1 }
+    })
+    assert.equal(deleted.status, 200)
+    assert.deepEqual(deleted.body, { ok: true })
+
+    const deleteMissing = await requestJson(endpoint, {
+      method: 'DELETE',
+      token: TEST_TOKEN,
+      headers: { 'Mcp-Session-Id': session1 }
+    })
+    assert.equal(deleteMissing.status, 404)
+
+    const afterDelete = await requestJson(endpoint, {
+      method: 'POST',
+      token: TEST_TOKEN,
+      headers: { 'Mcp-Session-Id': session1 },
+      body: { jsonrpc: '2.0', id: 4, method: 'ping' }
+    })
+    assert.equal(afterDelete.status, 401)
+
+    const otherStillActive = await requestJson(endpoint, {
+      method: 'POST',
+      token: TEST_TOKEN,
+      headers: { 'Mcp-Session-Id': session2 },
+      body: { jsonrpc: '2.0', id: 5, method: 'ping' }
+    })
+    assert.equal(otherStillActive.status, 200)
+  } finally {
+    await service.stop()
+  }
+})
+
+test('local http service omits unauthenticated GET /api/status from accessLogs to prevent log flooding', async () => {
+  const service = createLocalHttpService({
+    maxAccessLogs: 2,
+    petService: {
+      getSnapshot: () => ({}),
+      say: (payload) => payload
+    }
+  })
+
+  try {
+    const started = await service.start({ enabled: true, host: '127.0.0.1', port: 0, token: TEST_TOKEN })
+    await requestJson(`http://${started.host}:${started.port}/api/pet/say`, {
+      method: 'POST',
+      token: TEST_TOKEN,
+      body: { text: 'kept' }
+    })
+
+    for (let index = 0; index < 5; index += 1) {
+      const statusRes = await requestJson(`http://${started.host}:${started.port}/api/status`)
+      assert.equal(statusRes.status, 200)
+      assert.equal(statusRes.body.snapshot, undefined)
+    }
+
+    const logs = service.getLogs()
+    assert.equal(logs.length, 1)
+    assert.equal(logs[0].path, '/api/pet/say')
+  } finally {
+    await service.stop()
+  }
+})
+
+test('local http service neutralizes CSV formula injection in exportAccessLogs', () => {
+  const settingsService = createSettingsService({
+    localHttp: {
+      enabled: false,
+      host: '127.0.0.1',
+      port: 0,
+      token: TEST_TOKEN,
+      logs: [
+        { id: '1', timestamp: '2026-01-01T00:00:00.000Z', method: 'GET', path: '=cmd|"/C calc"!A0', statusCode: 400, authorized: false, error: '+1+1' },
+        { id: '2', timestamp: '2026-01-01T00:00:01.000Z', method: 'POST', path: '-2+3', statusCode: 400, authorized: false, error: '@SUM(1,2)' },
+        { id: '3', timestamp: '2026-01-01T00:00:02.000Z', method: 'GET', path: '\t=1', statusCode: 400, authorized: false, error: '\r=2' }
+      ]
+    }
+  })
+  const service = createLocalHttpService({
+    settingsService,
+    petService: { getSnapshot: () => ({}) }
+  })
+
+  const csv = service.exportLogs({ format: 'csv' })
+  assert.match(csv, /"'=cmd\|""\/C calc""!A0"/)
+  assert.match(csv, /,\'\+1\+1(\n|$)/)
+  assert.match(csv, /,'-2\+3,/)
+  assert.match(csv, /,"'@SUM\(1,2\)"/)
+  assert.match(csv, /,'\t=1,/)
+  assert.match(csv, /,"'\r=2"/)
 })

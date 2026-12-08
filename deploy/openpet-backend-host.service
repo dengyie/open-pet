@@ -34,7 +34,7 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=/var/lib/openpet /etc/openpet
+ReadWritePaths=/var/lib/openpet /etc/openpet/provider-keys.json
 UMask=0077
 LimitNOFILE=4096
 

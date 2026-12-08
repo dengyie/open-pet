@@ -11,7 +11,8 @@ const {
   isSupportedVideoModel,
   normalizeApiKey,
   normalizeBaseUrl,
-  providerCapabilityError
+  providerCapabilityError,
+  validateTargetUrl
 } = require('./video-provider-capabilities')
 
 const DEFAULT_POLL_INTERVAL_MS = 5_000
@@ -179,51 +180,13 @@ const extractContentUrl = (payload) => {
   }
 }
 
-const validateDownloadUrl = (value, baseUrl) => {
-  let url
-  let base
-  try {
-    url = new URL(String(value || ''))
-    base = new URL(baseUrl)
-  } catch {
-    return ''
-  }
-  const allowLocalHttp = base.protocol === 'http:' && url.origin === base.origin && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname.toLowerCase())
-  if ((url.protocol !== 'https:' && !allowLocalHttp) || url.username || url.password || url.hash) return ''
-  if (allowLocalHttp) return url.toString()
-  const rawHost = url.hostname.toLowerCase()
-  const hostname = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
-  if (
-    !hostname ||
-    hostname === 'localhost' ||
-    hostname === '::' ||
-    hostname === '::1' ||
-    hostname.startsWith('fe80:') ||
-    hostname.startsWith('fc') ||
-    hostname.startsWith('fd') ||
-    hostname.startsWith('::ffff:') ||
-    hostname.endsWith('.localhost') ||
-    hostname.endsWith('.local') ||
-    hostname.endsWith('.internal') ||
-    !hostname.includes('.') ||
-    /^0\./.test(hostname) ||
-    /^127\./.test(hostname) ||
-    /^10\./.test(hostname) ||
-    /^169\.254\./.test(hostname) ||
-    /^192\.168\./.test(hostname) ||
-    /^172\.(?:1[6-9]|2\d|3[01])\./.test(hostname) ||
-    /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(hostname)
-  ) {
-    return ''
-  }
-  return url.toString()
-}
+const validateDownloadUrl = (value, baseUrl) => validateTargetUrl(value, { baseUrl })
 
 const throwIfAborted = (signal) => {
   if (signal?.aborted) throw signal.reason || grokVideoError('video generation was canceled', 'video_provider_canceled')
 }
 
-const createGrokVideoProvider = ({ baseUrl, apiKey, fetchImpl = globalThis.fetch, sleepImpl = sleep } = {}) => {
+const createGrokVideoProvider = ({ baseUrl, apiKey, fetchImpl = globalThis.fetch, sleepImpl = sleep, resolveAddress, connectImpl } = {}) => {
   const normalizedBaseUrl = normalizeBaseUrl(baseUrl)
   const normalizedApiKey = normalizeApiKey(apiKey)
   if (typeof fetchImpl !== 'function') throw grokVideoError('video provider fetch implementation is required')
@@ -233,6 +196,8 @@ const createGrokVideoProvider = ({ baseUrl, apiKey, fetchImpl = globalThis.fetch
     fetchImpl,
     baseUrl: normalizedBaseUrl,
     apiKey: normalizedApiKey,
+    resolveAddress,
+    connectImpl,
     ...options
   })
 
@@ -240,6 +205,8 @@ const createGrokVideoProvider = ({ baseUrl, apiKey, fetchImpl = globalThis.fetch
     baseUrl: normalizedBaseUrl,
     apiKey: normalizedApiKey,
     fetchImpl,
+    resolveAddress,
+    connectImpl,
     ...options
   })
 
@@ -421,11 +388,14 @@ const createGrokVideoProvider = ({ baseUrl, apiKey, fetchImpl = globalThis.fetch
       let contentResult = await readAcceptedTask('content', () => fetchBytes({
         fetchImpl,
         url: `${normalizedBaseUrl}/videos/${encodeURIComponent(taskId)}/content`,
+        baseUrl: normalizedBaseUrl,
         apiKey: normalizedApiKey,
         signal,
         timeoutMs,
         accept: 'video/*,application/json',
-        maxBytes: normalizedMaxBytes
+        maxBytes: normalizedMaxBytes,
+        resolveAddress,
+        connectImpl
       }))
       throwIfAborted(signal)
       let contentBytes = contentResult.bytes
@@ -439,7 +409,18 @@ const createGrokVideoProvider = ({ baseUrl, apiKey, fetchImpl = globalThis.fetch
         }
         const contentUrl = validateDownloadUrl(extractContentUrl(contentPayload), normalizedBaseUrl)
         if (!contentUrl) throw grokVideoError('video provider content response is invalid', 'video_provider_invalid_response')
-        contentResult = await readAcceptedTask('content', () => fetchBytes({ fetchImpl, url: contentUrl, apiKey: '', signal, timeoutMs, accept: 'video/*', maxBytes: normalizedMaxBytes }))
+        contentResult = await readAcceptedTask('content', () => fetchBytes({
+          fetchImpl,
+          url: contentUrl,
+          baseUrl: normalizedBaseUrl,
+          apiKey: '',
+          signal,
+          timeoutMs,
+          accept: 'video/*',
+          maxBytes: normalizedMaxBytes,
+          resolveAddress,
+          connectImpl
+        }))
         throwIfAborted(signal)
         contentBytes = contentResult.bytes
         contentType = String(contentResult.response.headers?.get?.('content-type') || '').split(';')[0].toLowerCase()
@@ -474,5 +455,6 @@ module.exports = {
   DEFAULT_POLL_INTERVAL_MS,
   createGrokVideoProvider,
   grokVideoError,
-  readReferenceDataUrl
+  readReferenceDataUrl,
+  validateDownloadUrl
 }

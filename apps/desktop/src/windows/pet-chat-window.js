@@ -18,6 +18,13 @@ const toFiniteNumber = (value, fallback) => (
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max)
 
+const escapeHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;')
+
 const normalizeBounds = (bounds) => {
   if (!bounds || typeof bounds !== 'object') return null
   const x = Number(bounds.x)
@@ -388,7 +395,7 @@ const createPetChatWindowManager = ({
     }
     Promise.resolve(loadPromise).catch((error) => {
       if (chatWindow === openingWindow && !openingWindow.isDestroyed?.()) {
-        return Promise.resolve(openingWindow.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>OpenPet Extended Chat</title><body style="font-family: sans-serif; padding: 16px;">扩展聊天面板加载失败：${error.message}</body>`)}`)).catch(() => {})
+        return Promise.resolve(openingWindow.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>OpenPet Extended Chat</title><body style="font-family: sans-serif; padding: 16px;">扩展聊天面板加载失败：${escapeHtml(error?.message || 'Unknown error')}</body>`)}`)).catch(() => {})
       }
       return undefined
     })

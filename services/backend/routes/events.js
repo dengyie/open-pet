@@ -25,7 +25,19 @@ export function registerEventRoutes({ router, hub } = {}) {
 			"x-accel-buffering": "no",
 		})
 		ctx.hijacked = true
-		const subscription = hub.subscribe({ topics, sink: ctx.res })
-		ctx.req.once("close", subscription.unsubscribe)
+		const lastEventId = ctx.req.headers?.["last-event-id"]
+		const subscription = hub.subscribe({ topics, sink: ctx.res, lastEventId })
+		const cleanup = () => {
+			ctx.req.off?.("close", cleanup)
+			ctx.req.removeListener?.("close", cleanup)
+			ctx.res.off?.("close", cleanup)
+			ctx.res.removeListener?.("close", cleanup)
+			ctx.res.off?.("error", cleanup)
+			ctx.res.removeListener?.("error", cleanup)
+			subscription.unsubscribe()
+		}
+		ctx.req.once?.("close", cleanup)
+		ctx.res.once?.("close", cleanup)
+		ctx.res.once?.("error", cleanup)
 	})
 }

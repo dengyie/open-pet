@@ -114,31 +114,66 @@ function createSidecarRuntimeCoordinator(options = {}) {
 				const initBody = typeof options.getInitBody === "function"
 					? await options.getInitBody()
 					: await createDefaultInitBody(options)
+				const handlerOptions = {
+					dialog: options.dialog,
+					petService: options.petService,
+					secretService: options.secretService,
+					logger: options.logger,
+					onNotify: options.onNotify,
+					onBadge: options.onBadge,
+					onDashboard: options.onDashboard,
+					productionService: options.productionService,
+					onSettingsChanged: options.onSettingsChanged,
+					onCreatorNativeApprovalRevoked: options.onCreatorNativeApprovalRevoked,
+					onSettingsApplyRequest: options.onSettingsApplyRequest,
+					onSettingsCommandRequest: options.onSettingsCommandRequest,
+					onCatalogRequest: options.onCatalogRequest,
+					onPetPackRequest: options.onPetPackRequest,
+					onActionsRequest: options.onActionsRequest,
+					onCreatorRequest: options.onCreatorRequest,
+					onAiTalkRequest: options.onAiTalkRequest,
+					onAiState: options.onAiState,
+					onAiHostRequest: options.onAiHostRequest,
+				}
 				let messageHandler = null
 				let exitedBeforeReady = false
 				let earlyExitReason = null
 				const remoteBackend = typeof options.getRemoteBackend === "function" ? options.getRemoteBackend() : options.remoteBackend
 				if (remoteBackend && typeof connectRemoteBackend === "function") {
 					let remoteTransport = null
-					const handlerOptions = {
-						dialog: options.dialog,
-						petService: options.petService,
-						secretService: options.secretService,
-						logger: options.logger,
-						onNotify: options.onNotify,
-						onBadge: options.onBadge,
-						onDashboard: options.onDashboard,
-						onSettingsChanged: options.onSettingsChanged,
-						onCreatorNativeApprovalRevoked: options.onCreatorNativeApprovalRevoked,
-						onSettingsApplyRequest: options.onSettingsApplyRequest,
-						onSettingsCommandRequest: options.onSettingsCommandRequest,
-						onCatalogRequest: options.onCatalogRequest,
-						onPetPackRequest: options.onPetPackRequest,
-						onAiTalkRequest: options.onAiTalkRequest,
-						onActionsRequest: options.onActionsRequest,
-						productionService: options.productionService,
+					const remoteReplyWaiters = new Map()
+					const clearRemoteReplyWaiters = () => {
+						for (const waiter of remoteReplyWaiters.values()) {
+							clearTimeout(waiter.timer)
+							waiter.resolve(undefined)
+						}
+						remoteReplyWaiters.clear()
 					}
-					messageHandler = createMessageHandler({ ...handlerOptions, send: (message) => remoteTransport?.child?.send?.(message) })
+					const remoteSend = (message) => {
+						const waiter = message?.id ? remoteReplyWaiters.get(message.id) : null
+						if (waiter) {
+							remoteReplyWaiters.delete(message.id)
+							clearTimeout(waiter.timer)
+							waiter.resolve(message)
+							return
+						}
+						return remoteTransport?.child?.send?.(message)
+					}
+					messageHandler = createMessageHandler({ ...handlerOptions, send: remoteSend })
+					const replyTypes = new Set([
+						"pet.command.request",
+						"plugin.production.request",
+						"dialog.request",
+						"settings.apply.request",
+						"settings.command.request",
+						"secrets.persist.request",
+						"catalog.request",
+						"pet-packs.request",
+						"ai.talk.request",
+						"actions.request",
+						"creator.request",
+						"ai.host.request",
+					])
 					remoteTransport = await connectRemoteBackend({
 						...remoteBackend,
 						providerKeys: initBody.providerKeys || {},
@@ -155,27 +190,37 @@ function createSidecarRuntimeCoordinator(options = {}) {
 								else pending.resolve(raw)
 								return raw
 							}
-							const replyTypes = new Set(["pet.command.request", "plugin.production.request", "dialog.request", "settings.apply.request", "settings.command.request", "secrets.persist.request", "catalog.request", "pet-packs.request", "ai.talk.request", "actions.request"])
-							if (!replyTypes.has(raw?.body?.type)) {
+							if (!replyTypes.has(raw?.body?.type) || !raw?.id || remoteReplyWaiters.has(raw.id)) {
 								await messageHandler.handle(raw)
 								return undefined
 							}
 							return new Promise((resolve) => {
-								const timer = setTimeout(() => resolve(undefined), 65_000)
-								const wrappedSend = (message) => {
-									if (message?.id === raw.id) {
-										clearTimeout(timer)
-										resolve(message)
-										return
+								let settled = false
+								const timer = setTimeout(() => settle(undefined), 65_000)
+								timer.unref?.()
+								const settle = (value) => {
+									if (settled) return
+									settled = true
+									if (remoteReplyWaiters.get(raw.id)?.timer === timer) {
+										remoteReplyWaiters.delete(raw.id)
 									}
-									return remoteTransport?.child?.send?.(message)
+									clearTimeout(timer)
+									resolve(value)
 								}
-								void createMessageHandler({ ...handlerOptions, send: wrappedSend }).handle(raw).catch(() => resolve(undefined))
+								remoteReplyWaiters.set(raw.id, { resolve: settle, timer })
+								Promise.resolve(messageHandler.handle(raw))
+									.then((handled) => {
+										if (!handled || remoteReplyWaiters.get(raw.id)?.timer === timer) {
+											settle(undefined)
+										}
+									})
+									.catch(() => settle(undefined))
 							})
 						},
 						onExit(code) {
 							exitedBeforeReady = true
 							earlyExitReason = code == null ? "REMOTE_SSH_EXITED" : `REMOTE_SSH_EXIT_${code}`
+							clearRemoteReplyWaiters()
 							if (currentGeneration !== generation || state.status === "stopped") return
 							child = null
 							transportClose = null
@@ -184,15 +229,23 @@ function createSidecarRuntimeCoordinator(options = {}) {
 						},
 					})
 					if (exitedBeforeReady) {
+						clearRemoteReplyWaiters()
+						rejectBackendPending("sidecar unavailable")
 						await remoteTransport.close?.()
 						return null
 					}
 					if (currentGeneration !== generation) {
+						clearRemoteReplyWaiters()
+						rejectBackendPending("sidecar unavailable")
 						await remoteTransport.close?.()
 						return null
 					}
 					child = remoteTransport.child
-					transportClose = remoteTransport.close
+					const baseClose = remoteTransport.close
+					transportClose = async () => {
+						clearRemoteReplyWaiters()
+						return baseClose?.()
+					}
 					const pid = Number(remoteTransport.child?.pid || remoteTransport.pid) || 0
 					if (pid > 0) {
 						try {
@@ -209,6 +262,10 @@ function createSidecarRuntimeCoordinator(options = {}) {
 					await options.onReady?.(backend)
 					return backend
 				}
+				messageHandler = createMessageHandler({
+					...handlerOptions,
+					send: (message) => child?.send?.(message),
+				})
 				const result = await spawnSidecar({
 					app: options.app,
 					initBody,
@@ -242,10 +299,12 @@ function createSidecarRuntimeCoordinator(options = {}) {
 					},
 				})
 				if (currentGeneration !== generation) {
+					rejectBackendPending("sidecar unavailable")
 					await stopSidecar(result.child)
 					return null
 				}
 				if (exitedBeforeReady) {
+					rejectBackendPending("sidecar unavailable")
 					degrade(earlyExitReason, currentGeneration)
 					return null
 				}
@@ -264,28 +323,6 @@ function createSidecarRuntimeCoordinator(options = {}) {
 						safeLog(options.logger, "warn", "sidecar PID ledger register failed", { pid, error: String(error) })
 					}
 				}
-				messageHandler = createMessageHandler({
-					dialog: options.dialog,
-					petService: options.petService,
-					secretService: options.secretService,
-					logger: options.logger,
-					send: (message) => child?.send?.(message),
-					onNotify: options.onNotify,
-					onBadge: options.onBadge,
-					onDashboard: options.onDashboard,
-					productionService: options.productionService,
-					onSettingsChanged: options.onSettingsChanged,
-					onCreatorNativeApprovalRevoked: options.onCreatorNativeApprovalRevoked,
-					onSettingsApplyRequest: options.onSettingsApplyRequest,
-					onSettingsCommandRequest: options.onSettingsCommandRequest,
-					onCatalogRequest: options.onCatalogRequest,
-					onPetPackRequest: options.onPetPackRequest,
-					onActionsRequest: options.onActionsRequest,
-					onCreatorRequest: options.onCreatorRequest,
-					onAiTalkRequest: options.onAiTalkRequest,
-					onAiState: options.onAiState,
-					onAiHostRequest: options.onAiHostRequest,
-					})
 				const backend = { baseUrl: result.baseUrl, sessionToken: result.sessionToken }
 				publish({ status: "ready", backend, reason: null })
 				await options.onReady?.(backend)
@@ -313,10 +350,10 @@ function createSidecarRuntimeCoordinator(options = {}) {
 						}
 					}
 				}
+				rejectBackendPending("sidecar unavailable")
 				degrade(failureReason(error), currentGeneration)
 				return null
 			} finally {
-				rejectBackendPending("sidecar unavailable")
 				startPromise = null
 			}
 		})()

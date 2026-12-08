@@ -330,7 +330,7 @@ const getFrameDuration = (animation, frameIndex) => {
 }
 
 const renderCurrentFrame = () => {
-  const columns = state.animations[state.action]?.atlas?.columns || frameCount
+  const columns = state.currentAnimation?.atlas?.columns || frameCount
   const index = frameColumn + state.frameIndex
   catEl.style.backgroundPositionX = -((index % columns) * frameStepX) + 'px'
   catEl.style.backgroundPositionY = -((frameRow + Math.floor(index / columns)) * frameStepY) + 'px'
@@ -494,7 +494,6 @@ const applyPetCursorStyle = (insideFrame, point = state.lastPointerPoint, inside
 }
 
 const preservePetCursorStyle = () => {
-  state.customCursorFocusRequested = false
   hideCursorOverlay()
   state.cursorFocusRequested = false
   setNativeCursor('')

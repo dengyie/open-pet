@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -240,12 +241,13 @@ namespace OpenPet
         private static void DrainJobProcesses(IntPtr hIocp, uint timeoutMs)
         {
             if (hIocp == IntPtr.Zero) return;
-            int start = Environment.TickCount;
+            Stopwatch sw = Stopwatch.StartNew();
             while (true)
             {
-                uint elapsed = (uint)Math.Max(0, Environment.TickCount - start);
-                if (elapsed >= timeoutMs) break;
-                uint remaining = timeoutMs - elapsed;
+                long remainingMs = (long)timeoutMs - sw.ElapsedMilliseconds;
+                if (remainingMs <= 0) break;
+                int clampedMs = remainingMs > int.MaxValue ? int.MaxValue : (int)remainingMs;
+                uint remaining = (uint)clampedMs;
                 uint msg;
                 IntPtr key;
                 IntPtr overlapped;

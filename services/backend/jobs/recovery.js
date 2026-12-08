@@ -1,11 +1,11 @@
 import fs from "node:fs"
 import path from "node:path"
 
-import { interruptionError } from "./state-machine.js"
+import { TRANSIENT_INPUT_KINDS, interruptionError } from "./state-machine.js"
 
 const JOB_TMP_PREFIX = "job-"
 const RECOVERY_EVENT = "system.jobs-recovered"
-const TRANSIENT_INPUT_KINDS = new Set(["image.generate", "plugin.command", "plugin.install", "plugin.install.github", "actions.import-frames"])
+const RECOVERY_LIST_LIMIT = 1_000
 
 function requiresTransientInput(job) {
 	return TRANSIENT_INPUT_KINDS.has(job?.kind) && job?.input?.redacted === true
@@ -51,7 +51,7 @@ export function recoverJobs({ repo, tmpDir, emit, logger, requeueRecovered = tru
 	const interrupted = []
 	const requeued = []
 	repo.scrubPersistedSensitiveInputs?.()
-	for (const job of repo.list({ status: "running" })) {
+	for (const job of repo.list({ status: "running", limit: RECOVERY_LIST_LIMIT })) {
 		repo.finish(job.id, { status: "interrupted", error: interruptionError() })
 		interrupted.push(job.id)
 		if (requeueRecovered && !requiresTransientInput(job)) {
@@ -59,7 +59,7 @@ export function recoverJobs({ repo, tmpDir, emit, logger, requeueRecovered = tru
 			requeued.push(job.id)
 		}
 	}
-	for (const job of repo.list({ status: "queued" })) {
+	for (const job of repo.list({ status: "queued", limit: RECOVERY_LIST_LIMIT })) {
 		if (requiresTransientInput(job)) {
 			repo.transition(job.id, "running")
 			repo.finish(job.id, { status: "interrupted", error: interruptionError() })

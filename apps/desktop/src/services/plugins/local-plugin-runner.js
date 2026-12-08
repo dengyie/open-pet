@@ -2,6 +2,8 @@ const fs = require('fs')
 const vm = require('vm')
 
 const LOCAL_PLUGIN_SCRIPT_TIMEOUT_MS = 1000
+const MAX_JSON_DEPTH = 32
+const MAX_PAYLOAD_BYTES = 1_048_576
 
 let nextRequestId = 1
 // id -> { callId }. Maps a host transport request back to the sandbox-realm
@@ -27,7 +29,10 @@ const cloneJsonValue = (value, fieldName = 'value', { allowUndefined = false } =
   if (value === undefined && allowUndefined) return undefined
   const seen = new Set()
 
-  const assertJsonValue = (candidate, path) => {
+  const assertJsonValue = (candidate, path, depth = 0) => {
+    if (depth > MAX_JSON_DEPTH) {
+      throw new Error(`Plugin ${fieldName} exceeds maximum JSON depth (${MAX_JSON_DEPTH}) at ${path}`)
+    }
     if (candidate === null) return
     const type = typeof candidate
     if (type === 'string' || type === 'boolean') return
@@ -38,7 +43,7 @@ const cloneJsonValue = (value, fieldName = 'value', { allowUndefined = false } =
     if (Array.isArray(candidate)) {
       if (seen.has(candidate)) throw new Error(`Plugin ${fieldName} must be JSON serializable at ${path}`)
       seen.add(candidate)
-      candidate.forEach((item, index) => assertJsonValue(item, `${path}[${index}]`))
+      candidate.forEach((item, index) => assertJsonValue(item, `${path}[${index}]`, depth + 1))
       seen.delete(candidate)
       return
     }
@@ -49,7 +54,7 @@ const cloneJsonValue = (value, fieldName = 'value', { allowUndefined = false } =
       if (seen.has(candidate)) throw new Error(`Plugin ${fieldName} must be JSON serializable at ${path}`)
       seen.add(candidate)
       for (const [key, item] of Object.entries(candidate)) {
-        assertJsonValue(item, `${path}.${key}`)
+        assertJsonValue(item, `${path}.${key}`, depth + 1)
       }
       seen.delete(candidate)
       return
@@ -57,8 +62,12 @@ const cloneJsonValue = (value, fieldName = 'value', { allowUndefined = false } =
     throw new Error(`Plugin ${fieldName} must be JSON serializable at ${path}`)
   }
 
-  assertJsonValue(value, fieldName)
-  return JSON.parse(JSON.stringify(value))
+  assertJsonValue(value, fieldName, 0)
+  const serialized = JSON.stringify(value)
+  if (typeof serialized === 'string' && Buffer.byteLength(serialized, 'utf8') > MAX_PAYLOAD_BYTES) {
+    throw new Error(`Plugin ${fieldName} exceeds maximum payload size (${MAX_PAYLOAD_BYTES} bytes)`)
+  }
+  return JSON.parse(serialized)
 }
 
 // SECURITY: never hand any host-realm object (including a host Promise) to the
@@ -70,21 +79,41 @@ const cloneJsonValue = (value, fieldName = 'value', { allowUndefined = false } =
 // Promise by invoking `__openpetSettle(callId, ok, resultJson)` inside the
 // sandbox realm. No host reference is ever readable from plugin code.
 const dispatchSdkCall = (callId, operation, payloadJson) => {
-  const id = nextRequestId
-  nextRequestId += 1
-  let payload = {}
   try {
-    payload = payloadJson === undefined ? {} : JSON.parse(payloadJson)
+    if (!Number.isSafeInteger(callId) || callId <= 0) {
+      return
+    }
+    if (typeof operation !== 'string' || !operation) {
+      setImmediate(() => settleSandboxPromise(callId, false, 'Invalid plugin SDK payload'))
+      return
+    }
+    if (payloadJson !== undefined) {
+      if (typeof payloadJson !== 'string' || Buffer.byteLength(payloadJson, 'utf8') > MAX_PAYLOAD_BYTES) {
+        setImmediate(() => settleSandboxPromise(callId, false, 'Invalid plugin SDK payload'))
+        return
+      }
+    }
+    const parsed = payloadJson === undefined ? {} : JSON.parse(payloadJson)
+    const clonedPayload = cloneJsonValue(parsed, 'sdk payload', { allowUndefined: true })
+    const id = nextRequestId
+    nextRequestId += 1
+    pendingRequests.set(id, { callId })
+    try {
+      sendMessage({
+        type: 'sdk-call',
+        id,
+        operation,
+        payload: clonedPayload
+      })
+    } catch (sendError) {
+      pendingRequests.delete(id)
+      throw sendError
+    }
   } catch (_) {
-    payload = {}
+    if (Number.isSafeInteger(callId) && callId > 0) {
+      setImmediate(() => settleSandboxPromise(callId, false, 'Invalid plugin SDK payload'))
+    }
   }
-  pendingRequests.set(id, { callId })
-  sendMessage({
-    type: 'sdk-call',
-    id,
-    operation,
-    payload: cloneJsonValue(payload, 'sdk payload', { allowUndefined: true })
-  })
 }
 
 const createContext = (mainPath) => {
@@ -123,122 +152,164 @@ const loadPlugin = (context, mainPath) => {
 const runPluginCommand = async ({ mainPath, commandId, payload = {}, config = {} }) => {
   const context = createContext(mainPath)
   activeContext = context
-  loadPlugin(context, mainPath)
 
-  // Inject the SDK settle plumbing inside the sandbox realm. __openpetSettle and
-  // its pending-call Map live on the sandbox globalThis so the host can resolve
-  // them later (via settleSandboxPromise) without ever exposing a host object.
-  // NOTE: __openpetCallSdk is intentionally defined *inside* compileFunction
+  // Inject the SDK settle plumbing and capture pristine sandbox intrinsics
+  // BEFORE untrusted plugin top-level code executes, so plugins cannot poison
+  // globalThis.JSON / Map / Promise / Error or overwrite __openpetSettle.
+  // NOTE: __openpetCallSdk is intentionally defined *inside* createExecutor
   // (not here), because it must close over the __openpetDispatch parameter —
   // a host function that must never be reachable as a sandbox global (its
   // .constructor would be the host Function constructor = escape vector).
   const bridgeScript = new vm.Script(`
-    globalThis.__openpetSdkCalls = new Map();
-    globalThis.__openpetNextCallId = 1;
-    globalThis.__openpetSettle = function (callId, ok, resultJson) {
-      var entry = globalThis.__openpetSdkCalls.get(callId);
-      if (!entry) return;
-      globalThis.__openpetSdkCalls.delete(callId);
-      if (ok) {
-        var value;
-        try { value = resultJson === undefined ? undefined : JSON.parse(resultJson); } catch (_) { value = undefined; }
-        entry.resolve(value);
-      } else {
-        entry.reject(new Error(typeof resultJson === 'string' ? resultJson : 'Plugin SDK call failed'));
-      }
-    };
+    (() => {
+      const _Map = Map;
+      const _mapGet = Map.prototype.get;
+      const _mapDelete = Map.prototype.delete;
+      const _JSONParse = JSON.parse;
+      const _Error = Error;
+      const _sdkCalls = new _Map();
+
+      const _settle = function (callId, ok, resultJson) {
+        const entry = _mapGet.call(_sdkCalls, callId);
+        if (!entry) return;
+        _mapDelete.call(_sdkCalls, callId);
+        if (ok) {
+          let value;
+          try { value = resultJson === undefined ? undefined : _JSONParse(resultJson); } catch (_) { value = undefined; }
+          entry.resolve(value);
+        } else {
+          entry.reject(new _Error(typeof resultJson === 'string' ? resultJson : 'Plugin SDK call failed'));
+        }
+      };
+
+      Object.defineProperty(globalThis, '__openpetSdkCalls', {
+        value: _sdkCalls,
+        writable: false,
+        enumerable: false,
+        configurable: false
+      });
+      Object.defineProperty(globalThis, '__openpetNextCallId', {
+        value: 1,
+        writable: true,
+        enumerable: false,
+        configurable: false
+      });
+      Object.defineProperty(globalThis, '__openpetSettle', {
+        value: _settle,
+        writable: false,
+        enumerable: false,
+        configurable: false
+      });
+    })();
   `, { filename: `${mainPath}:bridge-bootstrap` })
   bridgeScript.runInContext(context, { timeout: LOCAL_PLUGIN_SCRIPT_TIMEOUT_MS })
 
-  const execute = vm.compileFunction(`
-    const __openpetPayload = JSON.parse(payloadJson);
-    const __openpetConfig = JSON.parse(configJson);
-    const __openpetClone = (value) => value == null || typeof value !== 'object'
-      ? value
-      : JSON.parse(JSON.stringify(value));
-    const __openpetRegisteredCommands = Object.create(null);
+  const createExecutor = vm.compileFunction(`
+    const __openpetJSONParse = JSON.parse;
+    const __openpetJSONStringify = JSON.stringify;
+    const __openpetMapSet = Map.prototype.set;
+    const __openpetPromise = Promise;
+    const __openpetPromiseResolve = Promise.resolve.bind(Promise);
+    const __openpetError = Error;
+    const __openpetObjectFreeze = Object.freeze;
+    const __openpetObjectAssign = Object.assign;
+    const __openpetObjectCreate = Object.create;
+    const __openpetSdkCalls = globalThis.__openpetSdkCalls;
+    let __openpetNextCallId = 1;
 
-    // __openpetCallSdk closes over __openpetDispatch (a host function) but is
-    // itself a *sandbox-realm* function and is NOT exposed on globalThis, so
-    // plugin code cannot read __openpetDispatch.constructor. It returns a
-    // sandbox-realm Promise settled later by globalThis.__openpetSettle.
-    const __openpetCallSdk = (operation, payloadJson) => {
-      const callId = globalThis.__openpetNextCallId++;
-      const p = new Promise((resolve, reject) => {
-        globalThis.__openpetSdkCalls.set(callId, { resolve, reject });
+    return function executePlugin(commandId, payloadJson, configJson) {
+      const __openpetPayload = __openpetJSONParse(payloadJson);
+      const __openpetConfig = __openpetJSONParse(configJson);
+      const __openpetClone = (value) => value == null || typeof value !== 'object'
+        ? value
+        : __openpetJSONParse(__openpetJSONStringify(value));
+      const __openpetRegisteredCommands = __openpetObjectCreate(null);
+
+      // __openpetCallSdk closes over __openpetDispatch (a host function) but is
+      // itself a *sandbox-realm* function and is NOT exposed on globalThis, so
+      // plugin code cannot read __openpetDispatch.constructor. It returns a
+      // sandbox-realm Promise settled later by globalThis.__openpetSettle.
+      const __openpetCallSdk = (operation, payloadJson) => {
+        const callId = __openpetNextCallId++;
+        const p = new __openpetPromise((resolve, reject) => {
+          __openpetMapSet.call(__openpetSdkCalls, callId, { resolve, reject });
+        });
+        __openpetDispatch(callId, operation, payloadJson);
+        return p;
+      };
+
+      // SDK proxy — every method returns a *sandbox-realm* Promise from __openpetCallSdk.
+      // No host object ever reaches plugin code.
+      const __openpetSdkWrapper = (operation, payloadArg) => {
+        return __openpetCallSdk(operation, __openpetJSONStringify(payloadArg));
+      };
+      const __openpetCtx = __openpetObjectFreeze({
+        config: __openpetObjectFreeze({
+          get: (key) => key ? __openpetClone(__openpetConfig[key]) : __openpetClone(__openpetConfig)
+        }),
+        storage: __openpetObjectFreeze({
+          get: (key, fallbackValue) => {
+            const payload = {};
+            if (key !== undefined) payload.key = key;
+            if (fallbackValue !== undefined) payload.fallbackValue = fallbackValue;
+            return __openpetSdkWrapper('storage:get', payload);
+          },
+          set: (key, value) => __openpetSdkWrapper('storage:set', { key, value }),
+          remove: (key) => __openpetSdkWrapper('storage:remove', { key }),
+          clear: () => __openpetSdkWrapper('storage:clear', {})
+        }),
+        pet: __openpetObjectFreeze({
+          say: (payload) => __openpetSdkWrapper('pet:say', { payload }),
+          playAction: (payload) => __openpetSdkWrapper('pet:playAction', { payload }),
+          setEvent: (payload) => __openpetSdkWrapper('pet:setEvent', { payload })
+        }),
+        ai: __openpetObjectFreeze({
+          chat: (payload) => __openpetSdkWrapper('ai:chat', { payload })
+        }),
+        network: __openpetObjectFreeze({
+          fetch: (url, options) => {
+            const payload = { url };
+            if (options !== undefined) payload.options = options;
+            return __openpetSdkWrapper('network:fetch', payload);
+          }
+        }),
+        commands: __openpetObjectFreeze({
+          register: (command) => {
+            if (!command || !command.id) throw new __openpetError('Plugin command id is required');
+            if (typeof command.handler !== 'function') throw new __openpetError('Plugin command handler is required: ' + command.id);
+            __openpetRegisteredCommands[command.id] = command.handler;
+            return command.id;
+          }
+        })
       });
-      __openpetDispatch(callId, operation, payloadJson);
-      return p;
-    };
 
-    // SDK proxy — every method returns a *sandbox-realm* Promise from __openpetCallSdk.
-    // No host object ever reaches plugin code.
-    const __openpetSdkWrapper = (operation, payloadArg) => {
-      return __openpetCallSdk(operation, JSON.stringify(payloadArg));
+      return (async () => {
+        const __openpetExported = module.exports && module.exports.default ? module.exports.default : module.exports;
+        const __openpetActivate = typeof __openpetExported === 'function' ? __openpetExported : __openpetExported && __openpetExported.activate;
+        if (typeof __openpetActivate !== 'function') throw new __openpetError('Plugin main must export an activate function');
+        const __openpetReturned = await __openpetPromiseResolve(__openpetActivate(__openpetCtx) || {});
+        const __openpetCommands = __openpetObjectAssign(__openpetObjectCreate(null), __openpetReturned, __openpetRegisteredCommands);
+        const __openpetHandler = __openpetCommands[commandId];
+        if (typeof __openpetHandler !== 'function') throw new __openpetError('Plugin command handler is not a function');
+        return await __openpetPromiseResolve(__openpetHandler(__openpetPayload));
+      })();
     };
-    const __openpetCtx = Object.freeze({
-      config: Object.freeze({
-        get: (key) => key ? __openpetClone(__openpetConfig[key]) : __openpetClone(__openpetConfig)
-      }),
-      storage: Object.freeze({
-        get: (key, fallbackValue) => {
-          const payload = {};
-          if (key !== undefined) payload.key = key;
-          if (fallbackValue !== undefined) payload.fallbackValue = fallbackValue;
-          return __openpetSdkWrapper('storage:get', payload);
-        },
-        set: (key, value) => __openpetSdkWrapper('storage:set', { key, value }),
-        remove: (key) => __openpetSdkWrapper('storage:remove', { key }),
-        clear: () => __openpetSdkWrapper('storage:clear', {})
-      }),
-      pet: Object.freeze({
-        say: (payload) => __openpetSdkWrapper('pet:say', { payload }),
-        playAction: (payload) => __openpetSdkWrapper('pet:playAction', { payload }),
-        setEvent: (payload) => __openpetSdkWrapper('pet:setEvent', { payload })
-      }),
-      ai: Object.freeze({
-        chat: (payload) => __openpetSdkWrapper('ai:chat', { payload })
-      }),
-      network: Object.freeze({
-        fetch: (url, options) => {
-          const payload = { url };
-          if (options !== undefined) payload.options = options;
-          return __openpetSdkWrapper('network:fetch', payload);
-        }
-      }),
-      commands: Object.freeze({
-        register: (command) => {
-          if (!command || !command.id) throw new Error('Plugin command id is required');
-          if (typeof command.handler !== 'function') throw new Error('Plugin command handler is required: ' + command.id);
-          __openpetRegisteredCommands[command.id] = command.handler;
-          return command.id;
-        }
-      })
-    });
-
-    return (async () => {
-      const __openpetExported = module.exports && module.exports.default ? module.exports.default : module.exports;
-      const __openpetActivate = typeof __openpetExported === 'function' ? __openpetExported : __openpetExported && __openpetExported.activate;
-      if (typeof __openpetActivate !== 'function') throw new Error('Plugin main must export an activate function');
-      const __openpetReturned = await Promise.resolve(__openpetActivate(__openpetCtx) || {});
-      const __openpetCommands = Object.assign(Object.create(null), __openpetReturned, __openpetRegisteredCommands);
-      const __openpetHandler = __openpetCommands[commandId];
-      if (typeof __openpetHandler !== 'function') throw new Error('Plugin command handler is not a function');
-      return await Promise.resolve(__openpetHandler(__openpetPayload));
-    })();
-  `, ['__openpetDispatch', 'commandId', 'payloadJson', 'configJson'], {
+  `, ['__openpetDispatch'], {
     parsingContext: context,
     filename: `${mainPath}:activate`
   })
+  const execute = createExecutor(dispatchSdkCall)
 
-  const result = await execute(
-    dispatchSdkCall,
-    commandId,
-    JSON.stringify(cloneJsonValue(payload, 'payload')),
-    JSON.stringify(cloneJsonValue(config, 'config'))
-  )
-  activeContext = null
-  return cloneJsonValue(result, 'result', { allowUndefined: true })
+  loadPlugin(context, mainPath)
+
+  const payloadJson = JSON.stringify(cloneJsonValue(payload, 'payload'))
+  const configJson = JSON.stringify(cloneJsonValue(config, 'config'))
+  try {
+    const result = await execute(commandId, payloadJson, configJson)
+    return cloneJsonValue(result, 'result', { allowUndefined: true })
+  } finally {
+    activeContext = null
+  }
 }
 
 // Settle the sandbox-realm Promise for a pending SDK call. The host serializes
@@ -247,10 +318,11 @@ const runPluginCommand = async ({ mainPath, commandId, payload = {}, config = {}
 // host Error) crosses into plugin code.
 const settleSandboxPromise = (callId, ok, resultJson) => {
   if (!activeContext) return
+  if (!Number.isSafeInteger(callId) || callId <= 0) return
   // Write the JSON string into a sandbox global, then __openpetSettle reads it.
   // This avoids any quoting/escaping issues from embedding JSON in JS source.
-  activeContext.__openpetSettlePayload = resultJson
   try {
+    activeContext.__openpetSettlePayload = resultJson
     new vm.Script(
       `__openpetSettle(${callId}, ${ok ? 'true' : 'false'}, __openpetSettlePayload);`,
       { filename: 'openpet:settle' }

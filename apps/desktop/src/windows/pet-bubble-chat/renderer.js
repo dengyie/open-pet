@@ -416,10 +416,27 @@ const renderState = (state = {}) => {
   } else if (utterance.id !== lastSpokenUtteranceId) {
     lastSpokenUtteranceId = utterance.id
     if (typeof window.speechSynthesis?.speak === 'function' && typeof window.SpeechSynthesisUtterance === 'function') {
+      let leaseReleased = false
+      const releaseLease = () => {
+        if (leaseReleased) return
+        leaseReleased = true
+        window.petBubbleChatAPI?.releaseVoiceLease?.({
+          signalId: utterance.id
+        })?.catch?.(() => {})
+      }
       try {
         window.speechSynthesis.cancel?.()
-        window.speechSynthesis.speak(new window.SpeechSynthesisUtterance(String(utterance.text)))
-      } catch (_) {}
+        const speech = new window.SpeechSynthesisUtterance(String(utterance.text))
+        if (typeof utterance.language === 'string' && utterance.language) speech.lang = utterance.language
+        if (Number.isFinite(Number(utterance.volume))) {
+          speech.volume = Math.min(1, Math.max(0, Number(utterance.volume)))
+        }
+        speech.onend = releaseLease
+        speech.onerror = releaseLease
+        window.speechSynthesis.speak(speech)
+      } catch (_) {
+        releaseLease()
+      }
     }
   }
 }

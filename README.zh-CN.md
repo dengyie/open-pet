@@ -7,7 +7,7 @@
 [![Tests](https://img.shields.io/badge/tests-core%20%2B%20ui-success)](./tests)
 [![Build](https://img.shields.io/badge/build-passing-success)](./package.json)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-1.0.1--rc.3-blue.svg)](./package.json)
+[![Version](https://img.shields.io/badge/version-1.0.1-blue.svg)](./package.json)
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
@@ -15,11 +15,11 @@
 
 OpenPet 会把一只小宠物放在你的桌面上。它能走动、说话、播放动作、切换宠物包，也可以通过 AI 回复触发行为，并通过面向开发者的本地扩展生态继续成长。
 
-当前交付目标是 demo。项目包含 Electron Shell、Backend sidecar、React Control Center、内置宠物包、OpenAI-compatible AI 设置、本地扩展运行时控制、loopback-only 自动化 API 和发布证据工具。
+当前交付目标是 demo。项目包含 Electron Shell、Backend sidecar、React Control Center（`apps/control-center/`）、独立网页控制台（`apps/web-control/`）、内置宠物包、OpenAI-compatible AI 设置、本地扩展运行时控制、loopback-only 自动化 API 和发布证据工具。原生/窗口服务保留在 `apps/desktop/src/`，已迁移的管理与长任务逻辑位于 `services/backend/`。
 
 当前 demo 发布轨道优先验证 macOS。macOS 和 Windows 使用未签名或本地自签名构建；项目不会购买 Apple Developer ID、公证服务、Windows 发布者证书或第三方签名服务。自签名不代表通过 Gatekeeper、获得 SmartScreen 信誉或建立发布者信任。仍可通过目标平台的运行烟测验证 demo 功能。
 
-Backend 可托管在广州 CVM，并通过 EasyTier 上的 `ssh gz-cvm` 私有转发连接；配置和部署说明见 [mesh Backend 部署文档](docs/deployment/openpet-mesh-backend.md)。
+Backend 支持托管在自建 mesh 主机上，仅绑定本机回环端口并通过可配置的 SSH 别名（例如基于 EasyTier 私有网络的 SSH 转发，`sshAlias` 可在 Service 设置中配置）连接；配置和部署说明见 [mesh Backend 部署文档](docs/deployment/openpet-mesh-backend.md)。
 
 ## 能做什么
 
@@ -31,6 +31,7 @@ Backend 可托管在广州 CVM，并通过 EasyTier 上的 `ssh gz-cvm` 私有�
 - Creator Studio 工作流，支持 prompt 规划、基于图片的 atlas 生成、帧修复、审批、dashboard review，以及宠物/动作导入。
 - 面向开发者的本地扩展模型，当前兼容 legacy SDK，并支持显式 command、dashboard、service 控制、creator-tools 动作、pack manifest、包内资产、用户批准 picker 资产桥接、cleanup evidence tooling、校验、日志、catalog 安装和卸载流程。
 - 可选的本地 HTTP / MCP API，仅 loopback，默认关闭。
+- 平台原生辅助工具：支持 macOS 与 Windows（`build/native/x64/OpenPetSystemCursor.exe`）全局自定义光标，以及 Windows 插件进程树隔离（`build/native/x64/OpenPetJobRunner.exe`）。
 - 渐进式 TypeScript 迁移基线，已覆盖共享 contracts 和 Control Center API facade。
 
 ## 快速开始
@@ -66,26 +67,35 @@ npm run dist                 # 在 macOS 生成 DMG/ZIP
 
 ## 项目结构
 
-OpenPet 由桌宠渲染窗口、Electron 主进程和内嵌 Control Center 组成。
+OpenPet 由桌宠渲染窗口、Electron Shell（`apps/desktop/`）、Backend sidecar（`services/backend/`）、内嵌 Control Center（`apps/control-center/`）与独立网页控制台（`apps/web-control/`）组成。
 
 ```text
-main.js
-  组装 service 和 Electron 生命周期
+apps/desktop/main.js + apps/desktop/src/services/bootstrap/
+  组装 service、Sidecar coordinator 和 Electron 生命周期
 
-src/main/services/
-  EventBus -> SettingsService -> ActionService -> PetService
-                                      |-> AiService
-                                      |-> PluginService
-                                      |-> LocalHttpService / MCP
+apps/desktop/src/sidecar/
+  Backend 拉起、就绪探测、重启、配置注入与反向桥接
 
-src/main/services/plugin-*.js
+services/backend/
+  HTTP 路由/中间件、业务域、Job 队列、SQLite 仓储、SSE 与 Shell 桥接
+
+apps/desktop/src/services/ + apps/desktop/src/native/
+  Shell 原生与窗口能力、系统光标辅助工具及迁移期服务
+
+apps/desktop/src/services/plugin-*.js
   插件发现、JSON/storage/log/network helper，以及本地 runner 边界模块
 
-src/control-center/
+apps/control-center/
   Electron 内嵌的 React + Vite 控制台
 
-src/main/pet-pack/
+apps/web-control/
+  面向远程/自建 Backend 访问的独立 React + Vite 网页控制台
+
+apps/desktop/src/pet/pet-pack/
   pet.json schema、loader、importer、Codex atlas adapter
+
+build/native/x64/
+  Windows 原生辅助程序：OpenPetSystemCursor.exe（全局系统光标）与 OpenPetJobRunner.exe（基于 Windows Job Object 的插件进程运行器），通过 npm run build:system-cursor 从 native/ 编译生成
 ```
 
 几个不能破坏的约束：

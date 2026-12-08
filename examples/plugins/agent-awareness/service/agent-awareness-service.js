@@ -56,6 +56,55 @@ const sendFile = (response, filePath, contentType) => {
   response.end(fs.readFileSync(filePath))
 }
 
+const LOOPBACK_HOST_PATTERN = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i
+
+const isLoopbackHostHeader = (hostHeader) => {
+  if (Array.isArray(hostHeader)) return false
+  const raw = String(hostHeader || '').trim()
+  if (!raw) return false
+  const match = raw.match(LOOPBACK_HOST_PATTERN)
+  if (!match) return false
+  if (match[1] !== undefined) {
+    const port = Number(match[1])
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false
+  }
+  return true
+}
+
+const isCrossSiteRequest = (headers = {}) => {
+  const secFetchSite = headers['sec-fetch-site']
+  if (secFetchSite === undefined) return false
+  const values = Array.isArray(secFetchSite) ? secFetchSite : [secFetchSite]
+  return values.some((entry) => String(entry || '').split(',').some((part) => part.trim().toLowerCase() === 'cross-site'))
+}
+
+const isAllowedOrigin = (originHeader, hostHeader) => {
+  if (originHeader === undefined) return true
+  if (Array.isArray(originHeader)) return false
+  const rawOrigin = String(originHeader || '').trim()
+  if (!rawOrigin || rawOrigin.toLowerCase() === 'null') return false
+  let parsedOrigin
+  let expectedOrigin
+  try {
+    parsedOrigin = new URL(rawOrigin)
+    expectedOrigin = new URL(`http://${String(hostHeader || '').trim()}`)
+  } catch (_) {
+    return false
+  }
+  if (parsedOrigin.protocol !== 'http:') return false
+  if (parsedOrigin.username || parsedOrigin.password || parsedOrigin.pathname !== '/' || parsedOrigin.search || parsedOrigin.hash) {
+    return false
+  }
+  if (!isLoopbackHostHeader(parsedOrigin.host)) return false
+  return parsedOrigin.origin === expectedOrigin.origin
+}
+
+const isJsonContentType = (contentTypeHeader) => {
+  if (Array.isArray(contentTypeHeader)) return false
+  const mediaType = String(contentTypeHeader || '').split(';')[0].trim().toLowerCase()
+  return mediaType === 'application/json'
+}
+
 const readOptionalIngestToken = (dataDir) => {
   const tokenPath = path.join(dataDir, TOKEN_FILE)
   try {
@@ -66,10 +115,37 @@ const readOptionalIngestToken = (dataDir) => {
   }
 }
 
+const ensureIngestToken = (dataDir) => {
+  fs.mkdirSync(dataDir, { recursive: true })
+  const existing = readOptionalIngestToken(dataDir)
+  if (existing) return existing
+  const tokenPath = path.join(dataDir, TOKEN_FILE)
+  const token = crypto.randomBytes(32).toString('base64url')
+  try {
+    fs.writeFileSync(tokenPath, `${token}\n`, { encoding: 'utf-8', mode: 0o600, flag: 'wx' })
+  } catch (error) {
+    if (error?.code === 'EEXIST') {
+      const raced = readOptionalIngestToken(dataDir)
+      if (raced) return raced
+    }
+    fs.writeFileSync(tokenPath, `${token}\n`, { encoding: 'utf-8', mode: 0o600 })
+  }
+  try {
+    fs.chmodSync(tokenPath, 0o600)
+  } catch (_) {}
+  return token
+}
+
 const isAuthorized = ({ request, token }) => {
-  if (!token) return true
-  const header = String(request.headers.authorization || '')
-  return header === `Bearer ${token}`
+  const normalizedToken = String(token || '').trim()
+  if (!normalizedToken) return false
+  const header = String(request?.headers?.authorization || '')
+  if (!header.startsWith('Bearer ')) return false
+  const provided = header.slice('Bearer '.length)
+  const expectedBuffer = Buffer.from(normalizedToken, 'utf-8')
+  const providedBuffer = Buffer.from(provided, 'utf-8')
+  if (expectedBuffer.length !== providedBuffer.length) return false
+  return crypto.timingSafeEqual(expectedBuffer, providedBuffer)
 }
 
 const sanitizePollerStatus = (status = {}) => ({
@@ -278,7 +354,8 @@ const createAgentAwarenessServer = ({
     })
     if (initial) return pending
     if (toTimestampMs(event.timestamp) < toTimestampMs(pending.session?.timestamp)) {
-      return store.updateCommittedEvent(eventId, { notification: { status: 'skipped', retry: 'not-needed', reason: 'stale-session-state' } })
+      const patch = { notification: { status: 'skipped', retry: 'not-needed', reason: 'stale-session-state' } }
+      return store.updateCommittedEvent(eventId, patch) || { ...pending, ...patch }
     }
     const mapped = mapper.mapEvent({ event, previousSession })
     let notification
@@ -293,7 +370,7 @@ const createAgentAwarenessServer = ({
     } catch (_) {
       notification = { status: 'failed', retry: 'not-automatic' }
     }
-    return store.updateCommittedEvent(eventId, { notification })
+    return store.updateCommittedEvent(eventId, { notification }) || { ...pending, notification }
   }
 
   const handleEvent = async (rawEvent, { initial = false, eventId: providedEventId = '' } = {}) => {
@@ -312,7 +389,19 @@ const createAgentAwarenessServer = ({
   }
 
   const handleRequest = async (request, response) => {
-    const url = new URL(request.url || '/', `http://${request.headers.host || '127.0.0.1'}`)
+    if (!isLoopbackHostHeader(request.headers.host)) {
+      sendJson(response, 403, { ok: false, error: 'Forbidden host' })
+      return
+    }
+    if (isCrossSiteRequest(request.headers)) {
+      sendJson(response, 403, { ok: false, error: 'Forbidden cross-site request' })
+      return
+    }
+    if (!isAllowedOrigin(request.headers.origin, request.headers.host)) {
+      sendJson(response, 403, { ok: false, error: 'Forbidden origin' })
+      return
+    }
+    const url = new URL(request.url || '/', `http://${request.headers.host}`)
     if (request.method === 'GET' && url.pathname === '/health') {
       const sessions = store.getStatus()
       const codexPoller = sanitizePollerStatus(rolloutPoller?.getStatus?.() || { enabled: false })
@@ -367,6 +456,10 @@ const createAgentAwarenessServer = ({
           sendJson(response, 401, { ok: false, error: 'Unauthorized' })
           return
         }
+        if (!isJsonContentType(request.headers['content-type'])) {
+          sendJson(response, 415, { ok: false, error: 'Content-Type must be application/json' })
+          return
+        }
         const body = await readJsonBody(request)
         const result = await handleEvent(body)
         sendJson(response, 200, { ok: true, event: result.event, session: result.session, notification: result.notification })
@@ -380,6 +473,7 @@ const createAgentAwarenessServer = ({
 
   const start = async (port = DEFAULT_PORT) => {
     if (server) return server
+    ensureIngestToken(dataDir)
     rolloutPoller = createRolloutPoller({
       onEvent: (event, meta) => handleEvent(event, meta)
     })
@@ -424,5 +518,11 @@ if (require.main === module) {
 module.exports = {
   DEFAULT_PORT,
   buildDiagnostics,
-  createAgentAwarenessServer
+  createAgentAwarenessServer,
+  ensureIngestToken,
+  isAllowedOrigin,
+  isAuthorized,
+  isCrossSiteRequest,
+  isJsonContentType,
+  isLoopbackHostHeader
 }

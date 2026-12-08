@@ -19,7 +19,12 @@ if ! ip -o addr show | awk '{ split($4, address, "/"); print address[1] }' | gre
   echo "OPENPET_MESH_IP is not assigned to this host" >&2
   exit 1
 fi
-install -d -m 0750 /etc/openpet /etc/nginx/conf.d
+if getent group openpet >/dev/null 2>&1; then
+  install -d -m 0750 -o root -g openpet /etc/openpet
+else
+  install -d -m 0750 -o root -g root /etc/openpet
+fi
+install -d -m 0750 /etc/nginx/conf.d
 if [[ ! -s "$PASSWORD_FILE" ]]; then
   umask 077
   printf 'OPENPET_WEB_CONTROL_PASSWORD=%s\n' "$(openssl rand -hex 32)" > "$PASSWORD_FILE"

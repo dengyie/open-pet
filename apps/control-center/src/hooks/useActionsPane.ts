@@ -33,6 +33,8 @@ export function useActionsPane() {
   const [triggerProposalNotes, setTriggerProposalNotes] = useState('')
   const [triggerProposalPreview, setTriggerProposalPreview] = useState<ActionTriggerProposalPreviewResult | null>(null)
   const [lastTriggerProposalResult, setLastTriggerProposalResult] = useState<ActionTriggerProposalAcceptanceResult | null>(null)
+  const [rejectingProposalId, setRejectingProposalId] = useState<string | null>(null)
+  const [rejectProposalReason, setRejectProposalReason] = useState('')
   const [status, setStatus] = useState('')
   const [working, setWorking] = useState(false)
   const [petPackJobRequest, setPetPackJobRequest] = useState<{ jobId: string; kind: PetPackJobKind; packId?: string } | null>(null)
@@ -60,6 +62,16 @@ export function useActionsPane() {
   }, [])
 
   useEffect(() => {
+    if (!rejectingProposalId) return
+    const pendingProposal = actionsConfig.triggerProposalInbox?.some(
+      (proposal) => proposal.id === rejectingProposalId && proposal.status === 'pending'
+    )
+    if (pendingProposal) return
+    setRejectingProposalId(null)
+    setRejectProposalReason('')
+  }, [actionsConfig.triggerProposalInbox, rejectingProposalId])
+
+  useEffect(() => {
     let mounted = true
     Promise.all([
       actionsHttpApi.getActions(),
@@ -78,6 +90,16 @@ export function useActionsPane() {
   }, [])
 
   useEffect(() => {
+    if (!rejectingProposalId) return
+    const pendingProposal = actionsConfig.triggerProposalInbox?.some(
+      (proposal) => proposal.id === rejectingProposalId && proposal.status === 'pending'
+    )
+    if (pendingProposal) return
+    setRejectingProposalId(null)
+    setRejectProposalReason('')
+  }, [actionsConfig.triggerProposalInbox, rejectingProposalId])
+
+  useEffect(() => {
     const eventId = nextPetPackActivationEventId(petPackEvents, lastHandledPetPackEventIdRef.current)
     if (!eventId) return
     lastHandledPetPackEventIdRef.current = eventId
@@ -93,6 +115,16 @@ export function useActionsPane() {
   }, [petPackEvents.lastEventId, petPackEvents.lastEventName])
 
   useEffect(() => {
+    if (!rejectingProposalId) return
+    const pendingProposal = actionsConfig.triggerProposalInbox?.some(
+      (proposal) => proposal.id === rejectingProposalId && proposal.status === 'pending'
+    )
+    if (pendingProposal) return
+    setRejectingProposalId(null)
+    setRejectProposalReason('')
+  }, [actionsConfig.triggerProposalInbox, rejectingProposalId])
+
+  useEffect(() => {
     const eventId = nextActionsEventId(petPackEvents, lastHandledActionsEventIdRef.current)
     if (!eventId) return
     lastHandledActionsEventIdRef.current = eventId
@@ -106,6 +138,16 @@ export function useActionsPane() {
   }, [petPackEvents.lastEventId, petPackEvents.lastEventName])
 
   useEffect(() => {
+    if (!rejectingProposalId) return
+    const pendingProposal = actionsConfig.triggerProposalInbox?.some(
+      (proposal) => proposal.id === rejectingProposalId && proposal.status === 'pending'
+    )
+    if (pendingProposal) return
+    setRejectingProposalId(null)
+    setRejectProposalReason('')
+  }, [actionsConfig.triggerProposalInbox, rejectingProposalId])
+
+  useEffect(() => {
     if (!actionImportRequest || !actionImportJob || actionImportJob.jobId !== actionImportRequest.jobId) return
     const resolved = resolveActionImportJob(actionImportJob)
     if (resolved.kind === 'pending') {
@@ -117,6 +159,16 @@ export function useActionsPane() {
     setActionImportRequest(null)
     setWorking(false)
   }, [actionImportJob, actionImportRequest, finishActionImport])
+
+  useEffect(() => {
+    if (!rejectingProposalId) return
+    const pendingProposal = actionsConfig.triggerProposalInbox?.some(
+      (proposal) => proposal.id === rejectingProposalId && proposal.status === 'pending'
+    )
+    if (pendingProposal) return
+    setRejectingProposalId(null)
+    setRejectProposalReason('')
+  }, [actionsConfig.triggerProposalInbox, rejectingProposalId])
 
   useEffect(() => {
     if (!petPackJobRequest || !petPackJob || petPackJob.jobId !== petPackJobRequest.jobId) return
@@ -139,9 +191,29 @@ export function useActionsPane() {
   }, [petPackJob, petPackJobRequest])
 
   useEffect(() => {
+    if (!rejectingProposalId) return
+    const pendingProposal = actionsConfig.triggerProposalInbox?.some(
+      (proposal) => proposal.id === rejectingProposalId && proposal.status === 'pending'
+    )
+    if (pendingProposal) return
+    setRejectingProposalId(null)
+    setRejectProposalReason('')
+  }, [actionsConfig.triggerProposalInbox, rejectingProposalId])
+
+  useEffect(() => {
     if (actionsConfig.actions.some((action) => action.id === selectedActionId)) return
     setSelectedActionId(actionsConfig.defaultAction || actionsConfig.actions[0]?.id || '')
   }, [actionsConfig, selectedActionId])
+
+  useEffect(() => {
+    if (!rejectingProposalId) return
+    const pendingProposal = actionsConfig.triggerProposalInbox?.some(
+      (proposal) => proposal.id === rejectingProposalId && proposal.status === 'pending'
+    )
+    if (pendingProposal) return
+    setRejectingProposalId(null)
+    setRejectProposalReason('')
+  }, [actionsConfig.triggerProposalInbox, rejectingProposalId])
 
   useEffect(() => {
     const actionId = selectedActionId || actionsConfig.defaultAction || actionsConfig.actions[0]?.id || ''
@@ -257,14 +329,26 @@ export function useActionsPane() {
     }
   }
 
-  const onRejectTriggerProposal = async (proposalId: string) => {
+  const startRejectTriggerProposal = (proposalId: string) => {
     if (!proposalId) return
-    const reason = window.prompt('拒绝原因（可选）', '') || ''
+    setRejectingProposalId(proposalId)
+    setRejectProposalReason('')
+  }
+
+  const cancelRejectTriggerProposal = () => {
+    setRejectingProposalId(null)
+    setRejectProposalReason('')
+  }
+
+  const confirmRejectTriggerProposal = async (proposalId: string) => {
+    if (!proposalId) return
     setWorking(true)
     setStatus('')
     try {
-      const response = await actionsHttpApi.rejectActionTriggerProposal(proposalId, reason.trim())
+      const response = await actionsHttpApi.rejectActionTriggerProposal(proposalId, rejectProposalReason.trim())
       setActionsConfig(cloneActionsConfig(response.animations))
+      setRejectingProposalId(null)
+      setRejectProposalReason('')
       setStatus(`已拒绝触发提案：${response.proposal?.actionId || proposalId}`)
     } catch (error) {
       setStatus(messageFromError(error, '拒绝触发提案失败'))
@@ -542,7 +626,12 @@ export function useActionsPane() {
     onRemovePetPack,
     onApplyTriggerProposal,
     onAcceptTriggerProposal,
-    onRejectTriggerProposal,
+    rejectingProposalId,
+    rejectProposalReason,
+    setRejectProposalReason,
+    startRejectTriggerProposal,
+    cancelRejectTriggerProposal,
+    confirmRejectTriggerProposal,
     onSetTriggerRuleStatus,
     onUpdateTriggerRule,
     onDeleteTriggerRule,

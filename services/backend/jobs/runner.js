@@ -8,7 +8,7 @@ import { createProgressThrottle } from "./progress.js"
 import { assertCancelable, canRetry, interruptionError } from "./state-machine.js"
 
 const require = createRequire(import.meta.url)
-const { sanitizePluginCommandResultValue, sanitizePluginCommandText } = require("../../../apps/desktop/src/services/plugin-runtime-safety.js")
+const { sanitizePluginCommandResultValue, sanitizePluginCommandText } = require("../../../packages/shared/runtime/plugin-runtime-safety.cjs")
 
 export const SIGKILL_DELAY_MS = 2_000
 export const SHUTDOWN_GRACE_MS = 5_000
@@ -166,17 +166,43 @@ export function createRunner({
 	async function terminateProcess(record) {
 		if (record.terminationPromise) return record.terminationPromise
 		record.terminationPromise = (async () => {
-			if (!record.processHandle) return
+			const handle = record.processHandle
+			if (!handle) return
+			let exited = handle.exitCode !== undefined && handle.exitCode !== null
+			let onExit = null
+			const waitForExit = !exited && typeof handle.once === "function"
+				? new Promise((resolve) => {
+					onExit = () => {
+						exited = true
+						resolve()
+					}
+					handle.once("exit", onExit)
+				})
+				: null
+			let timer = null
 			try {
-				signalTree(record.processHandle, "SIGTERM")
-			} catch (error) {
-				logger?.warn?.("发送 SIGTERM 到 Job 子进程树失败", { jobId: record.jobId, error: String(error) })
-			}
-			try {
-				await delay(SIGKILL_DELAY_MS)
-				if (isRunning(record.processHandle)) signalTree(record.processHandle, "SIGKILL")
+				try {
+					signalTree(handle, "SIGTERM")
+				} catch (error) {
+					logger?.warn?.("发送 SIGTERM 到 Job 子进程树失败", { jobId: record.jobId, error: String(error) })
+				}
+				if (exited || !isRunning(handle)) return
+				const timeoutPromise = delay === sleep
+					? new Promise((resolve) => {
+						timer = setTimeout(resolve, SIGKILL_DELAY_MS)
+						timer.unref?.()
+					})
+					: delay(SIGKILL_DELAY_MS)
+				await (waitForExit ? Promise.race([waitForExit, timeoutPromise]) : timeoutPromise)
+				if (!exited && isRunning(handle)) signalTree(handle, "SIGKILL")
 			} catch (error) {
 				logger?.warn?.("终止 Job 子进程树失败", { jobId: record.jobId, error: String(error) })
+			} finally {
+				if (timer !== null) clearTimeout(timer)
+				if (onExit) {
+					handle.off?.("exit", onExit)
+					handle.removeListener?.("exit", onExit)
+				}
 			}
 		})()
 		return record.terminationPromise
@@ -365,7 +391,7 @@ export function createRunner({
 		if (!current) throw new ApiError("NOT_FOUND", "Job 不存在", { details: { jobId } })
 		if (current.status === "canceled") return current
 		if (current.status === "queued") {
-			const canceled = queue.cancel(jobId)
+			const canceled = queue.cancel(jobId, { emit: false })
 			if (canceled?.status === "canceled") {
 				const privateInput = takePrivateInput(jobId)
 				forgetPrivateInput(jobId)
@@ -374,7 +400,7 @@ export function createRunner({
 				} catch (error) {
 					logger?.warn?.("清理已取消 Job 的临时资源失败", { jobId, error: String(error) })
 				}
-				emit?.("job.canceled", canceled)
+				emit?.("job.canceled", { jobId: canceled.id, reason: "queued-cancel" })
 			}
 			return canceled
 		}

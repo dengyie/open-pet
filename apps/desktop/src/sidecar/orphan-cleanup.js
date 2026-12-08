@@ -10,6 +10,11 @@ const WINDOWS_PROCESS_INSPECTION_TIMEOUT_MS = 5_000
 const PROCESS_INSPECTION_MAX_BUFFER = 64 * 1024
 const PROCESS_TERMINATION_TIMEOUT_MS = 1_000
 const PROCESS_TERMINATION_POLL_MS = 10
+const WINDOWS_PROCESS_TERMINATION_POLL_MS = 150
+
+function defaultTerminationPollMs(platform = process.platform) {
+	return platform === "win32" ? WINDOWS_PROCESS_TERMINATION_POLL_MS : PROCESS_TERMINATION_POLL_MS
+}
 
 function normalizeEntries(raw) {
 	const entries = Array.isArray(raw) ? raw : (Array.isArray(raw?.processes) ? raw.processes : [])
@@ -93,11 +98,14 @@ function cleanupOrphans({ file, isAlive, kill, logger, writeFile = fs.writeFileS
 
 async function waitForProcessTermination(entry, isAlive, {
 	timeoutMs = PROCESS_TERMINATION_TIMEOUT_MS,
-	pollMs = PROCESS_TERMINATION_POLL_MS,
+	pollMs,
+	pollIntervalMs,
+	platform = process.platform,
 } = {}) {
+	const intervalMs = pollIntervalMs ?? pollMs ?? defaultTerminationPollMs(platform)
 	const deadline = Date.now() + timeoutMs
 	while (true) {
-		await new Promise((resolve) => setTimeout(resolve, pollMs))
+		await new Promise((resolve) => setTimeout(resolve, intervalMs))
 		let observed
 		try {
 			observed = await isAlive(entry)
@@ -251,11 +259,19 @@ function execFileTextAsync(file, args, options, execFileImpl = execFile) {
 	})
 }
 
-async function inspectProcessIdentityAsync(pid, { platform = process.platform, execFileImpl = execFile } = {}) {
+async function inspectProcessIdentityAsync(pid, { platform = process.platform, execFileImpl = execFile, killProcess = process.kill } = {}) {
 	const commandOptions = {
 		encoding: "utf8",
 		timeout: platform === "win32" ? WINDOWS_PROCESS_INSPECTION_TIMEOUT_MS : PROCESS_INSPECTION_TIMEOUT_MS,
 		maxBuffer: PROCESS_INSPECTION_MAX_BUFFER,
+	}
+	if (typeof killProcess === "function" && execFileImpl === execFile) {
+		try {
+			killProcess(pid, 0)
+		} catch (error) {
+			if (error?.code === "ESRCH") return null
+			if (error?.code !== "EPERM") return null
+		}
 	}
 	try {
 		if (platform === "win32") {
@@ -286,6 +302,8 @@ function createDefaultSidecarPidLedger({
 	execFileSyncImpl = execFileSync,
 	execFileImpl = execFile,
 	killProcess = process.kill,
+	pollIntervalMs = defaultTerminationPollMs(platform),
+	waitOptions,
 } = {}) {
 	const userDataDir = app?.getPath?.("userData")
 	if (typeof userDataDir !== "string" || userDataDir.length === 0) return null
@@ -309,13 +327,13 @@ function createDefaultSidecarPidLedger({
 		try { killProcess(entry.pid, 0) } catch (error) {
 			if (error?.code === "ESRCH") return false
 			if (error?.code === "EPERM") {
-				const identity = await inspectProcessIdentityAsync(entry.pid, { platform, execFileImpl })
+				const identity = await inspectProcessIdentityAsync(entry.pid, { platform, execFileImpl, killProcess: null })
 				if (!identity) throw new Error("SIDECAR_PROCESS_INSPECTION_FAILED")
 				return { pid: entry.pid, ...identity }
 			}
 			throw error
 		}
-		const identity = await inspectProcessIdentityAsync(entry.pid, { platform, execFileImpl })
+		const identity = await inspectProcessIdentityAsync(entry.pid, { platform, execFileImpl, killProcess: null })
 		if (!identity) throw new Error("SIDECAR_PROCESS_INSPECTION_FAILED")
 		return { pid: entry.pid, ...identity }
 	}
@@ -327,7 +345,13 @@ function createDefaultSidecarPidLedger({
 		isAlive,
 		kill,
 		sweep() {
-			return cleanupOrphansAsync({ file, logger, isAlive: isAliveAsync, kill })
+			return cleanupOrphansAsync({
+				file,
+				logger,
+				isAlive: isAliveAsync,
+				kill,
+				waitOptions: { pollIntervalMs, platform, ...(waitOptions || {}) },
+			})
 		},
 	})
 }

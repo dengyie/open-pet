@@ -144,6 +144,10 @@ export async function initializeBackendRuntime({ runtime, userDataDir, shell, lo
 		}
 		runtime.tmpDir = paths.tmpDir
 	} catch (error) {
+		try {
+			runtime.db?.close?.()
+		} catch {}
+		runtime.db = null
 		runtime.degraded = true
 		runtime.degradedReason = degradedReason(error)
 		logger?.error?.("后端存储初始化失败,进入降级模式", {

@@ -3,6 +3,7 @@ import { ApiError } from "../../http/middleware.js"
 export const HTTP_LOG_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000
 export const HTTP_LOG_MAX_ROWS = 10_000
 export const PLUGIN_LOG_MAX_PER_PLUGIN = 5_000
+export const PLUGIN_LOG_TRIM_BATCH = 64
 const PLUGIN_LOG_LEVELS = new Set(["info", "warn", "error"])
 
 function assertDb(db) {
@@ -27,9 +28,13 @@ export function createLogsRepository({ db, now = Date.now } = {}) {
 	const appendPluginStatement = db.prepare(
 		"INSERT INTO plugin_logs (plugin_id, level, message, at) VALUES (?, ?, ?, ?)",
 	)
-	const trimPluginStatement = db.prepare(
-		"DELETE FROM plugin_logs WHERE plugin_id = ? AND id NOT IN (SELECT id FROM plugin_logs WHERE plugin_id = ? ORDER BY at DESC, id DESC LIMIT ?)",
+	const countPluginStatement = db.prepare(
+		"SELECT COUNT(*) AS count FROM plugin_logs WHERE plugin_id = ?",
 	)
+	const trimPluginExcessStatement = db.prepare(
+		"DELETE FROM plugin_logs WHERE id IN (SELECT id FROM plugin_logs WHERE plugin_id = ? ORDER BY at ASC, id ASC LIMIT ?)",
+	)
+	const pluginStates = new Map()
 
 	const appendHttp = (entry = {}) => {
 		const method = String(entry.method ?? "")
@@ -65,8 +70,26 @@ export function createLogsRepository({ db, now = Date.now } = {}) {
 		if (!pluginId || !level || !message) throw new ApiError("VALIDATION_FAILED", "插件日志字段无效")
 		const at = normalizeAt(entry.at, now)
 		return db.transaction(() => {
+			let state = pluginStates.get(pluginId)
+			if (!state) {
+				state = { count: Number(countPluginStatement.get(pluginId)?.count ?? 0), insertsSinceTrim: 0 }
+				pluginStates.set(pluginId, state)
+			}
 			appendPluginStatement.run(pluginId, level, message, at)
-			const trimmed = trimPluginStatement.run(pluginId, pluginId, PLUGIN_LOG_MAX_PER_PLUGIN).changes ?? 0
+			state.count += 1
+			state.insertsSinceTrim += 1
+			let trimmed = 0
+			if (state.insertsSinceTrim >= PLUGIN_LOG_TRIM_BATCH || state.count > PLUGIN_LOG_MAX_PER_PLUGIN) {
+				const actualCount = Number(countPluginStatement.get(pluginId)?.count ?? 0)
+				const excess = actualCount - PLUGIN_LOG_MAX_PER_PLUGIN
+				if (excess > 0) {
+					trimmed = trimPluginExcessStatement.run(pluginId, excess).changes ?? 0
+					state.count = Math.max(0, actualCount - trimmed)
+				} else {
+					state.count = actualCount
+				}
+				state.insertsSinceTrim = 0
+			}
 			return { pluginId, level, message, at, trimmed }
 		})
 	}
@@ -117,6 +140,7 @@ export function createLogsRepository({ db, now = Date.now } = {}) {
 			let pluginCount = 0
 			const deletePlugin = db.prepare("DELETE FROM plugin_logs WHERE plugin_id = ? AND id NOT IN (SELECT id FROM plugin_logs WHERE plugin_id = ? ORDER BY at DESC, id DESC LIMIT ?)")
 			for (const { pluginId } of pluginIds) pluginCount += deletePlugin.run(pluginId, pluginId, PLUGIN_LOG_MAX_PER_PLUGIN).changes ?? 0
+			pluginStates.clear()
 			return { httpAge, httpCount, pluginCount, total: httpAge + httpCount + pluginCount }
 		})
 	}

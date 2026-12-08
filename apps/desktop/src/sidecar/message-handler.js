@@ -5,7 +5,7 @@ const { sanitizeLogText } = require("../services/log-safety")
 const BRIDGE_PROTOCOL_VERSION = 1
 const CATALOG_BLOCKLIST_TYPES = new Set(["pluginId", "packId", "sha256"])
 const CREATOR_OPERATIONS = new Set([
-	"pick-reference", "upload-reference", "bind-reference", "get-state", "get-last-run", "asset-preview",
+	"pick-reference", "upload-reference", "bind-reference", "delete-reference", "get-state", "get-last-run", "asset-preview",
 	"generate-character", "generate-action", "run-workflow", "evaluate-sprite", "retry-action", "retry-identity",
 	"accept-identity", "accept-action-candidate", "export-recovery", "import-actions",
 ])
@@ -727,13 +727,20 @@ function createMessageHandler({ dialog, petService, secretService, logger, send,
 					return true
 				}
 				case "pet.say":
-					petService?.say?.({ text: body.text, durationMs: body.durationMs, source: "backend" })
+					petService?.say?.({ text: body.text, ttlMs: body.durationMs, source: "backend" })
 					return true
 				case "pet.playAction":
 					petService?.playAction?.({ actionId: body.actionId, loop: body.loop, source: "backend" })
 					return true
 				case "pet.event":
-					petService?.setEvent?.({ event: body.name, payload: body.payload, source: "backend" })
+					petService?.setEvent?.({
+						type: body.name,
+						message: typeof body.payload?.message === "string" ? body.payload.message : undefined,
+						ttlMs: typeof body.payload?.ttlMs === "number" ? body.payload.ttlMs : undefined,
+						eventId: typeof body.payload?.eventId === "string" ? body.payload.eventId : undefined,
+						payload: body.payload,
+						source: "backend",
+					})
 					return true
 				case "pet.attention":
 					if (body.source !== "agent-awareness") return false
@@ -839,15 +846,29 @@ function createMessageHandler({ dialog, petService, secretService, logger, send,
 					return true
 				}
 				case "dialog.request": {
-					if (typeof dialog?.showOpenDialog !== "function") throw new Error("Shell dialog 不可用")
-					const result = await dialog.showOpenDialog({ properties: dialogProperties(body.mode) })
-					const paths = result?.canceled ? null : (Array.isArray(result?.filePaths) ? result.filePaths : [])
-					send({
-						v: BRIDGE_PROTOCOL_VERSION,
-						id: raw.id,
-						at: Date.now(),
-						body: { type: "dialog.result", requestId: body.requestId, paths },
-					})
+					const requestId = body.requestId || raw.id
+					try {
+						if (typeof dialog?.showOpenDialog !== "function") throw new Error("Shell dialog 不可用")
+						const result = await dialog.showOpenDialog({ properties: dialogProperties(body.mode) })
+						const paths = result?.canceled ? null : (Array.isArray(result?.filePaths) ? result.filePaths : [])
+						send({
+							v: BRIDGE_PROTOCOL_VERSION,
+							id: raw.id,
+							at: Date.now(),
+							body: { type: "dialog.result", requestId, paths },
+						})
+					} catch (error) {
+						log(logger, "error", "处理 sidecar 对话框请求失败", {
+							requestId,
+							error: sanitizeLogText(error?.message || String(error)),
+						})
+						send({
+							v: BRIDGE_PROTOCOL_VERSION,
+							id: raw.id,
+							at: Date.now(),
+							body: { type: "dialog.result", requestId, paths: null },
+						})
+					}
 					return true
 				}
 				default:

@@ -107,7 +107,8 @@ const writeCheckpointFile = ({ dataDir, runId, checkpoints, now = () => new Date
       ? checkpoints.invalidations.slice(-100)
       : []
   }
-  const temporaryPath = `${filePath}.tmp-${process.pid}`
+  const nonce = crypto.randomBytes(6).toString('hex')
+  const temporaryPath = `${filePath}.tmp-${process.pid}-${nonce}`
   fs.writeFileSync(temporaryPath, `${JSON.stringify(next, null, 2)}\n`)
   renameWithWindowsRetrySync(temporaryPath, filePath)
   return next

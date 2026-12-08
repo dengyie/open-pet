@@ -6,7 +6,7 @@ import { validateHatchConfig, validateHatchRunId, validateHatchStart } from "./a
 import { streamAiChat } from "./ai-stream.js"
 
 const require = createRequire(import.meta.url)
-const { createAiConfigView, createAiPersonaProfileView, createAiPersonaDraftView, createAiMemoryProfileView, createAiBehaviorConfigView, createAiBehaviorResultView } = require("../../../apps/desktop/src/services/control-center-adapters.js")
+const { createAiConfigView, createAiPersonaProfileView, createAiPersonaDraftView, createAiMemoryProfileView, createAiBehaviorConfigView, createAiBehaviorResultView } = require("../../../packages/shared/runtime/control-center-adapters.cjs")
 
 export const AI_RUNTIME_ROUTES = Object.freeze([
   "GET /ai/state", "GET /ai/config", "PATCH /ai/config",
@@ -30,6 +30,17 @@ export const AI_RUNTIME_ROUTES = Object.freeze([
 function object(value = {}) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ApiError("VALIDATION_FAILED", "Object payload is required")
   return value
+}
+
+const WRITABLE_BEHAVIOR_RULE_FIELDS = ["enabled", "priority", "when", "then"]
+
+function pickBehaviorRulePatch(input) {
+  const body = object(input)
+  const patch = {}
+  for (const field of WRITABLE_BEHAVIOR_RULE_FIELDS) {
+    if (Object.hasOwn(body, field)) patch[field] = body[field]
+  }
+  return patch
 }
 
 function capability(id) {
@@ -56,14 +67,14 @@ export function registerAiRuntimeRoutes(router, { getDomain, getImageDomain, she
   }
   router.get("/ai/state", async (ctx) => { const ai = domain(); await ai.requirePack(); sendSuccess(ctx, ai.snapshot()) })
   router.get("/ai/config", (ctx) => sendSuccess(ctx, createAiConfigView(domain().provider.getConfig())))
-  router.patch("/ai/config", (ctx) => sendSuccess(ctx, createAiConfigView(domain().saveConfig(object(ctx.body)))))
+  router.patch("/ai/config", async (ctx) => sendSuccess(ctx, createAiConfigView(await domain().saveConfig(object(ctx.body)))))
   router.get("/ai/hatch/agents", async (ctx) => sendSuccess(ctx, await hostAi("hatch.agents")))
   router.get("/ai/hatch/config", (ctx) => sendSuccess(ctx, domain().getHatchConfig()))
-  router.patch("/ai/hatch/config", (ctx) => {
+  router.patch("/ai/hatch/config", async (ctx) => {
     const body = object(ctx.body)
     if (Object.keys(body).some((key) => key !== "config")) throw new ApiError("VALIDATION_FAILED", "Hatch config request contains unsupported fields")
     const ai = domain()
-    ai.saveConfig({ hatchPet: validateHatchConfig(body.config) })
+    await ai.saveConfig({ hatchPet: validateHatchConfig(body.config) })
     sendSuccess(ctx, ai.getHatchConfig())
   })
   router.put("/ai/hatch/key", async (ctx) => {
@@ -149,9 +160,9 @@ export function registerAiRuntimeRoutes(router, { getDomain, getImageDomain, she
   router.post("/ai/chat", (ctx) => streamAiChat(ctx, { ai: domain(), present }))
   router.post("/ai/chat/:id/cancel", (ctx) => sendSuccess(ctx, domain().cancel(ctx.params.id)))
   router.get("/ai/behavior", (ctx) => sendSuccess(ctx, createAiBehaviorConfigView(domain().behavior.getConfig())))
-  const saveBehavior = (ctx, input) => {
+  const saveBehavior = async (ctx, input) => {
     const ai = domain()
-    const config = ai.behavior.saveConfig(input)
+    const config = await ai.behavior.saveConfig(input)
     ai.publishSnapshot()
     sendSuccess(ctx, createAiBehaviorConfigView(config))
   }
@@ -163,33 +174,31 @@ export function registerAiRuntimeRoutes(router, { getDomain, getImageDomain, she
     // verbatim, so only forward the known rule shape.
     const body = object(ctx.body)
     const rule = {
-      enabled: body.enabled,
-      priority: body.priority,
-      when: body.when,
-      then: body.then,
+      ...pickBehaviorRulePatch(body),
       id: body.id || randomUUID()
     }
     const rules = domain().behavior.getConfig().rules
     if (rules.some(({ id }) => id === rule.id)) throw new ApiError("CONFLICT", "Behavior rule already exists")
     if (rules.length >= 50) throw new ApiError("VALIDATION_FAILED", "Behavior rule limit reached")
-    saveBehavior(ctx, { rules: [...rules, rule] })
+    return saveBehavior(ctx, { rules: [...rules, rule] })
   })
   router.patch("/ai/behavior/rules/:id", (ctx) => {
     const rules = domain().behavior.getConfig().rules
     if (!rules.some(({ id }) => id === ctx.params.id)) throw new ApiError("NOT_FOUND", "Behavior rule not found")
-    saveBehavior(ctx, { rules: rules.map((rule) => rule.id === ctx.params.id ? { ...rule, ...object(ctx.body), id: rule.id } : rule) })
+    const patch = pickBehaviorRulePatch(ctx.body)
+    return saveBehavior(ctx, { rules: rules.map((rule) => rule.id === ctx.params.id ? { ...rule, ...patch, id: rule.id } : rule) })
   })
   router.delete("/ai/behavior/rules/:id", (ctx) => saveBehavior(ctx, { rules: domain().behavior.getConfig().rules.filter(({ id }) => id !== ctx.params.id) }))
   for (const [path, method] of [["dry-run", "dryRun"], ["evaluate", "evaluate"], ["replay", "replayDecision"]]) {
     router.post(`/ai/behavior/${path}`, async (ctx) => {
       const ai = domain()
-      const result = ai.behavior[method]({ ...object(ctx.body), actions: await getActions() })
+      const result = await ai.behavior[method]({ ...object(ctx.body), actions: await getActions() })
       ai.publishSnapshot()
       sendSuccess(ctx, createAiBehaviorResultView(result))
     })
   }
   router.post("/ai/behavior/diagnostics", (ctx) => sendSuccess(ctx, domain().behavior.exportDiagnostics()))
-  router.delete("/ai/behavior/decisions", (ctx) => { const ai = domain(); const result = ai.behavior.clearDecisions(); ai.publishSnapshot(); sendSuccess(ctx, result) })
+  router.delete("/ai/behavior/decisions", async (ctx) => { const ai = domain(); const result = await ai.behavior.clearDecisions(); ai.publishSnapshot(); sendSuccess(ctx, result) })
   router.post("/ai/utterances", (ctx) => sendSuccess(ctx, domain().utterances.record(object(ctx.body))))
   router.post("/ai/entrypoints/chat", (ctx) => talk(ctx, "chatFromEntrypoint", [object(ctx.body)]))
   router.post("/ai/completions", async (ctx) => {

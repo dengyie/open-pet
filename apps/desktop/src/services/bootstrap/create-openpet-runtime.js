@@ -555,7 +555,9 @@ const createOpenPetRuntime = ({
     actionImportService,
     petService,
     dialog,
+    BrowserWindow,
     getPetWindow,
+    getActivePackId: () => petPackService.getActivePackId(),
     reloadAndSendAnimations,
     refreshTriggerRuleRuntime: () => triggerRuleRuntimeService?.refresh?.(),
     getTriggerRuntimeDiagnostics: () => triggerRuleRuntimeService?.getDiagnostics?.() || { currentState: { actionId: '' }, decisions: [] },
@@ -636,7 +638,8 @@ const createOpenPetRuntime = ({
     petMovementPolicy,
     persistCanonicalSettings: persistSettingsWhenBackendReady,
     petChatWindowService,
-    sidecarRuntimeCoordinator
+    sidecarRuntimeCoordinator,
+    actionsSidecarBridge
   }) || ipcRuntimeHelpers
 
   const petWindow = createPetWindow({ load: false })
@@ -644,6 +647,7 @@ const createOpenPetRuntime = ({
 
   registerDisplayLifecycle({
     screen,
+    appLogService,
     getPetWindow,
     petService,
     systemCursorService,
@@ -663,7 +667,7 @@ const createOpenPetRuntime = ({
     setPetWindow,
     createWindow: createPetWindow,
     loadPetWindow,
-    createSettingsWindow,
+    createSettingsWindow: createControlCenterWindow,
     petService,
     petPackService,
     petBubbleChatWindowService,

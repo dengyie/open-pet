@@ -1,7 +1,7 @@
 "use strict"
 
 const assert = require("node:assert/strict")
-const { createServer } = require("node:http")
+const { createServer, request: httpRequest } = require("node:http")
 const fs = require("node:fs")
 const os = require("node:os")
 const path = require("node:path")
@@ -207,6 +207,76 @@ describe("T45 MCP sidecar HTTP server", () => {
 		} finally {
 			if (backend) await stopSidecar(backend.child)
 			fs.rmSync(userDataDir, { recursive: true, force: true })
+		}
+	})
+
+	it("enforces MCP 2025-03-26 notifications, ping, DELETE /mcp, and DNS-rebinding protection", async () => {
+		const { createLocalHttpService } = await import("../../services/backend/mcp/local-http-service.cjs")
+		const service = createLocalHttpService({ petService: { getSnapshot: () => ({}) } })
+		const started = await service.start({ host: "127.0.0.1", port: 0, token: "mcp-token" })
+		const endpoint = `http://${started.host}:${started.port}/mcp`
+		try {
+			const badHostStatus = await new Promise((resolve, reject) => {
+				const req = httpRequest({
+					host: "127.0.0.1",
+					port: started.port,
+					method: "POST",
+					path: "/mcp",
+					headers: { Host: "evil.example", Authorization: "Bearer mcp-token", "Content-Type": "application/json" },
+				}, (res) => {
+					res.resume()
+					res.on("end", () => resolve(res.statusCode))
+				})
+				req.on("error", reject)
+				req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }))
+			})
+			assert.equal(badHostStatus, 403)
+
+			const badOrigin = await request(endpoint, {
+				method: "POST",
+				headers: { authorization: "Bearer mcp-token", "content-type": "application/json", origin: "http://evil.example" },
+				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+			})
+			assert.equal(badOrigin.status, 403)
+
+			const initialized = await request(endpoint, {
+				method: "POST",
+				headers: { authorization: "Bearer mcp-token", "content-type": "application/json", origin: "http://localhost:5173" },
+				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+			})
+			assert.equal(initialized.status, 200)
+			const sessionId = initialized.headers.get("mcp-session-id")
+
+			const notified = await request(endpoint, {
+				method: "POST",
+				headers: { authorization: "Bearer mcp-token", "content-type": "application/json", "mcp-session-id": sessionId },
+				body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+			})
+			assert.equal(notified.status, 202)
+			assert.equal(notified.text, "")
+
+			const pinged = await request(endpoint, {
+				method: "POST",
+				headers: { authorization: "Bearer mcp-token", "content-type": "application/json", "mcp-session-id": sessionId },
+				body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+			})
+			assert.equal(pinged.status, 200)
+			assert.deepEqual(JSON.parse(pinged.text), { jsonrpc: "2.0", id: 2, result: {} })
+
+			const deleted = await request(endpoint, {
+				method: "DELETE",
+				headers: { authorization: "Bearer mcp-token", "mcp-session-id": sessionId },
+			})
+			assert.equal(deleted.status, 200)
+			assert.deepEqual(JSON.parse(deleted.text), { ok: true })
+
+			const deletedAgain = await request(endpoint, {
+				method: "DELETE",
+				headers: { authorization: "Bearer mcp-token", "mcp-session-id": sessionId },
+			})
+			assert.equal(deletedAgain.status, 404)
+		} finally {
+			await service.stop()
 		}
 	})
 })

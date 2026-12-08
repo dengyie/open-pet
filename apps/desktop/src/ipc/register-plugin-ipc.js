@@ -16,15 +16,18 @@ const registerPluginIpc = ({
   createPluginServiceHealthCheckResult
 }) => {
   ipcMainService.handle(IPC.PLUGINS_LIST, () => createPluginListView(pluginService.listPlugins()))
-  ipcMainService.handle(IPC.PLUGINS_SET_ENABLED, (_event, payload) => createPluginViewState(
-    pluginService.setEnabled(payload.pluginId, payload.enabled)
-  ))
-  ipcMainService.handle(IPC.PLUGINS_SET_NATIVE_EXECUTION_APPROVED, (_event, payload) => createPluginViewState(
-    pluginService.setNativeExecutionApproved(payload.pluginId, payload.approved)
-  ))
-  ipcMainService.handle(IPC.PLUGINS_SAVE_CONFIG, (_event, payload) => createPluginViewState(
-    pluginService.saveConfig(payload.pluginId, payload.config)
-  ))
+  ipcMainService.handle(IPC.PLUGINS_SET_ENABLED, (_event, payload = {}) => {
+    const input = payload || {}
+    return createPluginViewState(pluginService.setEnabled(input.pluginId, input.enabled))
+  })
+  ipcMainService.handle(IPC.PLUGINS_SET_NATIVE_EXECUTION_APPROVED, (_event, payload = {}) => {
+    const input = payload || {}
+    return createPluginViewState(pluginService.setNativeExecutionApproved(input.pluginId, input.approved))
+  })
+  ipcMainService.handle(IPC.PLUGINS_SAVE_CONFIG, (_event, payload = {}) => {
+    const input = payload || {}
+    return createPluginViewState(pluginService.saveConfig(input.pluginId, input.config))
+  })
   ipcMainService.handle(IPC.PLUGINS_GET_IM_GATEWAY_SECRET_STATE, () => (
     pluginService.getImGatewaySecretState()
   ))
@@ -54,27 +57,34 @@ const registerPluginIpc = ({
       prompt: payload?.prompt
     })
   })
-  ipcMainService.handle(IPC.PLUGINS_RUN_COMMAND, async (_event, payload) => createPluginCommandRunResult(
-    await pluginService.runCommand(payload.pluginId, payload.commandId, payload.payload)
-  ))
-  ipcMainService.handle(IPC.PLUGINS_RUN_SETUP, async (_event, payload) => createPluginSetupRunResult(
-    await pluginService.runSetup(payload.pluginId, payload.setupId)
-  ))
-  ipcMainService.handle(IPC.PLUGINS_OPEN_DASHBOARD, (_event, payload) => (
-    pluginService.openDashboard(payload.pluginId, payload.dashboardId, payload?.options || {})
-  ))
-  ipcMainService.handle(IPC.PLUGINS_START_SERVICE, async (_event, payload) => createPluginServiceControlResult(
-    await pluginService.startService(payload.pluginId, payload.serviceId)
-  ))
-  ipcMainService.handle(IPC.PLUGINS_STOP_SERVICE, (_event, payload) => createPluginServiceControlResult(
-    pluginService.stopService(payload.pluginId, payload.serviceId)
-  ))
-  ipcMainService.handle(IPC.PLUGINS_CHECK_SERVICE_HEALTH, async (_event, payload) => createPluginServiceHealthCheckResult(
-    await pluginService.checkServiceHealth(payload.pluginId, payload.serviceId)
-  ))
-  ipcMainService.handle(IPC.PLUGINS_SAVE_SERVICE_HEALTH_POLICY, (_event, payload) => (
-    createPluginViewState(pluginService.saveServiceHealthPolicy(payload.pluginId, payload.serviceId, payload.policy))
-  ))
+  ipcMainService.handle(IPC.PLUGINS_RUN_COMMAND, async (_event, payload = {}) => {
+    const input = payload || {}
+    return createPluginCommandRunResult(await pluginService.runCommand(input.pluginId, input.commandId, input.payload))
+  })
+  ipcMainService.handle(IPC.PLUGINS_RUN_SETUP, async (_event, payload = {}) => {
+    const input = payload || {}
+    return createPluginSetupRunResult(await pluginService.runSetup(input.pluginId, input.setupId))
+  })
+  ipcMainService.handle(IPC.PLUGINS_OPEN_DASHBOARD, (_event, payload = {}) => {
+    const input = payload || {}
+    return pluginService.openDashboard(input.pluginId, input.dashboardId, input.options || {})
+  })
+  ipcMainService.handle(IPC.PLUGINS_START_SERVICE, async (_event, payload = {}) => {
+    const input = payload || {}
+    return createPluginServiceControlResult(await pluginService.startService(input.pluginId, input.serviceId))
+  })
+  ipcMainService.handle(IPC.PLUGINS_STOP_SERVICE, (_event, payload = {}) => {
+    const input = payload || {}
+    return createPluginServiceControlResult(pluginService.stopService(input.pluginId, input.serviceId))
+  })
+  ipcMainService.handle(IPC.PLUGINS_CHECK_SERVICE_HEALTH, async (_event, payload = {}) => {
+    const input = payload || {}
+    return createPluginServiceHealthCheckResult(await pluginService.checkServiceHealth(input.pluginId, input.serviceId))
+  })
+  ipcMainService.handle(IPC.PLUGINS_SAVE_SERVICE_HEALTH_POLICY, (_event, payload = {}) => {
+    const input = payload || {}
+    return createPluginViewState(pluginService.saveServiceHealthPolicy(input.pluginId, input.serviceId, input.policy))
+  })
 
   ipcMainService.handle(IPC.PLUGINS_INSPECT_PACKAGE, async () => {
     const selected = await dialogService.showOpenDialog({
@@ -94,17 +104,19 @@ const registerPluginIpc = ({
     return { canceled: false, ...await pluginGithubImportService.inspectRepositoryUrl(payload?.repositoryUrl) }
   })
 
-  ipcMainService.handle(IPC.PLUGINS_CLEAR_SELECTION, (_event, payload) => pluginInstallService.clearPendingSelection(payload?.selectionId))
-  ipcMainService.handle(IPC.PLUGINS_INSTALL, (_event, payload) => createPluginMutationResult(pluginInstallService.installPlugin(payload.selectionId), pluginService.listPlugins()))
-  ipcMainService.handle(IPC.PLUGINS_UPDATE, (_event, payload) => {
-    const pluginId = pluginInstallService.getPendingSelectionPluginId?.(payload.selectionId)
-    if (pluginId) pluginService.stopPluginRuntime?.(pluginId)
-    return createPluginMutationResult(pluginInstallService.updatePlugin(payload.selectionId), pluginService.listPlugins())
+  ipcMainService.handle(IPC.PLUGINS_CLEAR_SELECTION, (_event, payload = {}) => pluginInstallService.clearPendingSelection((payload || {}).selectionId))
+  ipcMainService.handle(IPC.PLUGINS_INSTALL, (_event, payload = {}) => createPluginMutationResult(pluginInstallService.installPlugin((payload || {}).selectionId), pluginService.listPlugins()))
+  ipcMainService.handle(IPC.PLUGINS_UPDATE, async (_event, payload = {}) => {
+    const selectionId = (payload || {}).selectionId
+    const pluginId = pluginInstallService.getPendingSelectionPluginId?.(selectionId)
+    if (pluginId) await pluginService.stopPluginRuntime?.(pluginId)
+    return createPluginMutationResult(pluginInstallService.updatePlugin(selectionId), pluginService.listPlugins())
   })
-  ipcMainService.handle(IPC.PLUGINS_UNINSTALL, (_event, payload) => {
-    if (payload?.pluginId) pluginService.stopPluginRuntime?.(payload.pluginId)
+  ipcMainService.handle(IPC.PLUGINS_UNINSTALL, async (_event, payload = {}) => {
+    const input = payload || {}
+    if (input.pluginId) await pluginService.stopPluginRuntime?.(input.pluginId)
     return createPluginMutationResult(
-      pluginInstallService.uninstallPlugin(payload.pluginId, { removeStorage: Boolean(payload.removeStorage) }),
+      pluginInstallService.uninstallPlugin(input.pluginId, { removeStorage: Boolean(input.removeStorage) }),
       pluginService.listPlugins()
     )
   })
@@ -112,8 +124,8 @@ const registerPluginIpc = ({
   ipcMainService.handle(IPC.PLUGINS_GET_LOGS, (_event, filters) => pluginService.getLogPage(filters))
   ipcMainService.handle(IPC.PLUGINS_EXPORT_LOGS, (_event, filters) => pluginService.exportLogs(filters))
   ipcMainService.handle(IPC.PLUGINS_CLEAR_LOGS, () => pluginService.clearLogs())
-  ipcMainService.handle(IPC.PLUGINS_CLEAR_STORAGE, (_event, payload) => createPluginViewState(
-    pluginService.clearStorage(payload.pluginId)
+  ipcMainService.handle(IPC.PLUGINS_CLEAR_STORAGE, (_event, payload = {}) => createPluginViewState(
+    pluginService.clearStorage((payload || {}).pluginId)
   ))
 }
 

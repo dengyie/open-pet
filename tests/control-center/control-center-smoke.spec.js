@@ -756,8 +756,9 @@ test.describe('Control Center smoke', () => {
     await expect(rulesPanel).toContainText('pet.idle && focus.mode')
 
     const waveProposal = inbox.locator('.trigger-inbox-item', { hasText: 'Wave' })
-    page.once('dialog', (dialog) => dialog.accept('Not for this pack'))
     await waveProposal.getByRole('button', { name: '拒绝' }).click()
+    await waveProposal.getByLabel('拒绝原因').fill('Not for this pack')
+    await waveProposal.getByRole('button', { name: '确认拒绝' }).click()
     await expect(page.locator('.status-line')).toContainText('已拒绝触发提案：wave')
     await expect(waveProposal).toContainText('已拒绝')
     await expect(waveProposal).toContainText('Not for this pack')

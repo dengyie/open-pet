@@ -31,7 +31,7 @@ function persistedInput(kind, input) {
 	if (kind === "actions.import-frames") {
 		return { redacted: true, summary: "Action frame import input withheld" }
 	}
-	if (typeof kind === "string" && kind.startsWith("creator.")) {
+	if (typeof kind === "string" && (kind.startsWith("creator.") || kind.startsWith("sprite."))) {
 		const operation = input && typeof input === "object" ? String(input.operation || kind) : kind
 		const allowed = new Set([
 			"operation", "flowId", "characterName", "stylePrompt", "actionName", "motionPrompt",
@@ -105,8 +105,13 @@ function toEvent(row) {
 }
 
 function isConstraintError(error) {
-	return error?.code === "ERR_SQLITE_ERROR" &&
-		(error?.errcode === 2067 || String(error?.message).includes("SQLITE_CONSTRAINT"))
+	return error?.code === "ERR_SQLITE_ERROR" && (
+		error?.errcode === 2067 ||
+		error?.errcode === 1555 ||
+		(Number.isInteger(error?.errcode) && (error.errcode & 0xff) === 19) ||
+		String(error?.message).includes("SQLITE_CONSTRAINT") ||
+		String(error?.message).includes("UNIQUE constraint failed")
+	)
 }
 
 function parseLimit(value) {
@@ -184,6 +189,13 @@ export function createJobsRepository({ db, now = Date.now } = {}) {
 			)
 		} catch (error) {
 			if (!isConstraintError(error)) throw error
+			const existing = byId(id)
+			if (existing) {
+				throw new ApiError("CONFLICT", "Job id 已存在", {
+					details: { jobId: id, status: existing.status },
+					cause: error,
+				})
+			}
 			const active = activeByResourceKey(resourceKey)
 			if (!active) throw error
 			throw new ApiError("LOCKED", "resourceKey 已被活跃 Job 占用", {

@@ -12,6 +12,7 @@ const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,127}$/
 const SAFE_PATH = /^[^\\/][^\0]*$/
 const MAX_NAME = 160
 const MAX_PROMPT = 8_000
+const MAX_PREVIEW_BYTES = 4 * 1024 * 1024
 // Allow the 12h 5m Creator Studio run-step deadline plus time for preflight and setup.
 const CREATOR_GENERATION_TIMEOUT_MS = (12 * 60 + 15) * 60_000
 const LONG_CREATOR_OPERATIONS = new Set(["generate-character", "generate-action", "retry-action", "retry-identity", "accept-identity"])
@@ -113,6 +114,15 @@ function validateShellPreviewDataUrl(dataUrl) {
 function parseJson(value, fallback = {}) {
 	if (value === null || value === undefined) return fallback
 	try { return JSON.parse(value) } catch { return fallback }
+}
+
+function isSqliteConstraintError(error) {
+	return (
+		String(error?.message).includes("SQLITE_CONSTRAINT") ||
+		String(error?.message).includes("UNIQUE constraint failed") ||
+		error?.errstr === "constraint failed" ||
+		(Number.isInteger(error?.errcode) && (error.errcode & 0xff) === 19)
+	)
 }
 
 function referenceImageContentHash(runState) {
@@ -222,7 +232,7 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 			if (operation === "upload-reference") requestPayload.dataBase64 = payload.dataBase64
 			reply = await shell.request(
 				{ type: "creator.request", operation, payload: requestPayload },
-				{ expectedType: "creator.result", expectedOperation: operation,
+				{ expectedType: "creator.result", expectedOperation: operation, signal,
 					...(CREATOR_LONG_OPERATIONS.has(operation) ? { timeoutMs: CREATOR_EXECUTION_TIMEOUT_MS } : {}) },
 			)
 		} catch (cause) {
@@ -355,7 +365,7 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 			db.prepare("INSERT INTO creator_flows (id, owner, name, config_json, state_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
 				.run(id, owner, name, JSON.stringify(redact(input.config || {})), JSON.stringify(redact(input.state || {})), timestamp, timestamp)
 		} catch (error) {
-			if (String(error?.message).includes("SQLITE_CONSTRAINT")) throw new ApiError("CONFLICT", "Creator flow already exists", { cause: error })
+			if (isSqliteConstraintError(error)) throw new ApiError("CONFLICT", "Creator flow already exists", { cause: error })
 			throw error
 		}
 		return publicFlow(byId(id))
@@ -368,8 +378,13 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 		const name = input.name === undefined ? current.name : text(input.name, "name")
 		const config = input.config === undefined ? parseJson(current.config_json) : redact(input.config)
 		const state = input.state === undefined ? parseJson(current.state_json) : redact(input.state)
-		db.prepare("UPDATE creator_flows SET name = ?, config_json = ?, state_json = ?, updated_at = ? WHERE owner = ? AND id = ?")
-			.run(name, JSON.stringify(config), JSON.stringify(state), now(), owner, flowId)
+		try {
+			db.prepare("UPDATE creator_flows SET name = ?, config_json = ?, state_json = ?, updated_at = ? WHERE owner = ? AND id = ?")
+				.run(name, JSON.stringify(config), JSON.stringify(state), now(), owner, flowId)
+		} catch (error) {
+			if (isSqliteConstraintError(error)) throw new ApiError("CONFLICT", "Creator flow name already exists", { cause: error })
+			throw error
+		}
 		return publicFlow(byId(flowId))
 	}
 	const deleteFlow = (id) => {
@@ -497,8 +512,9 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 			if (!realRelative || realRelative.startsWith("..") || path.isAbsolute(realRelative)) throw new ApiError("PERMISSION_DENIED", "Creator asset preview escaped its run directory")
 			const mimeType = ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" })[path.extname(target).toLowerCase()]
 			if (!mimeType) throw new ApiError("VALIDATION_FAILED", "Creator asset type is unsupported")
+			if (fs.statSync(realTarget).size > MAX_PREVIEW_BYTES) throw new ApiError("CONFLICT", "Creator asset is too large to preview")
 			const bytes = fs.readFileSync(realTarget)
-			if (bytes.byteLength > 4 * 1024 * 1024) throw new ApiError("CONFLICT", "Creator asset is too large to preview")
+			if (bytes.byteLength > MAX_PREVIEW_BYTES) throw new ApiError("CONFLICT", "Creator asset is too large to preview")
 			return { runId: safeId(input.runId, "runId"), relativePath, mimeType, previewDataUrl: `data:${mimeType};base64,${bytes.toString("base64")}` }
 		}
 		return authority("asset-preview", { runId: safeId(input.runId, "runId"), relativePath: safePath(input.relativePath) })
@@ -709,7 +725,7 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 			const result = await runBackendCreatorCommandWithProgress(command, input, ctx)
 			const finish = () => {
 				const run = saveRun(result.run, input.flowId || null)
-				return { ...result, run, diagnostics: runDiagnostics(run.runId) }
+				return { ...result, run, diagnostics: runDiagnostics(run.id || run.runId) }
 			}
 			return ctx.finalize ? await ctx.finalize(finish) : finish()
 		}

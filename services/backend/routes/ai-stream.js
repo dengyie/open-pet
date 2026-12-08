@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { ApiError } from "../http/middleware.js"
+import { ApiError, GENERIC_ERROR_HTTP_STATUS } from "../http/middleware.js"
 
 export async function streamAiChat(ctx, { ai, present }) {
   const input = ctx.body
@@ -21,7 +21,15 @@ export async function streamAiChat(ctx, { ai, present }) {
     ctx.res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
   }
   const heartbeat = setInterval(() => {
-    if (!ctx.res.destroyed) ctx.res.write(": ping\n\n")
+    if (ctx.res.destroyed || ctx.res.writableEnded) {
+      clearInterval(heartbeat)
+      return
+    }
+    try {
+      ctx.res.write(": ping\n\n")
+    } catch {
+      clearInterval(heartbeat)
+    }
   }, 15_000)
   heartbeat.unref?.()
   try {
@@ -34,7 +42,10 @@ export async function streamAiChat(ctx, { ai, present }) {
       : result
     send("ai.chat-done", { ok: true, data: output, requestId })
   } catch (error) {
-    send("ai.chat-done", { ok: false, requestId, error: { code: error?.code === "CONFLICT" ? "CONFLICT" : "INTERNAL", message: "AI request failed" } })
+    const code = error instanceof ApiError && typeof error.code === "string" && error.code
+      ? error.code
+      : (typeof error?.code === "string" && Object.hasOwn(GENERIC_ERROR_HTTP_STATUS, error.code) ? error.code : "INTERNAL")
+    send("ai.chat-done", { ok: false, requestId, error: { code, message: "AI request failed" } })
   } finally {
     clearInterval(heartbeat)
     ctx.res.removeListener("close", abort)

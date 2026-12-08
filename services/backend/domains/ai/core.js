@@ -6,9 +6,9 @@ import { createAiTalkStore } from "./talk-store.js"
 import { ApiError } from "../../http/middleware.js"
 
 const require = createRequire(import.meta.url)
-const { createPetUtteranceLogService } = require("../../../../apps/desktop/src/services/pet-utterance-log-service.js")
-const { createBehaviorOrchestratorService } = require("../../../../apps/desktop/src/services/behavior-orchestrator-service.js")
-const { resolveHatchPetCompletionConfig, createHatchPetAgentPublicConfig } = require("../../../../apps/desktop/src/services/hatch-pet-agent-contracts.js")
+const { createPetUtteranceLogService } = require("../../../../packages/shared/runtime/pet-utterance-log-service.cjs")
+const { createBehaviorOrchestratorService } = require("../../../../packages/shared/runtime/behavior-orchestrator-service.cjs")
+const { resolveHatchPetCompletionConfig, createHatchPetAgentPublicConfig } = require("../../../../packages/shared/runtime/hatch-pet-agent-contracts.cjs")
 
 function classifyCompletionError(error) {
   const { providerStatus } = error || {}
@@ -21,22 +21,57 @@ function classifyCompletionError(error) {
   return { category: "internal" }
 }
 
-export function createAiSettingsAdapter({ settings, mutationAuthority }) {
-  const update = (updater) => {
+export function createAiSettingsAdapter({ settings, mutationAuthority, mutationCoordinator = null, emit = null }) {
+  let pendingMutation = null
+  const applyUpdate = (updater) => {
     const current = settings.read()
     const next = updater(structuredClone(current.values))
     mutationAuthority.patch({ ifVersion: current.version, patch: { ai: next.ai || {} } })
     return settings.read().values
   }
-  return { get: () => settings.read().values, update, save: (next) => update(() => next) }
+  const update = (updater) => {
+    if (typeof mutationCoordinator?.runHttp === "function") {
+      const run = mutationCoordinator.runHttp(async () => {
+        const current = settings.read()
+        const next = updater(structuredClone(current.values))
+        await mutationAuthority.patch({ ifVersion: current.version, patch: { ai: next.ai || {} } })
+        const deferred = mutationCoordinator.consumeDeferredEvents?.() ?? []
+        for (const [name, payload] of deferred) emit?.(name, payload)
+        return settings.read().values
+      })
+      pendingMutation = run
+      return run
+    }
+    return applyUpdate(updater)
+  }
+  const flush = () => {
+    const current = pendingMutation
+    pendingMutation = null
+    return current ?? Promise.resolve(settings.read().values)
+  }
+  return { get: () => settings.read().values, update, save: (next) => update(() => next), flush }
 }
 
-export function createAiDomain({ settings, secrets, repository, getActivePetPack, emit, logger, fetchImpl, mutationAuthority, onSnapshot } = {}) {
+export function createAiDomain({ settings, secrets, repository, getActivePetPack, emit, logger, fetchImpl, mutationAuthority, mutationCoordinator = null, onSnapshot } = {}) {
   if (!repository?.loadState || !repository?.commitState) throw new TypeError("AI domain requires a conversation repository")
   if (!settings?.read || !mutationAuthority?.patch) throw new TypeError("AI domain requires the settings mutation authority")
   if (!secrets?.get) throw new TypeError("AI domain requires provider secrets")
-  const settingsService = createAiSettingsAdapter({ settings, mutationAuthority })
-  const behavior = createBehaviorOrchestratorService({ settingsService })
+  const hasMutationCoordinator = typeof mutationCoordinator?.runHttp === "function"
+  const settingsService = createAiSettingsAdapter({ settings, mutationAuthority, mutationCoordinator, emit })
+  const rawBehavior = createBehaviorOrchestratorService({ settingsService })
+  const wrapBehaviorMutation = (method, resolveResult) => (...args) => {
+    const result = rawBehavior[method](...args)
+    if (!hasMutationCoordinator) return result
+    return settingsService.flush().then(() => (resolveResult ? resolveResult(result) : result))
+  }
+  const behavior = hasMutationCoordinator
+    ? {
+        ...rawBehavior,
+        saveConfig: wrapBehaviorMutation("saveConfig", () => rawBehavior.getConfig()),
+        evaluate: wrapBehaviorMutation("evaluate"),
+        clearDecisions: wrapBehaviorMutation("clearDecisions", () => rawBehavior.getConfig().decisions),
+      }
+    : rawBehavior
   const appLogService = { record: (entry) => logger?.[entry.level || "info"]?.(entry.message, entry.details) }
   const store = createAiTalkStore({ repository })
   store.replaceProviderConversations(settings.read().values.ai?.conversations || {}, { importOnly: true })
@@ -130,6 +165,12 @@ export function createAiDomain({ settings, secrets, repository, getActivePetPack
   }
   const saveConfig = (input) => {
     const result = provider.saveConfig(input)
+    if (result && typeof result.then === "function") {
+      return result.then((resolved) => {
+        publishSnapshot()
+        return resolved
+      })
+    }
     publishSnapshot()
     return result
   }

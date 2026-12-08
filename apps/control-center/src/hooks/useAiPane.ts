@@ -5,23 +5,17 @@ import { aiTalkApi } from '../features/ai/talk-api.ts'
 import { nextPetPackActivationEventId } from '../features/pet-packs/api.ts'
 import { useSse } from './useSse.ts'
 import {
-  cloneAiBehavior,
   cloneAiConfig,
-  cloneAiMemoryProfile,
-  cloneAiPersonaProfile,
   cloneAiTalkTraceSummary,
   cloneChatMessages,
   cloneImageGenerationConfig,
   cloneVideoGenerationConfig,
   clonePetChatState,
   defaultAiConfig,
-  defaultAiMemoryProfile,
-  defaultAiPersonaProfile,
   defaultImageGenerationConfig,
   defaultVideoGenerationConfig,
   defaultPetChatState
 } from '../lib/defaults.ts'
-import { downloadTextFile } from '../lib/download.ts'
 import { messageFromError } from '../lib/errors.ts'
 import {
   buildProviderConfigSavePayload,
@@ -40,21 +34,25 @@ import {
 } from '../lib/provider-config-state.ts'
 import { formatProviderModelCatalogMeta } from '../lib/provider-model-catalog.ts'
 import { mergeSavedFields, shouldApplySaveResponse } from '../lib/async-save-state.mjs'
+import {
+  buildHatchPetAgentConfigSaveRequest,
+  cloneHatchPetAgentConfig,
+  createChatModelDiscoveryFromConnectionTest,
+  createImageModelDiscoveryFromHealth,
+  defaultHatchPetAgentConfig,
+  formatConnectionStatus,
+  formatImageGenerationHealthStatus,
+  formatModelDiscoveryStatus,
+  getImageTransparencyCompatibilityHint,
+  getMainConversationId
+} from './ai/formatters.ts'
+import { useAiBehaviorActions } from './ai/useAiBehaviorActions.ts'
+import { useAiPersonaMemoryActions } from './ai/useAiPersonaMemoryActions.ts'
 import type {
-  AiBehaviorConfig,
-  AiBehaviorResult,
-  AiBehaviorRule,
   AiConfigViewState,
   AiConnectionTestResult,
-  AiTalkTraceDiagnosticsFilters,
-  AiMemoryProfileViewState,
-  AiPersonaDraftViewState,
-  AiPersonaOverride,
-  AiPersonaProfileViewState,
-  AiTalkTraceSummaryViewState,
   ChatMessage,
   HatchPetAgentCapabilityResult,
-  HatchPetAgentConfigSaveRequest,
   HatchPetAgentConfigView,
   ImageGenerationHealthCheckResult,
   ImageGenerationConfigViewState,
@@ -64,286 +62,6 @@ import type {
   VisionConfigViewState
 } from '@openpet/shared/src/openpet-contracts.ts'
 import type { AiPaneProps } from '../panes/AiPane.tsx'
-
-const getMainConversationId = (petPackId: string) => (
-  petPackId ? `control-center:${petPackId}:main` : undefined
-)
-
-const parseBehaviorRules = (rulesText: string): AiBehaviorRule[] => {
-  const parsed: unknown = JSON.parse(rulesText || '[]')
-  if (!Array.isArray(parsed)) throw new Error('Behavior rules must be a JSON array')
-  return parsed as AiBehaviorRule[]
-}
-
-const personaFields = ['name', 'identity', 'tone', 'speakingStyle', 'relationshipToUser', 'actionStyle'] as const
-const personaListFields = ['coreTraits', 'boundaries'] as const
-
-const personaToDraft = (override: AiPersonaOverride) => ({
-  name: override.name || '',
-  identity: override.identity || '',
-  tone: override.tone || '',
-  speakingStyle: override.speakingStyle || '',
-  relationshipToUser: override.relationshipToUser || '',
-  actionStyle: override.actionStyle || '',
-  coreTraitsText: Array.isArray(override.coreTraits) ? override.coreTraits.join('\n') : '',
-  boundariesText: Array.isArray(override.boundaries) ? override.boundaries.join('\n') : ''
-})
-
-const normalizePersonaListText = (value: string) => (
-  value
-    .split('\n')
-    .map((item) => item.trim())
-    .filter(Boolean)
-)
-
-const buildPersonaOverrideFromDraft = (draft: ReturnType<typeof personaToDraft>): AiPersonaOverride => {
-  const override: AiPersonaOverride = {}
-  for (const field of personaFields) {
-    const value = draft[field].trim()
-    if (value) override[field] = value
-  }
-  const coreTraits = normalizePersonaListText(draft.coreTraitsText)
-  const boundaries = normalizePersonaListText(draft.boundariesText)
-  if (coreTraits.length) override.coreTraits = coreTraits
-  if (boundaries.length) override.boundaries = boundaries
-  return override
-}
-
-const rebindTraceDiagnosticsFilters = ({
-  currentFilters,
-  petPackId,
-  conversationId
-}: {
-  currentFilters: AiTalkTraceDiagnosticsFilters
-  petPackId: string
-  conversationId: string
-}): AiTalkTraceDiagnosticsFilters => {
-  if (String(currentFilters.conversationId || '').trim()) {
-    return {
-      petPackId,
-      conversationId
-    }
-  }
-  if (String(currentFilters.petPackId || '').trim()) {
-    return {
-      petPackId,
-      conversationId: ''
-    }
-  }
-  return {
-    petPackId: '',
-    conversationId: ''
-  }
-}
-
-const formatConnectionStatus = ({
-  result,
-  hasUnsavedConfigChanges,
-  hasUnsavedApiKeyDraft
-}: {
-  result: AiConnectionTestResult
-  hasUnsavedConfigChanges: boolean
-  hasUnsavedApiKeyDraft: boolean
-}) => {
-  const context = `${result.provider} · ${result.baseUrl} · ${result.model} · ${result.elapsedMs}ms`
-  const notice = (hasUnsavedConfigChanges || hasUnsavedApiKeyDraft)
-    ? '当前存在未保存修改；本次测试使用已保存配置。'
-    : ''
-  const localizedMessage = String(result.message || '')
-    .replace(/^AI API key is not configured$/, '聊天 API Key 未配置')
-    .replace(/^AI provider rejected the API key$/, '聊天 Provider 拒绝了当前 API Key')
-    .replace(/^AI provider endpoint or model was not found$/, '聊天 Provider 的接口或模型不存在')
-    .replace(/^AI provider rate limit exceeded$/, '聊天 Provider 已触发限流')
-    .replace(/^AI provider is temporarily unavailable$/, '聊天 Provider 暂时不可用')
-    .replace(/^AI provider returned an error response$/, '聊天 Provider 返回了错误响应')
-    .replace(/^AI provider connection test succeeded$/, '聊天 Provider 连接测试通过')
-  const localizedProbeMessage = String(result.modelsProbeMessage || '')
-    .replace(/^AI provider model discovery timed out$/, '聊天 Provider 模型列表探测超时')
-    .replace(/^AI provider rate limit exceeded$/, '聊天 Provider 已触发限流')
-    .replace(/^AI provider is temporarily unavailable$/, '聊天 Provider 暂时不可用')
-    .replace(/^AI provider model discovery failed$/, '聊天 Provider 模型列表探测失败')
-    .replace(/^AI provider is reachable, but the optional \/models probe is unavailable$/, '聊天 Provider 可达，但模型列表探测不可用；请手动确认模型名称。')
-  if (result.ok && result.modelsProbe === 'ok' && result.currentModelDiscovered === false) {
-    const mismatch = `聊天 Provider 可达，但当前保存的聊天 Model 未出现在 /models 返回列表中；请手动确认模型名称或网关映射。`
-    return notice ? `${notice} ${mismatch}` : mismatch
-  }
-  if (result.ok && result.modelsProbe === 'unavailable') {
-    const unavailable = '聊天 Provider 可达，但模型列表探测不可用；请手动确认模型名称。'
-    return notice ? `${notice} ${unavailable}` : unavailable
-  }
-  if (result.ok && result.modelsProbe === 'rate_limited') {
-    const rateLimited = localizedProbeMessage || '聊天 Provider 已触发限流'
-    return notice ? `${notice} ${rateLimited}` : rateLimited
-  }
-  if (result.ok && result.modelsProbe === 'provider_unavailable') {
-    const unavailable = localizedProbeMessage || '聊天 Provider 暂时不可用'
-    return notice ? `${notice} ${unavailable}` : unavailable
-  }
-  if (result.ok && result.modelsProbe === 'timed_out') {
-    const timedOut = localizedProbeMessage || '聊天 Provider 可达，但模型列表探测超时。'
-    return notice ? `${notice} ${timedOut}` : timedOut
-  }
-  if (result.ok && result.modelsProbe === 'failed') {
-    const failed = localizedProbeMessage || '聊天 Provider 可达，但模型列表探测失败。'
-    return notice ? `${notice} ${failed}` : failed
-  }
-  const details = result.ok
-    ? `连接正常：${context}${result.reply ? ` · ${result.reply}` : ''}`
-    : `连接失败：${localizedMessage || result.code || 'Unknown error'} · ${context}`
-  return notice ? `${notice} ${details}` : details
-}
-
-const formatImageGenerationHealthStatus = (result: ImageGenerationHealthCheckResult) => {
-  const label = '图片 Provider'
-  const message = String(result.message || result.code || '')
-    .replace(/^Cloud image generation API key is missing$/, 'Image generation API key is missing')
-    .replace(/^Image generation API key is missing$/, '图片 API Key 未配置')
-    .replace(/^Cloud provider is reachable, but the optional \/models probe is unavailable$/, 'provider 可达，但模型列表探测不可用')
-    .replace(/^Image Provider is reachable, but the optional \/models probe is unavailable$/, 'provider 可达，但模型列表探测不可用')
-  if (result.ok && result.modelsProbe === 'ok' && result.currentModelDiscovered === false) {
-    return `${label} 可达，但当前保存的图片 Model 未出现在 /models 返回列表中；请手动确认模型名称或网关映射。`
-  }
-  if (result.ok) {
-    if (result.code === 'provider_reachable_models_unavailable') {
-      return `${label} 可达，但模型列表探测不可用；可继续尝试生成。`
-    }
-    return `${label} 健康检查通过：${message}`
-  }
-  return `${label} 健康检查失败：${message}`
-}
-
-const formatModelDiscoveryStatus = (label: string, result: ProviderModelDiscoveryResult) => {
-  const code = String(result.code || '').trim().toLowerCase()
-  if (code === 'rate_limited') return `${label} Provider 已触发限流：请稍后重试。`
-  if (code === 'provider_unavailable') return `${label} Provider 暂时不可用：请检查 Provider 状态后重试。`
-  if (result.ok) {
-    if (result.code === 'provider_reachable_models_unavailable') {
-      return `${label} 可达，但模型列表探测不可用；请手动填写模型名。`
-    }
-    if (result.models.length) {
-      return `${label} 已发现 ${result.models.length} 个模型。`
-    }
-    return `${label} 探测完成，但 provider 没有返回可用模型。`
-  }
-  if (code.includes('timeout')) {
-    return `${label} 模型探测超时：${result.message === 'AI provider model discovery timed out' ? 'Provider 模型列表探测超时' : result.message || result.code || '未知错误'}`
-  }
-  const message = String(result.message || '')
-    .replace(/^AI provider rate limit exceeded$/, 'Provider 已触发限流')
-    .replace(/^AI provider is temporarily unavailable$/, 'Provider 暂时不可用')
-    .replace(/^AI provider rejected the API key$/, 'Provider 拒绝了当前 API Key')
-    .replace(/^AI provider endpoint or model was not found$/, 'Provider 的接口或模型不存在')
-    .replace(/^AI provider request failed with status (\d+)$/, 'Provider 请求失败，HTTP 状态 $1')
-    .replace(/^AI provider model discovery failed$/, 'Provider 未能返回模型列表')
-  return `${label} 模型探测失败：${message || result.code || '未知错误'}`
-}
-
-const createChatModelDiscoveryFromConnectionTest = (result: AiConnectionTestResult): ProviderModelDiscoveryResult => ({
-  ok: result.modelsProbe === 'ok' || result.modelsProbe === 'unavailable',
-  provider: String(result.provider || '').trim(),
-  baseUrl: String(result.baseUrl || '').trim(),
-  model: String(result.model || '').trim(),
-  hasApiKey: Boolean(result.hasApiKey),
-  models: Array.isArray(result.availableModels) ? result.availableModels : [],
-  code: result.modelsProbe === 'unavailable'
-    ? 'provider_reachable_models_unavailable'
-    : result.modelsProbe === 'timed_out'
-      ? 'timeout'
-      : result.modelsProbe === 'failed'
-        ? 'probe_failed'
-        : result.modelsProbe === 'rate_limited'
-          ? 'rate_limited'
-          : result.modelsProbe === 'provider_unavailable'
-            ? 'provider_unavailable'
-        : (String(result.code || '').trim() || (result.ok ? 'ok' : 'unknown_error')),
-  message: String(result.modelsProbeMessage || result.message || '').trim()
-})
-
-const createImageModelDiscoveryFromHealth = (
-  result: ImageGenerationHealthCheckResult,
-  activeConfig: ImageGenerationConfigViewState
-): ProviderModelDiscoveryResult => ({
-  ok: result.modelsProbe === 'ok' || result.modelsProbe === 'unavailable',
-  provider: String(activeConfig.provider || '').trim(),
-  baseUrl: String(activeConfig.baseUrl || '').trim(),
-  model: String(activeConfig.model || '').trim(),
-  hasApiKey: Boolean(activeConfig.hasApiKey),
-  models: Array.isArray(result.availableModels) ? result.availableModels : [],
-  code: result.modelsProbe === 'unavailable'
-    ? 'provider_reachable_models_unavailable'
-    : result.modelsProbe === 'timed_out'
-      ? 'timeout'
-      : result.modelsProbe === 'failed'
-        ? 'probe_failed'
-        : (String(result.code || '').trim() || (result.ok ? 'ok' : 'unknown_error')),
-  message: result.modelsProbe === 'timed_out'
-    ? 'Image Provider model discovery timed out after 25000ms'
-    : result.modelsProbe === 'failed'
-      ? 'Image Provider model discovery failed'
-      : String(result.message || '').trim()
-})
-
-const getImageTransparencyCompatibilityHint = (model: string) => {
-  const normalizedModel = String(model || '').trim()
-  const normalizedModelId = normalizedModel.toLowerCase()
-  if (!normalizedModel) return '请输入图片模型后再确认透明背景兼容策略。'
-  if (normalizedModelId === 'gpt-image-2') {
-    return 'gpt-image-2 使用不透明纯色背景合同：OpenPet host 不额外传 background 参数，生成后由本地去背流程产出透明素材。'
-  }
-  if (normalizedModelId === 'gpt-image-1' || normalizedModelId === 'gpt-image-1.5') {
-    return `${normalizedModel} 已注册直接透明输出能力：OpenPet host 会发送 background=transparent，并请求 b64_json 输出。`
-  }
-  return `${normalizedModel} 未注册直接透明输出能力：OpenPet host 会发送 background=white，要求不透明纯色背景，并在生成后执行本地去背。`
-}
-
-const defaultHatchPetAgentConfig: HatchPetAgentConfigView = {
-  enabled: false,
-  executionMode: 'shadow',
-  configMode: 'follow-chat',
-  provider: 'openai-compatible',
-  baseUrl: 'https://api.openai.com/v1',
-  model: 'gpt-4o-mini',
-  apiKeyRef: 'ai.hatch-pet',
-  systemPromptVersion: 1,
-  requireIdentityReviewBeforeActions: false,
-  budgets: {
-    maxIdentityRegenerations: 1,
-    maxActionAttemptsPerAction: 3,
-    maxEvaluationAttemptsPerArtifact: 3,
-    maxEvaluatorCalls: 68,
-    maxProviderCalls: 64,
-    maxElapsedMs: 3600000,
-    maxEstimatedCost: null
-  },
-  hasApiKey: false,
-  configSource: 'chat-fallback',
-  effectiveProvider: 'openai-compatible',
-  effectiveBaseUrl: 'https://api.openai.com/v1',
-  effectiveModel: 'gpt-4o-mini'
-}
-
-const cloneHatchPetAgentConfig = (config: HatchPetAgentConfigView): HatchPetAgentConfigView => ({
-  ...config,
-  budgets: { ...config.budgets }
-})
-
-const buildHatchPetAgentConfigSaveRequest = (config: HatchPetAgentConfigView): HatchPetAgentConfigSaveRequest => ({
-  enabled: config.enabled,
-  configMode: config.configMode,
-  provider: config.provider,
-  baseUrl: config.baseUrl,
-  model: config.model,
-  requireIdentityReviewBeforeActions: config.requireIdentityReviewBeforeActions,
-  budgets: {
-    maxIdentityRegenerations: config.budgets.maxIdentityRegenerations,
-    maxActionAttemptsPerAction: config.budgets.maxActionAttemptsPerAction,
-    maxEvaluationAttemptsPerArtifact: config.budgets.maxEvaluationAttemptsPerArtifact,
-    maxEvaluatorCalls: config.budgets.maxEvaluatorCalls,
-    maxProviderCalls: config.budgets.maxProviderCalls,
-    maxElapsedMs: config.budgets.maxElapsedMs,
-    maxEstimatedCost: config.budgets.maxEstimatedCost
-  }
-})
 
 export function useAiPane(activeTab = 'ai') {
   const petPackEvents = useSse(['pet'])
@@ -357,11 +75,6 @@ export function useAiPane(activeTab = 'ai') {
   }
   const [config, setConfig] = useState<AiConfigViewState>(defaultAiConfig)
   const [activeConfig, setActiveConfig] = useState<AiConfigViewState>(defaultAiConfig)
-  const [personaProfile, setPersonaProfile] = useState<AiPersonaProfileViewState>(defaultAiPersonaProfile)
-  const [memoryProfile, setMemoryProfile] = useState<AiMemoryProfileViewState>(defaultAiMemoryProfile)
-  const [personaDraft, setPersonaDraft] = useState(() => personaToDraft(defaultAiPersonaProfile.overridePersona))
-  const [personaGenerationInstruction, setPersonaGenerationInstruction] = useState('')
-  const [generatedPersonaDraft, setGeneratedPersonaDraft] = useState<AiPersonaDraftViewState | null>(null)
   const [imageGenerationConfig, setImageGenerationConfig] = useState<ImageGenerationConfigViewState>(defaultImageGenerationConfig)
   const [activeImageGenerationConfig, setActiveImageGenerationConfig] = useState<ImageGenerationConfigViewState>(defaultImageGenerationConfig)
   const [videoGenerationConfig, setVideoGenerationConfig] = useState<VideoGenerationConfigViewState>(defaultVideoGenerationConfig)
@@ -397,32 +110,11 @@ export function useAiPane(activeTab = 'ai') {
   const [conversations, setConversations] = useState<Array<Record<string, unknown>>>([])
   const [conversationId, setConversationId] = useState('')
   const [conversationStatus, setConversationStatus] = useState('')
-  const [traceDiagnosticsFilters, setTraceDiagnosticsFilters] = useState<AiTalkTraceDiagnosticsFilters>({})
-  const [traceSummary, setTraceSummary] = useState<AiTalkTraceSummaryViewState | null>(null)
   const [chatting, setChatting] = useState(false)
-  const [behavior, setBehavior] = useState<AiBehaviorConfig>(defaultAiConfig.behavior)
-  const [behaviorRulesText, setBehaviorRulesText] = useState('[]')
-  const [dryRunText, setDryRunText] = useState('')
-  const [dryRunResult, setDryRunResult] = useState<AiBehaviorResult | null>(null)
-  const [replayDraft, setReplayDraft] = useState('')
-  const [replayResult, setReplayResult] = useState<AiBehaviorResult | null>(null)
-  const [behaviorStatus, setBehaviorStatus] = useState('')
-  const saveRevisionRef = useRef({ provider: 0, image: 0, behavior: 0 })
-  const appliedSaveRevisionRef = useRef({ provider: 0, image: 0, behavior: 0 })
-
-  const loadPersonaProfile = async () => {
-    const profile = cloneAiPersonaProfile(await aiHttpApi.getAiPersonaProfile())
-    setPersonaProfile(profile)
-    setPersonaDraft(personaToDraft(profile.overridePersona))
-    setGeneratedPersonaDraft((current) => (current?.petPackId === profile.petPackId ? current : null))
-    return profile
-  }
-
-  const loadMemoryProfile = async () => {
-    const profile = cloneAiMemoryProfile(await aiHttpApi.getAiMemoryProfile())
-    setMemoryProfile(profile)
-    return profile
-  }
+  const saveRevisionRef = useRef({ provider: 0, image: 0 })
+  const appliedSaveRevisionRef = useRef({ provider: 0, image: 0 })
+  const behaviorActions = useAiBehaviorActions({ setSaving, setConfig })
+  const personaMemory = useAiPersonaMemoryActions({ setSaving, setStatus })
 
   const applyPetChatState = (state: PetChatStateViewState) => {
     const nextState = clonePetChatState(state)
@@ -470,20 +162,7 @@ export function useAiPane(activeTab = 'ai') {
     return nextConfig
   }
 
-  const loadAiTalkTraceSummary = async (conversationId?: string) => {
-    try {
-      const summary = cloneAiTalkTraceSummary(await aiHttpApi.getAiTalkTraceSummary(
-        conversationId ? { conversationId } : undefined
-      ))
-      setTraceSummary(summary)
-      return summary
-    } catch (_) {
-      setTraceSummary(null)
-      return null
-    }
-  }
-
-  const loadConversations = async (petPackId = memoryProfile.petPackId) => {
+  const loadConversations = async (petPackId = personaMemory.memoryProfile.petPackId) => {
     const result = await aiTalkApi.listConversations({ entrypoint: 'control-center', petPackId })
     const items = Array.isArray(result?.conversations) ? result.conversations : []
     setConversations(items)
@@ -500,7 +179,7 @@ export function useAiPane(activeTab = 'ai') {
       setConversationId(normalizedId)
       const messages = cloneChatMessages(result.messages as ChatMessage[])
       setChatMessages(messages)
-      void loadAiTalkTraceSummary(normalizedId).catch(() => {})
+      void personaMemory.loadAiTalkTraceSummary(normalizedId).catch(() => {})
       setConversationStatus('会话已加载')
     } catch (error) {
       setConversationStatus(messageFromError(error, '会话加载失败'))
@@ -513,10 +192,10 @@ export function useAiPane(activeTab = 'ai') {
     setConversationStatus('正在删除会话')
     try {
       await aiTalkApi.deleteConversation(normalizedId)
-      await loadConversations(petChatState.petPack.id || memoryProfile.petPackId)
+      await loadConversations(petChatState.petPack.id || personaMemory.memoryProfile.petPackId)
       setConversationId(petChatState.conversationId)
       setChatMessages(cloneChatMessages(petChatState.messages))
-      void loadAiTalkTraceSummary(petChatState.conversationId).catch(() => {})
+      void personaMemory.loadAiTalkTraceSummary(petChatState.conversationId).catch(() => {})
       setConversationStatus('会话已删除')
     } catch (error) {
       setConversationStatus(messageFromError(error, '会话删除失败'))
@@ -532,14 +211,6 @@ export function useAiPane(activeTab = 'ai') {
     return nextState
   }
 
-  const loadBehavior = async () => {
-    const nextBehavior = cloneAiBehavior(await aiHttpApi.getAiBehavior())
-    setBehavior(nextBehavior)
-    setBehaviorRulesText(JSON.stringify(nextBehavior.rules || [], null, 2))
-    setConfig((current) => ({ ...current, behavior: nextBehavior }))
-    return nextBehavior
-  }
-
   const refreshActivePetPackAiContext = async (reason = 'refresh') => {
     const [profile, memory, state, nextBehavior] = await Promise.all([
       aiHttpApi.getAiPersonaProfile(),
@@ -547,40 +218,19 @@ export function useAiPane(activeTab = 'ai') {
       api.getPetChatState(),
       aiHttpApi.getAiBehavior()
     ])
-    const nextPersonaProfile = cloneAiPersonaProfile(profile)
-    setPersonaProfile(nextPersonaProfile)
-    setPersonaDraft(personaToDraft(nextPersonaProfile.overridePersona))
-    setGeneratedPersonaDraft((current) => (current?.petPackId === nextPersonaProfile.petPackId ? current : null))
-    setMemoryProfile(cloneAiMemoryProfile(memory))
+    const nextPersonaProfile = personaMemory.applyPersonaProfile(profile)
+    personaMemory.applyMemoryProfile(memory)
     const nextPetChatState = applyPetChatState(state)
     setConversationId(nextPetChatState.conversationId || getMainConversationId(nextPetChatState.petPack.id) || '')
-    setTraceDiagnosticsFilters((current) => {
-      const activePetPackId = String(nextPetChatState.petPack.id || nextPersonaProfile.petPackId || '').trim()
-      const activeConversationId = String(nextPetChatState.conversationId || `control-center:${activePetPackId}:main`).trim()
-      return rebindTraceDiagnosticsFilters({
-        currentFilters: current,
-        petPackId: activePetPackId,
-        conversationId: activeConversationId
-      })
-    })
-    const behaviorConfig = cloneAiBehavior(nextBehavior)
-    setBehavior(behaviorConfig)
-    setBehaviorRulesText(JSON.stringify(behaviorConfig.rules || [], null, 2))
-    setConfig((current) => ({ ...current, behavior: behaviorConfig }))
-    await loadAiTalkTraceSummary(getMainConversationId(nextPetChatState.petPack.id))
+    const activePetPackId = String(nextPetChatState.petPack.id || nextPersonaProfile.petPackId || '').trim()
+    const activeConversationId = String(nextPetChatState.conversationId || `control-center:${activePetPackId}:main`).trim()
+    personaMemory.rebindTraceFilters(activePetPackId, activeConversationId)
+    behaviorActions.applyBehaviorState(nextBehavior, { syncConfig: true })
+    await personaMemory.loadAiTalkTraceSummary(getMainConversationId(nextPetChatState.petPack.id))
     void loadConversations(nextPetChatState.petPack.id).catch(() => {})
     if (reason === 'active-pet-pack-changed') {
       setStatus(`已切换到 ${nextPersonaProfile.petPackDisplayName || nextPersonaProfile.petPackId} 的 AI 上下文`)
     }
-  }
-
-  const refreshActivePetPackState = async () => {
-    const [, , nextPetChatState] = await Promise.all([
-      loadPersonaProfile(),
-      loadMemoryProfile(),
-      loadPetChatState()
-    ])
-    await loadAiTalkTraceSummary(getMainConversationId(nextPetChatState.petPack.id))
   }
 
   useEffect(() => {
@@ -599,10 +249,8 @@ export function useAiPane(activeTab = 'ai') {
       const nextConfig = cloneAiConfig(loadedConfig)
       setConfig(nextConfig)
       setActiveConfig(nextConfig)
-      const nextPersonaProfile = cloneAiPersonaProfile(loadedPersonaProfile)
-      setPersonaProfile(nextPersonaProfile)
-      setPersonaDraft(personaToDraft(nextPersonaProfile.overridePersona))
-      setMemoryProfile(cloneAiMemoryProfile(loadedMemoryProfile))
+      personaMemory.applyPersonaProfile(loadedPersonaProfile)
+      personaMemory.applyMemoryProfile(loadedMemoryProfile)
       const nextImageGenerationConfig = cloneImageGenerationConfig(loadedImageGenerationConfig)
       setImageGenerationConfig(nextImageGenerationConfig)
       setActiveImageGenerationConfig(nextImageGenerationConfig)
@@ -613,11 +261,9 @@ export function useAiPane(activeTab = 'ai') {
       setHatchPetAgentConfig(nextHatchPetAgentConfig)
       setActiveHatchPetAgentConfig(nextHatchPetAgentConfig)
       const nextPetChatState = applyPetChatState(loadedPetChatState)
-      const nextBehavior = cloneAiBehavior(loadedBehavior || loadedConfig?.behavior)
-      setBehavior(nextBehavior)
-      setBehaviorRulesText(JSON.stringify(nextBehavior.rules || [], null, 2))
+      behaviorActions.applyBehaviorState(loadedBehavior || loadedConfig?.behavior, { syncConfig: false })
       setLoading(false)
-      void loadAiTalkTraceSummary(getMainConversationId(nextPetChatState.petPack.id))
+      void personaMemory.loadAiTalkTraceSummary(getMainConversationId(nextPetChatState.petPack.id))
       void loadConversations(nextPetChatState.petPack.id).catch(() => {})
     }).catch((error) => {
       if (!mounted) return
@@ -640,8 +286,7 @@ export function useAiPane(activeTab = 'ai') {
     if (eventPayload && typeof eventPayload === 'object' && 'petChatState' in eventPayload) {
       applyPetChatState((eventPayload as { petChatState: PetChatStateViewState }).petChatState)
     }
-    setGeneratedPersonaDraft(null)
-    setPersonaGenerationInstruction('')
+    personaMemory.resetPersonaDraftForPackChange()
     void refreshActivePetPackAiContext('active-pet-pack-changed').catch((error) => {
       setStatus(messageFromError(error, '刷新当前宠物 AI 上下文失败'))
     })
@@ -871,97 +516,6 @@ export function useAiPane(activeTab = 'ai') {
       setStatus(messageFromError(error, '视频 Provider 配置保存失败'))
     } finally {
       setSaving(false)
-    }
-  }
-
-  const onSaveBehavior = async () => {
-    setSaving(true)
-    setBehaviorStatus('')
-    try {
-      const submittedRulesText = behaviorRulesText
-      const parsedRules = parseBehaviorRules(submittedRulesText)
-      const submittedBehavior = {
-        enabled: behavior.enabled,
-        useTools: behavior.useTools,
-        cooldownMs: behavior.cooldownMs,
-        rules: parsedRules
-      }
-      const revision = ++saveRevisionRef.current.behavior
-      const savedBehavior = cloneAiBehavior(await aiHttpApi.saveAiBehavior(submittedBehavior))
-      if (!shouldApplySaveResponse(revision, appliedSaveRevisionRef.current.behavior)) return
-      appliedSaveRevisionRef.current.behavior = revision
-      setBehavior((current) => cloneAiBehavior(mergeSavedFields({ current, submitted: submittedBehavior, saved: savedBehavior })))
-      setBehaviorRulesText((current) => current === submittedRulesText ? JSON.stringify(savedBehavior.rules || [], null, 2) : current)
-      setConfig((current) => ({
-        ...current,
-        behavior: cloneAiBehavior(mergeSavedFields({
-          current: current.behavior,
-          submitted: submittedBehavior,
-          saved: savedBehavior
-        }))
-      }))
-      setBehaviorStatus('Behavior 配置已保存')
-    } catch (error) {
-      setBehaviorStatus(messageFromError(error, 'Behavior 配置保存失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onDryRunBehavior = async () => {
-    const reply = dryRunText.trim()
-    if (!reply) return
-    setBehaviorStatus('')
-    try {
-      const parsedRules = parseBehaviorRules(behaviorRulesText)
-      const result = await aiHttpApi.dryRunAiBehavior({ reply, behavior: { ...behavior, rules: parsedRules } })
-      setDryRunResult(result)
-      setBehaviorStatus(result.matched ? `Dry run 命中：${result.reason}` : `Dry run 未命中：${result.reason}`)
-    } catch (error) {
-      setDryRunResult(null)
-      setBehaviorStatus(messageFromError(error, 'Dry run 失败'))
-    }
-  }
-
-  const onReplayBehaviorDecision = async () => {
-    const decisionId = Number(replayDraft.trim())
-    if (!Number.isFinite(decisionId) || decisionId <= 0) {
-      setBehaviorStatus('请输入有效的决策 ID')
-      return
-    }
-    setBehaviorStatus('')
-    try {
-      const result = await aiHttpApi.replayAiBehaviorDecision(decisionId)
-      setReplayResult(result)
-      setBehaviorStatus(result.matched ? `Replay 命中：${result.reason}` : `Replay 未命中：${result.reason}`)
-    } catch (error) {
-      setReplayResult(null)
-      setBehaviorStatus(messageFromError(error, 'Replay 失败'))
-    }
-  }
-
-  const onExportBehaviorDiagnostics = async () => {
-    setBehaviorStatus('')
-    try {
-      const content = await aiHttpApi.exportAiBehaviorDiagnostics()
-      downloadTextFile('openpet-ai-behavior-diagnostics.json', content, 'application/json;charset=utf-8')
-      setBehaviorStatus('Behavior 诊断已导出')
-    } catch (error) {
-      setBehaviorStatus(messageFromError(error, 'Behavior 诊断导出失败'))
-    }
-  }
-
-  const onClearBehaviorDecisions = async () => {
-    if (!window.confirm('清空 AI 行为决策记录？')) return
-    setBehaviorStatus('')
-    try {
-      await aiHttpApi.clearAiBehaviorDecisions()
-      await loadBehavior()
-      setReplayResult(null)
-      setDryRunResult(null)
-      setBehaviorStatus('Behavior 决策已清空')
-    } catch (error) {
-      setBehaviorStatus(messageFromError(error, '清空失败'))
     }
   }
 
@@ -1285,119 +839,6 @@ export function useAiPane(activeTab = 'ai') {
     }
   }
 
-  const onChangePersonaDraft = (partial: Partial<typeof personaDraft>) => {
-    setPersonaDraft((current) => ({ ...current, ...partial }))
-  }
-
-  const onResetPersonaOverride = async () => {
-    setSaving(true)
-    setStatus('')
-    try {
-      const profile = cloneAiPersonaProfile(await aiHttpApi.saveAiPersonaOverride({}))
-      setPersonaProfile(profile)
-      setPersonaDraft(personaToDraft(profile.overridePersona))
-      setGeneratedPersonaDraft(null)
-      setStatus('宠物人格 override 已清空')
-    } catch (error) {
-      setStatus(messageFromError(error, '宠物人格重置失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onSavePersonaOverride = async () => {
-    setSaving(true)
-    setStatus('')
-    try {
-      const profile = cloneAiPersonaProfile(await aiHttpApi.saveAiPersonaOverride(buildPersonaOverrideFromDraft(personaDraft)))
-      setPersonaProfile(profile)
-      setPersonaDraft(personaToDraft(profile.overridePersona))
-      setGeneratedPersonaDraft(null)
-      setStatus('宠物人格 override 已保存')
-    } catch (error) {
-      setStatus(messageFromError(error, '宠物人格保存失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onGeneratePersonaDraft = async () => {
-    setSaving(true)
-    setStatus('')
-    try {
-      const draft = await aiHttpApi.generateAiPersonaDraft({ instruction: personaGenerationInstruction })
-      setGeneratedPersonaDraft(draft)
-      setStatus('宠物人格草稿已生成，确认后才会写入本地 override')
-    } catch (error) {
-      setGeneratedPersonaDraft(null)
-      setStatus(messageFromError(error, '宠物人格生成失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onApplyGeneratedPersonaDraft = async () => {
-    if (!generatedPersonaDraft) return
-    if (generatedPersonaDraft.petPackId !== personaProfile.petPackId) {
-      setGeneratedPersonaDraft(null)
-      setStatus('人格草稿已过期，请为当前宠物包重新生成')
-      return
-    }
-    setSaving(true)
-    setStatus('')
-    try {
-      const profile = cloneAiPersonaProfile(await aiHttpApi.saveAiPersonaOverride(generatedPersonaDraft.draftPersona))
-      setPersonaProfile(profile)
-      setPersonaDraft(personaToDraft(profile.overridePersona))
-      setGeneratedPersonaDraft(null)
-      setStatus('宠物人格草稿已应用')
-    } catch (error) {
-      setStatus(messageFromError(error, '应用人格草稿失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onRefreshMemoryProfile = async () => {
-    setStatus('长期记忆刷新中')
-    try {
-      await loadMemoryProfile()
-      setStatus('长期记忆已刷新')
-    } catch (error) {
-      setStatus(messageFromError(error, '长期记忆刷新失败'))
-    }
-  }
-
-  const onDeleteMemory = async (memoryId: string) => {
-    if (!memoryId) return
-    setSaving(true)
-    setStatus('删除长期记忆中')
-    try {
-      const profile = cloneAiMemoryProfile(await aiHttpApi.deleteAiMemory(memoryId))
-      setMemoryProfile(profile)
-      setStatus('长期记忆已删除')
-    } catch (error) {
-      setStatus(messageFromError(error, '长期记忆删除失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const onClearPetPackMemories = async () => {
-    if (!window.confirm(`清空 ${memoryProfile.petPackDisplayName} 的宠物关系记忆？全局用户记忆不会被清空。`)) return
-    setSaving(true)
-    setStatus('清空当前宠物关系记忆中')
-    try {
-      const profile = cloneAiMemoryProfile(await aiHttpApi.clearAiPetPackMemories())
-      setMemoryProfile(profile)
-      setStatus('当前宠物关系记忆已清空')
-    } catch (error) {
-      setStatus(messageFromError(error, '清空宠物关系记忆失败'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
   const onSendChat = async () => {
     const message = chatDraft.trim()
     if (!message || chatting) return
@@ -1432,9 +873,9 @@ export function useAiPane(activeTab = 'ai') {
           ? `动作触发失败：${result.action.error}`
           : `已触发动作：${result.action.label || result.action.actionId}`)
       }
-      await loadBehavior()
-      void loadMemoryProfile().catch(() => {})
-      void loadAiTalkTraceSummary(resolvedConversationId || getMainConversationId(nextState.petPack.id)).catch(() => {})
+      await behaviorActions.loadBehavior()
+      void personaMemory.loadMemoryProfile().catch(() => {})
+      void personaMemory.loadAiTalkTraceSummary(resolvedConversationId || getMainConversationId(nextState.petPack.id)).catch(() => {})
       void loadConversations(nextState.petPack.id).catch(() => {})
     } catch (error) {
       setChatStatus(messageFromError(error, '发送失败'))
@@ -1469,20 +910,6 @@ export function useAiPane(activeTab = 'ai') {
     }
   }
 
-  const onExportAiTalkTraceDiagnostics = async () => {
-    setStatus('')
-    try {
-      const content = await aiHttpApi.exportAiTalkTraceDiagnostics({
-        petPackId: String(traceDiagnosticsFilters.petPackId || '').trim(),
-        conversationId: String(traceDiagnosticsFilters.conversationId || '').trim()
-      })
-      downloadTextFile('openpet-ai-talk-trace-diagnostics.json', content, 'application/json;charset=utf-8')
-      setStatus('AI Talk Trace 已导出')
-    } catch (error) {
-      setStatus(messageFromError(error, 'AI Talk Trace 导出失败'))
-    }
-  }
-
   const paneProps = {
     config,
     activeConfig,
@@ -1496,9 +923,9 @@ export function useAiPane(activeTab = 'ai') {
     hatchPetAgentApiKeyDraft,
     hatchPetAgentStatus,
     hatchPetAgentCapabilityResult,
-    personaProfile,
-    memoryProfile,
-    personaDraft,
+    personaProfile: personaMemory.personaProfile,
+    memoryProfile: personaMemory.memoryProfile,
+    personaDraft: personaMemory.personaDraft,
     providerConfigDirty: hasProviderConfigChanges(config, activeConfig),
     providerConfigChanges: getProviderConfigChanges(config, activeConfig),
     providerConfigValidationError: validateProviderConfig(config),
@@ -1535,31 +962,31 @@ export function useAiPane(activeTab = 'ai') {
     videoApiKeyDraft,
     setVideoApiKeyDraft,
     setHatchPetAgentApiKeyDraft,
-    onChangePersonaDraft,
-    personaGenerationInstruction,
-    setPersonaGenerationInstruction,
-    generatedPersonaDraft,
+    onChangePersonaDraft: personaMemory.onChangePersonaDraft,
+    personaGenerationInstruction: personaMemory.personaGenerationInstruction,
+    setPersonaGenerationInstruction: personaMemory.setPersonaGenerationInstruction,
+    generatedPersonaDraft: personaMemory.generatedPersonaDraft,
     chatDraft,
     setChatDraft,
     chatMessages,
     petChatState,
-    traceSummary: traceSummary ? cloneAiTalkTraceSummary(traceSummary) : null,
+    traceSummary: personaMemory.traceSummary ? cloneAiTalkTraceSummary(personaMemory.traceSummary) : null,
     conversations,
     conversationId,
     conversationStatus,
     chatting,
-    behavior,
-    behaviorRulesText,
-    dryRunText,
-    dryRunResult,
-    replayDraft,
-    replayResult,
-    behaviorStatus,
-    traceDiagnosticsFilters,
-    setDryRunText,
-    setReplayDraft,
-    setBehaviorRulesText,
-    onChangeBehavior: (partial: Partial<AiBehaviorConfig>) => setBehavior((current) => ({ ...current, ...partial })),
+    behavior: behaviorActions.behavior,
+    behaviorRulesText: behaviorActions.behaviorRulesText,
+    dryRunText: behaviorActions.dryRunText,
+    dryRunResult: behaviorActions.dryRunResult,
+    replayDraft: behaviorActions.replayDraft,
+    replayResult: behaviorActions.replayResult,
+    behaviorStatus: behaviorActions.behaviorStatus,
+    traceDiagnosticsFilters: personaMemory.traceDiagnosticsFilters,
+    setDryRunText: behaviorActions.setDryRunText,
+    setReplayDraft: behaviorActions.setReplayDraft,
+    setBehaviorRulesText: behaviorActions.setBehaviorRulesText,
+    onChangeBehavior: behaviorActions.onChangeBehavior,
     onChange: (partial: Partial<AiConfigViewState>) => setConfig((current) => ({ ...current, ...partial })),
     onChangeVision: (partial: Partial<VisionConfigViewState>) => setConfig((current) => {
       const shouldHydrateFromChat = partial.mode === 'override' && current.vision.mode !== 'override'
@@ -1605,12 +1032,12 @@ export function useAiPane(activeTab = 'ai') {
     onCheckHatchPetAgentCapability,
     onSaveImageGeneration,
     onSaveVideoGeneration,
-    onSavePersonaOverride,
-    onResetPersonaOverride,
-    onGeneratePersonaDraft,
-    onApplyGeneratedPersonaDraft,
-    onDismissGeneratedPersonaDraft: () => setGeneratedPersonaDraft(null),
-    onSaveBehavior,
+    onSavePersonaOverride: personaMemory.onSavePersonaOverride,
+    onResetPersonaOverride: personaMemory.onResetPersonaOverride,
+    onGeneratePersonaDraft: personaMemory.onGeneratePersonaDraft,
+    onApplyGeneratedPersonaDraft: personaMemory.onApplyGeneratedPersonaDraft,
+    onDismissGeneratedPersonaDraft: personaMemory.onDismissGeneratedPersonaDraft,
+    onSaveBehavior: behaviorActions.onSaveBehavior,
     onSaveApiKey,
     onSaveVisionApiKey,
     onClearVisionApiKey,
@@ -1624,22 +1051,19 @@ export function useAiPane(activeTab = 'ai') {
     onDiscoverImageGenerationModels,
     onDiscoverVideoGenerationModels,
     onTest,
-    onDryRunBehavior,
-    onReplayBehaviorDecision,
-    onChangeTraceDiagnosticsFilters: (partial: AiTalkTraceDiagnosticsFilters) => setTraceDiagnosticsFilters({
-      petPackId: String(partial.petPackId || '').trim(),
-      conversationId: String(partial.conversationId || '').trim()
-    }),
-    onExportBehaviorDiagnostics,
-    onExportAiTalkTraceDiagnostics,
-    onClearBehaviorDecisions,
-    onRefreshMemoryProfile,
-    onDeleteMemory,
-    onClearPetPackMemories,
+    onDryRunBehavior: behaviorActions.onDryRunBehavior,
+    onReplayBehaviorDecision: behaviorActions.onReplayBehaviorDecision,
+    onChangeTraceDiagnosticsFilters: personaMemory.onChangeTraceDiagnosticsFilters,
+    onExportBehaviorDiagnostics: behaviorActions.onExportBehaviorDiagnostics,
+    onExportAiTalkTraceDiagnostics: personaMemory.onExportAiTalkTraceDiagnostics,
+    onClearBehaviorDecisions: behaviorActions.onClearBehaviorDecisions,
+    onRefreshMemoryProfile: personaMemory.onRefreshMemoryProfile,
+    onDeleteMemory: personaMemory.onDeleteMemory,
+    onClearPetPackMemories: personaMemory.onClearPetPackMemories,
     onSendChat,
     onRefreshConversations: () => {
       setConversationStatus('正在刷新会话')
-      void loadConversations(petChatState.petPack.id || memoryProfile.petPackId)
+      void loadConversations(petChatState.petPack.id || personaMemory.memoryProfile.petPackId)
         .then(() => setConversationStatus('会话列表已刷新'))
         .catch((error) => setConversationStatus(messageFromError(error, '会话列表刷新失败')))
     },

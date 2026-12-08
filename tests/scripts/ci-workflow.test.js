@@ -41,3 +41,32 @@ test('CI runs API contract and documentation drift checks as independent gates',
   assert.match(workflow, /- name: Check API contract\n\s+run: npm run check:api-contract/)
   assert.match(workflow, /- name: Check documentation drift\n\s+run: npm run check:docs-drift/)
 })
+
+test('CI runs browser-contracts, preload-size, web-control build, and avoids duplicate test:core/build:control-center', () => {
+  const browserContractsIndex = workflow.indexOf('run: npm run check:browser-contracts')
+  const preloadSizeIndex = workflow.indexOf('run: npm run check:preload-size')
+  const testIndex = workflow.indexOf('run: npm test')
+  const syntaxIndex = workflow.indexOf('run: npm run check:syntax')
+
+  assert.notEqual(browserContractsIndex, -1, 'CI should verify browser contracts are up to date')
+  assert.notEqual(preloadSizeIndex, -1, 'CI should verify preload bundle size budget')
+  assert.match(workflow, /run: npm run build:web-control/)
+  assert.match(workflow, /run: npm run test:control-center/)
+  assert.ok(browserContractsIndex < testIndex, 'check:browser-contracts must run before npm test')
+  assert.ok(browserContractsIndex < syntaxIndex, 'check:browser-contracts must run before check:syntax')
+  assert.ok(preloadSizeIndex < testIndex, 'check:preload-size must run before npm test')
+  assert.doesNotMatch(workflow, /run: npm run test:core:all/, 'CI should not duplicate test:core via test:core:all')
+  assert.doesNotMatch(workflow, /run: npm run build:control-center/, 'CI should not duplicate build:control-center covered by check:syntax')
+})
+
+test('CI runs Web Control Playwright suite after Chromium install and contracts build', () => {
+  const installIndex = workflow.indexOf('run: npx playwright install --with-deps chromium')
+  const buildContractsIndex = workflow.indexOf('run: npm run build:contracts')
+  const webControlTestIndex = workflow.indexOf('run: npm run test:web-control')
+
+  assert.notEqual(installIndex, -1, 'CI should install Playwright Chromium')
+  assert.notEqual(buildContractsIndex, -1, 'CI should build contracts')
+  assert.notEqual(webControlTestIndex, -1, 'CI should run the Web Control Playwright suite')
+  assert.ok(installIndex < webControlTestIndex, 'Chromium installation must happen before npm run test:web-control')
+  assert.ok(buildContractsIndex < webControlTestIndex, 'build:contracts must happen before npm run test:web-control')
+})

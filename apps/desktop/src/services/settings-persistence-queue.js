@@ -4,6 +4,11 @@ function clone(value) {
   return structuredClone(value)
 }
 
+function isPermanentValidationError(error) {
+  const status = error?.status ?? error?.statusCode
+  return error?.code === 'VALIDATION_FAILED' || status === 400 || status === 403 || status === 422
+}
+
 /**
  * Serializes canonical settings writes while allowing callers to enqueue work
  * before the sidecar handshake completes. The first pending item stays at the
@@ -45,6 +50,12 @@ function createSettingsPersistenceQueue({ isReady, persist, onError } = {}) {
             onError?.(error, clone(entry.value))
           } catch {
             // Logging must not discard the failed entry or mask the write error.
+          }
+          if (isPermanentValidationError(error)) {
+            pending.shift()
+            for (const waiter of entry.waiters) waiter.reject(error)
+            entry.waiters = []
+            continue
           }
           for (const queued of pending) {
             for (const waiter of queued.waiters) waiter.reject(error)

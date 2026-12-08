@@ -67,7 +67,7 @@ test('QQ official adapter authenticates through injected HTTP and identifies ove
   assert.deepEqual(httpClient.calls[0].options.body, { app_id: 'app-id-secret', client_secret: 'client-secret-value' })
   assert.deepEqual(socket.sent[0], {
     op: 2,
-    d: { token: 'QQBot qq-access-token', intents: 1107296256, shard: [0, 0] }
+    d: { token: 'QQBot qq-access-token', intents: 1107296256, shard: [0, 1] }
   })
   const encoded = JSON.stringify(adapter.getStatus())
   assert.equal(encoded.includes('app-id-secret'), false)
@@ -202,7 +202,7 @@ test('QQ official adapter is disabled by default and reports bounded transport e
 
   const missing = createQqOfficialAdapter({ config: { qqEnabled: true }, secrets: {} })
   await missing.start()
-  assert.equal(missing.getStatus().lastErrorCode, 'qq-credentials-missing')
+  assert.equal(missing.getStatus().lastErrorCode, 'qq-missing-credentials')
 })
 
 test('default IM Gateway server keeps QQ HTTP request shape isolated from WeCom', async () => {

@@ -33,6 +33,14 @@ namespace OpenPet
         public double HotspotY { get; set; }
     }
 
+    internal sealed class CursorApplyException : Exception
+    {
+        public CursorApplyException(string message, Exception innerException)
+            : base(message, innerException)
+        {
+        }
+    }
+
     internal static class OpenPetSystemCursor
     {
         private const uint SPI_SETCURSORS = 0x0057;
@@ -172,6 +180,12 @@ namespace OpenPet
             }
         }
 
+        private static CursorConfig LoadValidatedConfig(string configPath)
+        {
+            string unusedVersion;
+            return LoadValidatedConfig(configPath, out unusedVersion);
+        }
+
         private static CursorConfig LoadValidatedConfig(string configPath, out string rawVersion)
         {
             rawVersion = string.Empty;
@@ -294,10 +308,9 @@ namespace OpenPet
             }
         }
 
-        private static string ApplyConfig(string configPath)
+        private static string ApplyValidatedConfig(CursorConfig config)
         {
-            string rawVersion;
-            CursorConfig config = LoadValidatedConfig(configPath, out rawVersion);
+            if (config == null) throw new ArgumentNullException("config");
             IntPtr baseCursor = CreateCursorHandle(config);
             try
             {
@@ -320,15 +333,21 @@ namespace OpenPet
                 }
                 return config.Version;
             }
-            catch
+            catch (Exception ex)
             {
                 RestoreSystemCursors();
-                throw;
+                throw new CursorApplyException(ex.Message, ex);
             }
             finally
             {
                 DestroyIcon(baseCursor);
             }
+        }
+
+        private static string ApplyConfig(string configPath)
+        {
+            CursorConfig config = LoadValidatedConfig(configPath);
+            return ApplyValidatedConfig(config);
         }
 
         private static string GetArgument(string[] args, string flag)
@@ -420,6 +439,7 @@ namespace OpenPet
                 return 1;
             }
 
+            int exitCode = 0;
             try
             {
                 string line;
@@ -435,9 +455,16 @@ namespace OpenPet
                         string attemptedVersion = string.Empty;
                         try
                         {
-                            LoadValidatedConfig(configPath, out attemptedVersion);
-                            string updatedVersion = ApplyConfig(configPath);
+                            CursorConfig config = LoadValidatedConfig(configPath, out attemptedVersion);
+                            attemptedVersion = config.Version;
+                            string updatedVersion = ApplyValidatedConfig(config);
                             EmitEvent("updated", updatedVersion);
+                        }
+                        catch (CursorApplyException ex)
+                        {
+                            EmitEvent("error", attemptedVersion, ex.Message);
+                            exitCode = 1;
+                            break;
                         }
                         catch (Exception ex)
                         {
@@ -451,7 +478,7 @@ namespace OpenPet
                 RestoreSystemCursors();
             }
 
-            return 0;
+            return exitCode;
         }
     }
 }

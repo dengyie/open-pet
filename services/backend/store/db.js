@@ -31,7 +31,8 @@ const openFiles = new Set()
  */
 export async function openDatabase({ file, pragmas = DEFAULT_PRAGMAS, logger } = {}) {
 	if (typeof file !== "string" || file.length === 0) throw new Error("openDatabase 需要 file 路径")
-	if (openFiles.has(file)) throw new Error("违反单写者原则(ADR-007):" + file + " 已在本进程打开")
+	const isMemory = file === ":memory:"
+	if (!isMemory && openFiles.has(file)) throw new Error("违反单写者原则(ADR-007):" + file + " 已在本进程打开")
 
 	let DatabaseSync
 	try {
@@ -54,13 +55,13 @@ export async function openDatabase({ file, pragmas = DEFAULT_PRAGMAS, logger } =
 		throw error
 	}
 
-	mkdirSync(dirname(file), { recursive: true })
+	if (!isMemory) mkdirSync(dirname(file), { recursive: true })
 	// Recheck after the async module load, using the physical path: concurrent
 	// calls and symlink aliases must not open two writers in this process.
-	const resolved = resolve(file)
-	const fileKey = file === ":memory:" ? file
+	const resolved = isMemory ? file : resolve(file)
+	const fileKey = isMemory ? null
 		: existsSync(resolved) ? realpathSync(resolved) : join(realpathSync(dirname(resolved)), basename(resolved))
-	if (openFiles.has(fileKey)) throw new Error("违反单写者原则(ADR-007):" + file + " 已在本进程打开")
+	if (fileKey !== null && openFiles.has(fileKey)) throw new Error("违反单写者原则(ADR-007):" + file + " 已在本进程打开")
 	const raw = new DatabaseSync(file)
 	try {
 		for (const pragma of pragmas) raw.exec("PRAGMA " + pragma + ";")
@@ -68,7 +69,7 @@ export async function openDatabase({ file, pragmas = DEFAULT_PRAGMAS, logger } =
 		raw.close()
 		throw error
 	}
-	openFiles.add(fileKey)
+	if (fileKey !== null) openFiles.add(fileKey)
 	logger?.info?.("SQLite 已打开", { file, pragmas })
 
 	return createDriver({ raw, file, fileKey, logger })
@@ -146,7 +147,7 @@ function createDriver({ raw, file, fileKey, logger }) {
 			if (closed) return
 			raw.close()
 			closed = true
-			openFiles.delete(fileKey)
+			if (fileKey !== null) openFiles.delete(fileKey)
 			logger?.info?.("SQLite 已关闭", { file })
 		},
 	}

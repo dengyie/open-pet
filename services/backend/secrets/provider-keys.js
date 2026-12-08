@@ -1,4 +1,4 @@
-import logSafety from "../../../apps/desktop/src/services/log-safety.js"
+import logSafety from "../../../packages/shared/runtime/log-safety.cjs"
 
 import { ApiError } from "../http/middleware.js"
 
@@ -33,23 +33,38 @@ function summary(value) {
 export function createProviderKeyStore({ providerKeys = {}, persist = async () => {}, logger } = {}) {
 	if (typeof persist !== "function") throw new TypeError("createProviderKeyStore requires persist(change)")
 	const values = new Map(initialEntries(providerKeys))
+	const queues = new Map()
+	const serialize = (normalizedId, task) => {
+		const prev = queues.get(normalizedId) ?? Promise.resolve()
+		const next = prev.then(task)
+		const tail = next.catch(() => {})
+		queues.set(normalizedId, tail)
+		tail.then(() => {
+			if (queues.get(normalizedId) === tail) queues.delete(normalizedId)
+		})
+		return next
+	}
 
 	const get = (id) => values.get(providerId(id)) ?? ""
 	const status = (id) => summary(get(id))
 	const set = async (id, value) => {
 		const normalizedId = providerId(id)
 		const normalizedValue = providerKey(value)
-		await persist({ providerId: normalizedId, value: normalizedValue })
-		values.set(normalizedId, normalizedValue)
-		logger?.info?.("Provider key persisted", { providerId: normalizedId, configured: true })
-		return summary(normalizedValue)
+		return serialize(normalizedId, async () => {
+			await persist({ providerId: normalizedId, value: normalizedValue })
+			values.set(normalizedId, normalizedValue)
+			logger?.info?.("Provider key persisted", { providerId: normalizedId, configured: true })
+			return summary(normalizedValue)
+		})
 	}
 	const clear = async (id) => {
 		const normalizedId = providerId(id)
-		await persist({ providerId: normalizedId, value: null })
-		values.delete(normalizedId)
-		logger?.info?.("Provider key cleared", { providerId: normalizedId, configured: false })
-		return summary("")
+		return serialize(normalizedId, async () => {
+			await persist({ providerId: normalizedId, value: null })
+			values.delete(normalizedId)
+			logger?.info?.("Provider key cleared", { providerId: normalizedId, configured: false })
+			return summary("")
+		})
 	}
 	const sanitize = (value) => sanitizeLogValue(value, { secretValues: [...values.values()] })
 

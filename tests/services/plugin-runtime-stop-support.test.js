@@ -15,26 +15,48 @@ const createRuntime = (overrides = {}) => ({
   ...overrides
 })
 
-test('runtime stop support stops detached process group before falling back to process tree or child kill', () => {
-  const signals = []
-  const treeSignals = []
-  const support = createPluginRuntimeStopSupport({
+test('runtime stop support stops detached process group before falling back to process tree or child kill on Windows and sweeps both on POSIX', () => {
+  const winSignals = []
+  const winTreeSignals = []
+  const winSupport = createPluginRuntimeStopSupport({
+    platform: 'win32',
     killProcess: (pid, signal) => {
-      signals.push({ pid, signal })
+      winSignals.push({ pid, signal })
       return true
     },
     signalProcessTree: (pid, signal) => {
-      treeSignals.push({ pid, signal })
+      winTreeSignals.push({ pid, signal })
       return false
     }
   })
-  const runtime = createRuntime()
+  const winRuntime = createRuntime()
 
-  support.stopDetachedProcess(runtime, 'SIGTERM')
+  winSupport.stopDetachedProcess(winRuntime, 'SIGTERM')
 
-  assert.deepEqual(signals, [{ pid: -4321, signal: 'SIGTERM' }])
-  assert.deepEqual(treeSignals, [])
-  assert.deepEqual(runtime.child.killCalls, [])
+  assert.deepEqual(winSignals, [{ pid: -4321, signal: 'SIGTERM' }])
+  assert.deepEqual(winTreeSignals, [])
+  assert.deepEqual(winRuntime.child.killCalls, [])
+
+  const posixSignals = []
+  const posixTreeSignals = []
+  const posixSupport = createPluginRuntimeStopSupport({
+    platform: 'linux',
+    killProcess: (pid, signal) => {
+      posixSignals.push({ pid, signal })
+      return true
+    },
+    signalProcessTree: (pid, signal) => {
+      posixTreeSignals.push({ pid, signal })
+      return true
+    }
+  })
+  const posixRuntime = createRuntime()
+
+  posixSupport.stopDetachedProcess(posixRuntime, 'SIGTERM')
+
+  assert.deepEqual(posixSignals, [{ pid: -4321, signal: 'SIGTERM' }])
+  assert.deepEqual(posixTreeSignals, [{ pid: 4321, signal: 'SIGTERM' }])
+  assert.deepEqual(posixRuntime.child.killCalls, [])
 })
 
 test('runtime stop support falls back to process tree when detached process group kill fails', () => {

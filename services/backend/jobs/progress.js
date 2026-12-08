@@ -20,19 +20,23 @@ export function createProgressThrottle({ onEmit, now = Date.now } = {}) {
 
 	const report = (frame) => {
 		if (!frame || typeof frame !== "object" || !Number.isFinite(frame.percent)) return
-		if (highestPercent !== null && frame.percent < highestPercent) return
+		const isIndeterminate = frame.percent === NO_PROGRESS_PERCENT
+		if (frame.percent < 0 && !isIndeterminate) return
+		if (!isIndeterminate && highestPercent !== null && frame.percent < highestPercent) return
 
 		const phaseChanged = lastEmitted !== null && frame.phase !== lastEmitted.phase
-		if (
-			lastEmitted !== null &&
-			!phaseChanged &&
-			frame.percent - lastEmitted.percent < MIN_PERCENT_DELTA
-		) {
-			highestPercent = Math.max(highestPercent, frame.percent)
-			return
+		if (lastEmitted !== null && !phaseChanged) {
+			if (isIndeterminate) {
+				if (lastEmitted.percent === NO_PROGRESS_PERCENT) return
+			} else if (lastEmitted.percent >= 0 && frame.percent - lastEmitted.percent < MIN_PERCENT_DELTA) {
+				highestPercent = highestPercent === null ? frame.percent : Math.max(highestPercent, frame.percent)
+				return
+			}
 		}
 
-		highestPercent = highestPercent === null ? frame.percent : Math.max(highestPercent, frame.percent)
+		if (!isIndeterminate) {
+			highestPercent = highestPercent === null ? frame.percent : Math.max(highestPercent, frame.percent)
+		}
 		const reportedAt = now()
 
 		if (

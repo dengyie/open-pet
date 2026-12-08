@@ -169,6 +169,19 @@ const createImGateway = ({
     await sendReceipt(adapter, message, 'Unknown OpenPet command.')
   }
 
+  const consumeConversationRateLimit = (platform, routedMessage) => {
+    const chatKind = String(routedMessage.chatType || '').toLowerCase() === 'private' ? 'private' : 'group'
+    const peerScope = [platform, chatKind, routedMessage.chatId, routedMessage.userId]
+      .map((value) => String(value || '').trim())
+      .join(':')
+    const conversationKey = `${platform}:${chatKind}:${hashIdentifier(peerScope)}`
+    return {
+      chatKind,
+      conversationKey,
+      ...aiRateLimiter.consume(conversationKey, chatKind)
+    }
+  }
+
   const handleMessage = async (adapter, message, { signal = null } = {}) => {
     if (signal?.aborted) return
     const platform = resolvePlatform(message, adapter)
@@ -177,6 +190,11 @@ const createImGateway = ({
     const command = parseOpenPetCommand(routedMessage.text, config, { botUsername: routedMessage.botUsername })
     if (command.reason === 'command-for-other-bot') return
     if (isHelperCommand(command)) {
+      const rateLimit = consumeConversationRateLimit(platform, routedMessage)
+      if (!rateLimit.allowed) {
+        markDiagnostic(adapter, routedMessage, 'rate-limited')
+        return
+      }
       await handleCommand(adapter, routedMessage, command, { signal })
       return
     }
@@ -190,6 +208,11 @@ const createImGateway = ({
     }
 
     if (command.matched) {
+      const rateLimit = consumeConversationRateLimit(platform, routedMessage)
+      if (!rateLimit.allowed) {
+        markDiagnostic(adapter, routedMessage, 'rate-limited')
+        return
+      }
       await handleCommand(adapter, routedMessage, command, { signal })
       return
     }
@@ -198,6 +221,11 @@ const createImGateway = ({
     if (route.mode === 'ignore') return
 
     if (route.mode === 'pet-say') {
+      const rateLimit = consumeConversationRateLimit(platform, routedMessage)
+      if (!rateLimit.allowed) {
+        markDiagnostic(adapter, routedMessage, 'rate-limited')
+        return
+      }
       await bridgeClient.say?.({ text: route.messageText, ttlMs: config.petSayTtlMs }, { signal })
       markTrigger(adapter, routedMessage)
       return
@@ -209,7 +237,7 @@ const createImGateway = ({
       markAiRateLimited(adapter, routedMessage)
       if (chatKind === 'private') {
         try {
-          await sendDirectReply(adapter, message, PRIVATE_RATE_LIMIT_NOTICE)
+          await sendDirectReply(adapter, routedMessage, PRIVATE_RATE_LIMIT_NOTICE)
         } catch (_) {}
       }
       return
