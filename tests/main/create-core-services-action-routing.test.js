@@ -138,3 +138,54 @@ test('core action import routing rejects read-only bundled pet packs', () => {
     /only available/
   )
 })
+
+test('packaged first launch reads bundled legacy-cat until save materializes mutable overlay', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-packaged-legacy-first-launch-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const projectRoot = path.join(root, 'app.asar')
+  const userDataDir = path.join(root, 'user-data')
+  const bundledCatDir = path.join(projectRoot, 'cat_anime')
+  fs.mkdirSync(bundledCatDir, { recursive: true })
+  fs.writeFileSync(path.join(bundledCatDir, 'animations.json'), JSON.stringify({
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    actions: [{ id: 'idle', label: 'Idle', sprite: 'cat_anime/sprites/idle.png', frameCount: 2 }]
+  }))
+
+  let capturedPetPackOptions = null
+  let capturedActionOptions = null
+  const createCoreServices = loadCreateCoreServices()
+  const baseFactories = createFactories({ activePack: { manifest: { id: 'legacy-cat', actions: [] } }, importServiceOptions: [] })
+  createCoreServices({
+    app: { isPackaged: true, getPath: () => userDataDir },
+    projectRoot,
+    packageJson: { version: '1.0.0' },
+    settingsRuntime: { loadSettings: () => ({}), saveSettings: (s) => s, syncLoginItemSettings: () => {} },
+    factories: {
+      ...baseFactories,
+      createPetPackService: (opts) => {
+        capturedPetPackOptions = opts
+        return { getActivePetPack: () => null }
+      },
+      createActionService: (opts) => {
+        capturedActionOptions = opts
+        return { getConfig: () => ({ actions: [] }) }
+      }
+    },
+    screen: {}
+  })
+
+  assert.equal(capturedPetPackOptions.resolveLegacyRootPath(), projectRoot)
+  assert.deepEqual(capturedPetPackOptions.loadLegacyAnimations().actions.map((a) => a.id), ['idle'])
+
+  capturedActionOptions.saveLegacyAnimations({
+    defaultAction: 'wave',
+    clickAction: 'wave',
+    actions: [{ id: 'wave', label: 'Wave', sprite: 'cat_anime/sprites/wave.png', frameCount: 4 }]
+  })
+
+  assert.equal(fs.existsSync(path.join(userDataDir, 'legacy-cat', 'cat_anime', 'animations.json')), true)
+  assert.equal(capturedPetPackOptions.resolveLegacyRootPath(), path.join(userDataDir, 'legacy-cat'))
+  assert.equal(capturedPetPackOptions.loadLegacyAnimations().defaultAction, 'wave')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(bundledCatDir, 'animations.json'), 'utf8')).defaultAction, 'idle')
+})

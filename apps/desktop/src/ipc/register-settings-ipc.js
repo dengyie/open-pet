@@ -89,13 +89,6 @@ const registerSettingsIpc = ({
   const handleCommand = createSettingsCommandHandler({
     petService, getPetWindow, cursorAssetService, showOpenDialogForEvent, sendToPetWindow, recordAppLog
   })
-  ipcMainService.handle(IPC.SETTINGS_IMPORT_CURSOR, async (event) => {
-    return handleCommand({ operation: 'import-cursor', payload: {}, event })
-  })
-
-  ipcMainService.on(IPC.SETTINGS_PREVIEW_SCALE, (_event, scale) => {
-    void handleCommand({ operation: 'preview-scale', payload: { scale } }).catch(() => {})
-  })
 
   ipcMainService.on(IPC.SETTINGS_CLOSE, (_event) => {
     const win = browserWindowService.fromWebContents(_event.sender)

@@ -245,7 +245,10 @@ test('QQ official adapter bounds pending handlers and aborts them during stop', 
   const { adapter, socket } = createAdapter({ stopTimeoutMs: 5 })
   let aborted = false
   adapter.onMessage((_message, { signal }) => new Promise((resolve) => {
-    signal.addEventListener('abort', () => { aborted = true })
+    signal.addEventListener('abort', () => {
+      aborted = true
+      resolve()
+    })
   }))
   await adapter.start()
   socket.emit('open')

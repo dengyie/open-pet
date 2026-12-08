@@ -444,3 +444,28 @@ test('applyDesktopPickerEvidence maps ready picker checks to runtime evidence', 
   assert.equal(mapped.state.invalidPackage.status, 'pass')
   assert.match(mapped.state.invalidPackage.evidence, /invalid-package-feedback/)
 })
+
+test('writeScreenshot retries transient UnknownVizError and rethrows non-Viz errors', async (t) => {
+  const { writeScreenshot } = require('../../apps/desktop/src/services/packaged-runtime-smoke-runner')
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-shot-retry-'))
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }))
+  const outPath = path.join(tmpDir, 'shot.png')
+
+  let attempts = 0
+  const saved = await writeScreenshot({
+    isDestroyed: () => false,
+    capturePage: async () => {
+      attempts += 1
+      if (attempts < 3) throw new Error('UnknownVizError')
+      return { toPNG: () => Buffer.from('png-ok') }
+    }
+  }, outPath, { retries: 4, delayMs: 1 })
+  assert.equal(attempts, 3)
+  assert.equal(saved, path.resolve(outPath))
+  assert.equal(fs.readFileSync(outPath, 'utf8'), 'png-ok')
+
+  await assert.rejects(() => writeScreenshot({
+    isDestroyed: () => false,
+    capturePage: async () => { throw new Error('RenderFrameDestroyed') }
+  }, path.join(tmpDir, 'fail.png'), { retries: 4, delayMs: 1 }), /RenderFrameDestroyed/)
+})

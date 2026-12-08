@@ -80,7 +80,7 @@ const createCoreServices = ({
     return legacyOverlayCatDir
   }
   const resolveLegacyRootPath = () => {
-    if (forceOverlayRoot || fs.existsSync(path.join(legacyOverlayCatDir, 'animations.json'))) {
+    if (fs.existsSync(path.join(legacyOverlayCatDir, 'animations.json'))) {
       return legacyOverlayRoot
     }
     return projectRoot
@@ -94,7 +94,7 @@ const createCoreServices = ({
     resolveLegacyRootPath,
     loadLegacyAnimations: () => {
       const overlayConfig = path.join(legacyOverlayCatDir, 'animations.json')
-      if (forceOverlayRoot || fs.existsSync(overlayConfig)) {
+      if (fs.existsSync(overlayConfig)) {
         return getLegacyPetAnimations({ configPath: overlayConfig })
       }
       return getLegacyPetAnimations({ configPath: path.join(bundledCatDir, 'animations.json') })

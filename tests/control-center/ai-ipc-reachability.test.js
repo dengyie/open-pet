@@ -37,6 +37,12 @@ const RETIRED_AI_CHANNELS = [
   ["AI_BEHAVIOR_REPLAY_DECISION", "replayAiBehaviorDecision"],
   ["AI_BEHAVIOR_EXPORT_DIAGNOSTICS", "exportAiBehaviorDiagnostics"],
   ["AI_BEHAVIOR_CLEAR_DECISIONS", "clearAiBehaviorDecisions"],
+  ["IMAGE_GENERATION_GET_CONFIG", "getImageGenerationConfig"],
+  ["IMAGE_GENERATION_SAVE_CONFIG", "saveImageGenerationConfig"],
+  ["IMAGE_GENERATION_SAVE_API_KEY", "saveImageGenerationApiKey"],
+  ["IMAGE_GENERATION_CLEAR_API_KEY", "clearImageGenerationApiKey"],
+  ["IMAGE_GENERATION_CHECK_HEALTH", "checkImageGenerationHealth"],
+  ["IMAGE_GENERATION_DISCOVER_MODELS", "discoverImageGenerationModels"],
 ]
 
 test("retired AI business IPC stays absent after the Backend cutover", () => {
@@ -51,7 +57,7 @@ test("retired AI business IPC stays absent after the Backend cutover", () => {
     assert.doesNotMatch(registrar, new RegExp(`IPC\\.${constant}\\b`), `${constant} must not be registered`)
   }
 
-  assert.match(preload, /getImageGenerationConfig:.*IPC\.IMAGE_GENERATION_GET_CONFIG/)
+  assert.equal(preload.includes("IMAGE_GENERATION_GET_CONFIG"), false)
   assert.match(preload, /getHatchPetAgentRunStatus:.*IPC\.HATCH_PET_AGENT_GET_RUN_STATUS/)
 })
 
@@ -74,5 +80,5 @@ test("AI IPC tests cover only retained host capabilities after business IPC reti
   const ipcTests = read("tests/main/ipc-plugin-install.test.js") + read("tests/main/ipc-registration-groups.test.js")
   assert.doesNotMatch(ipcTests, /AI_CHAT|AI_BEHAVIOR_GET/)
   assert.match(ipcTests, /HATCH_PET_AGENT_CHECK_CAPABILITY/)
-  assert.match(ipcTests, /IMAGE_GENERATION_GET_CONFIG/)
+  assert.doesNotMatch(ipcTests, /handlers\.get\(IPC\.IMAGE_GENERATION_GET_CONFIG\)/)
 })

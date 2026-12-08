@@ -173,8 +173,8 @@ test('real ledger records current Settings cutover and retirement boundaries', (
   const statuses = new Map([
     ['settings:get', 'retired'],
     ['settings:save', 'retired'],
-    ['settings:import-cursor', 'cutover:settings'],
-    ['settings:preview-scale', 'cutover:settings'],
+    ['settings:import-cursor', 'retired'],
+    ['settings:preview-scale', 'retired'],
     ['settings:changed', 'blocked:T41']
   ])
 

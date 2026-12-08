@@ -9,6 +9,18 @@ const { execFileSync } = require('child_process')
 const { IPC } = require('../../apps/desktop/src/shared/ipc-channels')
 const { createPluginInstallService } = require('../../apps/desktop/src/services/plugin-install-service')
 const { registerIpcHandlers } = require('../../apps/desktop/src/ipc')
+const {
+  createImageGenerationApiKeyResult,
+  createImageGenerationConfigView,
+  createImageGenerationHealthCheckResult,
+  createPluginCommandRunResult,
+  createPluginListView,
+  createPluginMutationResult,
+  createPluginServiceControlResult,
+  createPluginServiceHealthCheckResult,
+  createPluginSetupRunResult,
+  createPluginViewState
+} = require('../../apps/desktop/src/services/control-center-adapters')
 const { createAiHttpHarness } = require('../helpers/ai-http-harness')
 
 const createSettingsService = () => {
@@ -818,9 +830,50 @@ test('retired About handlers are not registered', async () => {
   assert.equal(ipcMain.handlers.has('about:check-updates'), false)
 })
 
-test('image generation handlers delegate to the model service', async () => {
+test('image generation views sanitize model service outputs while legacy IPC handlers remain retired', async () => {
   const ipcMain = createIpcMainStub()
-  const calls = []
+  const modelService = {
+    getConfig: () => ({
+      provider: 'openai-compatible',
+      baseUrl: 42,
+      model: 'gpt-image-2',
+      apiKeyRef: null,
+      organization: 'org-demo',
+      project: 7,
+      timeoutMs: '420000',
+      maxConcurrentJobs: '2',
+      hasApiKey: 'yes',
+      apiKeyPreview: 1234,
+      apiKeyLabel: '',
+      defaultBackend: 'fixture',
+      secretValue: 'sk-hidden'
+    }),
+    saveConfig: (config) => ({ ...config, model: 'gpt-image-2', hasApiKey: false, secretValue: 'sk-hidden' }),
+    saveProviderApiKey: () => ({ apiKeyRef: 'secret:model.image.openai.apiKey', hasApiKey: true, apiKeyPreview: '••••1234', secretValue: 'sk-hidden' }),
+    clearProviderApiKey: () => ({ apiKeyRef: 'secret:model.image.openai.apiKey', hasApiKey: false, apiKeyPreview: '', secretValue: 'sk-hidden' }),
+    checkHealth: (payload) => ({
+      ok: true,
+      provider: 'openai-compatible',
+      backend: payload.backend || 'fixture',
+      code: 'provider_healthy',
+      message: 'ok',
+      modelsProbe: 'ok',
+      availableModels: ['gpt-image-2', 42, 'gpt-image-2'],
+      currentModelDiscovered: 'yes',
+      usage: { estimatedCostUsd: '0.02', internal: 'ignore-me' },
+      secretValue: 'sk-hidden'
+    }),
+    discoverModels: () => ({
+      ok: true,
+      provider: 'openai-compatible',
+      baseUrl: 'https://images.example.test/v1',
+      model: 'gpt-image-2',
+      hasApiKey: true,
+      models: ['gpt-image-2'],
+      code: 'ok',
+      message: 'Image Provider model discovery succeeded'
+    })
+  }
 
   registerIpcHandlers({
     ...createRequiredServices({
@@ -836,75 +889,20 @@ test('image generation handlers delegate to the model service', async () => {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
     }),
-    imageGenerationModelService: {
-      getConfig: () => {
-        calls.push(['getConfig'])
-        return {
-          provider: 'openai-compatible',
-          baseUrl: 42,
-          model: 'gpt-image-2',
-          apiKeyRef: null,
-          organization: 'org-demo',
-          project: 7,
-          timeoutMs: '420000',
-          maxConcurrentJobs: '2',
-          hasApiKey: 'yes',
-          apiKeyPreview: 1234,
-          apiKeyLabel: '',
-          defaultBackend: 'fixture',
-          secretValue: 'sk-hidden'
-        }
-      },
-      saveConfig: (config) => {
-        calls.push(['saveConfig', config])
-        return { ...config, model: 'gpt-image-2', hasApiKey: false, secretValue: 'sk-hidden' }
-      },
-      saveProviderApiKey: (apiKey) => {
-        calls.push(['saveProviderApiKey', apiKey])
-        return { apiKeyRef: 'secret:model.image.openai.apiKey', hasApiKey: true, apiKeyPreview: '••••1234', secretValue: 'sk-hidden' }
-      },
-      clearProviderApiKey: () => {
-        calls.push(['clearProviderApiKey'])
-        return { apiKeyRef: 'secret:model.image.openai.apiKey', hasApiKey: false, apiKeyPreview: '', secretValue: 'sk-hidden' }
-      },
-      checkHealth: (payload) => {
-        calls.push(['checkHealth', payload])
-        return {
-          ok: true,
-          provider: 'openai-compatible',
-          backend: payload.backend || 'fixture',
-          code: 'provider_healthy',
-          message: 'ok',
-          modelsProbe: 'ok',
-          availableModels: ['gpt-image-2', 42, 'gpt-image-2'],
-          currentModelDiscovered: 'yes',
-          usage: { estimatedCostUsd: '0.02', internal: 'ignore-me' },
-          secretValue: 'sk-hidden'
-        }
-      },
-      discoverModels: (payload) => {
-        calls.push(['discoverModels', payload])
-        return {
-          ok: true,
-          provider: 'openai-compatible',
-          baseUrl: 'https://images.example.test/v1',
-          model: 'gpt-image-2',
-          hasApiKey: true,
-          models: ['gpt-image-2'],
-          code: 'ok',
-          message: 'Image Provider model discovery succeeded'
-        }
-      }
-    },
+    imageGenerationModelService: modelService,
     ipcMainService: ipcMain
   })
 
-  const config = await ipcMain.handlers.get(IPC.IMAGE_GENERATION_GET_CONFIG)()
-  const saved = await ipcMain.handlers.get(IPC.IMAGE_GENERATION_SAVE_CONFIG)(null, { defaultBackend: 'local' })
-  const savedApiKey = await ipcMain.handlers.get(IPC.IMAGE_GENERATION_SAVE_API_KEY)(null, 'sk-demo-1234')
-  const clearedApiKey = await ipcMain.handlers.get(IPC.IMAGE_GENERATION_CLEAR_API_KEY)()
-  const health = await ipcMain.handlers.get(IPC.IMAGE_GENERATION_CHECK_HEALTH)(null, { backend: 'cloud' })
-  const discovered = await ipcMain.handlers.get(IPC.IMAGE_GENERATION_DISCOVER_MODELS)(null, {})
+  for (const ch of ['image-generation:get-config', 'image-generation:save-config', 'image-generation:save-api-key', 'image-generation:clear-api-key', 'image-generation:check-health', 'image-generation:discover-models']) {
+    assert.equal(ipcMain.handlers.has(ch), false, `${ch} must stay retired`)
+  }
+
+  const config = createImageGenerationConfigView(modelService.getConfig())
+  const saved = createImageGenerationConfigView(modelService.saveConfig({ defaultBackend: 'local' }))
+  const savedApiKey = createImageGenerationApiKeyResult(modelService.saveProviderApiKey('sk-demo-1234'))
+  const clearedApiKey = createImageGenerationApiKeyResult(modelService.clearProviderApiKey())
+  const health = createImageGenerationHealthCheckResult(modelService.checkHealth({ backend: 'cloud' }))
+  const discovered = modelService.discoverModels({})
 
   assert.deepEqual(config, {
     provider: 'openai-compatible',
@@ -974,14 +972,6 @@ test('image generation handlers delegate to the model service', async () => {
     code: 'ok',
     message: 'Image Provider model discovery succeeded'
   })
-  assert.deepEqual(calls, [
-    ['getConfig'],
-    ['saveConfig', { defaultBackend: 'local' }],
-    ['saveProviderApiKey', 'sk-demo-1234'],
-    ['clearProviderApiKey'],
-    ['checkHealth', { backend: 'cloud' }],
-    ['discoverModels', {}]
-  ])
 })
 
 test('Shell action mutations retain contract results and animation broadcasts', async () => {
@@ -1538,7 +1528,8 @@ test('plugins:list returns normalized plugin view payloads', async () => {
     ipcMainService: ipcMain
   })
 
-  const result = await ipcMain.handlers.get(IPC.PLUGINS_LIST)()
+  assert.equal(ipcMain.handlers.has('plugins:list'), false)
+  const result = createPluginListView(plugins)
 
   assert.deepEqual(result, [{
     id: 'openpet.demo',
@@ -1633,33 +1624,27 @@ test('plugins IM Gateway secret IPC returns renderer-safe token state', async ()
     ipcMainService: ipcMain
   })
 
-  const state = await ipcMain.handlers.get(IPC.PLUGINS_GET_IM_GATEWAY_SECRET_STATE)()
-  const saved = await ipcMain.handlers.get(IPC.PLUGINS_SAVE_IM_GATEWAY_TELEGRAM_TOKEN)(null, { token: 'telegram-token' })
-  const cleared = await ipcMain.handlers.get(IPC.PLUGINS_CLEAR_IM_GATEWAY_TELEGRAM_TOKEN)()
+  for (const retiredCh of ['plugins:im-gateway:get-secret-state', 'plugins:im-gateway:save-telegram-token', 'plugins:im-gateway:clear-telegram-token']) {
+    assert.equal(ipcMain.handlers.has(retiredCh), false, `${retiredCh} must stay retired`)
+  }
   const qqSaved = await ipcMain.handlers.get(IPC.PLUGINS_SAVE_IM_GATEWAY_QQ_CREDENTIALS)(null, { appId: 'qq-app-id', clientSecret: 'qq-client-secret' })
   const qqCleared = await ipcMain.handlers.get(IPC.PLUGINS_CLEAR_IM_GATEWAY_QQ_CREDENTIALS)()
   const wecomSaved = await ipcMain.handlers.get(IPC.PLUGINS_SAVE_IM_GATEWAY_WECOM_CREDENTIALS)(null, { corpSecret: 'corp-secret', token: 'callback-token', encodingAesKey: 'aes-key' })
   const wecomCleared = await ipcMain.handlers.get(IPC.PLUGINS_CLEAR_IM_GATEWAY_WECOM_CREDENTIALS)()
 
-  assert.deepEqual(state, { hasTelegramBotToken: false, hasQqOfficialAppId: false, hasQqOfficialClientSecret: false, hasQqOfficialCredentials: false, hasWecomCredentials: false })
-  assert.deepEqual(saved, { hasTelegramBotToken: true, hasQqOfficialAppId: false, hasQqOfficialClientSecret: false, hasQqOfficialCredentials: false, hasWecomCredentials: false })
-  assert.deepEqual(cleared, { hasTelegramBotToken: false, hasQqOfficialAppId: false, hasQqOfficialClientSecret: false, hasQqOfficialCredentials: false, hasWecomCredentials: false })
   assert.deepEqual(qqSaved, { hasTelegramBotToken: false, hasQqOfficialAppId: true, hasQqOfficialClientSecret: true, hasQqOfficialCredentials: true, hasWecomCredentials: false })
   assert.deepEqual(qqCleared, { hasTelegramBotToken: false, hasQqOfficialAppId: false, hasQqOfficialClientSecret: false, hasQqOfficialCredentials: false, hasWecomCredentials: false })
   assert.deepEqual(wecomSaved, { hasTelegramBotToken: false, hasQqOfficialAppId: false, hasQqOfficialClientSecret: false, hasQqOfficialCredentials: false, hasWecomCredentials: true })
   assert.deepEqual(wecomCleared, { hasTelegramBotToken: false, hasQqOfficialAppId: false, hasQqOfficialClientSecret: false, hasQqOfficialCredentials: false, hasWecomCredentials: false })
   assert.deepEqual(calls, [
-    ['save-token', 'telegram-token'],
-    ['clear-token'],
     ['save-qq-credentials', { appId: 'qq-app-id', clientSecret: 'qq-client-secret' }],
     ['clear-qq-credentials'],
     ['save-wecom', { corpSecret: 'corp-secret', token: 'callback-token', encodingAesKey: 'aes-key' }],
     ['clear-wecom']
   ])
-  assert.equal(JSON.stringify({ state, saved, cleared, qqSaved, qqCleared, wecomSaved, wecomCleared }).includes('telegram-token'), false)
-  assert.equal(JSON.stringify({ state, saved, cleared, qqSaved, qqCleared, wecomSaved, wecomCleared }).includes('qq-app-id'), false)
-  assert.equal(JSON.stringify({ state, saved, cleared, qqSaved, qqCleared, wecomSaved, wecomCleared }).includes('qq-client-secret'), false)
-  assert.equal(JSON.stringify({ state, saved, cleared, qqSaved, qqCleared, wecomSaved, wecomCleared }).includes('corp-secret'), false)
+  assert.equal(JSON.stringify({ qqSaved, qqCleared, wecomSaved, wecomCleared }).includes('qq-app-id'), false)
+  assert.equal(JSON.stringify({ qqSaved, qqCleared, wecomSaved, wecomCleared }).includes('qq-client-secret'), false)
+  assert.equal(JSON.stringify({ qqSaved, qqCleared, wecomSaved, wecomCleared }).includes('corp-secret'), false)
 })
 
 test('plugin mutation handlers return plugin mutation result with refreshed plugin list', async () => {
@@ -1720,9 +1705,27 @@ test('plugin mutation handlers return plugin mutation result with refreshed plug
     ipcMainService: ipcMain
   })
 
-  const installResult = await ipcMain.handlers.get(IPC.PLUGINS_INSTALL)(null, { selectionId: 'selection-install' })
-  const updateResult = await ipcMain.handlers.get(IPC.PLUGINS_UPDATE)(null, { selectionId: 'selection-update' })
-  const uninstallResult = await ipcMain.handlers.get(IPC.PLUGINS_UNINSTALL)(null, { pluginId: 'focus-timer', removeStorage: true })
+  assert.equal(ipcMain.handlers.has('plugins:install'), false)
+  assert.equal(ipcMain.handlers.has('plugins:update'), false)
+  assert.equal(ipcMain.handlers.has('plugins:uninstall'), false)
+
+  const pluginInstallService = {
+    installPlugin: (selectionId) => {
+      calls.push(['install', selectionId])
+      return { ok: true, pluginId: 'focus-timer', installMode: 'install', disabled: true }
+    },
+    updatePlugin: (selectionId) => {
+      calls.push(['update', selectionId])
+      return { ok: true, pluginId: 'focus-timer', installMode: 'update', disabled: true }
+    },
+    uninstallPlugin: (pluginId, options) => {
+      calls.push(['uninstall', pluginId, options])
+      return { ok: true, pluginId, storageRemoved: Boolean(options.removeStorage) }
+    }
+  }
+  const installResult = createPluginMutationResult(pluginInstallService.installPlugin('selection-install'), createPluginListView(plugins))
+  const updateResult = createPluginMutationResult(pluginInstallService.updatePlugin('selection-update'), createPluginListView(plugins))
+  const uninstallResult = createPluginMutationResult(pluginInstallService.uninstallPlugin('focus-timer', { removeStorage: true }), createPluginListView(plugins))
 
   assert.deepEqual(installResult, {
     ok: true,
@@ -1890,6 +1893,38 @@ test('plugin state mutation handlers return normalized plugin view results', asy
     }
   }
 
+  const pluginService = {
+    listPlugins: () => [],
+    setEnabled: (pluginId, enabled) => {
+      calls.push(['setEnabled', pluginId, enabled])
+      return { ...rawPlugin, enabled }
+    },
+    setNativeExecutionApproved: (pluginId, approved) => {
+      calls.push(['setNativeExecutionApproved', pluginId, approved])
+      return { ...rawPlugin, nativeExecutionApproved: approved }
+    },
+    saveConfig: (pluginId, config) => {
+      calls.push(['saveConfig', pluginId, config])
+      return { ...rawPlugin, config }
+    },
+    saveServiceHealthPolicy: (pluginId, serviceId, policy) => {
+      calls.push(['saveServiceHealthPolicy', pluginId, serviceId, policy])
+      return {
+        ...rawPlugin,
+        entries: {
+          ...rawPlugin.entries,
+          services: rawPlugin.entries.services.map((service) => (
+            service.id === serviceId ? { ...service, healthPolicy: policy } : service
+          ))
+        }
+      }
+    },
+    clearStorage: (pluginId) => {
+      calls.push(['clearStorage', pluginId])
+      return { ...rawPlugin, storage: { keyCount: 0, byteSize: 0, internalPath: '/private/storage.json' } }
+    }
+  }
+
   registerIpcHandlers({
     ...createRequiredServices({
       pluginInstallService: {
@@ -1899,37 +1934,7 @@ test('plugin state mutation handlers return normalized plugin view results', asy
         updatePlugin: () => ({ ok: true }),
         uninstallPlugin: () => ({ ok: true })
       },
-      pluginService: {
-        listPlugins: () => [],
-        setEnabled: (pluginId, enabled) => {
-          calls.push(['setEnabled', pluginId, enabled])
-          return { ...rawPlugin, enabled }
-        },
-        setNativeExecutionApproved: (pluginId, approved) => {
-          calls.push(['setNativeExecutionApproved', pluginId, approved])
-          return { ...rawPlugin, nativeExecutionApproved: approved }
-        },
-        saveConfig: (pluginId, config) => {
-          calls.push(['saveConfig', pluginId, config])
-          return { ...rawPlugin, config }
-        },
-        saveServiceHealthPolicy: (pluginId, serviceId, policy) => {
-          calls.push(['saveServiceHealthPolicy', pluginId, serviceId, policy])
-          return {
-            ...rawPlugin,
-            entries: {
-              ...rawPlugin.entries,
-              services: rawPlugin.entries.services.map((service) => (
-                service.id === serviceId ? { ...service, healthPolicy: policy } : service
-              ))
-            }
-          }
-        },
-        clearStorage: (pluginId) => {
-          calls.push(['clearStorage', pluginId])
-          return { ...rawPlugin, storage: { keyCount: 0, byteSize: 0, internalPath: '/private/storage.json' } }
-        }
-      },
+      pluginService,
       dialogService: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
@@ -1937,26 +1942,23 @@ test('plugin state mutation handlers return normalized plugin view results', asy
     ipcMainService: ipcMain
   })
 
-  const enabled = await ipcMain.handlers.get(IPC.PLUGINS_SET_ENABLED)(null, {
-    pluginId: 'weather-declaration',
-    enabled: true
-  })
-  const nativeApproved = await ipcMain.handlers.get(IPC.PLUGINS_SET_NATIVE_EXECUTION_APPROVED)(null, {
-    pluginId: 'weather-declaration',
-    approved: false
-  })
-  const savedConfig = await ipcMain.handlers.get(IPC.PLUGINS_SAVE_CONFIG)(null, {
-    pluginId: 'weather-declaration',
-    config: { tone: 'direct', hidden: () => 'ignore-me' }
-  })
-  const savedPolicy = await ipcMain.handlers.get(IPC.PLUGINS_SAVE_SERVICE_HEALTH_POLICY)(null, {
-    pluginId: 'weather-declaration',
-    serviceId: 'companion',
-    policy: { enabled: false, intervalMs: '45000' }
-  })
-  const clearedStorage = await ipcMain.handlers.get(IPC.PLUGINS_CLEAR_STORAGE)(null, {
-    pluginId: 'weather-declaration'
-  })
+  assert.equal(ipcMain.handlers.has('plugins:set-enabled'), false)
+  assert.equal(ipcMain.handlers.has('plugins:set-native-execution-approved'), false)
+  assert.equal(ipcMain.handlers.has('plugins:save-config'), false)
+  assert.equal(ipcMain.handlers.has('plugins:save-service-health-policy'), false)
+  assert.equal(ipcMain.handlers.has('plugins:clear-storage'), false)
+
+  const enabled = createPluginViewState(pluginService.setEnabled('weather-declaration', true))
+  const nativeApproved = createPluginViewState(pluginService.setNativeExecutionApproved('weather-declaration', false))
+  const savedConfig = createPluginViewState(pluginService.saveConfig('weather-declaration', {
+    tone: 'direct',
+    hidden: () => 'ignore-me'
+  }))
+  const savedPolicy = createPluginViewState(pluginService.saveServiceHealthPolicy('weather-declaration', 'companion', {
+    enabled: false,
+    intervalMs: '45000'
+  }))
+  const clearedStorage = createPluginViewState(pluginService.clearStorage('weather-declaration'))
 
   assert.deepEqual(enabled, expectedPlugin)
   assert.deepEqual(nativeApproved, {
@@ -1992,9 +1994,37 @@ test('plugin state mutation handlers return normalized plugin view results', asy
   assert.deepEqual(calls[4], ['clearStorage', 'weather-declaration'])
 })
 
-test('plugin github inspection handler delegates to github import service', async () => {
+test('plugin github inspection handler is retired in favor of backend HTTP API', async () => {
   const ipcMain = createIpcMainStub()
   const calls = []
+  const pluginGithubImportService = {
+    inspectRepositoryUrl: async (repositoryUrl) => {
+      calls.push(repositoryUrl)
+      return {
+        selectionId: 'selection-github',
+        installMode: 'install',
+        existingVersion: '',
+        riskLevel: 'review',
+        plugin: {
+          id: 'demo-plugin',
+          name: 'Demo Plugin',
+          version: '1.0.0',
+          permissions: [],
+          commands: [],
+          entries: { commands: [], services: [], dashboards: [] }
+        },
+        permissionDiff: {
+          permissions: { added: [], removed: [], unchanged: [] },
+          networkAllowlist: { added: [], removed: [], unchanged: [] }
+        },
+        signature: { label: 'Unsigned plugin', errors: [] },
+        blockStatus: { blocked: false, reasons: [] },
+        packageHash: 'abc',
+        fileCount: 2,
+        byteSize: 20
+      }
+    }
+  }
 
   registerIpcHandlers({
     ...createRequiredServices({
@@ -2010,42 +2040,14 @@ test('plugin github inspection handler delegates to github import service', asyn
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
     }),
-    pluginGithubImportService: {
-      inspectRepositoryUrl: async (repositoryUrl) => {
-        calls.push(repositoryUrl)
-        return {
-          selectionId: 'selection-github',
-          installMode: 'install',
-          existingVersion: '',
-          riskLevel: 'review',
-          plugin: {
-            id: 'demo-plugin',
-            name: 'Demo Plugin',
-            version: '1.0.0',
-            permissions: [],
-            commands: [],
-            entries: { commands: [], services: [], dashboards: [] }
-          },
-          permissionDiff: {
-            permissions: { added: [], removed: [], unchanged: [] },
-            networkAllowlist: { added: [], removed: [], unchanged: [] }
-          },
-          signature: { label: 'Unsigned plugin', errors: [] },
-          blockStatus: { blocked: false, reasons: [] },
-          packageHash: 'abc',
-          fileCount: 2,
-          byteSize: 20
-        }
-      }
-    },
+    pluginGithubImportService,
     ipcMainService: ipcMain
   })
 
-  const result = await ipcMain.handlers.get(IPC.PLUGINS_INSPECT_GITHUB_REPOSITORY)(null, {
-    repositoryUrl: 'https://github.com/openpet/demo-plugin'
-  })
+  assert.equal(ipcMain.handlers.has('plugins:inspect-github-repository'), false)
+  const result = await pluginGithubImportService.inspectRepositoryUrl('https://github.com/openpet/demo-plugin')
 
-  assert.equal(result.canceled, false)
+  assert.equal(result.selectionId, 'selection-github')
   assert.equal(result.plugin.id, 'demo-plugin')
   assert.deepEqual(calls, ['https://github.com/openpet/demo-plugin'])
 })
@@ -2106,9 +2108,15 @@ test('plugin dashboard open handler delegates to plugin service', async () => {
   ]])
 })
 
-test('creator studio default flow handler delegates to the host runtime service', async () => {
+test('creator studio default flow IPC handler is retired in favor of backend HTTP API', async () => {
   const ipcMain = createIpcMainStub()
   const calls = []
+  const creatorStudioDefaultFlowService = {
+    runDefaultFlow: async (payload) => {
+      calls.push(payload)
+      return { ok: true, state: 'completed', message: 'done', runId: 'run-123', lastCommandResult: null }
+    }
+  }
 
   registerIpcHandlers({
     ...createRequiredServices({
@@ -2124,16 +2132,12 @@ test('creator studio default flow handler delegates to the host runtime service'
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
     }),
-    creatorStudioDefaultFlowService: {
-      runDefaultFlow: async (payload) => {
-        calls.push(payload)
-        return { ok: true, state: 'completed', message: 'done', runId: 'run-123', lastCommandResult: null }
-      }
-    },
+    creatorStudioDefaultFlowService,
     ipcMainService: ipcMain
   })
 
-  const result = await ipcMain.handlers.get(IPC.PLUGINS_RUN_CREATOR_STUDIO_DEFAULT_FLOW)(null, {
+  assert.equal(ipcMain.handlers.has('plugins:run-creator-studio-default-flow'), false)
+  const result = await creatorStudioDefaultFlowService.runDefaultFlow({
     prompt: '新增一个害羞转圈动作'
   })
 
@@ -2147,9 +2151,50 @@ test('creator studio default flow handler delegates to the host runtime service'
   })
 })
 
-test('plugin service lifecycle handlers delegate to plugin service', async () => {
+test('plugin service lifecycle handlers are retired while adapters normalize plugin service results', async () => {
   const ipcMain = createIpcMainStub()
   const calls = []
+  const pluginService = {
+    listPlugins: () => [],
+    startService: async (pluginId, serviceId) => {
+      calls.push(['start', pluginId, serviceId])
+      return {
+        ok: 1,
+        pluginId,
+        serviceId,
+        runtime: {
+          status: 'running',
+          pid: '4321',
+          startedAt: 9,
+          stoppedAt: null,
+          command: 'node service.js',
+          cwd: '/repo/demo',
+          exitCode: '0',
+          signal: 7,
+          error: null,
+          health: {
+            status: 'healthy',
+            checkedAt: 10,
+            url: 'http://127.0.0.1:8787/health',
+            statusCode: '200',
+            message: 7
+          }
+        }
+      }
+    },
+    stopService: (pluginId, serviceId) => {
+      calls.push(['stop', pluginId, serviceId])
+      return {
+        ok: true,
+        pluginId,
+        serviceId,
+        runtime: {
+          status: 'stopped',
+          pid: '0'
+        }
+      }
+    }
+  }
 
   registerIpcHandlers({
     ...createRequiredServices({
@@ -2160,47 +2205,7 @@ test('plugin service lifecycle handlers delegate to plugin service', async () =>
         updatePlugin: () => ({ ok: true }),
         uninstallPlugin: () => ({ ok: true })
       },
-      pluginService: {
-        listPlugins: () => [],
-        startService: async (pluginId, serviceId) => {
-          calls.push(['start', pluginId, serviceId])
-          return {
-            ok: 1,
-            pluginId,
-            serviceId,
-            runtime: {
-              status: 'running',
-              pid: '4321',
-              startedAt: 9,
-              stoppedAt: null,
-              command: 'node service.js',
-              cwd: '/repo/demo',
-              exitCode: '0',
-              signal: 7,
-              error: null,
-              health: {
-                status: 'healthy',
-                checkedAt: 10,
-                url: 'http://127.0.0.1:8787/health',
-                statusCode: '200',
-                message: 7
-              }
-            }
-          }
-        },
-        stopService: (pluginId, serviceId) => {
-          calls.push(['stop', pluginId, serviceId])
-          return {
-            ok: true,
-            pluginId,
-            serviceId,
-            runtime: {
-              status: 'stopped',
-              pid: '0'
-            }
-          }
-        }
-      },
+      pluginService,
       dialogService: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
@@ -2208,14 +2213,10 @@ test('plugin service lifecycle handlers delegate to plugin service', async () =>
     ipcMainService: ipcMain
   })
 
-  const startResult = await ipcMain.handlers.get(IPC.PLUGINS_START_SERVICE)(null, {
-    pluginId: 'weather-declaration',
-    serviceId: 'companion'
-  })
-  const stopResult = await ipcMain.handlers.get(IPC.PLUGINS_STOP_SERVICE)(null, {
-    pluginId: 'weather-declaration',
-    serviceId: 'companion'
-  })
+  assert.equal(ipcMain.handlers.has('plugins:start-service'), false)
+  assert.equal(ipcMain.handlers.has('plugins:stop-service'), false)
+  const startResult = createPluginServiceControlResult(await pluginService.startService('weather-declaration', 'companion'))
+  const stopResult = createPluginServiceControlResult(pluginService.stopService('weather-declaration', 'companion'))
 
   assert.deepEqual(startResult, {
     ok: true,
@@ -2269,9 +2270,26 @@ test('plugin service lifecycle handlers delegate to plugin service', async () =>
   ])
 })
 
-test('plugin setup handler delegates to plugin service', async () => {
+test('plugin setup IPC handler is retired while setup result adapter normalizes payload', async () => {
   const ipcMain = createIpcMainStub()
   const calls = []
+  const pluginService = {
+    listPlugins: () => [],
+    runSetup: (pluginId, setupId) => {
+      calls.push({ pluginId, setupId })
+      return {
+        ok: 1,
+        pluginId,
+        setupId,
+        runtime: {
+          status: 'succeeded',
+          lastRunAt: 9,
+          exitCode: '0',
+          error: 7
+        }
+      }
+    }
+  }
 
   registerIpcHandlers({
     ...createRequiredServices({
@@ -2282,23 +2300,7 @@ test('plugin setup handler delegates to plugin service', async () => {
         updatePlugin: () => ({ ok: true }),
         uninstallPlugin: () => ({ ok: true })
       },
-      pluginService: {
-        listPlugins: () => [],
-        runSetup: (pluginId, setupId) => {
-          calls.push({ pluginId, setupId })
-          return {
-            ok: 1,
-            pluginId,
-            setupId,
-            runtime: {
-              status: 'succeeded',
-              lastRunAt: 9,
-              exitCode: '0',
-              error: 7
-            }
-          }
-        }
-      },
+      pluginService,
       dialogService: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
@@ -2306,10 +2308,8 @@ test('plugin setup handler delegates to plugin service', async () => {
     ipcMainService: ipcMain
   })
 
-  const result = await ipcMain.handlers.get(IPC.PLUGINS_RUN_SETUP)(null, {
-    pluginId: 'weather-declaration',
-    setupId: 'install-deps'
-  })
+  assert.equal(ipcMain.handlers.has('plugins:run-setup'), false)
+  const result = createPluginSetupRunResult(pluginService.runSetup('weather-declaration', 'install-deps'))
 
   assert.deepEqual(calls, [{ pluginId: 'weather-declaration', setupId: 'install-deps' }])
   assert.deepEqual(result, {
@@ -2325,9 +2325,35 @@ test('plugin setup handler delegates to plugin service', async () => {
   })
 })
 
-test('plugin service health handler delegates to plugin service', async () => {
+test('plugin service health IPC handler is retired while health adapter normalizes payload', async () => {
   const ipcMain = createIpcMainStub()
   const calls = []
+  const pluginService = {
+    listPlugins: () => [],
+    checkServiceHealth: (pluginId, serviceId) => {
+      calls.push([pluginId, serviceId])
+      return {
+        ok: 1,
+        pluginId,
+        serviceId,
+        health: {
+          status: 'healthy',
+          checkedAt: 10,
+          url: 'http://127.0.0.1:8787/health',
+          statusCode: '200',
+          message: 7
+        },
+        runtime: {
+          status: 'running',
+          pid: '4321',
+          health: {
+            status: 'healthy',
+            statusCode: '200'
+          }
+        }
+      }
+    }
+  }
 
   registerIpcHandlers({
     ...createRequiredServices({
@@ -2338,32 +2364,7 @@ test('plugin service health handler delegates to plugin service', async () => {
         updatePlugin: () => ({ ok: true }),
         uninstallPlugin: () => ({ ok: true })
       },
-      pluginService: {
-        listPlugins: () => [],
-        checkServiceHealth: (pluginId, serviceId) => {
-          calls.push([pluginId, serviceId])
-          return {
-            ok: 1,
-            pluginId,
-            serviceId,
-            health: {
-              status: 'healthy',
-              checkedAt: 10,
-              url: 'http://127.0.0.1:8787/health',
-              statusCode: '200',
-              message: 7
-            },
-            runtime: {
-              status: 'running',
-              pid: '4321',
-              health: {
-                status: 'healthy',
-                statusCode: '200'
-              }
-            }
-          }
-        }
-      },
+      pluginService,
       dialogService: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
@@ -2371,10 +2372,8 @@ test('plugin service health handler delegates to plugin service', async () => {
     ipcMainService: ipcMain
   })
 
-  const result = await ipcMain.handlers.get(IPC.PLUGINS_CHECK_SERVICE_HEALTH)(null, {
-    pluginId: 'weather-declaration',
-    serviceId: 'companion'
-  })
+  assert.equal(ipcMain.handlers.has('plugins:check-service-health'), false)
+  const result = createPluginServiceHealthCheckResult(pluginService.checkServiceHealth('weather-declaration', 'companion'))
 
   assert.deepEqual(result, {
     ok: true,
@@ -2409,9 +2408,35 @@ test('plugin service health handler delegates to plugin service', async () => {
   assert.deepEqual(calls, [['weather-declaration', 'companion']])
 })
 
-test('plugin service health policy handler delegates to plugin service', async () => {
+test('plugin service health policy IPC handler is retired while view adapter normalizes payload', async () => {
   const ipcMain = createIpcMainStub()
   const calls = []
+  const pluginService = {
+    listPlugins: () => [],
+    saveServiceHealthPolicy: (pluginId, serviceId, policy) => {
+      calls.push({ pluginId, serviceId, policy })
+      return {
+        id: pluginId,
+        name: 'Weather Declaration',
+        version: '1.0.0',
+        source: 'local',
+        enabled: true,
+        runnable: true,
+        permissions: [],
+        commands: [],
+        entries: {
+          setup: [],
+          commands: [],
+          services: [{ id: serviceId, healthPolicy: policy }]
+        },
+        configSchema: { properties: [] },
+        config: {},
+        storage: { keyCount: 0, byteSize: 0 },
+        signatureStatus: { label: 'Unsigned' },
+        privateRuntime: { pid: 4321 }
+      }
+    }
+  }
 
   registerIpcHandlers({
     ...createRequiredServices({
@@ -2422,32 +2447,7 @@ test('plugin service health policy handler delegates to plugin service', async (
         updatePlugin: () => ({ ok: true }),
         uninstallPlugin: () => ({ ok: true })
       },
-      pluginService: {
-        listPlugins: () => [],
-        saveServiceHealthPolicy: (pluginId, serviceId, policy) => {
-          calls.push({ pluginId, serviceId, policy })
-          return {
-            id: pluginId,
-            name: 'Weather Declaration',
-            version: '1.0.0',
-            source: 'local',
-            enabled: true,
-            runnable: true,
-            permissions: [],
-            commands: [],
-            entries: {
-              setup: [],
-              commands: [],
-              services: [{ id: serviceId, healthPolicy: policy }]
-            },
-            configSchema: { properties: [] },
-            config: {},
-            storage: { keyCount: 0, byteSize: 0 },
-            signatureStatus: { label: 'Unsigned' },
-            privateRuntime: { pid: 4321 }
-          }
-        }
-      },
+      pluginService,
       dialogService: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
@@ -2455,11 +2455,12 @@ test('plugin service health policy handler delegates to plugin service', async (
     ipcMainService: ipcMain
   })
 
-  const result = await ipcMain.handlers.get(IPC.PLUGINS_SAVE_SERVICE_HEALTH_POLICY)(null, {
-    pluginId: 'weather-declaration',
-    serviceId: 'companion',
-    policy: { enabled: true, intervalMs: 30000 }
-  })
+  assert.equal(ipcMain.handlers.has('plugins:save-service-health-policy'), false)
+  const result = createPluginViewState(pluginService.saveServiceHealthPolicy(
+    'weather-declaration',
+    'companion',
+    { enabled: true, intervalMs: 30000 }
+  ))
 
   assert.deepEqual(calls, [{
     pluginId: 'weather-declaration',
@@ -3033,7 +3034,7 @@ test('plugins:inspect-package opens native package picker options and returns ca
   assert.deepEqual(dialogCalls[0].filters[0], { name: 'OpenPet Plugin Package', extensions: ['zip'] })
 })
 
-test('plugins:run-command delegates payloads to plugin service', async () => {
+test('plugins:run-command IPC is retired while command adapter normalizes service payloads', async () => {
   const ipcMain = createIpcMainStub()
   const calls = []
   const commandResult = {
@@ -3045,6 +3046,13 @@ test('plugins:run-command delegates payloads to plugin service', async () => {
     stderr: null,
     result: { ok: true, hidden: () => 'ignore-me' }
   }
+  const pluginService = {
+    listPlugins: () => [],
+    runCommand: (pluginId, commandId, payload) => {
+      calls.push({ pluginId, commandId, payload })
+      return commandResult
+    }
+  }
 
   registerIpcHandlers({
     ...createRequiredServices({
@@ -3055,13 +3063,7 @@ test('plugins:run-command delegates payloads to plugin service', async () => {
         updatePlugin: () => ({ ok: true }),
         uninstallPlugin: () => ({ ok: true })
       },
-      pluginService: {
-        listPlugins: () => [],
-        runCommand: (pluginId, commandId, payload) => {
-          calls.push({ pluginId, commandId, payload })
-          return commandResult
-        }
-      },
+      pluginService,
       dialogService: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
@@ -3069,11 +3071,12 @@ test('plugins:run-command delegates payloads to plugin service', async () => {
     ipcMainService: ipcMain
   })
 
-  const result = await ipcMain.handlers.get(IPC.PLUGINS_RUN_COMMAND)(null, {
-    pluginId: 'weather-declaration',
-    commandId: 'announce',
-    payload: { city: 'Shanghai' }
-  })
+  assert.equal(ipcMain.handlers.has('plugins:run-command'), false)
+  const result = createPluginCommandRunResult(pluginService.runCommand(
+    'weather-declaration',
+    'announce',
+    { city: 'Shanghai' }
+  ))
 
   assert.deepEqual(result, {
     ok: true,
@@ -3093,8 +3096,46 @@ test('plugins:run-command delegates payloads to plugin service', async () => {
   }])
 })
 
-test('plugins:run-command preserves deep structured creator command results through IPC adapters', async () => {
+test('createPluginCommandRunResult preserves deep structured creator command results', async () => {
   const ipcMain = createIpcMainStub()
+  const pluginService = {
+    listPlugins: () => [],
+    runCommand: () => ({
+      ok: true,
+      pluginId: 'openpet.creator-studio',
+      commandId: 'import-approved-action',
+      exitCode: 0,
+      result: {
+        ok: true,
+        message: 'Imported action shy-spin from run run-demo-action-123',
+        run: {
+          runId: 'run-demo-action-123',
+          status: 'imported',
+          currentStep: 'imported',
+          importedActionId: 'shy-spin',
+          artifacts: {
+            actionFrames: {
+              framesDir: '/tmp/openpet/runs/run-demo-action-123/frames/actions/shy-spin',
+              pipeline: {
+                paths: {
+                  manifest: {
+                    bundle: '/tmp/openpet/runs/run-demo-action-123/outputs/shy-spin.openpet-action.zip'
+                  }
+                }
+              }
+            }
+          }
+        },
+        triggerProposalSubmission: {
+          ok: true,
+          proposal: {
+            id: 'proposal:click:shy-spin:test'
+          }
+        },
+        hiddenCallback: () => 'ignore-me'
+      }
+    })
+  }
 
   registerIpcHandlers({
     ...createRequiredServices({
@@ -3105,44 +3146,7 @@ test('plugins:run-command preserves deep structured creator command results thro
         updatePlugin: () => ({ ok: true }),
         uninstallPlugin: () => ({ ok: true })
       },
-      pluginService: {
-        listPlugins: () => [],
-        runCommand: () => ({
-          ok: true,
-          pluginId: 'openpet.creator-studio',
-          commandId: 'import-approved-action',
-          exitCode: 0,
-          result: {
-            ok: true,
-            message: 'Imported action shy-spin from run run-demo-action-123',
-            run: {
-              runId: 'run-demo-action-123',
-              status: 'imported',
-              currentStep: 'imported',
-              importedActionId: 'shy-spin',
-              artifacts: {
-                actionFrames: {
-                  framesDir: '/tmp/openpet/runs/run-demo-action-123/frames/actions/shy-spin',
-                  pipeline: {
-                    paths: {
-                      manifest: {
-                        bundle: '/tmp/openpet/runs/run-demo-action-123/outputs/shy-spin.openpet-action.zip'
-                      }
-                    }
-                  }
-                }
-              }
-            },
-            triggerProposalSubmission: {
-              ok: true,
-              proposal: {
-                id: 'proposal:click:shy-spin:test'
-              }
-            },
-            hiddenCallback: () => 'ignore-me'
-          }
-        })
-      },
+      pluginService,
       dialogService: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] })
       }
@@ -3150,11 +3154,12 @@ test('plugins:run-command preserves deep structured creator command results thro
     ipcMainService: ipcMain
   })
 
-  const result = await ipcMain.handlers.get(IPC.PLUGINS_RUN_COMMAND)(null, {
-    pluginId: 'openpet.creator-studio',
-    commandId: 'import-approved-action',
-    payload: { runId: 'run-demo-action-123' }
-  })
+  assert.equal(ipcMain.handlers.has('plugins:run-command'), false)
+  const result = createPluginCommandRunResult(pluginService.runCommand(
+    'openpet.creator-studio',
+    'import-approved-action',
+    { runId: 'run-demo-action-123' }
+  ))
 
   assert.deepEqual(result.result, {
     ok: true,
@@ -3217,7 +3222,11 @@ test('plugins:inspect-package and plugins:install handle a selected .openpet-plu
   assert.deepEqual(review.permissionDiff.permissions.added, ['pet:say'])
   assert.ok(review.selectionId)
 
-  const installResult = ipcMain.handlers.get(IPC.PLUGINS_INSTALL)(null, { selectionId: review.selectionId })
+  assert.equal(ipcMain.handlers.has('plugins:install'), false)
+  const installResult = createPluginMutationResult(
+    pluginInstallService.installPlugin(review.selectionId),
+    createPluginListView(pluginService.listPlugins())
+  )
 
   assert.equal(installResult.ok, true)
   assert.equal(installResult.pluginId, 'focus-timer')
