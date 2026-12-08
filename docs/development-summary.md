@@ -1,6 +1,6 @@
 # OpenPet Development Summary
 
-> Last updated: 2026-11-02
+> Last updated: 2026-12-08
 > Branch: `main`
 
 This is the compact engineering snapshot for the current repository state. Use [`TODO.md`](./TODO.md) for active work, and use `docs/phases/` plus `docs/reviews/` for detailed implementation history.
@@ -53,6 +53,7 @@ OpenPet currently has:
 
 ## Validation Baseline
 
+- Wave 9 (`2026-12-08`): retired 31 cutover IPCs (`90 -> 59`), hardened Backend `commitUpdate`, fixed packaged first-launch `legacy-cat` overlay & `capturePage()` retry, dropped `@electron/notarize`, modularized `plugin-service.js` (800 LOC), `hatch-pet-agent-service.js` (614 LOC), `creator-workflow-service.js` (547 LOC), and `studio-public-views.js` (456 LOC), and archived Windows x64 packaged-runtime smoke (`docs/release-evidence/packaged-runtime/2026-12-08T08-19-16-506Z-win32-x64/`, **11/14** automated checks passing).
 - Latest fresh-build unsigned packaged-runtime smoke on macOS arm64: [2026-10-09T02-18-20-646Z-darwin-arm64](./release-evidence/packaged-runtime/2026-10-09T02-18-20-646Z-darwin-arm64/) reports **11/14** using isolated temporary user data. Pet rendering, animation, bubble chat, bundled packs, and final state passed. The linked picker report from 2026-10-08 predates the HTTP picker cutover, so two picker links remain pending and invalid-package feedback remains blocked. The earlier 2026-10-08 14/14 run is retained as historical evidence for its earlier build. The fresh code-only HTTP/reverse-channel picker smoke passes; the desktop UI was not used. These artifacts prove only the recorded runtime checks; distribution will use self-managed signing and will not claim OS trust or notarization.
 
 ```bash

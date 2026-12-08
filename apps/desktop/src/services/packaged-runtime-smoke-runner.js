@@ -19,10 +19,22 @@ const writeJson = (filePath, value) => {
   fs.writeFileSync(path.resolve(filePath), `${JSON.stringify(value, null, 2)}\n`)
 }
 
-const writeScreenshot = async (targetWindow, screenshotPath) => {
+const writeScreenshot = async (targetWindow, screenshotPath, { retries = 10, delayMs = 250 } = {}) => {
   if (!targetWindow || !screenshotPath) return ''
   ensureParentDir(screenshotPath)
-  const image = await targetWindow.capturePage()
+  let image = null
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (targetWindow.isDestroyed?.()) return ''
+    try {
+      image = await targetWindow.capturePage()
+      break
+    } catch (error) {
+      if (attempt === retries || !/UnknownVizError/i.test(String(error?.message || error || ''))) {
+        throw error
+      }
+      await sleep(delayMs)
+    }
+  }
   fs.writeFileSync(path.resolve(screenshotPath), image.toPNG())
   return path.resolve(screenshotPath)
 }
@@ -226,5 +238,6 @@ module.exports = {
   BUILT_IN_PACKS,
   isSmokeEnabled,
   maybeRunPackagedRuntimeSmoke,
-  runPackagedRuntimeSmoke
+  runPackagedRuntimeSmoke,
+  writeScreenshot
 }

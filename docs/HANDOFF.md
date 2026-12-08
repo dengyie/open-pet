@@ -245,7 +245,7 @@ Earlier dated checkpoint sections below are retained as history.
 This earlier checkpoint is historical; prefer the final acceptance recovery section above.
 
 
-> Last updated: 2026-11-09
+> Last updated: 2026-12-08
 > Canonical active queue: [`TODO.md`](./TODO.md)
 > Branch: `main`
 
@@ -261,6 +261,8 @@ This file is the compact maintainer continuation note. Historical phase-level de
 6. [`project-context.json`](./project-context.json)
 
 ## Current State
+
+- **Wave 9 closure baseline (`2026-12-08`)**: retired 31 zero-caller cutover IPCs (`90 -> 59`: 53 direct registrations + 6 event-only; 41 keep, 6 cutover `service:*`, 12 blocked, 103 historical retired), updated Backend `commitUpdate` to stop active plugins before update, fixed packaged first-launch `legacy-cat` overlay reading (`create-core-services.js`) and transient Windows `capturePage()` `UnknownVizError` retries (`packaged-runtime-smoke-runner.js`), fixed Node v22 signal abort handling, dropped `@electron/notarize`, modularized `plugin-service.js` (800 LOC), `hatch-pet-agent-service.js` (614 LOC), `creator-workflow-service.js` (547 LOC), and `studio-public-views.js` (456 LOC), and archived real Windows x64 packaged runtime smoke evidence at `docs/release-evidence/packaged-runtime/2026-12-08T08-19-16-506Z-win32-x64/` (**11/14** runtime checks pass in isolated temp `userData`, 3 picker-linked checks `pending`/`blocked`). Current API reconciliation: `59` IPCs (`52` kept + `7` HTTP-backed rows), `139` registered REST routes, `154` documented route rows.
 
 - Guangzhou runs main `f0a43f7e` (PR #132, main CI42401325010 success), ready/resident. Formal Pip has accepted idle/waving/jumping/failed/waiting/running (6/9). Right/left, review and the final nine-action gate remain open. Historical usage is Provider111/144, Planner1/34, Evaluator93/100; seven evaluations remain. Work v15 passed at93. The latest right retry stopped on a300s image-start request timeout before video; it used one Provider call and no evaluations. Its unchanged package assessment was retained byte-for-byte. Review v14 still failed; a head-only inspection prompt and review-only v15 binding are under verification. Root last measured602MiB; the three specifically named old snapshots still await deletion authorization. See [current evidence](./release-evidence/remote-backend/2026-11-07-locomotion-budget-admission.md) and [plan](./superpowers/plans/2026-11-07-canonical-rig-actions.md).
 

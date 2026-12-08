@@ -1,5 +1,11 @@
 # OpenPet TODO
 
+### 2026-12-08 Wave 9 Closure (IPC Retirement, Monolith Modularization & Windows x64 Runtime Evidence)
+
+- [x] Retire 31 verified zero-caller cutover compatibility IPC channels (`90 -> 59`: `53` direct registrations + `6` event-only; `41 keep`, `6 cutover` (`service:*`), `12 blocked`, `0 dead`, `103` historical retired), harden Backend `commitUpdate` to stop active plugin runtimes before update, fix Node v22 `abort` listener cancellation in `tests/examples/im-gateway-qq-official.test.js`, and remove dead `@electron/notarize` devDependency (`npm audit --omit=dev --audit-level=high` 0 vulnerabilities; `--include=dev --audit-level=critical` 0 critical).
+- [x] Modularize remaining >1,100 LOC core service monoliths with zero regression: `apps/desktop/src/services/plugin-service.js` (800 LOC across 9 submodules), `apps/desktop/src/services/hatch-pet-agent-service.js` (614 LOC across 5 submodules), `apps/desktop/src/services/creator-workflow-service.js` (547 LOC across 4 submodules), and `examples/plugins/creator-studio/service/studio-public-views.js` (456 LOC across 5 submodules).
+- [x] Fix packaged first-launch `legacy-cat` overlay resolution in `apps/desktop/src/services/bootstrap/create-core-services.js` and transient Windows Electron 42 `capturePage()` `UnknownVizError` retry in `apps/desktop/src/services/packaged-runtime-smoke-runner.js`; validate real Windows x64 unpacked `OpenPet.exe` via `check:packaged-sidecar` (2/2 ready, 155 routes) and [2026-12-08T08-19-16-506Z-win32-x64](./release-evidence/packaged-runtime/2026-12-08T08-19-16-506Z-win32-x64/) (**11/14** automated/runtime checks pass using isolated temporary user data, leaving 3 desktop-picker-linked checks `pending`/`blocked`).
+
 ### 2026-11-09 deployed repair and pending formal acceptance
 
 - [x] Rebase/merge PR [#141](https://github.com/dengyie/OpenPet/pull/141), pass main CI42523040762 and deploy main3c563fa4 through the unchanged-lock dependency,1GiB disk guard, shadow health, SQLite snapshot and atomic activation SOP. Production is ready/resident;19 source hashes match, deployed regression115/115 passes, authenticated HTTPS and nine retained preview hashes pass.
@@ -46,7 +52,7 @@ Earlier dated checkpoint sections below are retained as history.
 This earlier checkpoint is historical; prefer the final acceptance recovery section above.
 
 
-> Last updated: 2026-11-09
+> Last updated: 2026-12-08
 > Purpose: this is the single active maintainer work queue.
 
 Use this file for open work and priority changes. Keep phase docs, reviews, and old roadmap files as background only; do not split active planning across multiple TODO documents again.
