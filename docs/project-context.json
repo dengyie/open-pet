@@ -2,11 +2,11 @@
   "schemaVersion": 2,
   "project": "OpenPet",
   "version": "1.0.1",
-  "updated": "2026-12-10",
+  "updated": "2026-12-11",
   "reviewedSource": {
     "branch": "main",
-    "commit": "75b0e301287096f45bbe26ea5299f728f46f6b4b",
-    "date": "2026-12-08"
+    "commit": "3dbc70f2dade516c2c97968c2ebc05373126e1f4",
+    "date": "2026-12-10"
   },
   "scope": {
     "platforms": ["macOS", "Windows"],
@@ -41,7 +41,7 @@
     "Control Center and Web Control consume documented APIs and do not own canonical pet or backend state.",
     "Local HTTP and MCP are loopback-only and disabled by default; extensions receive bounded declared capabilities.",
     "Common provider presets such as OpenRouter and Together are endpoint templates; only the OpenPet 8317 gateway preset is tied to archived smoke evidence.",
-    "The current remote Desktop connector does not pass the sessionSecret required by resident Backend hosts; successful host health checks do not prove Shell attachment.",
+    "Resident Desktop attachment uses a Shell-owned SecretService credential passed to the remote connector only for the authenticated session bootstrap; successful host health checks still do not prove Shell attachment.",
     "Creator dashboard retry requests and Shell retry-action, retry-identity, and accept-identity propagate client cancellation through the HTTP/service bridge, runExclusively, the Creator command bridge, and the plugin command runner; focused regressions verify process termination and no post-cancel success mutation.",
     "Remote SSH settings still default to the retired gz-cvm alias; users must configure a live SSH alias manually."
   ],

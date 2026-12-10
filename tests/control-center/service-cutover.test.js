@@ -38,13 +38,33 @@ test("Service HTTP facade preserves query filters and write semantics", async ()
 	}
 	const api = createServiceHttpApi(client)
 	await api.getLogs({ page: 2, pageSize: 25, status: "401" })
+	await api.saveConfig({
+		enabled: false,
+		host: "127.0.0.1",
+		port: 0,
+		token: "",
+		logs: [],
+		backendMode: "remote",
+		sshAlias: "resident-host",
+		backendPort: 48330,
+		hasRemoteSessionSecret: true,
+		remoteSessionSecret: "must-stay-in-the-shell",
+		clearRemoteSessionSecret: false
+	})
 	await api.revokeMcpSessions()
 	await api.exportLogs({ format: "json" })
 	assert.equal(calls[0].path, "/service/logs?page=2&pageSize=25&status=401")
 	assert.deepEqual({ method: calls[1].method, path: calls[1].path, body: calls[1].body, retry: calls[1].retry }, {
+		method: "PUT",
+		path: "/service/config",
+		body: { enabled: false, host: "127.0.0.1", port: 0, logs: [], backendMode: "remote", sshAlias: "resident-host", backendPort: 48330 },
+		retry: false
+	})
+	assert.deepEqual({ method: calls[2].method, path: calls[2].path, body: calls[2].body, retry: calls[2].retry }, {
 		method: "POST", path: "/service/token/revoke-sessions", body: {}, retry: false
 	})
-	assert.equal(calls[2].path, "/service/logs?operation=export&format=json")
+	assert.equal(calls[3].path, "/service/logs?operation=export&format=json")
+	assert.doesNotMatch(JSON.stringify(calls), /must-stay-in-the-shell/)
 })
 
 test("MCP revoke service operation has no legacy preload or registrar reachability", () => {

@@ -296,7 +296,8 @@ export const defaultServiceStatus = {
     logs: [],
     backendMode: 'local',
     sshAlias: 'gz-cvm',
-    backendPort: 48330
+    backendPort: 48330,
+    hasRemoteSessionSecret: false
   },
   runtime: {
     enabled: false,

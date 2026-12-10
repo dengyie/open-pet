@@ -533,13 +533,16 @@ test('createServiceStatusView normalizes local HTTP config and runtime for Contr
       logs: [{ id: '1', timestamp: 'now', method: 'GET', path: '/api/status', statusCode: 200, authorized: true, remoteAddress: '127.0.0.1', error: '' }],
       backendMode: 'remote',
       sshAlias: 'gz-cvm',
-      backendPort: '48331'
+      backendPort: '48331',
+      remoteSessionSecret: 'must-not-be-returned',
+      hasRemoteSessionSecret: true
     },
     {
       enabled: true,
       host: 'localhost',
       port: '4318',
-      mcp: { activeSessions: '2', sessionTtlMs: '30000' }
+      mcp: { activeSessions: '2', sessionTtlMs: '30000' },
+      backendConnectionStatus: 'degraded'
     }
   )
 
@@ -552,13 +555,15 @@ test('createServiceStatusView normalizes local HTTP config and runtime for Contr
       logs: [{ id: '1', timestamp: 'now', method: 'GET', path: '/api/status', statusCode: 200, authorized: true, remoteAddress: '127.0.0.1', error: '' }],
       backendMode: 'remote',
       sshAlias: 'gz-cvm',
-      backendPort: 48331
+      backendPort: 48331,
+      hasRemoteSessionSecret: true
     },
     runtime: {
       enabled: true,
       host: 'localhost',
       port: 4318,
-      mcp: { activeSessions: 2, sessionTtlMs: 30000 }
+      mcp: { activeSessions: 2, sessionTtlMs: 30000 },
+      backendConnectionStatus: 'degraded'
     }
   })
 })

@@ -2739,7 +2739,8 @@ export const demoControlCenterAPI: DemoControlCenterApi = {
   },
   getServiceStatus: async () => cloneServiceStatus(demoState.serviceStatus),
   saveServiceConfig: async (config) => {
-    const nextConfig = normalizeDemoServiceConfig(demoState.serviceStatus.config, config)
+    const { remoteSessionSecret: _remoteSessionSecret, clearRemoteSessionSecret: _clearRemoteSessionSecret, hasRemoteSessionSecret: _hasRemoteSessionSecret, ...safeConfig } = config
+    const nextConfig = normalizeDemoServiceConfig(demoState.serviceStatus.config, safeConfig)
     if (
       nextConfig.enabled &&
       (!Number.isInteger(nextConfig.port) || nextConfig.port < 0 || nextConfig.port > 65535)

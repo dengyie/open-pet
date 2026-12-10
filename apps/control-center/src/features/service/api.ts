@@ -7,6 +7,7 @@ import type {
   PaginatedLogsViewState,
   ServiceLogEntry,
   ServiceLogPageRequest,
+  ServiceConfigSaveRequest,
   ServiceStatusViewState
 } from '@openpet/shared/src/openpet-contracts.ts'
 
@@ -43,8 +44,8 @@ export function createServiceHttpApi(client: ApiClient = backendClient) {
         .map(([key, value]) => [key, String(value)]))
       return send('GET', `/service/logs${params.size ? `?${params}` : ''}`, serviceLogs)
     },
-    saveConfig: (config: Partial<ServiceStatusViewState['config']>) => {
-      const payload = { ...config }
+    saveConfig: (config: ServiceConfigSaveRequest) => {
+      const { remoteSessionSecret: _remoteSessionSecret, clearRemoteSessionSecret: _clearRemoteSessionSecret, hasRemoteSessionSecret: _hasRemoteSessionSecret, ...payload } = config
       if (payload.token === '') delete payload.token
       return send('PUT', '/service/config', serviceStatus, payload)
     },
@@ -71,7 +72,7 @@ const useShellServiceApi = () => useDemoApi() || useDesktopIpc()
 export const serviceHttpApi = {
   getServiceStatus: () => useShellServiceApi() ? controlCenterAPI.getServiceStatus() : httpApi.getStatus(),
   getServiceLogs: (filters?: ServiceLogPageRequest) => useShellServiceApi() ? controlCenterAPI.getServiceLogs(filters) : httpApi.getLogs(filters),
-  saveServiceConfig: (config: Partial<ServiceStatusViewState['config']>) => useShellServiceApi() ? controlCenterAPI.saveServiceConfig(config) : httpApi.saveConfig(config),
+  saveServiceConfig: (config: ServiceConfigSaveRequest) => useShellServiceApi() ? controlCenterAPI.saveServiceConfig(config) : httpApi.saveConfig(config),
   rotateServiceToken: () => useShellServiceApi() ? controlCenterAPI.rotateServiceToken() : httpApi.rotateToken(),
   revokeMcpSessions: () => useDemoApi() ? controlCenterAPI.revokeMcpSessions() : httpApi.revokeMcpSessions(),
   clearServiceLogs: () => useShellServiceApi() ? controlCenterAPI.clearServiceLogs() : httpApi.clearLogs(),

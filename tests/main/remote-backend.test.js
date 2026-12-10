@@ -76,6 +76,7 @@ test('fails promptly when SSH exits before host health is available', async () =
   const ssh = makeSsh()
   const error = new Error('ssh executable missing')
   await assert.rejects(connectRemoteBackend({
+    sshAlias: 'host',
     timeoutMs: 500,
     spawnImpl: () => {
       setImmediate(() => ssh.emit('error', error))
@@ -88,6 +89,7 @@ test('fails promptly when SSH exits before host health is available', async () =
 test('rejects invalid ports before starting SSH', async () => {
   let spawned = false
   await assert.rejects(connectRemoteBackend({
+    sshAlias: 'host',
     hostPort: 70_000,
     spawnImpl: () => { spawned = true; return makeSsh() },
     fetchImpl: async () => response({ ok: true }),
@@ -110,6 +112,7 @@ test('reports a lost remote session when the host heartbeat is unauthorized', as
   globalThis.clearInterval = () => {}
   try {
     transport = await connectRemoteBackend({
+      sshAlias: 'host',
       onExit: (code, signal) => exits.push({ code, signal }),
       spawnImpl: () => ssh,
       fetchImpl: async (url) => {
@@ -148,6 +151,7 @@ test('reports a remote session lost after three consecutive heartbeat transport 
   globalThis.clearInterval = () => {}
   try {
     transport = await connectRemoteBackend({
+      sshAlias: 'host',
       onExit: (code, signal) => exits.push({ code, signal }),
       spawnImpl: () => ssh,
       fetchImpl: async (url) => {
@@ -169,4 +173,20 @@ test('reports a remote session lost after three consecutive heartbeat transport 
     globalThis.clearInterval = originalClearInterval
     await transport?.close()
   }
+})
+
+test('fails the resident attach when the host rejects the session credential', async () => {
+  const ssh = makeSsh()
+  await assert.rejects(connectRemoteBackend({
+    sshAlias: 'resident-host',
+    sessionSecret: 'wrong-secret',
+    timeoutMs: 500,
+    spawnImpl: () => ssh,
+    fetchImpl: async (url) => {
+      if (url.endsWith('/__openpet/health')) return response({ ok: true })
+      if (url.endsWith('/__openpet/session')) return response({ ok: false, error: 'unauthorized' }, 401)
+      return response({ ok: true })
+    },
+  }), /unauthorized/)
+  assert.equal(ssh.killedWith, 'SIGTERM')
 })

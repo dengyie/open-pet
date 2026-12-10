@@ -700,12 +700,21 @@ export interface LocalHttpConfigViewState {
   backendMode?: 'local' | 'remote'
   sshAlias?: string
   backendPort?: number
+  hasRemoteSessionSecret?: boolean
+}
+
+export interface ServiceConfigSaveRequest extends Partial<LocalHttpConfigViewState> {
+  /** One-shot Shell IPC input. It is never persisted or returned in status. */
+  remoteSessionSecret?: string
+  /** One-shot Shell IPC input to remove the resident credential. */
+  clearRemoteSessionSecret?: boolean
 }
 
 export interface LocalHttpRuntimeViewState {
   enabled: boolean
   host: string
   port: number
+  backendConnectionStatus?: 'starting' | 'ready' | 'degraded' | 'stopped'
   mcp: {
     activeSessions: number
     sessionTtlMs: number
@@ -3972,7 +3981,7 @@ export interface ControlCenterApi {
   clearPluginLogs: () => Promise<PluginLogEntry[]>
   clearPluginStorage: (pluginId: string) => Promise<PluginViewState>
   getServiceStatus: () => Promise<ServiceStatusViewState>
-  saveServiceConfig: (config: Partial<LocalHttpConfigViewState>) => Promise<ServiceStatusViewState>
+  saveServiceConfig: (config: ServiceConfigSaveRequest) => Promise<ServiceStatusViewState>
   getServiceLogs: (filters?: ServiceLogPageRequest) => Promise<PaginatedLogsViewState<ServiceLogEntry>>
   exportServiceLogs: (filters?: ServiceLogFilters) => Promise<string>
   clearServiceLogs: () => Promise<ServiceLogEntry[]>

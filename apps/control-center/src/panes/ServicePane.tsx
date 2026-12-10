@@ -28,6 +28,10 @@ export interface ServicePaneProps {
   onNextLogsPage?: () => void | Promise<void>
   onExportLogs: (format: LogExportFormat) => void | Promise<void>
   onClearLogs: () => void | Promise<void>
+  remoteSessionSecretDraft: string
+  hasRemoteSessionSecret: boolean
+  onRemoteSessionSecretDraftChange: (value: string) => void
+  onClearRemoteSessionSecret: () => void
 }
 
 const formatLogTime = (timestamp: string) => {
@@ -37,7 +41,7 @@ const formatLogTime = (timestamp: string) => {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-export function ServicePane({ serviceStatus, logs, logsPage, status, saving, onChange, onSave, onRotateToken, onRevokeMcpSessions, onRefreshLogs, onPrevLogsPage, onNextLogsPage, onExportLogs, onClearLogs }: ServicePaneProps) {
+export function ServicePane({ serviceStatus, logs, logsPage, status, saving, onChange, onSave, onRotateToken, onRevokeMcpSessions, onRefreshLogs, onPrevLogsPage, onNextLogsPage, onExportLogs, onClearLogs, remoteSessionSecretDraft, hasRemoteSessionSecret, onRemoteSessionSecretDraftChange, onClearRemoteSessionSecret }: ServicePaneProps) {
   const config = serviceStatus.config
   const runtime = serviceStatus.runtime
   const isRemoteBackend = config.backendMode === 'remote'
@@ -51,6 +55,13 @@ export function ServicePane({ serviceStatus, logs, logsPage, status, saving, onC
       ? `广州服务器 127.0.0.1:${runtime.port}/mcp（需 SSH 转发）`
       : `http://${runtime.host}:${runtime.port}/mcp`
     : '未启动'
+  const backendConnectionLabel = runtime.backendConnectionStatus === 'ready'
+    ? '已连接'
+    : runtime.backendConnectionStatus === 'starting'
+      ? '连接中'
+      : runtime.backendConnectionStatus === 'degraded'
+        ? '连接失败'
+        : runtime.backendConnectionStatus === 'stopped' ? '已停止' : '未知'
 
   return (
     <PaneScaffold
@@ -76,8 +87,10 @@ export function ServicePane({ serviceStatus, logs, logsPage, status, saving, onC
           </select>
         </label>
         {config.backendMode === 'remote' ? <>
-          <label className="field-row"><span className="field-label">SSH alias</span><input className="text-input" value={config.sshAlias || 'gz-cvm'} onChange={(event) => onChange({ sshAlias: event.target.value })} /></label>
+          <label className="field-row"><span className="field-label">SSH alias</span><input className="text-input" value={config.sshAlias || ''} placeholder="例如 openpet-host" onChange={(event) => onChange({ sshAlias: event.target.value })} /></label>
           <label className="field-row"><span className="field-label">远端 host 端口</span><input className="text-input" type="number" min="1" max="65535" value={config.backendPort || 48330} onChange={(event) => onChange({ backendPort: Number(event.target.value) })} /></label>
+          <label className="field-row"><span className="field-label">Resident session token</span><input className="text-input" type="password" autoComplete="new-password" maxLength={8192} value={remoteSessionSecretDraft} placeholder={hasRemoteSessionSecret ? '已配置，留空保持不变' : '输入远端 OPENPET_HOST_SESSION_TOKEN'} onChange={(event) => onRemoteSessionSecretDraftChange(event.target.value)} /></label>
+          <div className="readonly-row"><span>Resident token</span><div className="inline-action"><strong>{hasRemoteSessionSecret ? '已配置' : '未配置'}</strong>{hasRemoteSessionSecret ? <Button variant="ghost" onClick={onClearRemoteSessionSecret} disabled={saving}>清除</Button> : null}</div></div>
         </> : null}
 
         <FieldRow label="监听地址" note="固定为本机回环地址">
@@ -97,6 +110,7 @@ export function ServicePane({ serviceStatus, logs, logsPage, status, saving, onC
         </label>
 
         <ReadonlyRow label={isRemoteBackend ? '远端回环端点' : '当前端点'} value={endpoint} mono />
+        {isRemoteBackend ? <ReadonlyRow label="Backend 连接" value={backendConnectionLabel} /> : null}
         <ReadonlyRow label="访问令牌" value={config.token || '启用服务后生成'} mono />
         <ReadonlyRow label={isRemoteBackend ? '远端 MCP' : 'MCP'} value={mcpEndpoint} mono />
 

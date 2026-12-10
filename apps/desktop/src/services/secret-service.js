@@ -4,9 +4,10 @@ const { renameWithWindowsRetrySync } = require('./json-file-utils')
 const { CAPABILITY_SECRET_REFS } = require('./provider-owner-policy')
 const { DEFAULT_HATCH_PET_AGENT_CONFIG } = require('./hatch-pet-agent-contracts')
 
-const PLAINTEXT_STORAGE_WARNING = 'safeStorage 不可用，Provider 密钥正以 0600 权限的明文文件保存。'
+const PLAINTEXT_STORAGE_WARNING = 'safeStorage 不可用，SecretService 中的密钥正以 0600 权限的明文文件保存。'
 const IMAGE_SECRET_REF = CAPABILITY_SECRET_REFS.image
 const BACKEND_IMAGE_SECRET_ID = 'openai'
+const REMOTE_BACKEND_SESSION_SECRET_ID = 'remote-backend.session'
 const isImageSecretId = (id) => id === BACKEND_IMAGE_SECRET_ID || id === IMAGE_SECRET_REF
 const PROVIDER_SECRET_REFS = new Set([
   ...Object.values(CAPABILITY_SECRET_REFS),
@@ -213,4 +214,4 @@ const createSecretService = (options = {}) => {
   return { setSecret, getSecretValue, getSecretRevision, deleteSecret, listSecretRefs, listProviderKeys, getSecurityState }
 }
 
-module.exports = { createSecretService }
+module.exports = { createSecretService, REMOTE_BACKEND_SESSION_SECRET_ID }

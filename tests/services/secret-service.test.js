@@ -158,7 +158,7 @@ test('secret service reports an explicit 0600 plaintext fallback when safeStorag
   assert.deepEqual(service.getSecurityState(), {
     encryptionAvailable: false,
     storage: 'plaintext-0600',
-    warning: 'safeStorage 不可用，Provider 密钥正以 0600 权限的明文文件保存。'
+    warning: 'safeStorage 不可用，SecretService 中的密钥正以 0600 权限的明文文件保存。'
   })
   const onDisk = JSON.parse(fs.readFileSync(storePath, 'utf-8'))
   assert.equal(onDisk.secrets['custom-provider'].encrypted, false)
@@ -173,17 +173,20 @@ test('secret service injects only provider keys and preserves provider metadata'
   service.setSecret({ id: 'ai.default', value: 'legacy-chat-provider-key', label: 'Chat' })
   service.setSecret({ id: 'custom-provider', value: 'custom-provider-key', label: 'Custom', kind: 'provider' })
   service.setSecret({ id: 'plugin.private-token', value: 'plugin-only-secret', label: 'Plugin' })
+  service.setSecret({ id: 'remote-backend.session', value: 'resident-session-secret', label: 'Resident Backend session' })
 
   assert.deepEqual(service.listProviderKeys(), {
     'ai.default': 'legacy-chat-provider-key',
     'custom-provider': 'custom-provider-key'
   })
+  assert.equal(service.getSecretValue('remote-backend.session'), 'resident-session-secret')
 
   const reloaded = createSecretService({ storePath })
   assert.deepEqual(reloaded.listProviderKeys(), {
     'ai.default': 'legacy-chat-provider-key',
     'custom-provider': 'custom-provider-key'
   })
+  assert.equal(reloaded.getSecretValue('remote-backend.session'), 'resident-session-secret')
 })
 
 test('chat key updates preserve both image credentials in an upgraded profile', () => {

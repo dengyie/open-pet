@@ -264,16 +264,17 @@ const checkDocsDrift = ({ docsRoot, projectRoot = ROOT }) => {
     ),
     makeCheck(
       'remote-backend-deployment-boundary',
-      'Current deployment notes distinguish host health from Shell session readiness and expose the retired SSH default.',
+      'Current deployment notes distinguish host health from Shell session readiness and describe the Shell-owned resident credential flow.',
       () => {
         const currentDeployment = docs['deployment/openpet-mesh-backend.md'].split('\n## Historical Deployment Records')[0]
         return /`tencent-lh`.*`10\.144\.144\.1`/.test(currentDeployment) &&
           /app default is still `gz-cvm`/i.test(currentDeployment) &&
           /do not prove that the Desktop Shell can attach a session/i.test(currentDeployment) &&
           /OPENPET_HOST_SESSION_TOKEN/.test(currentDeployment) &&
-          /sessionSecret/.test(currentDeployment)
+          /Shell-owned SecretService/.test(currentDeployment) &&
+          /authenticated `POST \/__openpet\/session` handshake/.test(currentDeployment)
       },
-      'deployment/openpet-mesh-backend.md must name the current host, retired SSH default, and resident-session limitation.'
+      'deployment/openpet-mesh-backend.md must name the current host, retired SSH default, and resident-session authentication boundary.'
     ),
     makeCheck(
       'api-ledger-snapshot',

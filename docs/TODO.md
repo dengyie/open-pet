@@ -1,9 +1,9 @@
 # OpenPet Active Work Queue
 
-> Last updated: 2026-12-10
-> Baseline reviewed: `75b0e301` on `main` (2026-12-08); documentation review updated 2026-12-10
+> Last updated: 2026-12-11
+> Baseline reviewed: `3dbc70f2` on `main` (2026-12-10); documentation review updated 2026-12-11
 
-This is the only active project queue. The December Wave 5–10 implementation milestones are merged, but that does not mean every integration path was accepted. Keep the review findings below open until the runtime fixes and their tests land.
+This is the only active project queue. The December Wave 5–10 implementation milestones are merged; the remaining entries track unverified acceptance, conditional product evidence, or a separate default migration.
 
 ## P1: Target-Platform Acceptance
 
@@ -15,9 +15,10 @@ These tasks validate only flows included in the demo. Self-managed signing prove
 
 ## P1: Runtime Integration Gaps
 
-- [ ] Make remote Desktop-to-resident-Backend session authentication executable. The resident host requires `OPENPET_HOST_SESSION_TOKEN`, while the current Desktop coordinator passes only SSH alias and port and the connector receives no `sessionSecret`; host health or HTTPS checks do not prove a Shell can attach. Define Shell-owned secret storage/injection, pass the secret to the connector, and test the real coordinator-to-host handshake for both accepted and rejected credentials.
+- [x] Make remote Desktop-to-resident-Backend session authentication executable. The Shell stores the resident host credential in SecretService, using Electron `safeStorage` when available and its reported 0600 plaintext fallback otherwise. The coordinator injects it into the SSH connector, which sends it only as the Bearer credential on `POST /__openpet/session`. Service settings accept a one-shot token input and expose only a configured/not-configured state. Focused regressions cover accepted credential forwarding, rejected credentials, credential save/clear, coordinator propagation, and secret non-echoing.
+- [ ] Run a fresh packaged Desktop-to-resident-Backend attach acceptance against the current source baseline. Host `ready/resident` health and HTTPS API checks remain host-side evidence only; retain accepted and rejected credential observations without recording the token.
 
-Creator dashboard retries and Shell retry-action, retry-identity, and accept-identity now propagate client cancellation through the HTTP/service bridge, `runExclusively`, the Creator command bridge, and the plugin command runner. Focused regressions cover process termination and prevention of post-cancel success mutation; implementation and verification details are in the [Creator cancellation plan](./superpowers/plans/2026-12-10-creator-cancellation-propagation.md). The remote session authentication item remains a source-confirmed gap and stays open until implementation and handshake evidence are reviewed.
+Creator dashboard retries and Shell retry-action, retry-identity, and accept-identity now propagate client cancellation through the HTTP/service bridge, `runExclusively`, the Creator command bridge, and the plugin command runner. Focused regressions cover process termination and prevention of post-cancel success mutation; implementation and verification details are in the [Creator cancellation plan](./superpowers/plans/2026-12-10-creator-cancellation-propagation.md). Resident session authentication is implemented with focused accepted/rejected credential coverage; the separate packaged Desktop acceptance remains open above.
 
 ## P2: Conditional Product Evidence
 
@@ -30,7 +31,7 @@ Creator dashboard retries and Shell retry-action, retry-identity, and accept-ide
 
 ## Closed Engineering Work
 
-Wave 5–10 implementation, IPC retirement, shared-runtime extraction, module decomposition, Windows x64 packaged runner coverage, and the plugin/ASAR fixes are merged on the reviewed baseline. Their implementation history is closed; the runtime integration gaps above remain open. Add further items only when current source, test, or evidence review identifies a reproducible gap.
+Wave 5–10 implementation, IPC retirement, shared-runtime extraction, module decomposition, Windows x64 packaged runner coverage, and the plugin/ASAR fixes are merged on the reviewed baseline. Their implementation history is closed; only the separately listed acceptance and conditional items remain open. Add further items only when current source, test, or evidence review identifies a reproducible gap.
 
 ## Guardrails
 

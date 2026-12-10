@@ -1,5 +1,6 @@
 const { IPC } = require('../shared/ipc-channels')
 const { validateAlias } = require('../sidecar/remote-backend')
+const { REMOTE_BACKEND_SESSION_SECRET_ID } = require('../services/secret-service')
 
 const registerServiceIpc = ({
   ipcMainService,
@@ -8,6 +9,7 @@ const registerServiceIpc = ({
   normalizeLocalHttpConfig,
   createLocalHttpToken,
   createServiceStatusView,
+  secretService = null,
   sidecarRuntimeCoordinator = null,
   fetchImpl = globalThis.fetch
 }) => {
@@ -35,10 +37,33 @@ const registerServiceIpc = ({
     return payload.data
   }
 
+  const createServiceStatus = (config, runtime) => {
+    const safeConfig = { ...(config || {}) }
+    delete safeConfig.remoteSessionSecret
+    delete safeConfig.clearRemoteSessionSecret
+    delete safeConfig.hasRemoteSessionSecret
+    if (secretService) safeConfig.hasRemoteSessionSecret = Boolean(secretService.getSecretValue?.(REMOTE_BACKEND_SESSION_SECRET_ID))
+    const safeRuntime = { ...(runtime || {}) }
+    const connectionStatus = sidecarRuntimeCoordinator?.getState?.()?.status
+    if (['starting', 'ready', 'degraded', 'stopped'].includes(connectionStatus)) {
+      safeRuntime.backendConnectionStatus = connectionStatus
+    }
+    return createServiceStatusView(safeConfig, safeRuntime)
+  }
+
+  const requestSidecarStatus = async () => {
+    try {
+      return await requestSidecar('/service/status')
+    } catch (error) {
+      if (sidecarRuntimeCoordinator?.getState?.()?.status === 'ready') throw error
+      return null
+    }
+  }
+
   const createSidecarStatusView = async () => {
     const config = petService.getSettings().localHttp
-    const runtime = await requestSidecar('/service/status')
-    return createServiceStatusView(config, runtime)
+    const runtime = await requestSidecarStatus()
+    return createServiceStatus(config, runtime)
   }
 
   const getSidecarServiceConfig = (config) => ({
@@ -59,7 +84,7 @@ const registerServiceIpc = ({
 
   const getServiceStatusView = () => sidecarConfigured
     ? createSidecarStatusView()
-    : createServiceStatusView(petService.getSettings().localHttp, localHttpService.getStatus())
+    : createServiceStatus(petService.getSettings().localHttp, localHttpService.getStatus())
 
   ipcMainService.handle(IPC.SERVICE_GET_STATUS, getServiceStatusView)
   ipcMainService.handle(IPC.SERVICE_GET_LOGS, (_event, filters) => sidecarConfigured
@@ -87,12 +112,12 @@ const registerServiceIpc = ({
     let runtime
     if (sidecarConfigured) {
       await requestSidecar('/service/token/rotate', 'POST', { token: nextConfig.token })
-      runtime = await requestSidecar('/service/status')
+      runtime = await requestSidecarStatus()
     } else {
       runtime = nextConfig.enabled ? await localHttpService.start(nextConfig) : localHttpService.getStatus()
     }
     const savedSettings = saveLocalHttpSettings(nextConfig)
-    return createServiceStatusView(savedSettings.localHttp, sidecarConfigured ? runtime : (localHttpService.getStatus() || runtime))
+    return createServiceStatus(savedSettings.localHttp, sidecarConfigured ? runtime : (localHttpService.getStatus() || runtime))
   })
 
   // Serialize full sidecar restarts: overlapping SAVE_CONFIG calls (double-click
@@ -115,7 +140,29 @@ const registerServiceIpc = ({
 
   ipcMainService.handle(IPC.SERVICE_SAVE_CONFIG, async (_event, config) => {
     const currentSettings = petService.getSettings()
-    const nextConfig = normalizeLocalHttpConfig(currentSettings.localHttp, config)
+    const rawConfig = config && typeof config === 'object' && !Array.isArray(config) ? { ...config } : {}
+    if (rawConfig.remoteSessionSecret !== undefined && typeof rawConfig.remoteSessionSecret !== 'string') {
+      throw new TypeError('remote Backend session token must be a string')
+    }
+    if (rawConfig.clearRemoteSessionSecret !== undefined && typeof rawConfig.clearRemoteSessionSecret !== 'boolean') {
+      throw new TypeError('clearRemoteSessionSecret must be a boolean')
+    }
+    const rawRemoteSessionSecret = rawConfig.remoteSessionSecret
+    const remoteSessionSecret = typeof rawRemoteSessionSecret === 'string' ? rawRemoteSessionSecret : ''
+    const clearRemoteSessionSecret = rawConfig.clearRemoteSessionSecret === true
+    const hasRemoteSessionSecretInput = Object.hasOwn(rawConfig, 'remoteSessionSecret')
+    delete rawConfig.remoteSessionSecret
+    delete rawConfig.clearRemoteSessionSecret
+    delete rawConfig.hasRemoteSessionSecret
+    if (remoteSessionSecret && clearRemoteSessionSecret) throw new TypeError('set or clear the remote Backend session token, not both')
+    if (hasRemoteSessionSecretInput && remoteSessionSecret.length > 0 && !remoteSessionSecret.trim()) {
+      throw new TypeError('remote Backend session token cannot contain only whitespace')
+    }
+    if (remoteSessionSecret.length > 8192) throw new TypeError('remote Backend session token is too long')
+    const nextConfig = normalizeLocalHttpConfig(currentSettings.localHttp, rawConfig)
+    delete nextConfig.remoteSessionSecret
+    delete nextConfig.clearRemoteSessionSecret
+    delete nextConfig.hasRemoteSessionSecret
     nextConfig.backendMode = nextConfig.backendMode === 'remote' ? 'remote' : 'local'
     nextConfig.sshAlias = typeof nextConfig.sshAlias === 'string' && nextConfig.sshAlias.trim()
       ? nextConfig.sshAlias.trim()
@@ -129,23 +176,44 @@ const registerServiceIpc = ({
       throw new TypeError('remote Backend host port must be between 1 and 65535')
     }
     nextConfig.backendPort = validBackendPort ? configuredBackendPort : 48330
+    const previousRemoteSessionSecret = secretService?.getSecretValue?.(REMOTE_BACKEND_SESSION_SECRET_ID) || ''
+    const remoteSessionSecretChanged = remoteSessionSecret
+      ? remoteSessionSecret !== previousRemoteSessionSecret
+      : clearRemoteSessionSecret && Boolean(previousRemoteSessionSecret)
+    let remoteSessionSecretPersisted = false
+    const persistRemoteSessionSecret = () => {
+      if (remoteSessionSecretPersisted || !remoteSessionSecretChanged) return
+      if (!secretService) throw new Error('Shell secret storage is unavailable for remote Backend credentials')
+      if (remoteSessionSecret) {
+        if (typeof secretService.setSecret !== 'function') throw new Error('Shell secret storage cannot save remote Backend credentials')
+        secretService.setSecret({ id: REMOTE_BACKEND_SESSION_SECRET_ID, value: remoteSessionSecret, label: 'Resident Backend session' })
+      } else if (typeof secretService.deleteSecret === 'function') {
+        secretService.deleteSecret(REMOTE_BACKEND_SESSION_SECRET_ID)
+      } else {
+        throw new Error('Shell secret storage cannot clear remote Backend credentials')
+      }
+      remoteSessionSecretPersisted = true
+    }
     let runtime
     if (sidecarConfigured) {
       const coordinatorState = sidecarRuntimeCoordinator.getState?.()
       const reconnectingUnavailableBackend = coordinatorState && coordinatorState.status !== 'ready'
-      if (backendTargetChanged(currentSettings.localHttp, nextConfig) || reconnectingUnavailableBackend) {
+      if (backendTargetChanged(currentSettings.localHttp, nextConfig) || reconnectingUnavailableBackend || (nextConfig.backendMode === 'remote' && remoteSessionSecretChanged)) {
+        persistRemoteSessionSecret()
         const savedSettings = saveLocalHttpSettings(nextConfig)
         await restartSidecarOnce()
-        runtime = await requestSidecar('/service/status')
-        return createServiceStatusView(savedSettings.localHttp, runtime)
+        runtime = await requestSidecarStatus()
+        return createServiceStatus(savedSettings.localHttp, runtime)
       }
       await requestSidecar('/service/config', 'PUT', getSidecarServiceConfig(nextConfig))
-      runtime = await requestSidecar('/service/status')
+      runtime = await requestSidecarStatus()
     } else {
+      persistRemoteSessionSecret()
       runtime = nextConfig.enabled ? await localHttpService.start(nextConfig) : await localHttpService.stop()
     }
     const savedSettings = saveLocalHttpSettings(nextConfig)
-    return createServiceStatusView(savedSettings.localHttp, sidecarConfigured ? runtime : (localHttpService.getStatus() || runtime))
+    persistRemoteSessionSecret()
+    return createServiceStatus(savedSettings.localHttp, sidecarConfigured ? runtime : (localHttpService.getStatus() || runtime))
   })
 }
 

@@ -69,10 +69,10 @@ test('current handoff and architecture describe real repository ownership', () =
 test('machine context paths, route snapshot, and scripts match the checkout', () => {
   const context = readJson('docs/project-context.json')
   assert.equal(context.schemaVersion, 2)
-  assert.equal(context.reviewedSource.commit, '75b0e301287096f45bbe26ea5299f728f46f6b4b')
+  assert.equal(context.reviewedSource.commit, '3dbc70f2dade516c2c97968c2ebc05373126e1f4')
   assert.ok(Array.isArray(context.currentFacts) && context.currentFacts.length > 0)
   assert.match(context.currentFacts.join('\n'), /PetService.*single source of truth/i)
-  assert.match(context.currentFacts.join('\n'), /does not pass the sessionSecret required by resident Backend hosts/i)
+  assert.match(context.currentFacts.join('\n'), /Shell-owned SecretService credential passed to the remote connector/i)
   assert.match(context.currentFacts.join('\n'), /Creator dashboard retry requests.*propagate client cancellation through the HTTP\/service bridge/i)
   assert.match(context.currentFacts.join('\n'), /retired gz-cvm alias/i)
 
@@ -98,6 +98,7 @@ test('active work queue contains only unresolved target or conditional acceptanc
   assert.match(todo, /If the demo claims live Telegram, QQ, or WeCom behavior/i)
   assert.match(todo, /Creator dashboard retries and Shell retry-action, retry-identity, and accept-identity now propagate client cancellation/)
   assert.match(todo, /Make remote Desktop-to-resident-Backend session authentication executable/)
+  assert.match(todo, /Shell stores the resident host credential in SecretService, using Electron `safeStorage` when available/i)
   assert.match(todo, /retired `gz-cvm` SSH alias/i)
   assert.match(todo, /Add further items only when.*reproducible gap/i)
 })
@@ -109,7 +110,7 @@ test('deployment authority distinguishes host readiness from remote Shell attach
   assert.match(current, /app default is still `gz-cvm`/i)
   assert.match(current, /do not prove that the Desktop Shell can attach a session/i)
   assert.match(current, /OPENPET_HOST_SESSION_TOKEN/)
-  assert.match(current, /sessionSecret/)
+  assert.match(current, /Shell-owned SecretService/)
 })
 
 test('current release checklist does not revive obsolete signing gates', () => {

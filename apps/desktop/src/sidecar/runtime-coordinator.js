@@ -3,6 +3,7 @@
 const { spawnSidecar: defaultSpawnSidecar, stopSidecar: defaultStopSidecar } = require("./spawn")
 const { createMessageHandler: defaultCreateMessageHandler } = require("./message-handler")
 const { connectRemoteBackend: defaultConnectRemoteBackend } = require("./remote-backend")
+const { REMOTE_BACKEND_SESSION_SECRET_ID } = require("../services/secret-service")
 
 function safeLog(logger, level, message, fields) {
 	try {
@@ -176,6 +177,7 @@ function createSidecarRuntimeCoordinator(options = {}) {
 					])
 					remoteTransport = await connectRemoteBackend({
 						...remoteBackend,
+						sessionSecret: options.secretService?.getSecretValue?.(REMOTE_BACKEND_SESSION_SECRET_ID) || "",
 						providerKeys: initBody.providerKeys || {},
 						legacyToken: initBody.legacyToken || null,
 						localHttpConfig: initBody.localHttpConfig,

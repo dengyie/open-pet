@@ -270,13 +270,13 @@ describe("T22 SSE hook seams", () => {
 			__openpetSecretStorageSecurity: {
 				encryptionAvailable: false,
 				storage: "plaintext-0600",
-				warning: "safeStorage 不可用，Provider 密钥正以 0600 权限的明文文件保存。",
+				warning: "safeStorage 不可用，SecretService 中的密钥正以 0600 权限的明文文件保存。",
 			},
 		})
 		assert.deepEqual(JSON.parse(JSON.stringify(exposed.openpetBackend.getSecretStorageSecurity())), {
 			encryptionAvailable: false,
 			storage: "plaintext-0600",
-			warning: "safeStorage 不可用，Provider 密钥正以 0600 权限的明文文件保存。",
+			warning: "safeStorage 不可用，SecretService 中的密钥正以 0600 权限的明文文件保存。",
 		})
 		handlers["settings:changed"]({}, { systemCursorStatus: { supported: true, platform: "darwin", active: false, helperPid: 0 } })
 		assert.equal(exposed.openpetBackend.getSecretStorageSecurity().storage, "plaintext-0600")

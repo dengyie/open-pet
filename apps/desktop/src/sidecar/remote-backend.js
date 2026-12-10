@@ -42,7 +42,7 @@ async function fetchJson(fetchImpl, url, options = {}, timeoutMs = 5_000) {
 }
 
 async function connectRemoteBackend({
-	sshAlias = "gz-cvm",
+	sshAlias,
 	hostPort = DEFAULT_HOST_PORT,
 	bridgeRemotePort = DEFAULT_BRIDGE_REMOTE_PORT,
 	localBridgePort = DEFAULT_LOCAL_BRIDGE_PORT,

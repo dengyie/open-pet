@@ -27,6 +27,8 @@ export function useServicePane() {
     totalPages: 1
   })
   const [status, setStatus] = useState('')
+  const [remoteSessionSecretDraft, setRemoteSessionSecretDraft] = useState('')
+  const [clearRemoteSessionSecret, setClearRemoteSessionSecret] = useState(false)
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
   const logsLoadingRef = useRef(false)
@@ -106,13 +108,23 @@ export function useServicePane() {
       setStatus('')
     }
     try {
-      const nextStatus = mergeServiceStatus(serviceStatus, await api.saveServiceConfig(serviceStatus.config))
+      const nextStatus = mergeServiceStatus(serviceStatus, await api.saveServiceConfig({
+        ...serviceStatus.config,
+        ...(remoteSessionSecretDraft ? { remoteSessionSecret: remoteSessionSecretDraft } : {}),
+        ...(clearRemoteSessionSecret ? { clearRemoteSessionSecret: true } : {})
+      }))
       if (!mountedRef.current) return
       setServiceStatus(nextStatus)
+      setRemoteSessionSecretDraft('')
+      setClearRemoteSessionSecret(false)
       await loadLogsPage(logsPage.page)
       if (!mountedRef.current) return
       if (nextStatus.config.backendMode === 'remote') {
-        setStatus(`广州 Backend 已连接；远端 HTTP API ${nextStatus.runtime.enabled ? '已启动' : '已停止'}`)
+        if (nextStatus.runtime.backendConnectionStatus && nextStatus.runtime.backendConnectionStatus !== 'ready') {
+          setStatus('广州 Backend 未连接。请检查 SSH alias 与 Resident session token 后重试。')
+        } else {
+          setStatus(`广州 Backend 已连接；远端 HTTP API ${nextStatus.runtime.enabled ? '已启动' : '已停止'}`)
+        }
       } else {
         setStatus(nextStatus.runtime.enabled ? '本地服务已启动' : '本地服务已停止')
       }
@@ -263,7 +275,17 @@ export function useServicePane() {
     onPrevLogsPage: logsPage.page > 1 ? () => onLoadLogsPageAction(logsPage.page - 1) : undefined,
     onNextLogsPage: logsPage.page < logsPage.totalPages ? () => onLoadLogsPageAction(logsPage.page + 1) : undefined,
     onExportLogs,
-    onClearLogs
+    onClearLogs,
+    remoteSessionSecretDraft,
+    hasRemoteSessionSecret: Boolean(serviceStatus.config.hasRemoteSessionSecret),
+    onRemoteSessionSecretDraftChange: (value: string) => {
+      setRemoteSessionSecretDraft(value)
+      setClearRemoteSessionSecret(false)
+    },
+    onClearRemoteSessionSecret: () => {
+      setRemoteSessionSecretDraft('')
+      setClearRemoteSessionSecret(true)
+    }
   } satisfies ServicePaneProps
 
   return { loading, paneProps }

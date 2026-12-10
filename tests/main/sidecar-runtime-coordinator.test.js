@@ -118,6 +118,7 @@ test("starts the remote Backend transport and routes Shell replies through its a
 			unregister: (pid) => ledgerCalls.push(["unregister", pid]),
 		},
 		getInitBody: async () => ({ providerKeys: { "ai.default": "memory-only" }, localHttpConfig: { enabled: false }, appInfo: {} }),
+		secretService: { getSecretValue: (id) => id === "remote-backend.session" ? "resident-host-secret" : "" },
 		getRemoteBackend: () => ({ sshAlias: "gz-cvm", hostPort: 48330 }),
 		connectRemoteBackend: async (options) => {
 			connectorOptions = options
@@ -138,6 +139,7 @@ test("starts the remote Backend transport and routes Shell replies through its a
 	const backend = await coordinator.start()
 	assert.deepEqual(backend, { baseUrl: "http://127.0.0.1:48330/api/v1", sessionToken: "session-secret" })
 	assert.deepEqual(connectorOptions.providerKeys, { "ai.default": "memory-only" })
+	assert.equal(connectorOptions.sessionSecret, "resident-host-secret")
 	assert.deepEqual(ledgerCalls[0].slice(0, 2), ["register", 88])
 	assert.equal(typeof handlerOptions.send, "function")
 	    handlerOptions.send({ id: "shell-reply" })

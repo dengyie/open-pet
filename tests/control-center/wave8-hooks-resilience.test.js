@@ -168,6 +168,76 @@ describe('Wave 8-3A: Hook source contracts for mountedRef and re-entrancy guards
 })
 
 describe('Wave 8-3A: useServicePane resilience', () => {
+  it('preserves resident token drafts on failure and reports an unavailable host after a rejected reconnect', async () => {
+    const [defaults, errors] = await Promise.all([
+      import('../../apps/control-center/src/lib/defaults.ts'),
+      import('../../apps/control-center/src/lib/errors.ts'),
+    ])
+    const initialStatus = defaults.cloneServiceStatus(defaults.defaultServiceStatus)
+    initialStatus.config.backendMode = 'remote'
+    initialStatus.config.sshAlias = 'resident-host'
+    initialStatus.runtime.backendConnectionStatus = 'ready'
+    const configuredStatus = defaults.cloneServiceStatus(initialStatus)
+    configuredStatus.config.hasRemoteSessionSecret = true
+    configuredStatus.runtime.backendConnectionStatus = 'ready'
+    const rejectedStatus = defaults.cloneServiceStatus(initialStatus)
+    rejectedStatus.config.hasRemoteSessionSecret = false
+    rejectedStatus.runtime.backendConnectionStatus = 'degraded'
+    const savePayloads = []
+    let saveCall = 0
+    const api = {
+      getServiceStatus: async () => defaults.cloneServiceStatus(initialStatus),
+      getServiceLogs: async () => ({ entries: [], page: 1, pageSize: 50, total: 0, totalPages: 1 }),
+      saveServiceConfig: async (payload) => {
+        savePayloads.push(payload)
+        saveCall += 1
+        if (saveCall === 1) throw new Error('host unavailable')
+        return defaults.cloneServiceStatus(saveCall === 2 ? configuredStatus : rejectedStatus)
+      },
+      rotateServiceToken: async () => ({}),
+      revokeMcpSessions: async () => ({}),
+      exportServiceLogs: async () => '[]',
+      clearServiceLogs: async () => [],
+    }
+    const factory = compileHook('useServicePane.ts', 'useServicePane', [
+      'useEffect', 'useRef', 'useState', 'api',
+      'cloneServiceLogs', 'cloneServiceStatus', 'defaultServiceStatus',
+      'downloadTextFile', 'messageFromError',
+    ])
+    const harness = createHookHarness(factory, {
+      api,
+      cloneServiceLogs: defaults.cloneServiceLogs,
+      cloneServiceStatus: defaults.cloneServiceStatus,
+      defaultServiceStatus: defaults.defaultServiceStatus,
+      downloadTextFile: () => {},
+      messageFromError: errors.messageFromError,
+    })
+
+    harness.strictModeMount()
+    await settle()
+    harness.render()
+    harness.current.paneProps.onRemoteSessionSecretDraftChange('resident-secret')
+    harness.render()
+    await harness.current.paneProps.onSave()
+    harness.render()
+    assert.equal(harness.current.paneProps.remoteSessionSecretDraft, 'resident-secret')
+    assert.equal(harness.current.paneProps.status, 'host unavailable')
+
+    await harness.current.paneProps.onSave()
+    harness.render()
+    assert.equal(savePayloads[1].remoteSessionSecret, 'resident-secret')
+    assert.equal(harness.current.paneProps.remoteSessionSecretDraft, '')
+    assert.equal(harness.current.paneProps.hasRemoteSessionSecret, true)
+
+    harness.current.paneProps.onClearRemoteSessionSecret()
+    harness.render()
+    await harness.current.paneProps.onSave()
+    harness.render()
+    assert.equal(savePayloads[2].clearRemoteSessionSecret, true)
+    assert.equal(harness.current.paneProps.hasRemoteSessionSecret, false)
+    assert.equal(harness.current.paneProps.status, '广州 Backend 未连接。请检查 SSH alias 与 Resident session token 后重试。')
+  })
+
   it('survives React StrictMode double-mount, blocks concurrent mutations, releases refs on error, and skips state updates after unmount', async () => {
     const [defaults, errors] = await Promise.all([
       import('../../apps/control-center/src/lib/defaults.ts'),

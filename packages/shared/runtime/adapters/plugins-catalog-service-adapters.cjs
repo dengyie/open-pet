@@ -111,7 +111,8 @@ const createLocalHttpConfigView = (config = {}) => ({
     : /** @type {ServiceLogEntry[]} */ ([]),
   backendMode: config.backendMode === 'remote' ? 'remote' : 'local',
   sshAlias: typeof config.sshAlias === 'string' && config.sshAlias ? config.sshAlias : 'gz-cvm',
-  backendPort: toPort(config.backendPort || 48330)
+  backendPort: toPort(config.backendPort || 48330),
+  ...(Object.hasOwn(config, 'hasRemoteSessionSecret') ? { hasRemoteSessionSecret: Boolean(config.hasRemoteSessionSecret) } : {})
 })
 
 /**
@@ -122,6 +123,9 @@ const createLocalHttpRuntimeView = (runtime = {}) => ({
   enabled: Boolean(runtime.enabled),
   host: typeof runtime.host === 'string' && runtime.host ? runtime.host : DEFAULT_LOOPBACK_HOST,
   port: toPort(runtime.port),
+  ...(typeof runtime.backendConnectionStatus === 'string' && ['starting', 'ready', 'degraded', 'stopped'].includes(runtime.backendConnectionStatus)
+    ? { backendConnectionStatus: runtime.backendConnectionStatus }
+    : {}),
   mcp: {
     activeSessions: toPort(runtime.mcp?.activeSessions),
     sessionTtlMs: toPort(runtime.mcp?.sessionTtlMs)

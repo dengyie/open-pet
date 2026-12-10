@@ -1,7 +1,7 @@
 # OpenPet Handoff
 
-> Last updated: 2026-12-10
-> Source baseline: `75b0e301` (`main`, 2026-12-08)
+> Last updated: 2026-12-11
+> Source baseline: `3dbc70f2` (`main`, 2026-12-10)
 
 This page records the latest reviewed repository baseline. It is not a deployment receipt. The active work queue is [`TODO.md`](./TODO.md); exact platform observations live in [`release-evidence/README.md`](./release-evidence/README.md).
 
@@ -13,7 +13,7 @@ This page records the latest reviewed repository baseline. It is not a deploymen
 - `npm run check:channel-retirement` reports 59 current channels, 103 retired historical channels, 53 direct registrations, 6 event-only, 41 keep, 6 cutover, 12 blocked, and 0 dead.
 - The latest archived Windows x64 unpacked runtime smoke is 11/14, with three picker-linked checks still pending or blocked. Four packaged runner archives are present; plugin cleanup evidence has 3/8 exit-confirmed checks and requires the remaining manual observations. See [`TODO.md`](./TODO.md).
 - The December Windows signature check establishes Authenticode integrity for that ephemeral self-signed artifact only. It does not establish SmartScreen reputation, publisher trust, or release readiness. The macOS packaged runtime evidence is older than the December refactor and must not be presented as verification of this source baseline.
-- Creator retry-action, retry-identity, and accept-identity now preserve cancellation through the dashboard HTTP request, Shell workflow, Creator bridge, and plugin command runner; focused regressions verify command termination and no post-cancel success mutation. Resident-host session authentication is still not wired through the Desktop coordinator; its handshake implementation and evidence remain in [`TODO.md`](./TODO.md). This integration gap is not covered by the archived host-ready or packaged-runner results.
+- Creator retry-action, retry-identity, and accept-identity now preserve cancellation through the dashboard HTTP request, Shell workflow, Creator bridge, and plugin command runner; focused regressions verify command termination and no post-cancel success mutation. Resident-host session authentication now uses a Shell-owned SecretService credential, coordinator injection, and the connector's Bearer handshake. Focused regressions cover accepted and rejected credentials; a fresh packaged Desktop attach acceptance is still open in [`TODO.md`](./TODO.md). This evidence gap is not covered by archived host-ready or packaged-runner results.
 - The application still defaults the remote SSH alias to retired `gz-cvm`. Set the current alias explicitly in Service settings until the default is corrected; see [`deployment/openpet-mesh-backend.md`](./deployment/openpet-mesh-backend.md).
 
 ## Architecture Boundaries

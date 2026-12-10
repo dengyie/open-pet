@@ -625,6 +625,7 @@ const createOpenPetRuntime = ({
     pluginInstallService: pluginServices.pluginInstallService,
     pluginGithubImportService: pluginServices.pluginGithubImportService,
     localHttpService,
+    secretService,
     actionService,
     actionImportService,
     cursorAssetService,
