@@ -1,7 +1,7 @@
 // Workflow operation with explicit service dependencies.
 const createAcceptCreatorIdentity = dependencies => {
   const { CREATOR_STUDIO_ACCEPT_IDENTITY_COMMAND_ID, CREATOR_STUDIO_PLUGIN_ID, SAFE_ID_PATTERN, assertPluginReady, createRunView, createUniqueTextList, createWorkflowResult, getCommandMessage, getCreatorStudioRun, isSafePathSegment, isSafeRunId, normalizeText, pluginService, readWorkflowDiagnostics, runExclusively, startProgressPolling, updateWorkflowProgress } = dependencies
-  return async ({ runId, candidateId, sha256, qualityOverride = false, acknowledgedWarningCodes = [] } = {}) => {
+  return async ({ runId, candidateId, sha256, qualityOverride = false, acknowledgedWarningCodes = [], signal } = {}) => {
     const normalizedRunId = normalizeText(runId)
     const normalizedCandidateId = normalizeText(candidateId)
     const normalizedSha256 = normalizeText(sha256).toLowerCase()
@@ -24,7 +24,8 @@ const createAcceptCreatorIdentity = dependencies => {
     }
     return runExclusively({
       mode: 'full-pet',
-      message: `正在接受身份候选 ${normalizedCandidateId} 并生成动作`
+      message: `正在接受身份候选 ${normalizedCandidateId} 并生成动作`,
+      signal
     }, async () => {
       assertPluginReady()
       const pluginDataDir = pluginService.getPluginCreatorDataDir(CREATOR_STUDIO_PLUGIN_ID)
@@ -42,7 +43,8 @@ const createAcceptCreatorIdentity = dependencies => {
           candidateId: normalizedCandidateId,
           sha256: normalizedSha256,
           ...(qualityOverride === true ? { qualityOverride: true, acknowledgedWarningCodes: normalizedWarningCodes } : {})
-        }
+        },
+        { signal }
       )
       const run = getCreatorStudioRun(commandResult)
       if (!run?.runId) throw new Error('Creator Studio identity acceptance did not return a run')

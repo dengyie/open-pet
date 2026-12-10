@@ -429,7 +429,7 @@ const createPluginBridgeHandlerImplementations = ({
         })
       }
     },
-    creatorRepair: async (plugin, serviceId, { command, runId, actionId } = {}) => {
+    creatorRepair: async (plugin, serviceId, { command, runId, actionId } = {}, { signal = null } = {}) => {
       if (plugin.manifest.id !== CREATOR_STUDIO_PLUGIN_ID || serviceId !== 'studio') {
         throw new Error(`Plugin ${plugin.manifest.id} does not have Creator Studio repair ownership`)
       }
@@ -438,8 +438,10 @@ const createPluginBridgeHandlerImplementations = ({
       if (command === 'retry-action' && (typeof actionId !== 'string' || !/^[a-z][a-z-]*$/.test(actionId))) {
         throw new Error('Invalid Creator repair action id')
       }
+      signal?.throwIfAborted()
       await getHatchPetAgentService()?.renewBudgetWindow?.({ runId, reason: command, force: true })
-      const { result } = await runCommand(plugin.manifest.id, command, { runId, ...(command === 'retry-action' ? { actionId } : {}) })
+      signal?.throwIfAborted()
+      const { result } = await runCommand(plugin.manifest.id, command, { runId, ...(command === 'retry-action' ? { actionId } : {}) }, { signal })
       return { ok: true, result }
     },
     aiChat: async (plugin, serviceId, payload = {}, { signal = null } = {}) => {

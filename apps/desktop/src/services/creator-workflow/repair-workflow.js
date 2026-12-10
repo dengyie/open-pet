@@ -1,7 +1,7 @@
 // Workflow operation with explicit service dependencies.
 const createRunRepairWorkflow = dependencies => {
   const { CREATOR_STUDIO_PLUGIN_ID, CREATOR_STUDIO_RETRY_ACTION_COMMAND_ID, CREATOR_STUDIO_RETRY_IDENTITY_COMMAND_ID, assertPluginReady, createRunView, createWorkflowResult, getCommandMessage, getCreatorStudioRun, hatchPetAgentService, isSafePathSegment, isSafeRunId, normalizeText, pluginService, readBasicActionCoverage, readWorkflowDiagnostics, resolveOfficialActionCoverage, runExclusively, startProgressPolling, updateWorkflowProgress } = dependencies
-  return async ({ runId, actionId = '', retainedCandidateId = '', commandId, label }) => {
+  return async ({ runId, actionId = '', retainedCandidateId = '', commandId, label, signal }) => {
     const normalizedRunId = normalizeText(runId)
     const normalizedActionId = normalizeText(actionId)
     if (!normalizedRunId) {
@@ -34,18 +34,20 @@ const createRunRepairWorkflow = dependencies => {
     }
     return runExclusively({
       mode: 'full-pet',
-      message: label
+      message: label,
+      signal
     }, async () => {
       assertPluginReady()
       const pluginDataDir = pluginService.getPluginCreatorDataDir(CREATOR_STUDIO_PLUGIN_ID)
       updateWorkflowProgress({ runId: normalizedRunId, commandId, message: label })
       startProgressPolling()
       await hatchPetAgentService?.renewBudgetWindow?.({ runId: normalizedRunId, reason: commandId, force: true })
+      signal?.throwIfAborted()
       const commandResult = await pluginService.runCommand(CREATOR_STUDIO_PLUGIN_ID, commandId, {
         runId: normalizedRunId,
         ...(normalizedActionId ? { actionId: normalizedActionId } : {}),
         ...(retainedCandidateId ? { retainedCandidateId } : {})
-      })
+      }, { signal })
       const run = getCreatorStudioRun(commandResult)
       if (!run?.runId) throw new Error('Creator Studio repair did not return a run')
       const coverage = readBasicActionCoverage({ pluginDataDir, runId: run.runId })

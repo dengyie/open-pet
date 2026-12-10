@@ -42,7 +42,7 @@
     "Local HTTP and MCP are loopback-only and disabled by default; extensions receive bounded declared capabilities.",
     "Common provider presets such as OpenRouter and Together are endpoint templates; only the OpenPet 8317 gateway preset is tied to archived smoke evidence.",
     "The current remote Desktop connector does not pass the sessionSecret required by resident Backend hosts; successful host health checks do not prove Shell attachment.",
-    "Creator retry-action, retry-identity, and accept-identity currently drop the request AbortSignal, so cancellation is not propagated through command execution.",
+    "Creator dashboard retry requests and Shell retry-action, retry-identity, and accept-identity propagate client cancellation through the HTTP/service bridge, runExclusively, the Creator command bridge, and the plugin command runner; focused regressions verify process termination and no post-cancel success mutation.",
     "Remote SSH settings still default to the retired gz-cvm alias; users must configure a live SSH alias manually."
   ],
   "apiSnapshot": {

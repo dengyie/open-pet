@@ -73,7 +73,7 @@ test('machine context paths, route snapshot, and scripts match the checkout', ()
   assert.ok(Array.isArray(context.currentFacts) && context.currentFacts.length > 0)
   assert.match(context.currentFacts.join('\n'), /PetService.*single source of truth/i)
   assert.match(context.currentFacts.join('\n'), /does not pass the sessionSecret required by resident Backend hosts/i)
-  assert.match(context.currentFacts.join('\n'), /currently drop the request AbortSignal/i)
+  assert.match(context.currentFacts.join('\n'), /Creator dashboard retry requests.*propagate client cancellation through the HTTP\/service bridge/i)
   assert.match(context.currentFacts.join('\n'), /retired gz-cvm alias/i)
 
   for (const sourcePath of Object.values(context.architecture)) {
@@ -96,7 +96,7 @@ test('active work queue contains only unresolved target or conditional acceptanc
   assert.match(todo, /three picker-linked checks/i)
   assert.match(todo, /remaining manual observations.*plugin-cleanup/i)
   assert.match(todo, /If the demo claims live Telegram, QQ, or WeCom behavior/i)
-  assert.match(todo, /Restore cancellation propagation for Creator/)
+  assert.match(todo, /Creator dashboard retries and Shell retry-action, retry-identity, and accept-identity now propagate client cancellation/)
   assert.match(todo, /Make remote Desktop-to-resident-Backend session authentication executable/)
   assert.match(todo, /retired `gz-cvm` SSH alias/i)
   assert.match(todo, /Add further items only when.*reproducible gap/i)

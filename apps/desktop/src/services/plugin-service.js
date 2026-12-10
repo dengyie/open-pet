@@ -465,12 +465,12 @@ const createPluginService = ({
 
   const createPluginServiceBridgeHandlers = (plugin, serviceId) => ({
     ...createPluginPetBridgeHandlers(plugin, `service:${serviceId}`),
-    creatorRepair: async (payload = {}) => {
+    creatorRepair: async (payload = {}, options = {}) => {
       if (plugin.manifest.id !== CREATOR_STUDIO_PLUGIN_ID || serviceId !== 'studio') {
         throw new Error(`Plugin ${plugin.manifest.id} does not have Creator Studio repair ownership`)
       }
       assertPermission(plugin.manifest, 'model:image-generate')
-      return bridgeImpl.creatorRepair(plugin, serviceId, payload)
+      return bridgeImpl.creatorRepair(plugin, serviceId, payload, options)
     },
     aiChat: async (payload = {}, options = {}) => {
       assertPermission(plugin.manifest, 'ai:chat')

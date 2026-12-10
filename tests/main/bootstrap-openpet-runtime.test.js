@@ -43,6 +43,7 @@ const checkBootstrapRuntime = async (homeEnabled) => {
   const saveSettingsCalls = []
   const persistenceRequests = []
   const fetchCalls = []
+  const creatorOperationCalls = []
   let creatorNativeApproved = false
   let creatorRevocations = 0
   let creatorEnabled = true
@@ -201,6 +202,9 @@ const checkBootstrapRuntime = async (homeEnabled) => {
         id: 'creator-workflow',
         getState: async () => ({ ok: true, marker: 'state' }),
         deleteReference: async (payload) => ({ ok: true, marker: 'deleted', payload }),
+        retryFullPetAction: async (payload) => { creatorOperationCalls.push({ operation: 'retry-action', payload }); return { ok: true } },
+        retryFullPetIdentity: async (payload) => { creatorOperationCalls.push({ operation: 'retry-identity', payload }); return { ok: true } },
+        acceptCreatorIdentity: async (payload) => { creatorOperationCalls.push({ operation: 'accept-identity', payload }); return { ok: true } },
         runWorkflow: async (payload) => ({ ok: true, marker: 'workflow', payload }),
         bindReference: async (payload) => ({ ok: true, marker: 'bound', payload })
       }),
@@ -313,6 +317,18 @@ const checkBootstrapRuntime = async (homeEnabled) => {
     payload: { runId: 'run-1' }
   })
   assert.equal(evaluationSignal, signal)
+  for (const [operation, payload] of [
+    ['retry-action', { runId: 'run-1', actionId: 'waving' }],
+    ['retry-identity', { runId: 'run-1' }],
+    ['accept-identity', { runId: 'run-1', candidateId: 'canonical-1', sha256: 'a'.repeat(64) }]
+  ]) {
+    await coordinatorDependencies.onCreatorRequest({ operation, payload }, { signal })
+  }
+  assert.deepEqual(creatorOperationCalls, [
+    { operation: 'retry-action', payload: { runId: 'run-1', actionId: 'waving', retainedCandidateId: undefined, signal } },
+    { operation: 'retry-identity', payload: { runId: 'run-1', signal } },
+    { operation: 'accept-identity', payload: { runId: 'run-1', candidateId: 'canonical-1', sha256: 'a'.repeat(64), signal } }
+  ])
   assert.deepEqual(await coordinatorDependencies.onCatalogRequest({ operation: 'listCatalog' }), {
     schemaVersion: 1,
     updatedAt: '',

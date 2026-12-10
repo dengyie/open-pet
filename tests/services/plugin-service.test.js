@@ -4808,6 +4808,7 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   const serviceChild = createFakeServiceProcess()
   const commandChild = createFakeServiceProcess({ pid: 4322 })
   const identityChild = createFakeServiceProcess({ pid: 4323 })
+  const cancelledCommandChild = createFakeServiceProcess({ pid: 4324 })
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-studio-repair-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const renewals = []
@@ -4820,6 +4821,8 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   let repairToken = ''
   const command = Promise.withResolvers()
   const identityCommand = Promise.withResolvers()
+  const cancelledCommandStarted = Promise.withResolvers()
+  let retryActionStarts = 0
   const service = createPluginService({
     settingsService: createSettingsService({ plugins: { enabled: { [pluginId]: true } } }),
     petService: createBridgeAwarePetService(),
@@ -4843,10 +4846,15 @@ test('Creator Studio dashboard retries through its service bridge and the host c
       evaluateSprite: async (input) => { evaluations.push(input); return { gate: { ok: true } } }
     },
     spawnServiceProcess: (_file, _args, { env }) => { serviceEnv = env; return serviceChild },
+    signalServiceProcessTree: () => false,
     spawnCommandProcess: (file, args, { env }) => {
       if (args.some((arg) => arg.endsWith('commands/retry-identity.js'))) {
         identityCommand.resolve()
         return identityChild
+      }
+      if (args.some((arg) => arg.endsWith('commands/retry-action.js')) && ++retryActionStarts > 1) {
+        cancelledCommandStarted.resolve()
+        return cancelledCommandChild
       }
       command.resolve({ file, args, env })
       return commandChild
@@ -4869,9 +4877,10 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   await new Promise((resolve) => dashboard.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise((resolve) => dashboard.close(resolve)))
   const run = { runId: 'retained-run', status: 'ready_for_review', input: {} }
-  const retry = (operation, token) => fetch(`http://127.0.0.1:${dashboard.address().port}/api/runs/${run.runId}/${operation}/retry`, {
+  const retry = (operation, token, options = {}) => fetch(`http://127.0.0.1:${dashboard.address().port}/api/runs/${run.runId}/${operation}/retry`, {
     method: 'POST',
     body: '{}',
+    signal: options.signal,
     headers: {
       'content-type': 'application/json',
       ...(token ? { 'x-openpet-creator-studio-repair-token': token } : {})
@@ -4959,6 +4968,17 @@ test('Creator Studio dashboard retries through its service bridge and the host c
   assert.equal(evaluatorRetries.length, 1)
   assert.equal(identityResponse.status, 200, identityBody.error)
   assert.deepEqual(identityBody.repair, identityRepair)
+
+  const cancelController = new AbortController()
+  const cancelledRequest = retry('actions/jumping', updatedCredential, { signal: cancelController.signal })
+  await Promise.race([cancelledCommandStarted.promise, cancelledRequest.then(async (response) => {
+    throw new Error(`Dashboard repair ended before cancellation test command started: ${response.status} ${await response.clone().text()}`)
+  })])
+  const cancellationReason = new Error('user cancelled dashboard repair')
+  cancelController.abort(cancellationReason)
+  await assert.rejects(cancelledRequest, (error) => error === cancellationReason || error?.name === 'AbortError')
+  await waitFor(() => cancelledCommandChild.killCalls.length === 1)
+  assert.deepEqual(cancelledCommandChild.killCalls, ['SIGTERM'])
 })
 
 test('exhausted video-mode running-right retry cannot spend a paid image call on its start frame', async (t) => {

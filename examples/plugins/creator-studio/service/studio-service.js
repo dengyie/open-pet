@@ -144,7 +144,7 @@ const getFullPetVisualReviewPreviewPath = ({ dataDir, run, actionId }) => {
   })
 }
 
-const handlePost = async ({ request, response, dataDir, url }) => {
+const handlePost = async ({ request, response, dataDir, url, signal }) => {
   try {
     const retryActionMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/actions\/([^/]+)\/retry$/)
     const retryIdentityMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/identity\/retry$/)
@@ -159,7 +159,7 @@ const handlePost = async ({ request, response, dataDir, url }) => {
       const payload = retryActionMatch
         ? { command: 'retry-action', runId, actionId: decodeURIComponent(retryActionMatch[2]) }
         : { command: 'retry-identity', runId }
-      const { result: output } = await callBridge('/creator/repair', payload, { repairToken })
+      const { result: output } = await callBridge('/creator/repair', payload, { repairToken, signal })
       sendJson(response, 200, {
         ok: true,
         run: createPublicRun({ dataDir, run: output.run }),
@@ -366,6 +366,24 @@ const handlePost = async ({ request, response, dataDir, url }) => {
 }
 
 const createCreatorStudioServer = ({ dataDir, dashboardPath }) => http.createServer(async (request, response) => {
+  const controller = new AbortController()
+  const abort = () => {
+    if (!controller.signal.aborted) controller.abort(new Error('Creator Studio client disconnected'))
+  }
+  const cleanup = () => {
+    request.off('aborted', abort)
+    response.off('close', close)
+    response.off('finish', cleanup)
+    request.socket?.off('close', close)
+  }
+  const close = () => {
+    if (!response.writableEnded) abort()
+    cleanup()
+  }
+  request.once('aborted', abort)
+  response.once('close', close)
+  response.once('finish', cleanup)
+  request.socket?.once('close', close)
   const validation = validateLoopbackRequest(request)
   if (!validation.ok) {
     sendJson(response, validation.statusCode, { ok: false, error: validation.error })
@@ -377,7 +395,7 @@ const createCreatorStudioServer = ({ dataDir, dashboardPath }) => http.createSer
     return
   }
   if (method === 'POST') {
-    if (await handlePost({ request, response, dataDir, url })) return
+    if (await handlePost({ request, response, dataDir, url, signal: controller.signal })) return
   }
   if (method !== 'GET' && method !== 'HEAD') {
     sendJson(response, url.pathname.startsWith('/api/') ? 404 : 405, {

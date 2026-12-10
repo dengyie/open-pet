@@ -15,10 +15,9 @@ These tasks validate only flows included in the demo. Self-managed signing prove
 
 ## P1: Runtime Integration Gaps
 
-- [ ] Restore cancellation propagation for Creator `retry-action`, `retry-identity`, and `accept-identity`. Pass the Shell request `AbortSignal` through the workflow service, `runExclusively`, and `pluginService.runCommand`; add a regression proving cancellation terminates the command/provider work and prevents post-cancel run mutation.
 - [ ] Make remote Desktop-to-resident-Backend session authentication executable. The resident host requires `OPENPET_HOST_SESSION_TOKEN`, while the current Desktop coordinator passes only SSH alias and port and the connector receives no `sessionSecret`; host health or HTTPS checks do not prove a Shell can attach. Define Shell-owned secret storage/injection, pass the secret to the connector, and test the real coordinator-to-host handshake for both accepted and rejected credentials.
 
-These are source-confirmed gaps in the reviewed baseline, not completed Wave 5–10 acceptance items. Keep this section until implementation and regression evidence are reviewed.
+Creator dashboard retries and Shell retry-action, retry-identity, and accept-identity now propagate client cancellation through the HTTP/service bridge, `runExclusively`, the Creator command bridge, and the plugin command runner. Focused regressions cover process termination and prevention of post-cancel success mutation; implementation and verification details are in the [Creator cancellation plan](./superpowers/plans/2026-12-10-creator-cancellation-propagation.md). The remote session authentication item remains a source-confirmed gap and stays open until implementation and handshake evidence are reviewed.
 
 ## P2: Conditional Product Evidence
 

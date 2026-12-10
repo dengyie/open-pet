@@ -3059,6 +3059,80 @@ test('creator workflow accepts a warned canonical identity through an exact hash
   }])
 })
 
+for (const [operation, invoke] of [
+  ['retry-action', (service, signal, runId) => service.retryFullPetAction({ runId, actionId: 'waving', signal })],
+  ['retry-identity', (service, signal, runId) => service.retryFullPetIdentity({ runId, signal })],
+  ['accept-identity', (service, signal, runId) => service.acceptCreatorIdentity({
+    runId,
+    candidateId: 'canonical-1',
+    sha256: 'a'.repeat(64),
+    signal
+  })]
+]) {
+  test(`Creator ${operation} cancellation reaches the command and prevents success mutation`, async (t) => {
+    const pluginDataDir = fs.mkdtempSync(path.join(os.tmpdir(), `openpet-creator-${operation}-cancel-`))
+    t.after(() => fs.rmSync(pluginDataDir, { recursive: true, force: true }))
+    const runId = `run-${operation}-cancel`
+    const runDir = path.join(pluginDataDir, 'runs', runId)
+    fs.mkdirSync(runDir, { recursive: true })
+    fs.writeFileSync(path.join(runDir, 'run.json'), `${JSON.stringify({
+      runId,
+      status: 'generating',
+      currentStep: 'generate',
+      generationLease: {
+        commandId: operation,
+        leaseId: 'cancel-test-lease',
+        startedAt: new Date().toISOString(),
+        heartbeatAt: new Date().toISOString()
+      }
+    })}\n`)
+    const controller = new AbortController()
+    let commandSignal = null
+    let commandStarted
+    const started = new Promise((resolve) => { commandStarted = resolve })
+    const service = createCreatorWorkflowService({
+      pluginService: {
+        listPlugins: () => [createPluginView({ commands: [{ id: operation }] })],
+        getPluginCreatorDataDir: () => pluginDataDir,
+        runCommand: async (_pluginId, commandId, payload, options = {}) => {
+          assert.equal(commandId, operation)
+          assert.equal(payload.runId, runId)
+          commandSignal = options.signal
+          assert.equal(commandSignal, controller.signal)
+          commandStarted()
+          return new Promise((_resolve, reject) => {
+            commandSignal.addEventListener('abort', () => reject(commandSignal.reason), { once: true })
+          })
+        }
+      },
+      imageGenerationModelService: {
+        checkHealth: async () => ({ ok: true }),
+        getConfig: () => ({ provider: 'openai-compatible', model: 'gpt-image-2' })
+      },
+      actionService: {
+        getConfig: () => ({ actions: [] }),
+        acceptTriggerProposalItem: () => ({})
+      },
+      creatorReferenceService: {
+        getReference: () => null,
+        bindReference: async () => ({}),
+        copyReferenceIntoRun: () => ({})
+      }
+    })
+
+    const work = invoke(service, controller.signal, runId)
+    await started
+    controller.abort(new Error(`cancel ${operation}`))
+    const result = await work
+
+    assert.equal(commandSignal, controller.signal)
+    assert.equal(result.state, 'cancelled')
+    assert.equal(result.run?.state, 'cancelled')
+    assert.notEqual(result.run?.state, 'review-required')
+    assert.equal(readRun({ dataDir: pluginDataDir, runId }).status, 'cancelled')
+  })
+}
+
 for (const [commandId, execute] of [
   ['accept-identity', (service, runId) => service.acceptCreatorIdentity({
     runId, candidateId: 'canonical-1', sha256: 'a'.repeat(64)

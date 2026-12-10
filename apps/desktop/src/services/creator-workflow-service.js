@@ -408,10 +408,11 @@ const createCreatorWorkflowService = ({
     updateWorkflowProgress
   })
 
-  const retryFullPetAction = ({ runId, actionId, retainedCandidateId }) => runRepairWorkflow({
+  const retryFullPetAction = ({ runId, actionId, retainedCandidateId, signal }) => runRepairWorkflow({
     runId,
     actionId,
     retainedCandidateId,
+    signal,
     commandId: CREATOR_STUDIO_RETRY_ACTION_COMMAND_ID,
     label: `正在修复动作 ${normalizeText(actionId)}`
   })
