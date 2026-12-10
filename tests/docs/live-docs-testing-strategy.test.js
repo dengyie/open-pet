@@ -8,7 +8,7 @@ const repoRoot = path.resolve(__dirname, '../..')
 const readText = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf-8')
 const readJson = (relativePath) => JSON.parse(readText(relativePath))
 
-test('testing strategy keeps test:tools aligned with the live-doc truth suite', () => {
+test('testing strategy keeps test:tools aligned with current documentation governance', () => {
   const packageJson = readJson('package.json')
   const testingStrategy = readText('docs/testing-strategy.md')
 
@@ -24,7 +24,8 @@ test('testing strategy keeps test:tools aligned with the live-doc truth suite', 
   )
   assert.match(
     testingStrategy,
-    /active backlog|archived release blocker wording|smoke evidence entrypoints|current archive paths aligned with the current repository facts|older closure snapshots/i,
-    'docs/testing-strategy.md should describe what the docs truth suite protects'
+    /current documentation authority, source paths,[\s\S]*work-queue uniqueness,[\s\S]*evidence-scope checks/i,
+    'docs/testing-strategy.md should describe the current documentation contracts'
   )
+  assert.match(testingStrategy, /Historical\s+snapshot wording is not treated as a current-fact contract/i)
 })

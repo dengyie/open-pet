@@ -1,5 +1,7 @@
 # OpenPet Current Migration Development Plan
 
+> Historical migration plan. The Shell/Backend structure has since changed through Waves 5–10; use [`../../jishuwendang.md`](../../jishuwendang.md) for current architecture and [`../../TODO.md`](../../TODO.md) for open work.
+
 > **For agentic workers:** Execute this plan task by task with a focused test cycle after each task.
 
 **Goal:** Continue the Shell/Backend migration without treating target API rows, stale IPC paths, or historical snapshots as shipped behavior.

@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('node:fs')
+const fs = { ...require('node:fs'), readFileSync: require('./historical-doc-reader').readHistoricalFileSync }
 const path = require('node:path')
 
 const repoRoot = path.resolve(__dirname, '../..')

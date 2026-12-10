@@ -1,5 +1,7 @@
 # OpenPet Current TODO Architecture
 
+> Historical planning snapshot. Superseded on 2026-12-10. [`TODO.md`](./TODO.md) is the only active work queue; current runtime ownership is in [`jishuwendang.md`](./jishuwendang.md).
+
 > Date: 2026-10-09
 > Baseline: current migration snapshot; see [`TODO.md`](./TODO.md) and [`superpowers/plans/2026-10-04-openpet-development-plan.md`](./superpowers/plans/2026-10-04-openpet-development-plan.md) for active work and executable verification
 > Status: architecture reference; the active work queue is [`TODO.md`](./TODO.md)

@@ -1,8 +1,8 @@
 # Pet Character And Action Generation
 
-> Updated: 2026-11-20
-> Owner: `codex/dev8`
-> Status: progressive default-idle and single-action continuation implemented; independent Provider and visual verification pending
+> Last updated: 2026-12-10
+> Source baseline: `75b0e301` (`main`, 2026-12-08)
+> Status: current implementation contract; target-platform and human art acceptance remain separate from code-level verification
 
 The 2026-11-20 [package repair layering plan](superpowers/plans/2026-11-20-package-repair-layering.md) records the shared bounded final-package repair boundary and its lease, checkpoint and directional mirror guarantees.
 
@@ -47,7 +47,7 @@ Automatic selection requires both fields. A human may select `technicalEligible=
 
 Official output requires a source-faithful canonical character and a structurally complete set of action rows. Image-generated Provider rows retain `row-real` and their configured action and package review gates. Video-generated rows use `video-direct-use`; they retain source/task/path/hash and runtime conversion integrity, while video-art appearance and motion do not receive a quality verdict. Registered canonical rigs may use `approved-rig` only with source, driver, manifest and runtime-pixel integrity plus the configured technical and visual gates. Copied idle frames, unregistered transforms and research probe assets remain preview fallbacks.
 
-This branch does not claim `production-art-ready`. Real Provider requests, visual inspection, optional identity-checkpoint rehearsal, GIF/contact-sheet/atlas review, and final import/activation checks belong to the independent test task.
+This implementation contract does not claim `production-art-ready`. Real Provider requests, visual inspection, optional identity-checkpoint rehearsal, GIF/contact-sheet/atlas review, and final import/activation checks must be verified independently for the relevant target build.
 
 Optional action generation conditions new videos on the default idle checkpoint after checking its plan, identity, scale, processor and quality-profile bindings and its frame hash. Initial idle still uses the canonical; paid-task recovery preserves its original first frame. Native exports use the actual displayed idle anchor at both boundaries of each non-idle action, with alpha-correct blends limited to 180ms or one quarter of the clip and a shared idle body height. Frame count, total duration and middle performance are retained. Mirrored left running retains the original orientation of asymmetric idle markings. These are conversion and playback rules, without a video visual quality gate. Clips shorter than five frames retain their original boundaries. Image-only or mixed-source exports retain the compatibility renderer and do not gain native-video boundary blending.
 

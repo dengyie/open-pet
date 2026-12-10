@@ -5,7 +5,7 @@ Agent Awareness is a bundled OpenPet runtime plugin that reflects local AI codin
 ## Documentation Guide
 
 - Start here for the full live program overview: [`../../../docs/agent-awareness-development-design.md`](../../../docs/agent-awareness-development-design.md)
-- Current executable Phase A plan: [`../../../docs/superpowers/plans/2026-07-05-agent-awareness-phase2-claudepet-parity-foundation.md`](../../../docs/superpowers/plans/2026-07-05-agent-awareness-phase2-claudepet-parity-foundation.md)
+- Historical Phase A implementation plan (work closed): [`../../../docs/superpowers/plans/2026-07-05-agent-awareness-phase2-claudepet-parity-foundation.md`](../../../docs/superpowers/plans/2026-07-05-agent-awareness-phase2-claudepet-parity-foundation.md)
 - ClaudePet parity expansion roadmap: [`../../../docs/superpowers/specs/2026-07-05-agent-awareness-claudepet-parity-design.md`](../../../docs/superpowers/specs/2026-07-05-agent-awareness-claudepet-parity-design.md)
 - Implementation reference: [`../../../docs/agent-awareness-plugin-design.md`](../../../docs/agent-awareness-plugin-design.md)
 - Real-session acceptance runbook: [`../../../docs/superpowers/specs/2026-07-03-agent-awareness-real-codex-acceptance-runbook.md`](../../../docs/superpowers/specs/2026-07-03-agent-awareness-real-codex-acceptance-runbook.md)

@@ -1,5 +1,7 @@
 # OpenPet Development Workflow
 
+> Last updated: 2026-12-10
+
 This is the canonical contributor workflow for OpenPet. Use
 [the project README](../README.md) for the product overview,
 [the documentation map](./README.md) for routing, and
@@ -11,8 +13,10 @@ Required local tools:
 
 - Node.js 22.12.0 or newer;
 - npm 9 or newer;
-- macOS for the currently validated packaged desktop and native system-cursor
-  paths.
+- Use the target operating system for packaged runtime and native-helper
+  acceptance. Current macOS and Windows evidence is summarized in
+  [`HANDOFF.md`](./HANDOFF.md); do not infer release readiness from a build
+  alone.
 
 Install dependencies once per worktree:
 
@@ -25,16 +29,22 @@ Common entrypoints:
 ~~~bash
 npm start
 npm run dev:control-center
+npm run dev:web-control
 npm run build:control-center
+npm run build:web-control
 npm run build:contracts
 npm run check:api-contract
 npm run check:channel-retirement
 npm run check:docs-drift
+npm run test:backend
+npm run test:web-control
+npm run test:resilience
 ~~~
 
-npm start builds the native cursor helper and Control Center before launching
-Electron. The Control Center development server listens on
-http://127.0.0.1:5173.
+npm start builds the platform native helpers and embedded Control Center before
+launching Electron. The Control Center development server listens on
+http://127.0.0.1:5173. Web Control has its own Vite config and build/test
+commands; it is not the embedded Electron UI.
 
 ## Protected Main And Worktree Isolation
 
@@ -51,9 +61,11 @@ git status --short --branch
 git worktree list --porcelain
 ~~~
 
-Stop before editing when the worktree is detached, is on main, has uncommitted
-changes of unknown ownership, or is not the intended isolated worktree. Do not
-clean, reset, remove, or repoint another contributor's branch or worktree.
+If the worktree is detached, is on main, or has uncommitted changes of unknown
+ownership, do not edit it. Use an isolated worktree on a named feature branch
+and leave those changes untouched. Do not clean, reset, remove, or repoint
+another contributor's branch or worktree. An unrelated dirty primary worktree
+does not block isolated work.
 
 Rebase a feature branch from inside its own worktree:
 
@@ -66,21 +78,25 @@ switch the protected primary worktree away from main.
 
 ## Architecture Entry Points
 
-- main.js assembles Electron lifecycle and injected services.
-- src/main/bootstrap/ owns service and runtime construction.
-- src/main/services/ contains active Shell/native services and migration-era services.
+- `apps/desktop/main.js` assembles Electron lifecycle and injected services.
+- `apps/desktop/src/services/bootstrap/` owns service and runtime construction.
+- `apps/desktop/src/services/` and `apps/desktop/src/native/` contain active
+  Shell/native services and migration-era services.
 - PetService is the single source of truth for pet state, actions, speech, and
   events.
-- src/main/ipc.js and src/main/ipc/ expose bounded renderer-facing adapters.
-- src/control-center/ contains the React + Vite configuration UI.
-- src/main/plugins/ and plugin services own extension validation, permissions,
-  process isolation, storage, and networking.
-- src/main/pet-pack/ owns pet-pack schema, loading, and import.
-- apps/desktop/src/sidecar/ owns Backend process lifecycle and reverse messages.
+- `apps/desktop/src/ipc/` and the preloads expose bounded renderer-facing APIs.
+- `apps/control-center/` contains the embedded React + Vite configuration UI;
+  `apps/web-control/` is the standalone browser client.
+- `apps/desktop/src/services/` and `services/backend/domains/plugins/` own
+  extension lifecycle across the Shell and Backend boundaries.
+- `apps/desktop/src/pet/pet-pack/` owns Shell-side pet-pack schema, loading, and
+  native import/export work.
+- `apps/desktop/src/sidecar/` owns Backend process lifecycle and reverse
+  messages.
 - services/backend/index.js owns Backend composition; its domains, routes, jobs,
   stores, events, and bridge must not be recreated in the renderer.
-- packages/contracts/ is the source for bridge, settings, Job, event, and response
-  contracts.
+- `packages/contracts/` is the source for bridge, settings, Job, event, and
+  response contracts; `packages/shared/runtime/` contains headless shared code.
 - scripts/ owns release evidence, maintenance, and package tooling.
 
 Preserve dependency direction: renderers call typed/preload APIs, IPC adapters
@@ -163,19 +179,22 @@ npm run check:channel-retirement
 npm run check:docs-drift
 ~~~
 
-`check:api-contract` currently reports `140 = 45 retained IPC + 95 migrated
-HTTP` and reconciles `117` registered REST routes against `119` documented
-target/implemented route rows. Run `npm run build:contracts` first. A missing
-`packages/contracts/dist` is a dependency/setup failure, not evidence that routes
-are unregistered.
+`check:api-contract` derives its counts from the contract package, route
+registrations, and [`refactor/03-api-contract.md`](./refactor/03-api-contract.md).
+On the reviewed 2026-12-08 baseline it reports 59 IPC constants, 139 registered
+REST routes, and 154 documented route rows. Run `npm run build:contracts`
+first. A missing `packages/contracts/dist` is a dependency/setup failure, not
+evidence that routes are unregistered.
 
 ## Area-Specific Workflows
 
 ### Core Runtime And Services
 
-Mirror source paths under tests/main/, tests/services/, tests/plugins/,
-tests/pet-pack/, or tests/shared/. Use npm run test:core during iteration and
-npm run test:core:all before merging a user-facing runtime change.
+Mirror source paths under `tests/main/`, `tests/services/`, `tests/plugins/`,
+`tests/pet-pack/`, or `tests/shared/`. Backend tests live in `tests/backend/`.
+Use `npm run test:core` during desktop runtime work and `npm run test:backend`
+for Backend domains, routes, Jobs, stores, and bridges. Run `npm run test:core:all`
+before merging a user-facing desktop runtime change.
 
 ### Control Center
 
@@ -194,10 +213,11 @@ lifecycle, and transaction boundaries.
 
 ### Pet Packs And Actions
 
-Do not restructure cat_anime/. Add manual action frames under
-cat_anime/flames/<action>/ and run npm run generate-sprites, or use the Control
-Center import flow. Pet-pack changes belong under src/main/pet-pack/, the
-pet-pack service, and mirrored tests.
+Do not restructure `cat_anime/`. Add manual action frames under
+`cat_anime/flames/<action>/` and run `npm run generate-sprites`, or use the
+Control Center import flow. Pet-pack changes belong under
+`apps/desktop/src/pet/pet-pack/`, its Shell service, Backend domain/routes when
+appropriate, and mirrored tests.
 
 ### Release And Evidence Tooling
 

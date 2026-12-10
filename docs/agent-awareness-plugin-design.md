@@ -1,6 +1,7 @@
 # OpenPet Agent Awareness Implementation Reference
 
-> Date: 2026-07-05
+> Date: 2026-12-10
+> Baseline: `main@75b0e301` (2026-12-08)
 > Scope: shipped implementation map for the bundled `openpet.agent-awareness` plugin
 
 This document is the maintainer-facing implementation companion for Agent Awareness. For product scope, current baseline, privacy boundary, and roadmap, start with [`docs/agent-awareness-development-design.md`](./agent-awareness-development-design.md).
@@ -36,18 +37,22 @@ examples/plugins/agent-awareness/
     doctor.js
     install-codex-hooks.js
     uninstall-codex-hooks.js
+  lib/
+    hook-mode.js
   service/
+    adapters/
+      codex-hook.js
+      codex-rollout-poller.js
+      codex.js
     agent-awareness-service.js
     bridge-client.js
     git-summary.js
     runtime-session.js
+    session-store-schema.js
     session-store.js
     state-mapper.js
+    usage-rollups.js
     usage-summary.js
-    adapters/
-      codex.js
-      codex-hook.js
-      codex-rollout-poller.js
   web/
     dashboard/
       index.html
@@ -99,12 +104,12 @@ Anything not exposed from `plugin.json` should not be treated as current product
 
 | Path | Responsibility |
 | --- | --- |
-| `src/main/bootstrap/create-plugin-services.js` | Includes Agent Awareness in bundled plugin sync. |
-| `src/main/services/bundled-plugin-sync-service.js` | Copies the bundled plugin into the user's plugin directory while preserving user plugins. |
-| `src/main/services/plugin-service.js` | Requires native execution approval before service start, owns explicit Codex-signal auto-start gating, and formats the reserved `X active · Y sessions · Z events` health note plus Agent Awareness-only health details for the real bundled service. |
-| `src/main/services/plugin-command-runner.js` | Applies command-output redaction rules used by Agent Awareness command responses. |
-| `src/control-center/src/hooks/usePluginsPane.ts` + `src/control-center/src/panes/PluginsPane.tsx` | Provide the first-class `查看 Codex 详情` Control Center entry, reuse the shared dashboard deep-link path, and render the compact Agent Awareness-native detail summary when reserved health details are available. |
-| `src/main/pet-bubble-chat-preload.js` + `src/main/pet-bubble-chat/renderer.js` | Provide the pet-side `Codex 详情` quick-open entry from Bubble Chat using the same bounded dashboard route. |
+| `apps/desktop/src/services/bootstrap/create-plugin-services.js` | Includes Agent Awareness in bundled plugin sync. |
+| `apps/desktop/src/services/bundled-plugin-sync-service.js` | Copies the bundled plugin into the user's plugin directory while preserving user plugins. |
+| `apps/desktop/src/services/plugin-service.js` | Requires native execution approval before service start, owns explicit Codex-signal auto-start gating, and formats the reserved `X active · Y sessions · Z events` health note plus Agent Awareness-only health details for the real bundled service. |
+| `apps/desktop/src/services/plugin-command-runner.js` | Applies command-output redaction rules used by Agent Awareness command responses. |
+| `apps/control-center/src/hooks/usePluginsPane.ts` + `apps/control-center/src/panes/PluginsPane.tsx` | Provide the first-class `查看 Codex 详情` Control Center entry, reuse the shared dashboard deep-link path, and render the compact Agent Awareness-native detail summary when reserved health details are available. |
+| `apps/desktop/src/windows/pet-bubble-chat-preload.js` + `apps/desktop/src/windows/pet-bubble-chat/renderer.js` | Provide the pet-side `Codex 详情` quick-open entry from Bubble Chat using the same bounded dashboard route. |
 | `package.json` | Preserves the runtime bundle inclusion and helper script entrypoints. |
 
 ## Non-Canonical Helper Paths

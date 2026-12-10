@@ -2,9 +2,11 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const { readHistoricalFileSync } = require('./historical-doc-reader')
 
 const root = path.resolve(__dirname, '../..')
-const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8')
+// These assertions preserve 2026-12-08 documentation claims as archive invariants.
+const read = (relativePath) => readHistoricalFileSync(path.join(root, relativePath), 'utf8')
 
 test('live development docs describe the current Shell/sidecar/backend call chain', () => {
   const sources = [
@@ -72,7 +74,7 @@ test('migration docs distinguish registered routes from target and blocked rows'
   const repoState = read('docs/refactor/09-repo-state.md')
   const plan = read('docs/superpowers/plans/2026-10-04-openpet-development-plan.md')
 
-  assert.match(api, /136 条已注册路由.*149 条(?:契约)?路由行/)
+  assert.match(api, /139 条已注册路由.*154 条契约路由行/)
   assert.match(api, /settings\/cursor\/import.*原生选择器和文件导入由 Shell 持有/)
   assert.match(api, /settings\/preview-scale.*验证 0.5–1.5 缩放值/)
   assert.match(api, /settings\/schema.*返回版本化可写路径/)

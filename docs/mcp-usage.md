@@ -1,6 +1,6 @@
 # OpenPet MCP Usage
 
-> Local only. The MCP endpoint is disabled until the Control Center Service tab starts the local HTTP service.
+The MCP endpoint is disabled by default. Enable the local HTTP service from the Control Center Service tab; it remains loopback-only.
 
 ## Enable
 
@@ -10,10 +10,16 @@
 4. Save.
 5. Copy the MCP endpoint and token.
 
-The endpoint is:
+Copy the MCP URL and token from Service settings. The URL uses the configured loopback host and port, for example:
 
 ```text
 http://127.0.0.1:<port>/mcp
+```
+
+Set it in the shell for the examples below:
+
+```bash
+export OPENPET_MCP_URL='http://127.0.0.1:<port>/mcp'
 ```
 
 Every request must include one token header:
@@ -31,7 +37,7 @@ X-OpenPet-Token: <token>
 ## Initialize
 
 ```bash
-curl -i http://127.0.0.1:32123/mcp \
+curl -i "$OPENPET_MCP_URL" \
   -H "Authorization: Bearer $OPENPET_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize"}'
@@ -42,7 +48,7 @@ Save the returned `Mcp-Session-Id` header. Tool requests must include it.
 ## List Tools
 
 ```bash
-curl http://127.0.0.1:32123/mcp \
+curl "$OPENPET_MCP_URL" \
   -H "Authorization: Bearer $OPENPET_TOKEN" \
   -H "Mcp-Session-Id: $OPENPET_MCP_SESSION" \
   -H "Content-Type: application/json" \
@@ -52,7 +58,7 @@ curl http://127.0.0.1:32123/mcp \
 ## Call A Tool
 
 ```bash
-curl http://127.0.0.1:32123/mcp \
+curl "$OPENPET_MCP_URL" \
   -H "Authorization: Bearer $OPENPET_TOKEN" \
   -H "Mcp-Session-Id: $OPENPET_MCP_SESSION" \
   -H "Content-Type: application/json" \
@@ -61,13 +67,15 @@ curl http://127.0.0.1:32123/mcp \
 
 ## Stream Handshake
 
-Clients that probe streamable HTTP can send:
+`GET /mcp` is a short authenticated endpoint handshake for clients probing streamable HTTP. It is not a persistent bidirectional event stream:
 
 ```bash
-curl http://127.0.0.1:32123/mcp \
+curl "$OPENPET_MCP_URL" \
   -H "Authorization: Bearer $OPENPET_TOKEN" \
   -H "Mcp-Session-Id: $OPENPET_MCP_SESSION"
 ```
+
+The current implementation exposes tools only. It does not expose MCP resources or prompts.
 
 The service responds with a short `text/event-stream` endpoint event.
 

@@ -1,28 +1,32 @@
 # OpenPet MCP Compatibility Matrix
 
-> Last updated: 2026-06-13
+> Last checked against source and tests: 2026-12-10 (`main@75b0e301`)
 
-| Client | Transport | Auth | Status | Notes |
-|--------|-----------|------|--------|-------|
-| curl / local scripts | JSON-RPC HTTP | Bearer token + `Mcp-Session-Id` | Verified by automated tests | See `docs/mcp-usage.md` examples |
-| Codex / local agents | JSON-RPC HTTP | Bearer token + `Mcp-Session-Id` | Ready for manual validation | Uses standard `initialize`, `tools/list`, `tools/call` |
-| OpenAI Agents SDK | HTTP tool bridge | Bearer token + `Mcp-Session-Id` | Pending manual validation | Depends on client MCP transport support |
-| Claude Desktop | MCP HTTP / bridge config | Bearer token + `Mcp-Session-Id` | Pending manual validation | Needs local config example once client transport is confirmed |
-| Cursor / Windsurf | MCP HTTP | Bearer token + `Mcp-Session-Id` | Pending manual validation | Streamable HTTP compatibility still needs real-client smoke |
+Automated tests establish the server-side protocol behavior. They do not establish that a named third-party client can connect and use it without client-specific configuration.
 
-## Implemented Server Behaviors
+| Integration surface | Status | Evidence boundary |
+| --- | --- | --- |
+| Local HTTP MCP protocol | Automated server tests | JSON-RPC behavior, auth, session lifecycle, tool validation, and loopback sidecar routing are covered. |
+| Codex clients | Not verified in a real client | Use only after configuring the local MCP URL and token; no client-specific acceptance evidence is archived here. |
+| Claude Desktop | Not verified in a real client | No client-specific transport or configuration acceptance evidence is archived here. |
+| Cursor / Windsurf | Not verified in a real client | No client-specific transport or configuration acceptance evidence is archived here. |
+| OpenAI Agents SDK | Not verified in a real client | The server exposes MCP JSON-RPC; this is not evidence of an SDK-specific tool bridge. |
 
-- `POST /mcp` JSON-RPC initialize.
-- `POST /mcp` tools/list and tools/call behind token + session.
-- `GET /mcp` authenticated `text/event-stream` endpoint handshake.
-- Session TTL and max session pruning.
-- Token rotation and Service-tab session revocation.
-- Tool argument schema validation.
-- MCP-specific access log paths such as `/mcp/tools/call/openpet.say`.
-- Legacy `ibot.*` tool names are accepted as aliases for OpenPet upgrade compatibility.
+## Implemented Server Behavior
 
-## Known Gaps
+- The local HTTP service is disabled by default and binds to loopback.
+- `POST /mcp` supports MCP protocol version `2025-03-26`, `initialize`, `notifications/initialized`, other notifications, `ping`, `tools/list`, and `tools/call`.
+- Calls after `initialize` require both the configured HTTP bearer token and the returned `Mcp-Session-Id`.
+- MCP sessions expire after one hour by default and are bounded to 16 active sessions. The Service surface can revoke all sessions without rotating the token; `DELETE /mcp` revokes one session.
+- Token rotation clears existing MCP sessions. Tool arguments are validated against each declared input schema.
+- `GET /mcp` emits one authenticated `text/event-stream` endpoint handshake. It is not a long-lived bidirectional transport.
+- The server exposes tools only. It does not expose MCP resources or prompts.
+- Legacy `ibot.*` tool names remain aliases for upgrade compatibility; new integrations should use `openpet.*`.
 
-- Real-client verification is still pending for Claude Desktop, Cursor, Windsurf, and OpenAI Agents SDK.
-- The stream endpoint is a minimal handshake, not a long-running bidirectional transport.
-- No MCP resources or prompts are exposed yet; current product value is in tools only.
+## Verification Sources
+
+- [`mcp-usage.md`](./mcp-usage.md) contains a local `curl` walkthrough.
+- `tests/backend/mcp-sidecar.test.js` exercises the Backend sidecar endpoint and its loopback boundary.
+- `tests/services/local-http-service.test.js` and `tests/services/mcp-transport-service.test.js` cover authentication, session TTL/revocation, notifications, ping, and tool behavior.
+
+Do not report a named client as supported until a real client connection and a representative tool call have been verified and recorded.

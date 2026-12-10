@@ -1,8 +1,8 @@
 # OpenPet Agent Awareness Development Design
 
-> Date: 2026-07-09
-> Baseline: local `main@51208a53` with ongoing Phase B workbench development on `codex/dev7`
-> Status: canonical live development document for the Agent Awareness track after the Phase B dashboard workbench implementation
+> Date: 2026-12-10
+> Baseline: `main@75b0e301` (2026-12-08)
+> Status: current feature reference for Agent Awareness; feature acceptance and roadmap remain separate from the repository-wide release baseline
 
 ## Documentation Set
 
@@ -11,7 +11,7 @@ Use this doc as the single overview, then drop into the narrower documents only 
 | Need | Read |
 | --- | --- |
 | Product goal, current baseline, architecture, roadmap | [`agent-awareness-development-design.md`](./agent-awareness-development-design.md) |
-| Current executable Phase A implementation plan | [`superpowers/plans/2026-07-05-agent-awareness-phase2-claudepet-parity-foundation.md`](./superpowers/plans/2026-07-05-agent-awareness-phase2-claudepet-parity-foundation.md) |
+| Closed Phase A implementation history | [`superpowers/plans/2026-07-05-agent-awareness-phase2-claudepet-parity-foundation.md`](./superpowers/plans/2026-07-05-agent-awareness-phase2-claudepet-parity-foundation.md) |
 | ClaudePet parity expansion route and phased design | [`superpowers/specs/2026-07-05-agent-awareness-claudepet-parity-design.md`](./superpowers/specs/2026-07-05-agent-awareness-claudepet-parity-design.md) |
 | Shipped plugin runtime contract and operator-facing behavior | [`../examples/plugins/agent-awareness/README.md`](../examples/plugins/agent-awareness/README.md) |
 | Concrete package layout, core touchpoints, and maintenance checklist | [`agent-awareness-plugin-design.md`](./agent-awareness-plugin-design.md) |
@@ -25,13 +25,13 @@ This document is the single live entry for the whole Agent Awareness program. Us
 | Layer | Status | Use this when you need |
 | --- | --- | --- |
 | Current shipped baseline | live | the exact product truth today |
-| Phase A: product skeleton parity | merged to local main; manual acceptance follow-up open | the shipped product skeleton baseline |
+| Phase A: product skeleton parity | merged to `main`; manual acceptance follow-up open | the shipped product skeleton baseline |
 | Phase B: core visible information | plugin dashboard workbench shipped; desktop acceptance still manual | the visible metadata layer after Phase A |
 | Phase C: desktop companion completeness | host Broker foundation implemented; manual desktop acceptance remains open | the later companion-product completeness layer |
 
 ## Current Delivery Status
 
-The current `codex/dev7` baseline is no longer "paper design only." It has the full planned Phase A code surface plus the full bundled-plugin/dashboard Phase B visible-information milestone. Manual-required desktop acceptance is still open.
+The current `main@75b0e301` baseline includes the planned Phase A surface, the bundled-plugin/dashboard Phase B visible-information milestone, and the host Companion Intent Broker foundation. Manual-required desktop acceptance remains open.
 
 ### Host Presentation Update (2026-11-01)
 
@@ -151,7 +151,7 @@ Agent Awareness is not yet "complete Codex awareness." The current milestone doe
 
 ## ClaudePet Parity Program
 
-The parity program is intentionally split into three bounded product phases. Phase A is implemented and merged to local main, and a narrow Phase B foundation has landed. The rest of Phase B and all of Phase C remain separate milestones.
+The parity program is intentionally split into three bounded product phases. Phase A implementation and the bundled-plugin/dashboard scope of Phase B are shipped on `main`. Phase C remains a separate product milestone; manual desktop acceptance for the shipped surfaces is still open.
 
 | Phase | Product objective | Scope boundary | Primary owners | Exit signal |
 | --- | --- | --- | --- | --- |
@@ -163,7 +163,7 @@ The parity program is intentionally split into three bounded product phases. Pha
 
 ### Phase A: Product Skeleton Parity
 
-Phase A is closed for implementation in the current local main baseline. The only remaining Phase A-tagged work is manual desktop acceptance evidence.
+Phase A implementation is closed on the current `main` baseline. The only remaining Phase A-tagged work is manual desktop acceptance evidence.
 
 **Scope**
 
@@ -176,8 +176,8 @@ Phase A is closed for implementation in the current local main baseline. The onl
 **Architecture owners**
 
 - plugin commands and service under `examples/plugins/agent-awareness/`;
-- lifecycle and auto-start orchestration under `src/main/services/plugin-service.js`;
-- Operator entry and detail UI under `src/control-center/src/hooks/usePluginsPane.ts` and `src/control-center/src/panes/PluginsPane.tsx`;
+- lifecycle and auto-start orchestration under `apps/desktop/src/services/plugin-service.js`;
+- Operator entry and detail UI under `apps/control-center/src/hooks/usePluginsPane.ts` and `apps/control-center/src/panes/PluginsPane.tsx`;
 - fast pet entry under the pet-facing window and IPC bridge.
 
 **Definition of done**
@@ -344,8 +344,8 @@ The plugin owns:
 
 | Path | Responsibility |
 | --- | --- |
-| `src/main/bootstrap/create-plugin-services.js` | Adds Agent Awareness to bundled plugin sync. |
-| `src/main/services/plugin-service.js` | Enforces native execution approval, owns explicit auto-start gating, and formats the reserved `X active · Y sessions · Z events` summary for the real bundled service. |
+| `apps/desktop/src/services/bootstrap/create-plugin-services.js` | Adds Agent Awareness to bundled plugin sync. |
+| `apps/desktop/src/services/plugin-service.js` | Enforces native execution approval, owns explicit auto-start gating, and formats the reserved `X active · Y sessions · Z events` summary for the real bundled service. |
 | `examples/plugins/agent-awareness/plugin.json` | Declares the shipped manifest surface. |
 | `examples/plugins/agent-awareness/config.schema.json` | Declares the explicit auto-start opt-in config field. |
 | `examples/plugins/agent-awareness/commands/codex-hook-config.js` | Owns reversible Codex hook install/uninstall plus the bounded hook sender script. |

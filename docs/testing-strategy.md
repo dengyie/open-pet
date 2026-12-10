@@ -1,9 +1,9 @@
 # OpenPet Testing Strategy
 
 OpenPet keeps all automated tests available through `npm test`, but day-to-day
-runtime work should use the smaller core suites first. Use `npm run test:all`
-for a full Node suite when browser tests need the repository-pinned Playwright
-cache discovered outside Playwright's default cache path.
+runtime work should use the focused suite for the changed boundary first. Use
+`npm run test:all` for the full Node test matrix, and run the Control Center and
+Web Control Playwright suites explicitly when those browser surfaces change.
 
 ## Validation Grades
 
@@ -25,8 +25,10 @@ The canonical command flow and worktree rules live in
 
 ## Required Core Flow Tests
 
-Run `npm run test:core` for main-process, service, renderer, pet-pack, plugin
-runtime, examples, shared contracts, and lightweight Control Center unit tests.
+Run `npm run test:core` for desktop main-process, services, renderer, pet-pack,
+plugin runtime, examples, shared contracts, and lightweight Control Center unit
+tests. Run `npm run test:backend` for Backend domains, routes, Jobs, stores,
+events, and reverse-channel bridges.
 This suite protects the desktop pet's core flows:
 
 - app lifecycle, single-instance handling, user data paths, and window sizing;
@@ -39,6 +41,9 @@ This suite protects the desktop pet's core flows:
 Run `npm run test:core:all` before merging user-facing runtime changes. It runs
 `test:core` plus the Control Center Playwright regression suite.
 
+Run `npm run test:web-control` for the separate browser-client Playwright
+suite. It does not exercise Electron native pickers or desktop Shell behavior.
+
 ## Auxiliary Tool Tests
 
 Run `npm run test:tools` when touching release tooling, report generators,
@@ -49,11 +54,13 @@ to block every tight runtime iteration.
 Auxiliary tests currently include:
 
 - `tests/scripts/*.test.js`: plugin scaffolding, validation, submission, and rehearsal CLIs;
-- `tests/docs/*.test.js`: live-doc truth checks that keep the active backlog,
-  maintainer snapshots, archived release blocker wording, smoke evidence
-  entrypoints, synthetic-versus-real acceptance boundaries, and current archive
-  paths aligned with the current repository facts rather than older closure
-  snapshots;
+- `tests/docs/*.test.js`: current authority checks plus historical archive
+  invariants. `current-docs-authority.test.js` and
+  `tests/scripts/check-docs-drift.test.js` validate current documentation authority, source paths,
+  work-queue uniqueness, workflow commands, and evidence-scope checks.
+  The older `live-docs-*.test.js` suites use the historical reader helper to
+  protect dated archive claims; they do not assert today's source of truth.
+  Historical snapshot wording is not treated as a current-fact contract.
 - `tests/scripts/mock-agent-awareness-flow.test.js`: synthetic end-to-end
   rehearsal that drives mock Codex rollout data through
   `run-agent-awareness-local-smoke`, archive creation, and manual-acceptance
@@ -82,10 +89,10 @@ Auxiliary tests currently include:
 
 ## Full Regression
 
-Run `npm run test:all` before release or broad refactors when Playwright browsers
-are installed in the isolated OpenPet cache. It runs every Node test under
-`tests/**/*.test.js` and selects the cache matching the repository-pinned
-Chromium revision. `npm test` remains the direct Node native test runner.
+Run `npm run test:all` before release or broad refactors. It runs the Node test
+matrix and resolves the repository's configured Playwright browser cache.
+`npm test` is the direct Node native test runner. Run `npm run test:control-center`
+and `npm run test:web-control` to validate their respective browser clients.
 
 Run `npm run check:syntax` before merge when JavaScript, TypeScript contracts,
 or Control Center build output may be affected.

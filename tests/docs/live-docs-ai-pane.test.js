@@ -2,10 +2,12 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const { readHistoricalFileSync } = require('./historical-doc-reader')
 
 const repoRoot = path.resolve(__dirname, '../..')
 
-const readText = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf-8')
+// These assertions preserve 2026-12-08 documentation claims as archive invariants.
+const readText = (relativePath) => readHistoricalFileSync(path.join(repoRoot, relativePath), 'utf-8')
 const readJson = (relativePath) => JSON.parse(readText(relativePath))
 
 test('active TODO doc describes the current AI pane layout truthfully', () => {

@@ -1,5 +1,7 @@
 # OpenPet Desktop Release Design: macOS + Windows
 
+> Historical release design snapshot from 2026-10-27. Its implementation and status claims are superseded by [`release-checklist.md`](./release-checklist.md), [`HANDOFF.md`](./HANDOFF.md), and [`TODO.md`](./TODO.md). Keep this file for design history; do not use it as the current release procedure.
+
 > Scope: desktop release design for macOS and Windows only. Mobile is out of scope for the current release track, and Linux is deferred until there is an explicit support decision.
 
 > Current distribution policy (2026-10-27): use self-managed signing only. Do not require paid Apple Developer ID/notarization or paid Windows signing. macOS ad-hoc/local signing and a locally generated Windows certificate can verify artifact integrity, but do not imply Gatekeeper approval, notarization, SmartScreen reputation, or publisher trust. The packaged-runtime gate is `--require-signature-integrity`; the release archive/closure helpers still contain legacy fields and must be migrated before they are used as the final release gate; see [`TODO.md`](./TODO.md).

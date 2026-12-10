@@ -2,9 +2,12 @@
 
 This directory is the maintainer entrypoint for archived evidence artifacts.
 
-## Current Priority Evidence
+## Current Acceptance Evidence
 
-- Current Creator motion/budget recovery: [`2026-11-07-locomotion-budget-admission.md`](./remote-backend/2026-11-07-locomotion-budget-admission.md)
+- Latest Windows x64 packaged runtime: [`2026-12-08T08-19-16-506Z-win32-x64`](./packaged-runtime/2026-12-08T08-19-16-506Z-win32-x64/). It records 11/14 automated checks with three picker-linked checks pending or blocked.
+- Latest Windows packaged runner matrix: plugin cleanup [`2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup`](./plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/), Create UI [`2026-12-08T09-51-48-237Z-win32-x64-packaged-create-ui`](./create-packaged-ui/2026-12-08T09-51-48-237Z-win32-x64-packaged-create-ui/), Creator runtime [`2026-12-08T09-46-14-400Z-win32-x64-packaged-creator-studio`](./creator-studio-packaged/2026-12-08T09-46-14-400Z-win32-x64-packaged-creator-studio/), and Creator UI [`2026-12-08T10-18-35-872Z-win32-x64-packaged-creator-studio-ui`](./creator-studio-packaged-ui/2026-12-08T10-18-35-872Z-win32-x64-packaged-creator-studio-ui/).
+- The Windows self-signed Authenticode report ([`2026-12-08-win32-x64-self-signed-integrity.md`](./windows-smoke/2026-12-08-win32-x64-self-signed-integrity.md)) records signature integrity only, not SmartScreen reputation or publisher trust.
+- The latest macOS arm64 packaged-runtime report is [`2026-10-09T02-18-20-646Z-darwin-arm64`](./packaged-runtime/2026-10-09T02-18-20-646Z-darwin-arm64/). It predates the December source baseline and is historical for current-release claims.
 
 - Agent awareness smoke: [`agent-awareness-local-smoke/`](./agent-awareness-local-smoke/)
 - AI provider smoke: [`ai-provider-smoke/`](./ai-provider-smoke/)
@@ -46,6 +49,6 @@ Creator Studio provider smoke archives prove provider reachability, command/data
 
 - Start with the category README, then open the newest or current session it points to.
 - Treat session timestamps and names as part of the evidence meaning; newer is not always “better” if the README marks an archive as historical, intermediate, or structure-only.
-- Keep live docs such as [`../HANDOFF.md`](../HANDOFF.md), [`../TODO.md`](../TODO.md), and [`../project-status-review.md`](../project-status-review.md) as the current truth layer above the archives.
+- Use [`../HANDOFF.md`](../HANDOFF.md) for current verified repository state and [`../TODO.md`](../TODO.md) for open acceptance work. This archive index records evidence scope; it does not establish current release readiness by itself.
 
 These archives are useful because they preserve specific evidence packets, provenance, and negative release truth over time. They do not by themselves prove current release readiness, future runtime behavior, or external ecosystem compatibility.

@@ -1,6 +1,6 @@
 # 15 · IPC 通道退役台账
 
-> v2.3 · 2026-10-31 · T43/T47/T48/T49/T50 · 以 `apps/desktop/src/shared/ipc-channels.ts` 为当前清单
+> v2.4 · 2026-12-08 · Wave 9 channel retirement · 以 `apps/desktop/src/shared/ipc-channels.ts` 为当前清单
 
 本台账登记当前 59 个 IPC 常量的去向。`keep` 是 02 篇允许长期存在的窗口/原生边界；`cutover:<domain>` 表示 03 篇已有 HTTP/SSE 对等入口；`blocked:Txx` 表示等待指定任务卡完成后再切换；`retired` 表示已从当前清单删除并保留历史记录；`dead` 仅用于确认没有生产调用方的遗留常量。
 

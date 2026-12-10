@@ -12,6 +12,7 @@ The project has evolved from a single-window pet app into a multi-layer platform
 - **Sidecar coordinator** (`apps/desktop/src/sidecar/`): starts/stops the Backend, publishes readiness, hydrates settings, and forwards reverse-channel requests.
 - **Backend sidecar** (`services/backend/`): owns HTTP routes, settings/catalog/actions/pet-pack/plugin/AI domains, Job queue/runner/recovery, SQLite stores, SSE, and the Shell bridge. `index.js` is its composition root.
 - **Contracts** (`packages/contracts/`): TypeScript/Zod source for bridge, settings, Job, event, and response contracts.
+- **Shared runtime** (`packages/shared/runtime/`): headless modules shared by desktop, Backend, and browser clients; keep platform adapters at app boundaries.
 - **Control Center** (`apps/control-center/`): React + Vite web app embedded in Electron, alongside the standalone web control client under `apps/web-control/`.
 - **Plugin system** (`apps/desktop/src/services/plugins/` and `apps/desktop/src/services/plugin-*.js` plus `services/backend/domains/plugins/`): Shell-native capabilities remain in `apps/desktop/src/`; package validation, lifecycle, logs, and Job-backed operations run in the Backend. On Windows, command execution uses `build/native/x64/OpenPetJobRunner.exe` (built from `native/windows-process-job/`) for Windows Job Object process-tree isolation.
 - **Pet pack runtime** (`apps/desktop/src/pet/pet-pack/` plus `services/backend/domains/pet-packs.js`): native asset operations and management operations are split by capability.
@@ -24,6 +25,9 @@ The project has evolved from a single-window pet app into a multi-layer platform
 - Use `npm run test:core` for core runtime Node regressions
 - Use `npm run test:core:all` before merging user-facing runtime changes
 - Use `npm run test:tools` for release, evidence, scaffold, and maintenance tooling tests
+- Use `npm run test:backend` for Backend domain, route, Job, persistence, and bridge regressions
+- Use `npm run test:web-control` for standalone web control Playwright regressions
+- Use `npm run test:resilience` for cross-process failure and recovery regressions
 - Use `npm test` to run all Node tests using Node native test runner
 - Use `npm run test:control-center` to run the Control Center Playwright UI regression baseline
 - Use `npm run generate-sprites` to regenerate sprite sheets from `cat_anime/flames/`

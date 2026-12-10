@@ -1,5 +1,7 @@
 # OpenPet Project Documentation Design
 
+> Historical governance/design record. Superseded on 2026-12-10. Current document ownership and routing live in [`README.md`](./README.md), contributor constraints in [`../AGENTS.md`](../AGENTS.md), and current project truth in [`HANDOFF.md`](./HANDOFF.md) plus [`TODO.md`](./TODO.md). Do not use the dated path maps or status claims below as current facts.
+
 > Scope: documentation architecture for the OpenPet desktop pet platform. The active product target is macOS + Windows desktop. Mobile is out of scope, and Linux is deferred until there is an explicit support decision.
 > Current release truth: macOS remains the primary validated release track; Windows desktop build/CI/signing-policy/smoke-evidence/reporting/runbook/collector/bundle-validation/summary/archive-manifest and packaged picker/runtime evidence tooling baselines are implemented, but Windows is not release-ready without signed artifacts and real smoke evidence.
 

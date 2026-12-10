@@ -17,9 +17,9 @@ OpenPet puts a small animated pet on your desktop and gives it a real platform b
 
 The current delivery target is a demo. The repository contains an Electron Shell, a forked Backend sidecar, a React Control Center (`apps/control-center/`), a standalone web control client (`apps/web-control/`), bundled pet packs, OpenAI-compatible AI settings, local extension runtime controls, loopback-only automation APIs, and release evidence tooling. Native/window services remain under `apps/desktop/src/`, while migrated management and long-running work lives under `services/backend/`.
 
-The current demo release track is macOS-first. macOS and Windows packages use unsigned or locally self-signed builds; the project will not purchase Apple Developer ID, notarization, Windows publisher certificates, or third-party signing services. Self-signing does not establish Gatekeeper approval, SmartScreen reputation, or publisher trust. Target-platform runtime smoke remains useful for checking demo flows.
+The current desktop demo targets macOS and Windows. Builds may be unsigned or locally self-signed; the project will not purchase Apple Developer ID, notarization, Windows publisher certificates, or third-party signing services. Self-signing does not establish Gatekeeper approval, SmartScreen reputation, or publisher trust. See the current [release checklist](docs/release-checklist.md) for evidence scope and target-platform acceptance status.
 
-Remote Backend deployment is documented in [docs/deployment/openpet-mesh-backend.md](docs/deployment/openpet-mesh-backend.md). Self-hosted mesh Backend hosts bind loopback-only ports and connect over a configured SSH tunnel (for example via EasyTier private mesh forwarding; `sshAlias` is configurable in Service settings); macOS and Windows development builds use self-signed artifacts.
+Remote Backend deployment and the latest verified production topology are documented in [docs/deployment/openpet-mesh-backend.md](docs/deployment/openpet-mesh-backend.md). Self-hosted mesh Backend hosts bind loopback-only ports and connect over a configured SSH tunnel (for example via EasyTier private mesh forwarding; `sshAlias` is configurable in Service settings).
 
 ## What You Get
 
@@ -27,9 +27,9 @@ Remote Backend deployment is documented in [docs/deployment/openpet-mesh-backend
 - React + Vite Control Center for Pet, Actions, AI, Plugins, Catalog, Service, and About settings, including compact narrow-window layouts.
 - Pet pack runtime with legacy cat support, folder import, `.codex-pet.zip` import, and native `pet.json` + `spritesheet.webp` Codex pet atlases.
 - Three bundled built-in pets: `doro`, `duodong`, and `chispa`.
-- OpenAI-compatible chat and image-provider configuration with API keys kept in the main process secret store.
+- OpenAI-compatible chat and image-provider configuration with desktop API keys persisted by the Shell; resident-host provider keys use a separately managed protected store.
 - Creator Studio workflows for prompt planning, image-backed atlas generation, frame repair, approval, dashboard review, and pet/action import.
-- Developer-first local extension model with current legacy SDK compatibility, explicit command/dashboard/service controls, creator-tools action, pack-manifest, package-local asset, user-approved picker asset bridges, cleanup evidence tooling, validation, logs, catalog install, and uninstall flow.
+- Developer-first local extension model with explicit command/dashboard/service controls, creator-tools actions, package-local asset bridges, cleanup evidence tooling, validation, logs, catalog install, and uninstall flow.
 - Optional loopback-only HTTP and MCP endpoints for local tools and agents.
 - Native platform helpers for whole-computer custom cursors (macOS helper and Windows `build/native/x64/OpenPetSystemCursor.exe`) and Windows plugin process-tree isolation (`build/native/x64/OpenPetJobRunner.exe`).
 - Gradual TypeScript migration baseline covering shared contracts and the Control Center API facade.
@@ -59,6 +59,7 @@ npm run test:core:all        # Core Node suite + Control Center Playwright suite
 npm run test:tools           # Release/tooling Node tests
 npm test                     # Full Node test suite
 npm run test:control-center  # Playwright UI regression suite
+npm run test:web-control    # Standalone web-control Playwright suite
 npm run typecheck            # TypeScript no-emit check
 npm run check:syntax         # Node syntax + typecheck + Control Center build
 npm run build:contracts      # Build @openpet/contracts before API contract checks
@@ -131,7 +132,7 @@ For normal use, import pet packs from Control Center -> Actions -> Pet Packs.
 
 ## Extension Development
 
-OpenPet uses one third-party package model: an extension. The package manifest is still named `plugin.json` for compatibility. The host now normalizes and inspects extension declarations for `entries.setup`, `entries.commands`, `entries.services`, `entries.dashboards`, `manifest`, `config`, and `assets`; JavaScript compatibility packages can expose `entries.commands` through the existing runner, and declaration-only local extensions can run short-lived `entries.commands` as explicit user actions with JSON stdin context and a short-lived bridge for `pet.say`, `pet.action`, `pet.event`, bounded context reads, creator-tools action reads/writes, active installed pack manifest metadata workflows, package-local frame inspection/import, and user-approved picker frame inspection/import. Enabled plugins can explicitly run declared setup entries, open declared HTTP/HTTPS dashboards, start or stop declared service entries, manually check declared loopback service health endpoints, and enable host-managed periodic checks for already-running services from Control Center. Command, setup, and service processes are spawned without shell expansion, services do not auto-start, and setup and commands do not run during install or enable. Arbitrary shell consoles, arbitrary file writes, raw filesystem grants, general pet-pack writes, and hard process-tree guarantees remain future runtime work.
+OpenPet uses one third-party package model: an extension. The package manifest remains `plugin.json` for compatibility. The host validates declared setup, command, service, dashboard, manifest, config, and asset capabilities. Commands, setup, and services require explicit user action; services do not auto-start. Extension code does not receive arbitrary shell consoles, unrestricted filesystem access, or unrestricted Node/Electron APIs. Windows command processes use a Job Object runner; process containment on other platforms follows the host implementation.
 
 Current legacy SDK examples are still useful while the host runtime catches up:
 
@@ -168,6 +169,8 @@ Extension authors should also read [plugin-ecosystem-rules.md](./docs/plugin-eco
 - [docs/README.md](./docs/README.md) - documentation map and reading order.
 - [docs/TODO.md](./docs/TODO.md) - single active maintainer work queue.
 - [docs/HANDOFF.md](./docs/HANDOFF.md) - current maintainer snapshot, guardrails, and priorities.
+- [docs/jishuwendang.md](./docs/jishuwendang.md) - current architecture and service ownership map.
+- [docs/release-checklist.md](./docs/release-checklist.md) - current target-platform evidence and release gates.
 - [docs/plugin-ecosystem-rules.md](./docs/plugin-ecosystem-rules.md) - extension ecosystem boundary, lifecycle rules, and third-party author guidance.
 - [docs/project-context.json](./docs/project-context.json) - compact machine-readable project context.
 
@@ -183,6 +186,7 @@ npm run test:core            # core Node runtime regression suite
 npm run test:tools           # release, evidence, scaffold, and maintenance tooling tests
 npm test                     # full Node native test suite
 npm run test:control-center  # Playwright UI regression baseline
+npm run test:web-control    # Standalone web-control Playwright baseline
 npm run typecheck            # TypeScript no-emit checks
 ```
 

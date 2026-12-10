@@ -1,26 +1,37 @@
 # OpenPet Mesh Backend
 
-### 2026-11-09 current verification
+## Latest Verified Production Snapshot (2026-12-08)
 
-- Guangzhou runs main `3c563fa48f08d5569153612b7e5cd944032f1223` (PR141, main CI42523040762 passed), ready/resident. Archive SHA256 `22ebe5a946bcdd6f8ae0601b637c25d864f49d07d748d91fc038e7c194dab0d6`;19 recorded source hashes match main. The work rig and work/inspection normalization repair are deployed; formal visual acceptance is pending.
-- Unchanged-lock dependency reuse, contracts/Web Control build, API reconciliation, shadow health, consistent SQLite snapshot (`integrity_check=ok`) and atomic activation passed. Current rollback `/var/backups/openpet/20261108T210545Z-3c563fa4` and previous rollback `/var/backups/openpet/20261108T081247Z-a1aeb7af` remain. Formal run/ledger/checkpoint/profile and prior rollback metadata hashes stayed identical.
-- Exact-deployed-source regression115/115 passed without skips. HTTPS homepage/static/login/Creator reads and all nine retained action previews passed; each preview matched the local artifact bytes. Missing/revoked authentication401 and settings403 passed. Backend listeners remain loopback48330/48332, with no shadow listeners left.
-- Only the verified obsolete dependency directory `/var/backups/openpet/20261031T193405Z-3681549/app/node_modules` was removed to cross the existing1GiB deployment guard. Its source, lock and historical data remain, with no current/required-rollback/process reference. After deployment, the exact115MiB synthetic test directory and24MB source tar were removed after preserving logs. Root is now about687MiB; future deployment must satisfy the same guard again. Current and previous rollback remain complete.
-- Formal Pip has nine accepted checkpoints but the original final package is still rejected. Provider137/144, Planner1/34, Evaluator131/132, failures32 and zero reservations are unchanged. No paid call, quota increase, probe promotion, workstation UI or software download. Next formal work/review/final evaluations await explicit evaluator-cap authorization. See [current evidence](../release-evidence/remote-backend/2026-11-07-locomotion-budget-admission.md).
+This is the newest production deployment record available in the repository. It verifies `main@75b0e301` on the Tencent Lighthouse host `tencent-lh` (`10.144.144.1`); it is not a live health check.
 
-Earlier dated sections below are historical; this section is authoritative.
+- Public HTTPS endpoint: `https://openpet.mangoqwq.com`, served by Nginx on the mesh address at port `443` and proxied to the Backend host on `127.0.0.1:48330`.
+- Backend child and Shell bridge: `127.0.0.1:48332` and `127.0.0.1:48331`. The provider tunnel is a separate loopback service on `127.0.0.1:48340`; authenticated `/v1/models` returned `200` and included `muse-video` during the recorded check.
+- `openpet-backend-host`, `openpet-provider-tunnel`, and Nginx were active after deployment. Host health reported `ready/resident`; HTTPS returned `200`, unauthenticated `/api/v1/health` returned `401`, and SQLite `integrity_check` returned `ok`.
+- Deployment used a consistent SQLite snapshot, a healthy shadow instance on `48339`, then an atomic systemd path switch. The previous releases and pre-deployment data snapshot were retained for rollback.
+- The host ran Node `v22.23.5`. The recorded Linux backend and installer regressions passed `597/597`; the non-browser examples suite passed `1,388/1,388`. This does not establish macOS desktop GUI acceptance or generated-art quality acceptance.
+- Guangzhou CVM `gz-cvm` (`10.144.144.8`) was decommissioned on 2026-11-10. Any older references to `gz-cvm`, its SSH alias, old rollback paths, or deployment state below are historical and must not be used operationally.
 
-### 2026-11-08 current verification
+## Current Topology
 
-- Guangzhou now runs main `168495acc01d84ea2f2375de6ccedd570bd12741` (PR138), ready/resident. Main CI42417936153 succeeded. Archive SHA256 `814348cd87415f46800f9760a45bca959901bd2d49739ab745ab891aefdb7d4e`; all17 recorded source hashes match that exact main. Shadow/build/API checks passed before atomic activation; SQLite backup integrity is `ok`. Current rollback is `/var/backups/openpet/20261107T221242Z-168495ac`; the preceding rollback is also retained.
-- The deletion rule now permits necessary, verified low-risk cleanup without repeated confirmation; risky or uncertain deletions still require confirmation. The two obsolete code/runtime snapshots `20261030T181145Z-3300861` and `20261031T100520Z-3552725` were removed separately, after their complete historical data directories were moved to `/var/backups/openpet-data-preserved/<same stamp>`. This recovered roughly980MiB; free space rose from688 to1668MiB before staging. No generation evidence was deleted and the1GiB deployment guard was preserved.
-- Exact-production real-codec support-rig regressions passed19/19, including right rig, mirror/package, source snapshot, checkpoint resume and export. HTTPS static/Creator/preview requests passed; unauthenticated/revoked sessions401 and settings authorization403 passed. Four formal JSON hashes were unchanged across deployment. After the real retry, all seven previously accepted checkpoint entries and41 frame hashes still match the baseline; normal run/budget/invalidation metadata changed.
-- Formal retry Job `creator.workflow:02bcb5ee-7e98-4c6b-b288-b1adef319892` finished successfully as a Job but rejected every new right-running candidate. Three fresh videos scored84/85/81; the production articulated rig scored identity92/readability82/crossFrame83/crossAction90/smallScale87/style89/overall85, with major unreadable phases3/7. Its new poseSHA is `429852b1f934d5ae85047bc7a707688cccfe518c7a9230984c5e25e4019b4b28`; boardSHA `e26a1b8bfbfeb92176ebd2099be701ffb44d44af24af5beb86d45d1110fdeed2`. The earlier isolated pose/probe passing92 did not establish reliable acceptance for a fresh generated pose. No probe was promoted and no score or gate was overridden.
-- Formal Pip remains7/9: idle/waving/jumping/failed/waiting/running/review accepted; right/left and final nine-action visual acceptance remain open. Existing seven-action package still fails its original final gate; spriteSHA `42e2e94f0dee2b535eaf7e4228c65c85dfc8696be47aa5fb7cf2444b5514500f`, bundleSHA `99483d7fdeb4e08f795b644f534ccfb7d661ef1fb8f266309d0318799dfe94e5`. HTTPS exposes that same partial package and both previews. The unchanged package was not rescored.
-- Authorized caps remain Provider144/Planner34/Evaluator132. Usage is now133/1/123, no reservations, providerFailures32; history was preserved. Next work is to diagnose the rejected rig phases against its actual pose before any changed candidate is evaluated. Repeating an unchanged board, copying the passing probe into formal state, or claiming9/9 from technical QA is prohibited. All checks use code/SSH/API/VPS; no workstation UI.
+- Production service is `tencent-lh` (`10.144.144.1`) on the EasyTier mesh. Use the SSH alias configured for the operator's host; do not assume the retired `gz-cvm` alias.
+- The Backend host, child process, and Shell reverse bridge bind to loopback. Nginx terminates HTTPS on `10.144.144.1:443`; the existing service on port `80` was not changed by the recorded OpenPet deployment.
+- The desktop Shell owns provider-secret persistence and native operations. The remote Backend uses the separately managed provider tunnel; keep its credentials outside the repository, renderer, logs, and ordinary extension bridge.
+- Configure the remote SSH target through Service settings (`sshAlias`) and preserve loopback binding. The current app default is still `gz-cvm`, which was decommissioned on 2026-11-10; set a live alias manually until the code default is fixed. Do not expose Backend, child, bridge, or provider-tunnel ports directly to the public network.
+- The recorded `ready/resident` host health, HTTPS response, and SQLite check establish host-side readiness only; they do not prove that the Desktop Shell can attach a session. The resident host requires `OPENPET_HOST_SESSION_TOKEN`, but the reviewed Desktop coordinator does not pass a `sessionSecret` to its connector. With a required host secret, the current client request is rejected (403 when no host secret is configured in resident mode, or 401 when a secret is configured). This integration gap is tracked in [`../TODO.md`](../TODO.md); do not treat the deployment snapshot as remote Desktop acceptance.
+- Resident host deployments may read or persist provider keys in a separately managed protected host-side file. Keep that store and its access credentials outside the repository, renderer, logs, evidence, and ordinary extension bridge. Desktop Shell persistence and resident-host persistence are separate ownership paths.
 
-Earlier checkpoint records below are historical; this section is authoritative.
+## Generic Deployment Guardrails
 
+- Inspect the target host and exact archive revision before changing a service. Keep the application, data, service-unit, and configuration rollback materials together.
+- Verify a consistent SQLite snapshot and a shadow instance before switching the active service. Confirm the new health state and authenticated/unauthenticated HTTP behavior after cutover.
+- Preserve unrelated services, listeners, provider credentials, and user data. The current production deployment retained prior releases and the pre-deployment data snapshot.
+- For this project's production host-specific procedures, use the maintained operator runbook in the Obsidian vault: `Note/Infra/OpenPet mesh Backend 运维手册.md`. The repository history below is evidence, not an executable deployment recipe.
+
+## Historical Deployment Records
+
+The dated records below document previous hosts and releases. Their values, commands, rollback paths, acceptance states, and deployment instructions are retained for audit context only.
+
+### 2026-11-09 historical verification
 
 > **速读 / 当前边界**：OpenPet 的 Backend host 运行在广州 CVM `gz-cvm`，只监听 `127.0.0.1:48330`；桌面端通过 EasyTier 上的 `ssh gz-cvm` 建立 `-L` API 与 `-R` Shell bridge。公网安全组、DNS 和公网端口均不需要变更。
 
@@ -114,7 +125,7 @@ ssh gz-cvm 'curl --fail http://127.0.0.1:48330/__openpet/health'
 - VPS smoke：HTTPS 首页 `200`、未认证 API `401`、正确网页密码登录 `200`、注销 `200`；idle session 下认证 `/api/v1/health` 与图片生成入口均为预期 `503 Backend session is offline`。约 1.47 MB 图片 JSON 已穿过 HTTPS/Nginx（Nginx `2m`）到达 Backend，未创建 Job、调用真实 Provider、Telegram 凭据或启动 Electron。
 - 本次代码验证：Backend `439/439`、Tools `683/683`、安装器回归 `3/3`、`check:syntax` 和部署归档排除项检查通过。
 
-## 当前未覆盖
+## Coverage Not Recorded At That Historical Checkpoint
 
 - 不在工作机启动 Electron；不做 macOS/Windows 签名验收，桌面包继续使用自签名开发流程。
 - 不做计费模型生成 smoke；只验证 health、provider metadata 或本地 bridge 协议。

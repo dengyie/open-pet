@@ -27,9 +27,9 @@ Backend 支持托管在自建 mesh 主机上，仅绑定本机回环端口并通
 - React + Vite Control Center，覆盖 Pet、Actions、AI、Plugins、Catalog、Service、About，并优化了窄窗口布局。
 - Pet pack runtime，兼容 legacy cat、动作帧文件夹、`.codex-pet.zip`，以及 `pet.json` + `spritesheet.webp` 的 Codex pet atlas。
 - 内置 `doro`、`duodong`、`chispa` 三个只读宠物包。
-- OpenAI-compatible 聊天和图片 Provider 配置，API Key 只保存在主进程 secret store。
+- OpenAI-compatible 聊天和图片 Provider 配置；桌面端 API Key 由 Shell 持久化，resident host 使用独立管理的受保护密钥存储。
 - Creator Studio 工作流，支持 prompt 规划、基于图片的 atlas 生成、帧修复、审批、dashboard review，以及宠物/动作导入。
-- 面向开发者的本地扩展模型，当前兼容 legacy SDK，并支持显式 command、dashboard、service 控制、creator-tools 动作、pack manifest、包内资产、用户批准 picker 资产桥接、cleanup evidence tooling、校验、日志、catalog 安装和卸载流程。
+- 面向开发者的本地扩展模型，支持显式 command、dashboard、service 控制、creator-tools 动作、包内资产桥接、cleanup evidence tooling、校验、日志、catalog 安装和卸载流程。
 - 可选的本地 HTTP / MCP API，仅 loopback，默认关闭。
 - 平台原生辅助工具：支持 macOS 与 Windows（`build/native/x64/OpenPetSystemCursor.exe`）全局自定义光标，以及 Windows 插件进程树隔离（`build/native/x64/OpenPetJobRunner.exe`）。
 - 渐进式 TypeScript 迁移基线，已覆盖共享 contracts 和 Control Center API facade。
@@ -59,6 +59,7 @@ npm run test:core:all        # 核心 Node 回归 + Control Center Playwright
 npm run test:tools           # 发布 / 工具 Node 测试
 npm test                     # 全量 Node 测试
 npm run test:control-center  # Playwright UI 回归
+npm run test:web-control    # 独立网页控制台 Playwright 回归
 npm run typecheck            # TypeScript no-emit 检查
 npm run check:syntax         # Node 语法 + typecheck + Control Center build
 npm run pack                 # electron-builder 目录打包
@@ -129,7 +130,7 @@ npm run generate-sprites
 
 OpenPet 使用统一的第三方包模型：扩展。出于兼容性，包清单文件仍叫 `plugin.json`。宿主现在可以规范化并审查 `entries.setup`、`entries.commands`、`entries.services`、`entries.dashboards`、`manifest`、`config` 和 `assets` 声明；JavaScript 兼容包可以通过现有 runner 暴露 `entries.commands`，仅声明本地扩展也可以在用户显式触发时运行短生命周期的 `entries.commands`，通过 stdin 接收 JSON 上下文，并在运行期间获得短时 bridge 以调用 `pet.say`、`pet.action`、`pet.event`、受限 context、creator-tools 动作读写、当前激活已安装用户包的 manifest 元数据工作流、包内 frame inspection/import，以及用户批准 picker frame inspection/import。已启用插件可以从 Control Center 显式运行声明的 setup entry、打开声明的 HTTP/HTTPS dashboard、启动或停止声明的 service entry，手动检查声明的 loopback service health endpoint，并为已运行的 service 启用宿主管理的周期健康检查。Command、setup 和 service 进程启动都不经过 shell 展开，service 不会自动启动，setup 和 command 不会在 install 或 enable 时自动执行；任意 shell 控制台、任意文件写入、原始文件系统授权、通用 pet-pack 写入和硬性的完整进程树清理保证仍属于后续 runtime 工作。
 
-当前 legacy SDK 示例在宿主运行时追上新模型前仍然有参考价值：
+当前兼容性示例仍可用于开发与迁移参考：
 
 - [Focus Timer](./examples/plugins/focus-timer/)：storage 和宠物发言。
 - [Weather Status](./examples/plugins/weather-status/)：legacy network allowlist。
@@ -155,7 +156,7 @@ npm run create-plugin-submission-bundle -- <plugin-dir-or-zip> --output-dir plug
 npm run validate-plugin-submission-bundle -- plugin-submission-bundle --require-ready
 ```
 
-完整流程见 [plugin-development.md](./docs/plugin-development.md)、[plugin-submission-workflow-playbook.md](./docs/plugin-submission-workflow-playbook.md) 和 [plugin-ecosystem-rules.md](./docs/plugin-ecosystem-rules.md)。其中生态规则文档说明生命周期、透明声明、兼容策略和诚实的安全边界。
+扩展开发流程见 [plugin-development.md](./docs/plugin-development.md)、[plugin-submission-workflow-playbook.md](./docs/plugin-submission-workflow-playbook.md) 和 [plugin-ecosystem-rules.md](./docs/plugin-ecosystem-rules.md)。Windows command 进程由 Job Object runner 管理；其它平台的进程约束以当前宿主实现为准。扩展不获得任意 Node/Electron 或 unrestricted filesystem 权限。
 
 ## 文档
 
@@ -163,6 +164,7 @@ npm run validate-plugin-submission-bundle -- plugin-submission-bundle --require-
 - [docs/README.md](./docs/README.md)：文档地图和阅读顺序。
 - [docs/plugin-ecosystem-rules.md](./docs/plugin-ecosystem-rules.md)：扩展生态边界、生命周期规则和三方作者指导。
 - [docs/HANDOFF.md](./docs/HANDOFF.md)：当前状态的维护交接文档。
+- [docs/jishuwendang.md](./docs/jishuwendang.md)：当前架构与服务职责图。
 - [docs/project-context.json](./docs/project-context.json)：给程序/代理读取的紧凑项目上下文。
 
 优先从 `docs/README.md` 进入，不需要逐个浏览 `docs/` 下所有文件；历史 phase / review 文档保留为审计记录。
@@ -177,6 +179,7 @@ npm run test:core            # 核心运行时 Node 回归
 npm run test:tools           # 发布、证据、脚手架和维护工具测试
 npm test                     # 完整 Node native test suite
 npm run test:control-center  # Playwright UI 回归基线
+npm run test:web-control    # 独立网页控制台 Playwright 基线
 npm run typecheck            # TypeScript no-emit checks
 ```
 

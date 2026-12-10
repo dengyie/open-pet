@@ -2,7 +2,7 @@
 
 > 🔌 本篇是前后端并行开发的唯一依据。契约未定稿前不得开始写业务代码。当前 59 个 IPC 通道的去向已在本篇逐域定义。
 
-当前运行时注册基线为 **136 条已注册路由、149 条契约路由行**；§4 的未注册行会明确标为目标或 blocked。
+截至 2026-12-08，当前运行时注册基线为 **139 条已注册路由、154 条契约路由行**；§4 的未注册行会明确标为目标或 blocked。以 `npm run build:contracts && npm run check:api-contract` 的新鲜输出为准。
 
 ## 1. 协议基础
 
@@ -41,7 +41,7 @@
 
 ### 1.3 幂等边界（当前实现）
 
-`src/control-center/src/api/client.ts` 会为写请求自动生成 `Idempotency-Key`；
+`apps/control-center/src/api/client.ts` 会为写请求自动生成 `Idempotency-Key`；
 `services/backend/http/middleware.js` 只负责允许和透传该 header。当前 Backend
 没有通用的幂等键存储、请求去重或结果重放机制，因此不能据此宣称所有写操作
 在服务端具备幂等保障。
@@ -129,7 +129,7 @@
 | `CATALOG_*` | 0 | 0 | 0 | 6 个 Catalog 通道已在 T42 同一提交中退休；HTTP 路由仍由 Backend 提供 |
 | **合计** | **59** | **52** | **7** | |
 
-> **实现登记（T47/T48/T49/T50/Wave 9）**：本表只统计当前活跃 IPC 通道。AI 对话通过 HTTP/SSE 进入后端，历史由 SQLite 保存；生图、孵化配置、插件管理、Settings 预览与光标导入均由 Backend HTTP 承接，`check:api-contract` 以 `src/shared/ipc-channels.ts` 为清单逐项复算：**59 = 52 留 IPC + 7 迁 HTTP**。
+> **实现登记（T47/T48/T49/T50/Wave 9）**：本表只统计当前活跃 IPC 通道。AI 对话通过 HTTP/SSE 进入后端，历史由 SQLite 保存；生图、孵化配置、插件管理、Settings 预览与光标导入均由 Backend HTTP 承接，`check:api-contract` 以 `apps/desktop/src/shared/ipc-channels.ts` 为清单逐项复算：**59 = 52 留 IPC + 7 迁 HTTP**。
 
 ## 4. 路由表
 
@@ -344,7 +344,7 @@ AI HTTP 路由逐条拒绝未声明的 query 字段和重复 query key。Provide
 
 ### 4.11 当前实现注册表（T39）
 
-`services/backend/routes/registry.js` 是当前已实现 REST 路由的可执行登记表；它与各 `register*Routes` 的运行时注册结果均为 **136 条 method/path**。§4 当前列出 **149 条契约路由行**，包括目标或 blocked 行。`check:api-contract` 会展开 §4.1–§4.10 的紧凑方法/路径单元格，并按规范化参数路径逐条比较这 136 条，而不是只比较总数。§4 的其余目标路由仍保留在契约表中，待对应域实现后加入登记表。
+`services/backend/routes/registry.js` 是当前已实现 REST 路由的可执行登记表；它与各 `register*Routes` 的运行时注册结果均为 **139 条 method/path**。§4 当前列出 **154 条契约路由行**，包括目标或 blocked 行。`check:api-contract` 会展开 §4.1–§4.10 的紧凑方法/路径单元格，并按规范化参数路径逐条比较这 139 条，而不是只比较总数。§4 的其余目标路由仍保留在契约表中，待对应域实现后加入登记表。
 
 SSE 不属于上述 REST 登记子集，但仍是 API 路由的一部分：
 
@@ -352,7 +352,7 @@ SSE 不属于上述 REST 登记子集，但仍是 API 路由的一部分：
 | --- | --- | --- | --- |
 | GET | `/events` | `services/backend/routes/events.js` + `services/backend/events/hub.js` | SSE 订阅；事件名、topic 与 §5 目录逐项对账 |
 
-`GET /api/v1/events` 不计入 §4.1–§4.10 的 136 条 REST registry 对账，也不计入 §3 IPC 通道数。
+`GET /api/v1/events` 不计入 §4.1–§4.10 的 139 条 REST registry 对账，也不计入 §3 IPC 通道数。
 
 ## 5. SSE 事件规范
 

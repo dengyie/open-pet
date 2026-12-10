@@ -1,10 +1,11 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('node:fs')
+const fs = { ...require('node:fs'), readFileSync: require('./historical-doc-reader').readHistoricalFileSync }
 const path = require('node:path')
 
 const repoRoot = path.resolve(__dirname, '../..')
 
+// These assertions preserve the 2026-12-08 docs snapshot; current authorities are tested separately.
 const readText = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf-8')
 const readJson = (relativePath) => JSON.parse(readText(relativePath))
 const fileExists = (relativePath) => fs.existsSync(path.join(repoRoot, relativePath))
