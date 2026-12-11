@@ -1,6 +1,7 @@
 const fs = require('fs')
 const path = require('path')
 const { IPC } = require('../shared/ipc-channels')
+const { sanitizeLogValue } = require('./log-safety')
 
 const BUILT_IN_PACKS = ['legacy-cat', 'doro', 'duodong', 'chispa']
 const DEFAULT_TIMEOUT_MS = 12000
@@ -16,7 +17,8 @@ const ensureParentDir = (filePath) => {
 
 const writeJson = (filePath, value) => {
   ensureParentDir(filePath)
-  fs.writeFileSync(path.resolve(filePath), `${JSON.stringify(value, null, 2)}\n`)
+  const safeValue = sanitizeLogValue(value, { maxChars: 64 * 1024 })
+  fs.writeFileSync(path.resolve(filePath), `${JSON.stringify(safeValue, null, 2)}\n`)
 }
 
 const writeScreenshot = async (targetWindow, screenshotPath, { retries = 10, delayMs = 250 } = {}) => {
@@ -239,5 +241,6 @@ module.exports = {
   isSmokeEnabled,
   maybeRunPackagedRuntimeSmoke,
   runPackagedRuntimeSmoke,
+  writeJson,
   writeScreenshot
 }

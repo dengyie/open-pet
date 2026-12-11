@@ -768,3 +768,22 @@ test('writeScreenshot retries transient UnknownVizError and rethrows non-Viz err
     capturePage: async () => { throw new Error('RenderFrameDestroyed') }
   }, path.join(tmpDir, 'fail.png'), { retries: 4, delayMs: 1 }), /RenderFrameDestroyed/)
 })
+
+test('packaged runtime raw evidence redacts local paths before archive write', () => {
+  const { writeJson } = require('../../apps/desktop/src/services/packaged-runtime-smoke-runner')
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-evidence-redaction-'))
+  const outputPath = path.join(tmpDir, 'evidence.json')
+
+  writeJson(outputPath, {
+    appPath: '/Users/mango/project/OpenPet/release/mac-arm64/OpenPet.app',
+    screenshotPath: '/private/tmp/openpet-runtime/screenshots/runtime.png',
+    backgroundImage: 'url(file:///Users/mango/project/OpenPet/release/app.asar/cat.png)',
+    nested: { authorization: 'Bearer should-never-be-archived' }
+  })
+
+  const archived = fs.readFileSync(outputPath, 'utf8')
+  assert.doesNotMatch(archived, /\/Users\/mango|file:\/\/|\/private\/tmp|should-never-be-archived/)
+  assert.match(archived, /\[redacted-path\]/)
+  assert.match(archived, /\[redacted-local-url\]/)
+  assert.match(archived, /\[redacted-secret\]/)
+})
