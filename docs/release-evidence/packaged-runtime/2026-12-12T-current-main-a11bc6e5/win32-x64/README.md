@@ -1,10 +1,10 @@
-# Packaged Runtime Pending Packet — darwin-arm64
+# Packaged Runtime Pending Packet — win32-x64
 
-This is a pending structure packet prepared for the declared acceptance baseline `main@988be2f4` on 2026-12-12. No packaged artifact was available, so no runtime or native picker observation is claimed.
+This is a pending structure packet prepared for the declared acceptance baseline `main@a11bc6e5` on 2026-12-12. No packaged artifact was available, so no runtime or native picker observation is claimed.
 
 - Report: [packaged-runtime-smoke-report.json](./packaged-runtime-smoke-report.json)
 - Runbook: [packaged-runtime-smoke-runbook.md](./packaged-runtime-smoke-runbook.md)
-- Paired picker packet: [../../../desktop-picker/2026-12-12T-current-main-988be2f4/darwin-arm64/](../../../desktop-picker/2026-12-12T-current-main-988be2f4/darwin-arm64/)
+- Paired picker packet: [../../../desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/](../../../desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/)
 
 For a real run, create a new session directory for the exact artifact and source commit, then fill its report through the allowlisted updater. Preserve this pending packet. The `sourceIdentity` field declares the planned baseline; it does not attest how an artifact was built. Target environment fields are empty because no target-platform observation was collected. `--allow-pending` is structure-only; strict validation must remain failing until every real observation is recorded.
 

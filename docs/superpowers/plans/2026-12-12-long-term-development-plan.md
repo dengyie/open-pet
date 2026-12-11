@@ -110,8 +110,11 @@ The completed steps below cover the initial installer and documentation delivery
 - [x] Require explicit source declarations instead of inferring artifact provenance from the checkout. Reject malformed declarations; retain compatibility for old reports that omit the field.
 - [x] Reproduce and repair runner source propagation and mismatched picker pairing (three failing focused runner tests turned green).
 - [x] Validate picker updates before writing the report, preserving the original bytes on failure.
-- [x] Regenerate four pending packets for `main@988be2f4`, retain blank artifact and target-environment evidence, repair paired links, and include source checks in runbooks.
-- [ ] Run final `npm run test:tools`, `npm run check:syntax`, `npm run build:contracts`, `npm run check:api-contract`, `npm run check:channel-retirement`, `npm run check:docs-drift`, and `git diff --check` after the last edit.
+- [x] Reproduce generator-host leakage when foreign-platform artifacts exist (two failing regressions), keep cross-platform target environment empty, and make readiness fixtures supply explicit synthetic target observations.
+- [x] Regenerate four pending packets for `main@a11bc6e5`, retain blank artifact and target-environment evidence, repair paired links, and include source checks in runbooks.
+- [x] Run final `npm run test:tools` (751/751), `npm run check:syntax`, `npm run build:contracts`, `npm run check:api-contract`, `npm run check:channel-retirement`, `npm run check:docs-drift`, and `git diff --check` after the implementation and packet edits. This records source/tooling verification only.
 - [ ] Commit this iteration, rebase onto latest `origin/main`, verify the rebased change, fast-forward protected `main`, push, and verify the remote SHA.
+
+The acceptance source/tooling baseline is `a11bc6e5a9c1fc87958cef4eb149bb54301b560e`; later documentation-only commits do not change it. Packet declarations are planned acceptance inputs, not artifact provenance or target-machine results. The separately archived resident attach packet retains its original source baseline.
 
 **Remaining external work:** Task 4 remains open until a matching macOS/Windows artifact and target environment are available. Packaged Desktop attach additionally needs the current resident host and credential configured through Shell settings. Account delivery and production-art acceptance stay conditional. The pending JSON, source declaration, automated tests, and old archives cannot close these items.

@@ -1,11 +1,11 @@
 {
-  "platform": "win32",
-  "arch": "x64",
-  "generatedAt": "2026-12-11T19:29:00.681Z",
+  "platform": "darwin",
+  "arch": "arm64",
+  "generatedAt": "2026-12-11T20:03:55.638Z",
   "source": "scripts/create-desktop-picker-smoke-report.js",
   "sourceIdentity": {
     "branch": "main",
-    "commit": "988be2f4cac3981a90c8ebe4b14682af1e1d5f7b"
+    "commit": "a11bc6e5a9c1fc87958cef4eb149bb54301b560e"
   },
   "environment": {
     "osRelease": "",
@@ -20,12 +20,10 @@
     "installer": "",
     "zip": "",
     "latestYml": "",
-    "blockmaps": [],
     "files": [],
     "signed": false,
-    "authenticodeStatus": "NotChecked",
-    "signatureEvidence": "",
-    "authenticodeEvidence": ""
+    "signatureStatus": "NotChecked",
+    "signatureEvidence": ""
   },
   "fixture": {
     "pluginPackage": "Use a valid .openpet-plugin.zip fixture with a signature.json hash metadata file.",

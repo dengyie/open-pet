@@ -97,7 +97,7 @@ test('active work queue contains only unresolved target or conditional acceptanc
   const todo = readText('docs/TODO.md')
   assert.match(todo, /only active project queue/i)
   assert.match(todo, /Last updated: 2026-12-12/)
-  assert.match(todo, /source\/tooling baseline: `988be2f4`/)
+  assert.match(todo, /source\/tooling baseline: `a11bc6e5`/)
   assert.match(todo, /fresh macOS arm64 packaged-runtime and picker acceptance/i)
   assert.match(todo, /three picker-linked checks/i)
   assert.match(todo, /remaining manual observations.*plugin-cleanup/i)
@@ -128,7 +128,7 @@ test('current release authorities identify the source/tooling baseline separatel
     const text = readText(relativePath)
     assert.match(text, /Last updated: 2026-12-12/)
     assert.match(text, /Reviewed runtime baseline: `e5a7cb61`/)
-    assert.match(text, /current source\/tooling baseline: `988be2f4`/)
+    assert.match(text, /current source\/tooling baseline: `a11bc6e5`/)
   }
 })
 

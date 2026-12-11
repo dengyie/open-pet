@@ -1,7 +1,7 @@
 # OpenPet Packaged Desktop Acceptance
 
 > Last updated: 2026-12-12
-> Reviewed runtime baseline: `e5a7cb61` (`main`, 2026-12-11); current source/tooling baseline: `988be2f4` (`main`, 2026-12-12)
+> Reviewed runtime baseline: `e5a7cb61` (`main`, 2026-12-11); current source/tooling baseline: `a11bc6e5` (`main`, 2026-12-12)
 
 This checklist covers source validation, packaged-app evidence, and platform acceptance. Current open acceptance work is tracked only in [`TODO.md`](./TODO.md); the current repository baseline and known evidence limits are summarized in [`HANDOFF.md`](./HANDOFF.md). The [`release-evidence/README.md`](./release-evidence/README.md) index links to immutable run archives.
 
@@ -68,7 +68,7 @@ npm run validate-desktop-picker-smoke-report -- release/desktop-picker-smoke-rep
 
 Only link a completed picker report into the packaged-runtime report after all required picker checks have concrete evidence. Use `--allow-pending` only to validate an in-progress report; it cannot support a passing claim. Use `--require-signature-integrity` only when checking the local artifact signature, and do not describe that result as OS trust.
 
-To prepare a runtime packet before the artifact exists, use `create-packaged-runtime-smoke-report` with the same platform, architecture, and source flags. Use `--allow-any-platform` only for structure preparation on another OS. Architecture inference uses selected artifacts only and rejects conflicts with an explicit `--arch`. The runner rejects paired reports with different or missing commit declarations when either report declares one. Neither a commit declaration nor matching artifact names constitute build provenance: use a new pending report for each different source or artifact and never transplant passed checks. A Windows packet prepared on macOS must not present the macOS generator environment as observed Windows runtime evidence.
+To prepare a runtime packet before the artifact exists, use `create-packaged-runtime-smoke-report` with the same platform, architecture, and source flags. Use `--allow-any-platform` only for structure preparation on another OS. Architecture inference uses selected artifacts only and rejects conflicts with an explicit `--arch`. The runner rejects paired reports with different or missing commit declarations when either report declares one. Neither a commit declaration nor matching artifact names constitute build provenance: use a new pending report for each different source or artifact and never transplant passed checks. Cross-platform generation leaves target environment fields empty even when artifacts exist; fill those fields from the actual target machine before readiness validation. A Windows packet prepared on macOS must not present the macOS generator environment as observed Windows runtime evidence.
 
 For packaged Desktop → resident Backend attachment, create a separate acceptance packet and runbook. The packet deliberately accepts only a non-secret SSH alias and archive-safe evidence paths:
 

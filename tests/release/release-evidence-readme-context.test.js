@@ -47,17 +47,17 @@ test('current packaged runtime and picker packets remain pending and source-boun
   ]
   for (const [category, reportName, expectedChecks] of packets) {
     for (const label of ['darwin-arm64', 'win32-x64']) {
-      const packetDir = `docs/release-evidence/${category}/2026-12-12T-current-main-988be2f4/${label}`
+      const packetDir = `docs/release-evidence/${category}/2026-12-12T-current-main-a11bc6e5/${label}`
       const report = JSON.parse(readText(`${packetDir}/${reportName}`))
       const readme = readText(`${packetDir}/README.md`)
       assert.equal(report.platform, label.startsWith('darwin') ? 'darwin' : 'win32')
       assert.equal(report.arch, label.startsWith('darwin') ? 'arm64' : 'x64')
-      assert.deepEqual(report.sourceIdentity, { branch: 'main', commit: '988be2f4cac3981a90c8ebe4b14682af1e1d5f7b' })
+      assert.deepEqual(report.sourceIdentity, { branch: 'main', commit: 'a11bc6e5a9c1fc87958cef4eb149bb54301b560e' })
       assert.equal(Object.values(report.environment).every(value => value === ''), true)
       assert.equal(report.checks.length, expectedChecks)
       assert.equal(report.checks.every((check) => check.status === 'pending'), true)
       assert.equal(report.artifact.appPath || report.artifact.installer || report.artifact.zip || '', '')
-      assert.match(readme, /main@988be2f4/)
+      assert.match(readme, /main@a11bc6e5/)
       assert.match(readme, /pending/i)
       assert.match(readme, /cannot establish release readiness|no .* observation is claimed/i)
       for (const [, target] of readme.matchAll(/\]\(([^)]+)\)/g)) {

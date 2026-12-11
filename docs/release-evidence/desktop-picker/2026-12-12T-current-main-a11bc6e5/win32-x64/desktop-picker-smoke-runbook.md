@@ -1,9 +1,9 @@
 # OpenPet Desktop Native Picker Smoke Runbook
 
-Generated: 2026-12-11T19:29:00.717Z
+Generated: 2026-12-11T20:03:55.639Z
 Platform: win32
 Architecture: x64
-Declared source baseline: main@988be2f4cac3981a90c8ebe4b14682af1e1d5f7b
+Declared source baseline: main@a11bc6e5a9c1fc87958cef4eb149bb54301b560e
 Version: 1.0.1
 Artifact: <fill during packaged-app picker validation>
 Signed: no
@@ -25,7 +25,7 @@ Source identity records the declared acceptance baseline only. Before marking ch
 Launch the packaged app artifact, confirm the pet window appears, and record the artifact path plus a screenshot or short recording.
 
 ```bash
-npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --check packaged-launch --status pass --evidence "<real evidence>"
+npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --check packaged-launch --status pass --evidence "<real evidence>"
 ```
 
 ### `control-center-open` - Open Control Center from the packaged app
@@ -33,7 +33,7 @@ npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-pick
 Open Control Center from the packaged app and record that the Plugins, Actions, and About tabs render.
 
 ```bash
-npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --check control-center-open --status pass --evidence "<real evidence>"
+npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --check control-center-open --status pass --evidence "<real evidence>"
 ```
 
 ### `plugin-picker-cancel` - Plugin package native picker cancel path is safe
@@ -41,7 +41,7 @@ npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-pick
 From Plugins, open Install Plugin, cancel the native picker, and confirm no plugin selection or install state remains.
 
 ```bash
-npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --check plugin-picker-cancel --status pass --evidence "<real evidence>"
+npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --check plugin-picker-cancel --status pass --evidence "<real evidence>"
 ```
 
 ### `plugin-picker-zip-review` - Plugin package native picker reviews a real zip package
@@ -49,7 +49,7 @@ npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-pick
 From Plugins, choose a real .openpet-plugin.zip fixture and record the review panel showing package metadata, permissions, signature status, and install mode.
 
 ```bash
-npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --check plugin-picker-zip-review --status pass --evidence "<real evidence>"
+npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --check plugin-picker-zip-review --status pass --evidence "<real evidence>"
 ```
 
 ### `plugin-install-disabled` - Plugin selected from the native picker installs disabled by default
@@ -57,7 +57,7 @@ npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-pick
 Install the reviewed plugin and record that it is installed disabled by default and requires explicit enablement.
 
 ```bash
-npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --check plugin-install-disabled --status pass --evidence "<real evidence>"
+npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --check plugin-install-disabled --status pass --evidence "<real evidence>"
 ```
 
 ### `invalid-package-feedback` - Invalid plugin or pet package shows a visible error from the packaged app
@@ -65,7 +65,7 @@ npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-pick
 From Plugins or Actions, choose an invalid package fixture and record that the packaged app shows a visible, actionable error without changing installed state.
 
 ```bash
-npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --check invalid-package-feedback --status pass --evidence "<real evidence>"
+npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --check invalid-package-feedback --status pass --evidence "<real evidence>"
 ```
 
 ### `action-frame-picker-cancel` - Action frame folder native picker cancel path is safe
@@ -73,7 +73,7 @@ npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-pick
 From Actions, open the frame-folder import picker, cancel it, and confirm the action list and pending import state remain unchanged.
 
 ```bash
-npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --check action-frame-picker-cancel --status pass --evidence "<real evidence>"
+npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --check action-frame-picker-cancel --status pass --evidence "<real evidence>"
 ```
 
 ### `pet-pack-picker-cancel` - Pet pack folder native picker cancel path is safe
@@ -81,7 +81,7 @@ npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-pick
 From Actions / Pet Packs, open the pet pack folder picker, cancel it, and confirm the pack list and active pack remain unchanged.
 
 ```bash
-npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --check pet-pack-picker-cancel --status pass --evidence "<real evidence>"
+npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --check pet-pack-picker-cancel --status pass --evidence "<real evidence>"
 ```
 
 ### `state-after-picker-smoke` - Application state remains consistent after picker smoke checks
@@ -89,7 +89,7 @@ npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-pick
 Restart or refresh the packaged app after picker checks and record that settings, plugin enablement, active pet pack, and local HTTP default-off state are consistent.
 
 ```bash
-npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --check state-after-picker-smoke --status pass --evidence "<real evidence>"
+npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --check state-after-picker-smoke --status pass --evidence "<real evidence>"
 ```
 
 ## Validation Commands
@@ -97,8 +97,8 @@ npm run update-desktop-picker-smoke-report -- docs/release-evidence/desktop-pick
 Run these commands only after every check has real evidence. The first command is the packaged-app smoke gate. The second command additionally verifies artifact signature integrity; Gatekeeper and SmartScreen trust are separate observations.
 
 ```bash
-npm run validate-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --require-source-identity
-npm run validate-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/desktop-picker-smoke-report.json --require-signature-integrity --require-source-identity
+npm run validate-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --require-source-identity
+npm run validate-desktop-picker-smoke-report -- docs/release-evidence/desktop-picker/2026-12-12T-current-main-a11bc6e5/win32-x64/desktop-picker-smoke-report.json --require-signature-integrity --require-source-identity
 ```
 
 Do not mark desktop picker validation complete while any check is pending, blocked, failed, or missing evidence. Signature integrity does not establish OS trust.
