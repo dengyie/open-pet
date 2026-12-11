@@ -1,7 +1,7 @@
 # OpenPet Packaged Desktop Acceptance
 
 > Last updated: 2026-12-10
-> Source baseline: `dcb7d6c3` (`main`, 2026-12-11)
+> Source baseline: `96079a45` (`main`, 2026-12-11)
 
 This checklist covers source validation, packaged-app evidence, and platform acceptance. Current open acceptance work is tracked only in [`TODO.md`](./TODO.md); the current repository baseline and known evidence limits are summarized in [`HANDOFF.md`](./HANDOFF.md). The [`release-evidence/README.md`](./release-evidence/README.md) index links to immutable run archives.
 
@@ -49,6 +49,10 @@ Run the packaged smoke against the artifact being evaluated, not an earlier loca
 npm run run-packaged-runtime-smoke -- --app <OpenPet.app-or-exe> --output-dir docs/release-evidence/packaged-runtime
 npm run validate-packaged-runtime-smoke-report -- <session>/packaged-runtime-smoke-report.json
 ```
+
+The smoke runner creates an isolated temporary `OPENPET_USER_DATA_DIR` for each run and removes it after the child exits. This avoids a stale shared Electron profile or single-instance lock contaminating evidence. If an operator supplies `OPENPET_USER_DATA_DIR`, the runner passes that path through and leaves it untouched; use an isolated path when reproducing a failure.
+
+On macOS, an ad-hoc local artifact can still be stopped by an OS or Electron startup dialog before JavaScript reaches `app.ready`. A timeout without an evidence file is therefore an inconclusive launch observation, not a passing or failing runtime result. Record the artifact, exact command, timeout, and any visible/system dialog, then repeat with a signed or manually approved artifact on the target machine.
 
 Generate and complete the native picker report on the matching target OS. A pending report or generated runbook is a work packet, not a passing result:
 

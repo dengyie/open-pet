@@ -1,13 +1,13 @@
 # OpenPet Active Work Queue
 
 > Last updated: 2026-12-11
-> Baseline reviewed: `dcb7d6c3` on `main` (2026-12-11); documentation review updated 2026-12-11
+> Baseline reviewed: `96079a45` on `main` (2026-12-11); documentation review updated 2026-12-11
 
 This is the only active project queue. The December Wave 5–10 implementation milestones are merged; the remaining entries track unverified acceptance, conditional product evidence, or a separate default migration.
 
 ## P1: Target-Platform Acceptance
 
-- [ ] Run a fresh macOS arm64 packaged-runtime and picker acceptance against the current source baseline. The latest archived macOS runtime report is from 2026-10-09 and predates the December changes; it is not evidence for the current build.
+- [ ] Run a fresh macOS arm64 packaged-runtime and picker acceptance against the current source baseline. The smoke runner now isolates each run with a temporary user-data directory, but the locally built ad-hoc artifact tested on 2026-12-11 stalled in macOS/Electron startup before emitting evidence; repeat with a manually approved or target-signed artifact and record any startup dialog. The latest archived macOS runtime report is from 2026-10-09 and predates the December changes; it is not evidence for the current build.
 - [ ] Close the three picker-linked checks in the Windows x64 packaged-runtime report (`2026-12-08T08-19-16-506Z-win32-x64`) using the current packaged app. Keep the report's 11/14 result and pending/blocked statuses intact; append a new run rather than rewriting it.
 - [ ] Complete the remaining manual observations in the Windows packaged plugin-cleanup report (`2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup`). Its 3/8 exit-confirmed checks are not full runtime acceptance.
 
