@@ -5,6 +5,8 @@
 
 This is the only active project queue. The December Wave 5–10 implementation milestones are merged; the remaining entries track unverified acceptance, conditional product evidence, or a separate default migration.
 
+The execution sequence for the remaining work is [`long-term-development-plan.md`](./superpowers/plans/2026-12-12-long-term-development-plan.md). This plan is subordinate to this queue and does not create a second backlog.
+
 ## P1: Target-Platform Acceptance
 
 - [ ] Run a fresh macOS arm64 packaged-runtime and picker acceptance against the current source baseline. The smoke runner now isolates each run with a temporary user-data directory, but the locally built ad-hoc artifact tested on 2026-12-11 stalled in macOS/Electron startup before emitting evidence; repeat with a manually approved or target-signed artifact and record any startup dialog. The latest archived macOS runtime report is from 2026-10-09 and predates the December changes; it is not evidence for the current build.

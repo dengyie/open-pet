@@ -14,6 +14,7 @@ test('documentation map assigns one current owner to each project fact', () => {
     'development-workflow.md', 'testing-strategy.md', 'release-checklist.md',
     'release-evidence/README.md'
   ]) assert.ok(map.includes(authority), authority)
+  assert.match(map, /long-term-development-plan\.md.*subordinate to `TODO\.md`/i)
 
   assert.match(map, /The only active work queue.*TODO\.md/i)
   assert.match(map, /desktop-release-design\.md/i)
@@ -35,6 +36,8 @@ test('subsystem entry docs use the current deployment, source paths, and MCP cla
   assert.match(deploymentCurrent, /`tencent-lh`.*`10\.144\.144\.1`/)
   assert.match(deploymentCurrent, /127\.0\.0\.1:48340/)
   assert.match(deploymentCurrent, /`gz-cvm`.*decommissioned/i)
+  assert.match(deploymentCurrent, /active web-control installer also fails closed.*OPENPET_MESH_IP.*no default mesh address/i)
+  assert.doesNotMatch(deploymentCurrent, /OPENPET_MESH_IP=10\.144\.144\.8/)
 
   assert.match(awareness, /main@e5a7cb61/)
   assert.doesNotMatch(awareness, /codex\/dev7|src\/control-center/)
@@ -104,6 +107,7 @@ test('active work queue contains only unresolved target or conditional acceptanc
   assert.match(todo, /retired `gz-cvm` alias migration/i)
   assert.match(todo, /create-resident-desktop-attach-acceptance-report/i)
   assert.match(todo, /credential non-disclosure review/i)
+  assert.match(todo, /long-term-development-plan\.md/i)
   assert.match(todo, /Add further items only when.*reproducible gap/i)
 })
 

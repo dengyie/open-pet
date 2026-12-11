@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run as root on gz-cvm after deploying the OpenPet application.
+# Run as root on the operator-selected OpenPet mesh host after deploying the
+# application. The target must be supplied explicitly for every invocation.
 # This script does not create public DNS records. It installs the mesh-only
 # Nginx site and leaves certificate issuance to the operator's DNS-01 flow.
 
 DOMAIN=${OPENPET_DOMAIN:-}
-MESH_IP=${OPENPET_MESH_IP:-10.144.144.8}
+MESH_IP=${OPENPET_MESH_IP:-}
 PASSWORD_FILE=/etc/openpet/web-control.env
 TLS_CERT_FILE=${OPENPET_TLS_CERT_FILE:-/etc/openpet/tls/fullchain.pem}
 TLS_KEY_FILE=${OPENPET_TLS_KEY_FILE:-/etc/openpet/tls/privkey.pem}
@@ -14,6 +15,7 @@ APP_ROOT=/opt/openpet/app
 
 if [[ "$(id -u)" != 0 ]]; then echo "run as root" >&2; exit 1; fi
 if [[ -z "$DOMAIN" || ! "$DOMAIN" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ ]]; then echo "OPENPET_DOMAIN is required" >&2; exit 1; fi
+if [[ -z "$MESH_IP" ]]; then echo "OPENPET_MESH_IP is required; choose the current operator-validated EasyTier address" >&2; exit 1; fi
 if [[ "$MESH_IP" != 10.144.144.* ]]; then echo "OPENPET_MESH_IP must be an EasyTier 10.144.144.x address" >&2; exit 1; fi
 if ! ip -o addr show | awk '{ split($4, address, "/"); print address[1] }' | grep -Fxq "$MESH_IP"; then
   echo "OPENPET_MESH_IP is not assigned to this host" >&2

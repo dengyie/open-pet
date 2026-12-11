@@ -141,3 +141,11 @@ test('backend host installer verifies Node.js tarball SHA-256 before extraction 
   assert.match(webControlScript, /install -d -m 0750 -o root -g root \/etc\/openpet/)
   assert.match(unit, /^ReadWritePaths=\/var\/lib\/openpet \/etc\/openpet\/provider-keys\.json$/m)
 })
+
+test('web-control installer requires an explicit current mesh target', () => {
+  const webControlScript = fs.readFileSync(path.resolve(__dirname, '../../scripts/configure-openpet-web-control.sh'), 'utf8')
+
+  assert.match(webControlScript, /MESH_IP=\$\{OPENPET_MESH_IP:-\}/)
+  assert.match(webControlScript, /OPENPET_MESH_IP is required; choose the current operator-validated EasyTier address/)
+  assert.doesNotMatch(webControlScript, /gz-cvm|10\.144\.144\.8/)
+})
