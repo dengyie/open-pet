@@ -59,11 +59,11 @@
 - Consumes: installer tests, documentation authority tests, syntax/build checks, API/channel/doc drift checks.
 - Produces: evidence-backed status without promoting manual platform work to complete.
 
-- [ ] Run `node --test tests/scripts/install-openpet-backend-host.test.js tests/docs/current-docs-authority.test.js`.
-- [ ] Run `npm run check:docs-drift`.
-- [ ] Run `npm run build:contracts && npm run check:api-contract`.
-- [ ] Run `npm run check:channel-retirement` and `npm run check:syntax`.
-- [ ] Run `git diff --check` and inspect the final diff for scope and stale target references.
+- [x] Run `node --test tests/scripts/install-openpet-backend-host.test.js tests/docs/current-docs-authority.test.js`.
+- [x] Run `npm run check:docs-drift`.
+- [x] Run `npm run build:contracts && npm run check:api-contract`.
+- [x] Run `npm run check:channel-retirement` and `npm run check:syntax`.
+- [x] Run `git diff --check` and inspect the final diff for scope and stale target references.
 
 ### Task 4: Continue the long-running acceptance queue
 
@@ -90,7 +90,7 @@
 - Consumes: a clean feature branch, fresh verification output, and an up-to-date `main`.
 - Produces: a reviewed commit on GitHub `main` with an auditable handoff.
 
-- [ ] Commit the focused implementation and documentation changes with a narrow message.
-- [ ] Fetch and rebase onto the latest `main`; resolve only task-owned conflicts.
-- [ ] Rerun the required focused and repository gates after the rebase.
-- [ ] Fast-forward or merge into the protected `main`, push `main`, and report the exact commit and any external acceptance items that remain open.
+- [x] Commit the focused implementation and documentation changes with a narrow message.
+- [x] Fetch and rebase onto the latest `main`; resolve only task-owned conflicts.
+- [x] Rerun the required focused and repository gates after the rebase.
+- [x] Fast-forward or merge into the protected `main`, push `main`, and report the exact commit and any external acceptance items that remain open.

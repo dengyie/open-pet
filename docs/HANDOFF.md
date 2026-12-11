@@ -1,7 +1,7 @@
 # OpenPet Handoff
 
 > Last updated: 2026-12-12
-> Reviewed runtime baseline: `e5a7cb61` (`main`, 2026-12-11); current documentation/tooling commit: `0aa13278` (`main`, 2026-12-12)
+> Reviewed runtime baseline: `e5a7cb61` (`main`, 2026-12-11); current documentation/tooling commit: `a9601847` (`main`, 2026-12-12)
 
 This page records the latest reviewed repository baseline. It is not a deployment receipt. The active work queue is [`TODO.md`](./TODO.md); exact platform observations live in [`release-evidence/README.md`](./release-evidence/README.md).
 
