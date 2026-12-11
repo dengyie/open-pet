@@ -16,6 +16,7 @@ This is the single navigation page for project documentation. Read the current s
 | Local development, validation, and packaging procedure | [`development-workflow.md`](./development-workflow.md) |
 | Test ownership and validation grades | [`testing-strategy.md`](./testing-strategy.md) |
 | Current release verification and operator checks | [`release-checklist.md`](./release-checklist.md) |
+| Packaged Desktop → resident Backend acceptance packet | [`superpowers/plans/2026-12-12-resident-desktop-attach-acceptance.md`](./superpowers/plans/2026-12-12-resident-desktop-attach-acceptance.md) and the `create/update/validate-resident-desktop-attach-acceptance-*` scripts |
 | Latest verified remote Backend deployment and topology | [`deployment/openpet-mesh-backend.md`](./deployment/openpet-mesh-backend.md) |
 | Creator generation behavior | [`pet-character-generation.md`](./pet-character-generation.md) |
 | Muse video request and prompt contract | [`muse-video-api-contract.md`](./muse-video-api-contract.md), with implementation/review history in [`pet-generation-review.md`](./pet-generation-review.md) |

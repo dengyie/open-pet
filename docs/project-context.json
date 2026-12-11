@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "project": "OpenPet",
   "version": "1.0.1",
-  "updated": "2026-12-11",
+  "updated": "2026-12-12",
   "reviewedSource": {
     "branch": "main",
     "commit": "e5a7cb61",
@@ -43,6 +43,7 @@
     "Common provider presets such as OpenRouter and Together are endpoint templates; only the OpenPet 8317 gateway preset is tied to archived smoke evidence.",
     "Resident Desktop attachment uses a Shell-owned SecretService credential passed to the remote connector only for the authenticated session bootstrap; successful host health checks still do not prove Shell attachment.",
     "Packaged runtime smoke startup diagnostics distinguish spawn errors, early child exits, and timeouts; bounded child transcripts are redacted, drained before write, and do not count as runtime evidence.",
+    "Packaged Desktop to resident Backend acceptance uses a separate nine-check report and runbook; generated or partial packets remain pending, and readiness requires explicit credential non-disclosure confirmation without recording the credential.",
     "Creator dashboard retry requests and Shell retry-action, retry-identity, and accept-identity propagate client cancellation through the HTTP/service bridge, runExclusively, the Creator command bridge, and the plugin command runner; focused regressions verify process termination and no post-cancel success mutation.",
     "New and migrated remote SSH settings are unconfigured until the operator enters a validated live alias; the retired gz-cvm value is migrated to empty and is retained only in historical evidence."
   ],
@@ -115,7 +116,11 @@
     "tooling": [
       "npm run test:tools",
       "npm run check:docs-drift",
-      "npm run check:syntax"
+      "npm run check:syntax",
+      "npm run create-resident-desktop-attach-acceptance-report -- --platform <darwin-or-win32> --ssh-alias <alias>",
+      "npm run create-resident-desktop-attach-acceptance-runbook -- <report.json>",
+      "npm run update-resident-desktop-attach-acceptance-report -- <report.json> ...",
+      "npm run validate-resident-desktop-attach-acceptance-report -- <report.json>"
     ],
     "contracts": [
       "npm run build:contracts",

@@ -100,6 +100,8 @@ test('active work queue contains only unresolved target or conditional acceptanc
   assert.match(todo, /Make remote Desktop-to-resident-Backend session authentication executable/)
   assert.match(todo, /Shell stores the resident host credential in SecretService, using Electron `safeStorage` when available/i)
   assert.match(todo, /retired `gz-cvm` alias migration/i)
+  assert.match(todo, /create-resident-desktop-attach-acceptance-report/i)
+  assert.match(todo, /credential non-disclosure review/i)
   assert.match(todo, /Add further items only when.*reproducible gap/i)
 })
 
@@ -122,6 +124,10 @@ test('current release checklist does not revive obsolete signing gates', () => {
   assert.match(checklist, /3\/8/)
   assert.doesNotMatch(checklist, /--notarization-text|WINDOWS_CSC_LINK|Current policy \(2026-10-27\)/)
   assert.match(checklist, /release-checklist-history-2026-10-27\.md/)
+  assert.match(checklist, /create-resident-desktop-attach-acceptance-report/)
+  assert.match(checklist, /validate-resident-desktop-attach-acceptance-report/)
+  assert.match(checklist, /credentialPolicy\.nonDisclosureConfirmed/)
+  assert.match(checklist, /host health.*does not prove Desktop Shell attachment/i)
 })
 
 test('evidence indexes identify the newest matching runs without calling them current-source proof', () => {

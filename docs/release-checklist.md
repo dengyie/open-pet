@@ -68,6 +68,25 @@ npm run validate-desktop-picker-smoke-report -- release/desktop-picker-smoke-rep
 
 Only link a completed picker report into the packaged-runtime report after all required picker checks have concrete evidence. Use `--allow-pending` only to validate an in-progress report; it cannot support a passing claim. Use `--require-signature-integrity` only when checking the local artifact signature, and do not describe that result as OS trust.
 
+For packaged Desktop → resident Backend attachment, create a separate acceptance packet and runbook. The packet deliberately accepts only a non-secret SSH alias and archive-safe evidence paths:
+
+```bash
+npm run create-resident-desktop-attach-acceptance-report -- \
+  --platform <darwin-or-win32> --arch <arm64-or-x64> \
+  --branch main --commit <candidate-commit> \
+  --version <version> --app <relative-artifact-path> \
+  --ssh-alias <operator-supplied-alias> \
+  --output <session>/resident-desktop-attach-acceptance-report.json
+npm run create-resident-desktop-attach-acceptance-runbook -- \
+  <session>/resident-desktop-attach-acceptance-report.json
+npm run update-resident-desktop-attach-acceptance-report -- \
+  <session>/resident-desktop-attach-acceptance-report.json --list-checks
+npm run validate-resident-desktop-attach-acceptance-report -- \
+  <session>/resident-desktop-attach-acceptance-report.json --allow-pending
+```
+
+The nine required observations are artifact/source match, explicit alias, resident `ready/resident` health, accepted and rejected session handshakes, authenticated API access, Shell reverse-channel behavior, credential non-disclosure, and session end. A pending packet or host health result is not Desktop attachment acceptance; host health does not prove Desktop Shell attachment. The readiness validator rejects secret-like fields, token-shaped evidence, absolute paths, the retired `gz-cvm` alias, and any packet that does not explicitly confirm `credentialPolicy.nonDisclosureConfirmed=true`. The scanner is defense in depth; the operator must still manually review renderer state, logs, screenshots, transcripts, and linked evidence. Never put the resident credential, Bearer header, session token, provider key, or raw private path in the report or linked evidence.
+
 ## Evidence Handling
 
 - Record the candidate commit, platform, architecture, artifact, and exact checks in each new evidence session.
