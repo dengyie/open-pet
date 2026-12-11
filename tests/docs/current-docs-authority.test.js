@@ -92,6 +92,8 @@ test('machine context paths, route snapshot, and scripts match the checkout', ()
 test('active work queue contains only unresolved target or conditional acceptance', () => {
   const todo = readText('docs/TODO.md')
   assert.match(todo, /only active project queue/i)
+  assert.match(todo, /Last updated: 2026-12-12/)
+  assert.match(todo, /documentation\/tooling sync: `976492fe`/)
   assert.match(todo, /fresh macOS arm64 packaged-runtime and picker acceptance/i)
   assert.match(todo, /three picker-linked checks/i)
   assert.match(todo, /remaining manual observations.*plugin-cleanup/i)
@@ -115,9 +117,18 @@ test('deployment authority distinguishes host readiness from remote Shell attach
   assert.match(current, /Shell-owned SecretService/)
 })
 
+test('current release authorities identify the documentation/tooling sync separately from the reviewed runtime baseline', () => {
+  for (const relativePath of ['docs/HANDOFF.md', 'docs/release-checklist.md']) {
+    const text = readText(relativePath)
+    assert.match(text, /Last updated: 2026-12-12/)
+    assert.match(text, /Reviewed runtime baseline: `e5a7cb61`/)
+    assert.match(text, /current documentation\/tooling commit: `976492fe`/)
+  }
+})
+
 test('current release checklist does not revive obsolete signing gates', () => {
   const checklist = readText('docs/release-checklist.md')
-  assert.match(checklist, /Source baseline: `e5a7cb61`/)
+  assert.match(checklist, /Reviewed runtime baseline: `e5a7cb61`/)
   assert.match(checklist, /self-managed signing only/i)
   assert.match(checklist, /does not establish Gatekeeper approval, SmartScreen reputation, or publisher trust/i)
   assert.match(checklist, /11\/14/)

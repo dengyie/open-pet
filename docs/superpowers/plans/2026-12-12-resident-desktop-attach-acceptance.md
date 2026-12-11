@@ -69,7 +69,7 @@ The updater works on a cloned report and writes only after validation succeeds. 
 **Files:**
 - No additional files unless verification exposes a reproducible defect.
 
-- [ ] Run focused report/docs tests, `npm run check:docs-drift`, `npm run check:api-contract`, `npm run check:channel-retirement`, and `git diff --check`.
-- [ ] Run `npm run test:tools` only if the environment already has Electron; otherwise record the known >10 MB download blocker without downloading it.
-- [ ] Rebase onto latest `origin/main`, commit, push the branch, fast-forward protected `main`, and push `origin/main`.
-- [ ] Re-run docs and focused tests from the protected main worktree and confirm the primary development worktree remains untouched.
+- [x] Run focused report/docs tests, `npm run check:docs-drift`, `npm run check:api-contract`, `npm run check:channel-retirement`, and `git diff --check`.
+- [ ] Run `npm run test:tools` only if the environment already has Electron; the current environment lacks the Electron dist and the run reached 703 passing tests before three Electron-dependent cases waited on the >10 MB download. No binary was downloaded.
+- [x] Rebase onto latest `origin/main`, commit, push the branch, fast-forward protected `main`, and push `origin/main`.
+- [x] Re-run docs and focused tests from the protected main worktree and confirm the primary development worktree remains untouched.
