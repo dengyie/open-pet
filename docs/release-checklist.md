@@ -52,6 +52,8 @@ npm run validate-packaged-runtime-smoke-report -- <session>/packaged-runtime-smo
 
 The smoke runner creates an isolated temporary `OPENPET_USER_DATA_DIR` for each run and removes it after the child exits. This avoids a stale shared Electron profile or single-instance lock contaminating evidence. If an operator supplies `OPENPET_USER_DATA_DIR`, the runner passes that path through and leaves it untouched; use an isolated path when reproducing a failure.
 
+The runner treats a synchronous spawn error, a child `error`, or an exit before evidence as a failed invocation and preserves bounded stdout/stderr diagnostics. It drains child output before writing those files, redacts known credential patterns, exact secret values from token/secret-like environment variables, and private local paths, and reports transcript basenames in the error. A timeout with no evidence remains an inconclusive startup observation. Transcript files do not count as runtime evidence or change report readiness; only the packaged app's evidence file and all required checks can do that.
+
 On macOS, an ad-hoc local artifact can still be stopped by an OS or Electron startup dialog before JavaScript reaches `app.ready`. A timeout without an evidence file is therefore an inconclusive launch observation, not a passing or failing runtime result. Record the artifact, exact command, timeout, and any visible/system dialog, then repeat with a signed or manually approved artifact on the target machine.
 
 Generate and complete the native picker report on the matching target OS. A pending report or generated runbook is a work packet, not a passing result:

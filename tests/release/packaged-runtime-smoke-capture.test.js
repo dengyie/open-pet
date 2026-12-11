@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { EventEmitter } = require('node:events')
 
 const {
   applyDesktopPickerEvidence,
@@ -32,6 +33,30 @@ const createBaseReport = () => createPackagedRuntimeSmokeReport({
   execFile: () => 'code object is not signed at all',
   now: () => new Date('2026-06-16T00:00:00.000Z')
 })
+
+const createFakeChild = ({ pid = 4321 } = {}) => {
+  const child = new EventEmitter()
+  child.pid = pid
+  child.stdout = new EventEmitter()
+  child.stderr = new EventEmitter()
+  child.exitCode = null
+  child.signalCode = null
+  child.closed = false
+  child.close = (code = 0, signal = null) => {
+    child.exitCode = code
+    child.signalCode = signal
+    child.closed = true
+    child.emit('close', code, signal)
+  }
+  child.kill = () => {
+    if (child.closed) return false
+    child.stdout.emit('data', 'late stdout')
+    child.stderr.emit('data', 'late stderr')
+    child.close(null, 'SIGTERM')
+    return true
+  }
+  return child
+}
 
 const markDesktopPickerReportReady = (report) => ({
   ...report,
@@ -228,6 +253,168 @@ test('runPackagedRuntimeSmoke merges evidence into a report file', async () => {
   assert.match(written.checks.find((check) => check.id === 'invalid-package-feedback').evidence, /invalid-package-feedback/)
 })
 
+test('runPackagedRuntimeSmoke rejects child error and preserves drained transcripts', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-child-error-'))
+  const releaseDir = createReleaseDir()
+  const appPath = path.join(releaseDir, 'mac-arm64', 'OpenPet.app')
+  const executablePath = path.join(appPath, 'Contents', 'MacOS', 'OpenPet')
+  fs.mkdirSync(path.dirname(executablePath), { recursive: true })
+  fs.writeFileSync(executablePath, '#!/bin/sh\n')
+  const child = createFakeChild()
+  const spawnImpl = () => {
+    queueMicrotask(() => {
+      child.stderr.emit('data', 'startup failure')
+      child.emit('error', new Error('spawn failed'))
+    })
+    return child
+  }
+
+  await assert.rejects(
+    () => require('../../scripts/run-packaged-runtime-smoke').runPackagedRuntimeSmoke({
+      appPath,
+      releaseDir,
+      outputDir: tempDir,
+      timeoutMs: 1000,
+      platform: 'darwin',
+      arch: 'arm64',
+      allowAnyPlatform: true,
+      spawnImpl,
+      now: () => new Date('2026-12-11T06:00:00.000Z')
+    }),
+    /spawn failed.*stdout=.*packaged-runtime-stdout\.txt.*stderr=.*packaged-runtime-stderr\.txt/s
+  )
+
+  const sessionDir = path.join(tempDir, '2026-12-11T06-00-00-000Z-darwin-arm64')
+  assert.match(fs.readFileSync(path.join(sessionDir, 'packaged-runtime-stderr.txt'), 'utf8'), /startup failure/)
+})
+
+test('runPackagedRuntimeSmoke preserves empty transcripts when spawn throws synchronously', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-spawn-throw-'))
+  const releaseDir = createReleaseDir()
+  const appPath = path.join(releaseDir, 'mac-arm64', 'OpenPet.app')
+  const executablePath = path.join(appPath, 'Contents', 'MacOS', 'OpenPet')
+  fs.mkdirSync(path.dirname(executablePath), { recursive: true })
+  fs.writeFileSync(executablePath, '#!/bin/sh\n')
+  const secret = 'operator-session-secret-845291'
+
+  let failure
+  await assert.rejects(
+    () => require('../../scripts/run-packaged-runtime-smoke').runPackagedRuntimeSmoke({
+      appPath,
+      releaseDir,
+      outputDir: tempDir,
+      timeoutMs: 1000,
+      platform: 'darwin',
+      arch: 'arm64',
+      allowAnyPlatform: true,
+      env: { OPENPET_HOST_SESSION_TOKEN: secret },
+      spawnImpl: () => { throw new Error(`spawn synchronously failed for ${secret}`) },
+      now: () => new Date('2026-12-11T06:00:30.000Z')
+    }),
+    (error) => {
+      failure = error
+      return /spawn synchronously failed.*stdout=.*packaged-runtime-stdout\.txt.*stderr=.*packaged-runtime-stderr\.txt/s.test(error.message)
+    }
+  )
+
+  assert.doesNotMatch(failure.message, /operator-session-secret-845291/)
+  const sessionDir = path.join(tempDir, '2026-12-11T06-00-30-000Z-darwin-arm64')
+  assert.equal(fs.readFileSync(path.join(sessionDir, 'packaged-runtime-stdout.txt'), 'utf8'), '')
+  assert.equal(fs.readFileSync(path.join(sessionDir, 'packaged-runtime-stderr.txt'), 'utf8'), '')
+})
+
+test('runPackagedRuntimeSmoke rejects an exited child before evidence timeout', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-child-exit-'))
+  const releaseDir = createReleaseDir()
+  const appPath = path.join(releaseDir, 'mac-arm64', 'OpenPet.app')
+  const executablePath = path.join(appPath, 'Contents', 'MacOS', 'OpenPet')
+  fs.mkdirSync(path.dirname(executablePath), { recursive: true })
+  fs.writeFileSync(executablePath, '#!/bin/sh\n')
+  const child = createFakeChild()
+  const started = Date.now()
+  const spawnImpl = () => {
+    queueMicrotask(() => child.close(1, null))
+    return child
+  }
+
+  await assert.rejects(
+    () => require('../../scripts/run-packaged-runtime-smoke').runPackagedRuntimeSmoke({
+      appPath,
+      releaseDir,
+      outputDir: tempDir,
+      timeoutMs: 1000,
+      platform: 'darwin',
+      arch: 'arm64',
+      allowAnyPlatform: true,
+      spawnImpl,
+      now: () => new Date('2026-12-11T06:01:00.000Z')
+    }),
+    /exited before packaged runtime smoke evidence/
+  )
+  assert.ok(Date.now() - started < 900)
+})
+
+test('runPackagedRuntimeSmoke accepts evidence written just before child close', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-evidence-close-race-'))
+  const releaseDir = createReleaseDir()
+  const appPath = path.join(releaseDir, 'mac-arm64', 'OpenPet.app')
+  const executablePath = path.join(appPath, 'Contents', 'MacOS', 'OpenPet')
+  fs.mkdirSync(path.dirname(executablePath), { recursive: true })
+  fs.writeFileSync(executablePath, '#!/bin/sh\n')
+  const child = createFakeChild()
+  const spawnImpl = (_executable, _args, options) => {
+    queueMicrotask(() => {
+      const evidencePath = options.env.OPENPET_PACKAGED_RUNTIME_SMOKE_OUTPUT
+      fs.mkdirSync(path.dirname(evidencePath), { recursive: true })
+      fs.writeFileSync(evidencePath, JSON.stringify({
+        schemaVersion: 1,
+        sessionId: options.env.OPENPET_PACKAGED_RUNTIME_SMOKE_SESSION_ID,
+        appPath,
+        screenshotPath: '',
+        state: {
+          launch: { ok: true, pid: child.pid },
+          window: { ok: true, visible: true, transparent: true, bounds: { width: 300, height: 300 } },
+          renderer: {
+            ok: true,
+            bodyBackground: 'transparent',
+            htmlBackground: 'transparent',
+            transparentBackground: true,
+            sprite: { visible: true, width: 96, height: 96, backgroundImage: 'url(file:///sprite.png)' },
+            legacyInlineBubble: { present: true, visible: false, text: '' },
+            bubbleChat: createBubbleChatEvidence(),
+            action: { requested: 'idle', current: 'idle', advanced: true }
+          },
+          packs: ['legacy-cat', 'doro', 'duodong', 'chispa'].map((id) => ({ id, ok: true, actionCount: 1, defaultAction: 'idle', spriteVisible: true })),
+          finalState: { ok: true, activePackId: 'legacy-cat' }
+        }
+      }))
+      child.stdout.emit('data', 'stdout drained before close\n')
+      child.stderr.emit('data', 'stderr drained before close\n')
+      child.close(0, null)
+    })
+    return child
+  }
+
+  const result = await require('../../scripts/run-packaged-runtime-smoke').runPackagedRuntimeSmoke({
+    appPath,
+    releaseDir,
+    outputDir: tempDir,
+    timeoutMs: 1000,
+    allowPendingPicker: true,
+    platform: 'darwin',
+    arch: 'arm64',
+    allowAnyPlatform: true,
+    spawnImpl,
+    now: () => new Date('2026-12-11T06:02:00.000Z')
+  })
+
+  assert.equal(result.validation.ok, true)
+  assert.equal(result.report.checks.find((check) => check.id === 'packaged-launch').status, 'pass')
+  const sessionDir = path.join(tempDir, '2026-12-11T06-02-00-000Z-darwin-arm64')
+  assert.match(fs.readFileSync(path.join(sessionDir, 'packaged-runtime-stdout.txt'), 'utf8'), /stdout drained before close/)
+  assert.match(fs.readFileSync(path.join(sessionDir, 'packaged-runtime-stderr.txt'), 'utf8'), /stderr drained before close/)
+})
+
 test('createRuntimeSmokeSession writes launch environment without mutating the packaged app', () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-session-'))
   const session = createRuntimeSmokeSession({
@@ -291,6 +478,31 @@ test('createChildTranscriptCapture writes bounded stdout and stderr diagnostics'
   assert.equal(fs.readFileSync(path.join(tempDir, 'stdout.txt'), 'utf8'), 'hello wo\n[truncated at 8 characters]\n')
   assert.equal(fs.readFileSync(path.join(tempDir, 'stderr.txt'), 'utf8'), 'electron\n[truncated at 8 characters]\n')
   assert.deepEqual(result.truncated, { stdout: true, stderr: true })
+})
+
+test('createChildTranscriptCapture redacts credential values and local machine paths', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-transcript-redaction-'))
+  const stdout = new EventEmitter()
+  const stderr = new EventEmitter()
+  const capture = createChildTranscriptCapture({
+    child: { stdout, stderr },
+    stdoutPath: path.join(tempDir, 'stdout.txt'),
+    stderrPath: path.join(tempDir, 'stderr.txt'),
+    secretValues: ['private-session-secret-839201'],
+    maxChars: 1024
+  })
+
+  stdout.emit('data', 'OPENPET_HOST_SESSION_TOKEN=private-session-')
+  stdout.emit('data', 'secret-839201\n')
+  stderr.emit('data', 'failed for /Users/example/private/config.json\n')
+  capture.flush()
+
+  const stdoutText = fs.readFileSync(path.join(tempDir, 'stdout.txt'), 'utf8')
+  const stderrText = fs.readFileSync(path.join(tempDir, 'stderr.txt'), 'utf8')
+  assert.doesNotMatch(stdoutText, /private-session-secret-839201/)
+  assert.match(stdoutText, /redacted-(?:token|secret)/)
+  assert.doesNotMatch(stderrText, /\/Users\/example/)
+  assert.match(stderrText, /\[redacted-path\]/)
 })
 
 test('waitForEvidenceFile includes child transcript names in timeout diagnostics', async () => {

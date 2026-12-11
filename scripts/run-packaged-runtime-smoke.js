@@ -104,8 +104,8 @@ const createRuntimeSmokeSession = ({
   const evidencePath = path.join(sessionDir, 'packaged-runtime-smoke-evidence.json')
   const screenshotPath = path.join(sessionDir, 'screenshots', 'packaged-runtime.png')
   const bubbleScreenshotPath = path.join(sessionDir, 'screenshots', 'packaged-runtime-bubble-chat.png')
-  const stdoutPath = path.join(sessionDir, 'packaged-runtime-stdout.txt')
-  const stderrPath = path.join(sessionDir, 'packaged-runtime-stderr.txt')
+  const stdoutPath = path.join(sessionDir, DEFAULT_STDOUT_LABEL)
+  const stderrPath = path.join(sessionDir, DEFAULT_STDERR_LABEL)
   const explicitUserDataDir = String(env?.OPENPET_USER_DATA_DIR || '').trim()
   const ownsTempUserDataDir = !explicitUserDataDir
   const userDataDir = explicitUserDataDir
@@ -136,36 +136,93 @@ const createRuntimeSmokeSession = ({
   }
 }
 
-const createChildTranscriptCapture = ({ child, stdoutPath, stderrPath, fsImpl = fs, maxChars = MAX_CHILD_TRANSCRIPT_CHARS } = {}) => {
+const createChildTranscriptCapture = ({ child, stdoutPath, stderrPath, fsImpl = fs, maxChars = MAX_CHILD_TRANSCRIPT_CHARS, secretValues = [] } = {}) => {
   const buffers = { stdout: [], stderr: [] }
   const lengths = { stdout: 0, stderr: 0 }
   const truncated = { stdout: false, stderr: false }
+  const redactionLookahead = Math.min(maxChars, Math.max(1024, ...secretValues.map((value) => String(value || '').length)))
+  const captureLimit = maxChars + redactionLookahead
+  let flushed = false
   const append = (stream, chunk) => {
-    if (lengths[stream] >= maxChars) {
-      truncated[stream] = true
-      return
-    }
     const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '')
-    const remaining = maxChars - lengths[stream]
-    buffers[stream].push(text.slice(0, remaining))
-    lengths[stream] += Math.min(text.length, remaining)
-    if (text.length > remaining) truncated[stream] = true
+    const remaining = captureLimit - lengths[stream]
+    const captured = text.slice(0, Math.max(0, remaining))
+    if (captured) buffers[stream].push(captured)
+    lengths[stream] += captured.length
+    if (lengths[stream] > maxChars || text.length > remaining) truncated[stream] = true
   }
   child?.stdout?.on?.('data', (chunk) => append('stdout', chunk))
   child?.stderr?.on?.('data', (chunk) => append('stderr', chunk))
+  const childClosed = typeof child?.once === 'function'
+    ? new Promise((resolve) => {
+      child.once('close', resolve)
+    })
+    : Promise.resolve()
   const write = (filePath, stream) => {
     if (!filePath) return
     fsImpl.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true })
+    const rawText = buffers[stream].join('')
+    const leading = rawText.match(/^\s*/)?.[0] || ''
+    const trailing = rawText.match(/\s*$/)?.[0] || ''
+    const sanitized = rawText.trim()
+      ? `${leading}${sanitizeLogText(rawText, { maxChars: rawText.length, secretValues })}${trailing}`
+      : rawText
     const suffix = truncated[stream] ? `\n[truncated at ${maxChars} characters]\n` : ''
-    fsImpl.writeFileSync(path.resolve(filePath), `${buffers[stream].join('')}${suffix}`)
+    fsImpl.writeFileSync(path.resolve(filePath), `${sanitized.slice(0, maxChars)}${suffix}`)
+  }
+  const flush = () => {
+    if (flushed) return { stdoutPath, stderrPath, truncated: { ...truncated } }
+    flushed = true
+    write(stdoutPath, 'stdout')
+    write(stderrPath, 'stderr')
+    return { stdoutPath, stderrPath, truncated: { ...truncated } }
   }
   return {
-    flush() {
-      write(stdoutPath, 'stdout')
-      write(stderrPath, 'stderr')
-      return { stdoutPath, stderrPath, truncated: { ...truncated } }
+    flush,
+    async flushAfterDrain({ timeoutMs = 1000 } = {}) {
+      let timer
+      await Promise.race([
+        childClosed,
+        new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs) })
+      ])
+      if (timer) clearTimeout(timer)
+      return flush()
     }
   }
+}
+
+const sensitiveEnvironmentValues = (env = {}) => Object.entries(env)
+  .filter(([key, value]) => /token|secret|api.?key|password|authorization/i.test(key) && typeof value === 'string' && value)
+  .map(([, value]) => value)
+
+const observeChildLifecycle = (child) => {
+  if (!child || typeof child.once !== 'function') return null
+  return new Promise((resolve) => {
+    let settled = false
+    const settle = (result) => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
+    child.once('error', (error) => settle({ type: 'error', error }))
+    child.once('exit', (code, signal) => settle({ type: 'exit', code, signal }))
+    child.once('close', (code, signal) => settle({ type: 'close', code, signal }))
+  })
+}
+
+const createChildLifecycleError = (result, session) => {
+  const stdout = session?.stdoutPath ? ` stdout=${path.basename(session.stdoutPath)}` : ''
+  const stderr = session?.stderrPath ? ` stderr=${path.basename(session.stderrPath)}` : ''
+  if (result?.type === 'error') {
+    const message = sanitizeLogText(result.error?.message || String(result.error || 'unknown child error'), {
+      maxChars: 2000,
+      secretValues: sensitiveEnvironmentValues(session?.env)
+    })
+    return new Error(`${message}.${stdout}${stderr}`)
+  }
+  const code = result?.code === undefined ? 'unknown' : result.code
+  const signal = result?.signal || 'none'
+  return new Error(`Packaged runtime child exited before packaged runtime smoke evidence (code=${code}, signal=${signal}).${stdout}${stderr}`)
 }
 
 const cleanupRuntimeSmokeSession = (session, fsImpl = fs) => {
@@ -435,17 +492,36 @@ const applyDesktopPickerEvidence = (runtimeEvidence, desktopPickerEvidence) => {
   }
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) {
+    const error = new Error('Operation aborted')
+    error.name = 'AbortError'
+    reject(error)
+    return
+  }
+  const timer = setTimeout(() => {
+    signal?.removeEventListener?.('abort', abort)
+    resolve()
+  }, ms)
+  const abort = () => {
+    clearTimeout(timer)
+    signal?.removeEventListener?.('abort', abort)
+    const error = new Error('Operation aborted')
+    error.name = 'AbortError'
+    reject(error)
+  }
+  signal?.addEventListener?.('abort', abort, { once: true })
+})
 
 const waitForEvidenceFile = async (filePath, timeoutMs = DEFAULT_TIMEOUT_MS, fsImpl = fs, diagnostics = {}) => {
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
     if (fsImpl.existsSync(filePath)) return JSON.parse(fsImpl.readFileSync(filePath, 'utf-8'))
-    await sleep(250)
+    await sleep(250, diagnostics.signal)
   }
   const stdout = diagnostics.stdoutPath ? ` stdout=${path.basename(diagnostics.stdoutPath)}` : ''
   const stderr = diagnostics.stderrPath ? ` stderr=${path.basename(diagnostics.stderrPath)}` : ''
-  throw new Error(`Timed out waiting for packaged runtime smoke evidence: ${filePath}.${stdout}${stderr}`)
+  throw new Error(`Timed out waiting for packaged runtime smoke evidence: ${path.basename(filePath)}.${stdout}${stderr}`)
 }
 
 const resolveMacExecutable = (appPath) => {
@@ -512,21 +588,49 @@ const runPackagedRuntimeSmoke = async ({
         expectedReport: baseReport
       })
       : null
-    child = spawnImpl(executable, [], {
-      env: session.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: false
-    })
+    try {
+      child = spawnImpl(executable, [], {
+        env: session.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: false
+      })
+    } catch (error) {
+      const stdout = path.basename(session.stdoutPath)
+      const stderr = path.basename(session.stderrPath)
+      fsImpl.writeFileSync(session.stdoutPath, '')
+      fsImpl.writeFileSync(session.stderrPath, '')
+      const message = sanitizeLogText(error?.message || String(error), {
+        maxChars: 2000,
+        secretValues: sensitiveEnvironmentValues(session.env)
+      })
+      throw new Error(`${message}. stdout=${stdout} stderr=${stderr}`)
+    }
     transcriptCapture = createChildTranscriptCapture({
       child,
       stdoutPath: session.stdoutPath,
       stderrPath: session.stderrPath,
-      fsImpl
+      fsImpl,
+      secretValues: sensitiveEnvironmentValues(session.env)
     })
-    const evidence = await waitForEvidenceFile(session.evidencePath, timeoutMs, fsImpl, {
+    const childLifecycle = observeChildLifecycle(child)
+    const waitController = childLifecycle ? new AbortController() : null
+    const evidencePromise = waitForEvidenceFile(session.evidencePath, timeoutMs, fsImpl, {
       stdoutPath: session.stdoutPath,
-      stderrPath: session.stderrPath
+      stderrPath: session.stderrPath,
+      signal: waitController?.signal
     })
+    const evidence = childLifecycle
+      ? await Promise.race([
+        evidencePromise,
+        childLifecycle.then((result) => {
+          waitController.abort()
+          if (fsImpl.existsSync(session.evidencePath)) {
+            return JSON.parse(fsImpl.readFileSync(session.evidencePath, 'utf-8'))
+          }
+          throw createChildLifecycleError(result, session)
+        })
+      ])
+      : await evidencePromise
     const runtimeEvidence = createRuntimeCheckEvidence({
       sessionId: session.sessionId,
       appPath: resolvedAppPath,
@@ -543,8 +647,14 @@ const runPackagedRuntimeSmoke = async ({
     }
     return { session, evidence, report: merged, reportPath, validation }
   } finally {
-    if (child?.pid && typeof child.kill === 'function') child.kill()
-    transcriptCapture?.flush?.()
+    if (
+      child?.pid
+      && typeof child.kill === 'function'
+      && child.exitCode == null
+      && child.signalCode == null
+    ) child.kill()
+    if (transcriptCapture?.flushAfterDrain) await transcriptCapture.flushAfterDrain()
+    else transcriptCapture?.flush?.()
     cleanupRuntimeSmokeSession(session, fsImpl)
   }
 }
