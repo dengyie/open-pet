@@ -76,6 +76,7 @@
 - Produces: append-only macOS arm64, Windows x64, plugin-cleanup, and packaged Desktop → resident Backend acceptance evidence.
 
 - [ ] Generate and run a fresh macOS arm64 packaged-runtime and picker packet against the current source baseline.
+- [x] Generate the current-main pending resident Desktop attach packet and runbook as the single operator entrypoint; no target-machine evidence is claimed.
 - [ ] Append a current Windows x64 run closing the three picker-linked checks without rewriting the archived 11/14 report.
 - [ ] Complete the remaining manual observations in the Windows packaged plugin-cleanup report.
 - [ ] Run the nine-check resident Desktop attach packet, including accepted/rejected handshakes, authenticated API, Shell reverse channel, session end, and credential non-disclosure.

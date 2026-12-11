@@ -17,7 +17,7 @@ This is the single navigation page for project documentation. Read the current s
 | Test ownership and validation grades | [`testing-strategy.md`](./testing-strategy.md) |
 | Current release verification and operator checks | [`release-checklist.md`](./release-checklist.md) |
 | Long-term implementation sequence for the remaining queue | [`superpowers/plans/2026-12-12-long-term-development-plan.md`](./superpowers/plans/2026-12-12-long-term-development-plan.md) (subordinate to `TODO.md`) |
-| Packaged Desktop → resident Backend acceptance packet | [`superpowers/plans/2026-12-12-resident-desktop-attach-acceptance.md`](./superpowers/plans/2026-12-12-resident-desktop-attach-acceptance.md) and the `create/update/validate-resident-desktop-attach-acceptance-*` scripts |
+| Packaged Desktop → resident Backend acceptance packet | [`superpowers/plans/2026-12-12-resident-desktop-attach-acceptance.md`](./superpowers/plans/2026-12-12-resident-desktop-attach-acceptance.md), the current [pending packet](./release-evidence/resident-desktop-attach/2026-12-11T17-26-11Z-darwin-arm64-current-main-pending/), and the `create/update/validate-resident-desktop-attach-acceptance-*` scripts |
 | Latest verified remote Backend deployment and topology | [`deployment/openpet-mesh-backend.md`](./deployment/openpet-mesh-backend.md) |
 | Creator generation behavior | [`pet-character-generation.md`](./pet-character-generation.md) |
 | Muse video request and prompt contract | [`muse-video-api-contract.md`](./muse-video-api-contract.md), with implementation/review history in [`pet-generation-review.md`](./pet-generation-review.md) |

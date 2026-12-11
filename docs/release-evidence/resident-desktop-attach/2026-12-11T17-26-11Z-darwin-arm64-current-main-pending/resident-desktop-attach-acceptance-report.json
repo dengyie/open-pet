@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-11T17:26:11.487Z",
+  "source": {
+    "branch": "main",
+    "commit": "acef0509"
+  },
+  "platform": "darwin",
+  "arch": "arm64",
+  "environment": {
+    "machine": "192.168.1.3",
+    "operator": "",
+    "targetOs": ""
+  },
+  "artifact": {
+    "version": "1.0.1"
+  },
+  "remote": {
+    "sshAlias": "",
+    "hostPort": 48330,
+    "transport": "ssh-loopback-forward"
+  },
+  "credentialPolicy": {
+    "credentialId": "resident-session",
+    "recorded": false,
+    "nonDisclosureConfirmed": false
+  },
+  "linkedEvidence": {
+    "paths": []
+  },
+  "checks": [
+    {
+      "id": "artifact-source-match",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Packaged artifact matches the reviewed source baseline. Record a concrete target-machine observation."
+    },
+    {
+      "id": "remote-alias-explicit",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Operator supplied an explicit live SSH alias. Record a concrete target-machine observation."
+    },
+    {
+      "id": "resident-host-ready",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Resident host reports ready/resident health. Record a concrete target-machine observation."
+    },
+    {
+      "id": "accepted-session-handshake",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Accepted resident session handshake. Record a concrete target-machine observation."
+    },
+    {
+      "id": "rejected-session-handshake",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Rejected credential is refused without disclosure. Record a concrete target-machine observation."
+    },
+    {
+      "id": "authenticated-api",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Desktop session can call an authenticated Backend API. Record a concrete target-machine observation."
+    },
+    {
+      "id": "shell-reverse-channel",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Desktop Shell reverse-channel request completes. Record a concrete target-machine observation."
+    },
+    {
+      "id": "credential-not-disclosed",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Credential is absent from renderer, logs, screenshots, and evidence. Record a concrete target-machine observation."
+    },
+    {
+      "id": "session-end",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Desktop session ends and the resident session is revoked. Record a concrete target-machine observation."
+    }
+  ]
+}

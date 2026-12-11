@@ -13,6 +13,8 @@ test('release-evidence root keeps a README entrypoint', () => {
   const readme = readText(readmePath)
   assert.match(readme, /^# /)
   assert.match(readme, /packaged-runtime/i)
+  assert.match(readme, /resident-desktop-attach/i)
+  assert.match(readme, /pending operator packet/i)
   assert.match(readme, /signed-release-closure/i)
   assert.match(readme, /mock-agent-awareness-flow\.test\.js/i)
   assert.match(readme, /mock-plugin-community-source-flow\.test\.js/i)
@@ -36,6 +38,32 @@ test('curated packaged-runtime and desktop-picker evidence directories keep READ
   assert.match(desktopPickerReadme, /superseded|intermediate/i)
   assert.match(desktopPickerReadme, /2026-07-06T16-46-49Z-win32-x64-authenticated-artifact-archive-rerun/i)
   assert.match(desktopPickerReadme, /arch=arm64|arm64/i)
+})
+
+test('current resident Desktop attach packet keeps pending and non-disclosure boundaries explicit', () => {
+  const categoryReadmePath = 'docs/release-evidence/resident-desktop-attach/README.md'
+  const packetDir = 'docs/release-evidence/resident-desktop-attach/2026-12-11T17-26-11Z-darwin-arm64-current-main-pending'
+  const packetReadmePath = `${packetDir}/README.md`
+  const reportPath = `${packetDir}/resident-desktop-attach-acceptance-report.json`
+  const runbookPath = `${packetDir}/resident-desktop-attach-acceptance-runbook.md`
+
+  for (const relativePath of [categoryReadmePath, packetReadmePath, reportPath, runbookPath]) {
+    assert.equal(fs.existsSync(path.join(repoRoot, relativePath)), true, relativePath)
+  }
+
+  const categoryReadme = readText(categoryReadmePath)
+  const packetReadme = readText(packetReadmePath)
+  const runbook = readText(runbookPath)
+  const report = JSON.parse(readText(reportPath))
+  assert.match(categoryReadme, /all nine checks remain pending/i)
+  assert.match(packetReadme, /main@acef0509/)
+  assert.match(packetReadme, /cannot prove Desktop attachment/i)
+  assert.match(runbook, /credential non-disclosure|nonDisclosureConfirmed/i)
+  assert.equal(report.source.commit, 'acef0509')
+  assert.equal(report.credentialPolicy.recorded, false)
+  assert.equal(report.credentialPolicy.nonDisclosureConfirmed, false)
+  assert.equal(report.checks.length, 9)
+  assert.equal(report.checks.every((check) => check.status === 'pending'), true)
 })
 
 test('curated community-source evidence directories keep README entrypoints', () => {
@@ -99,6 +127,7 @@ test('top-level release-evidence categories keep README entrypoints', () => {
     'plugin-real-world-submission-rehearsal',
     'plugin-remote-source-submission-rehearsal',
     'release-public-assets',
+    'resident-desktop-attach',
     'signed-release-closure',
     'windows-smoke'
   ]

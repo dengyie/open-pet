@@ -15,6 +15,7 @@ test('documentation map assigns one current owner to each project fact', () => {
     'release-evidence/README.md'
   ]) assert.ok(map.includes(authority), authority)
   assert.match(map, /long-term-development-plan\.md.*subordinate to `TODO\.md`/i)
+  assert.match(map, /resident-desktop-attach\/2026-12-11T17-26-11Z-darwin-arm64-current-main-pending/i)
 
   assert.match(map, /The only active work queue.*TODO\.md/i)
   assert.match(map, /desktop-release-design\.md/i)
@@ -105,7 +106,8 @@ test('active work queue contains only unresolved target or conditional acceptanc
   assert.match(todo, /Make remote Desktop-to-resident-Backend session authentication executable/)
   assert.match(todo, /Shell stores the resident host credential in SecretService, using Electron `safeStorage` when available/i)
   assert.match(todo, /retired `gz-cvm` alias migration/i)
-  assert.match(todo, /create-resident-desktop-attach-acceptance-report/i)
+  assert.match(todo, /resident-desktop-attach-acceptance-report/i)
+  assert.match(todo, /2026-12-11T17-26-11Z-darwin-arm64-current-main-pending/i)
   assert.match(todo, /credential non-disclosure review/i)
   assert.match(todo, /long-term-development-plan\.md/i)
   assert.match(todo, /Add further items only when.*reproducible gap/i)
