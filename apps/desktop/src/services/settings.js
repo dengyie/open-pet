@@ -19,6 +19,11 @@ const settingsBackupPath = `${settingsPath}.bak`
 
 const isPlainObject = (value) => value && typeof value === 'object' && !Array.isArray(value)
 
+const normalizeRemoteSshAlias = (value, fallback = '') => {
+  const alias = typeof value === 'string' ? value.trim() : fallback
+  return alias === 'gz-cvm' ? '' : alias
+}
+
 const hasLegacyImageGenerationShape = (imageGeneration) => (
   isPlainObject(imageGeneration) && (
     Object.hasOwn(imageGeneration, 'defaultBackend') ||
@@ -145,7 +150,7 @@ const defaultSettings = {
     token: '',
     logs: [],
     backendMode: 'local',
-    sshAlias: 'gz-cvm',
+    sshAlias: '',
     backendPort: 48330
   }
 }
@@ -250,7 +255,7 @@ const mergeSettings = (settings = {}) => ({
     ...(settings.localHttp || {}),
     logs: Array.isArray(settings.localHttp?.logs) ? settings.localHttp.logs : defaultSettings.localHttp.logs,
     backendMode: settings.localHttp?.backendMode === 'remote' ? 'remote' : 'local',
-    sshAlias: typeof settings.localHttp?.sshAlias === 'string' && settings.localHttp.sshAlias.trim() ? settings.localHttp.sshAlias.trim() : defaultSettings.localHttp.sshAlias,
+    sshAlias: normalizeRemoteSshAlias(settings.localHttp?.sshAlias, defaultSettings.localHttp.sshAlias),
     backendPort: Number.isInteger(Number(settings.localHttp?.backendPort)) && Number(settings.localHttp.backendPort) >= 1 && Number(settings.localHttp.backendPort) <= 65535 ? Number(settings.localHttp.backendPort) : defaultSettings.localHttp.backendPort
   }
 })

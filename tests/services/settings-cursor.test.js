@@ -37,6 +37,14 @@ test('settings default custom cursor is disabled', () => {
   })
 })
 
+test('remote SSH alias defaults to unconfigured and migrates the retired alias', () => {
+  assert.equal(defaultSettings.localHttp.sshAlias, '')
+  assert.equal(mergeSettings({ localHttp: { backendMode: 'remote', sshAlias: 'gz-cvm' } }).localHttp.sshAlias, '')
+  assert.equal(mergeSettings({ localHttp: { backendMode: 'remote', sshAlias: '  resident-host  ' } }).localHttp.sshAlias, 'resident-host')
+  assert.equal(mergeSettings({ localHttp: { enabled: true, port: 8341, sshAlias: 'gz-cvm' } }).localHttp.enabled, true)
+  assert.equal(mergeSettings({ localHttp: { enabled: true, port: 8341, sshAlias: 'gz-cvm' } }).localHttp.port, 8341)
+})
+
 test('mergeSettings clears legacy hidden cursor ids and preserves system scope for an active cursor', () => {
   const settings = mergeSettings({
     selectedCursorId: BUILTIN_CURSORS[0].id,

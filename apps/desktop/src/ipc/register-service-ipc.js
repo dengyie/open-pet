@@ -77,7 +77,7 @@ const registerServiceIpc = ({
     const currentMode = current?.backendMode === 'remote' ? 'remote' : 'local'
     if (currentMode !== next.backendMode) return true
     return next.backendMode === 'remote' && (
-      (current?.sshAlias || 'gz-cvm') !== next.sshAlias
+      (typeof current?.sshAlias === 'string' ? current.sshAlias : '') !== next.sshAlias
       || (Number(current?.backendPort) || 48330) !== next.backendPort
     )
   }
@@ -164,10 +164,14 @@ const registerServiceIpc = ({
     delete nextConfig.clearRemoteSessionSecret
     delete nextConfig.hasRemoteSessionSecret
     nextConfig.backendMode = nextConfig.backendMode === 'remote' ? 'remote' : 'local'
-    nextConfig.sshAlias = typeof nextConfig.sshAlias === 'string' && nextConfig.sshAlias.trim()
-      ? nextConfig.sshAlias.trim()
-      : currentSettings.localHttp?.sshAlias || 'gz-cvm'
-    if (nextConfig.backendMode === 'remote') validateAlias(nextConfig.sshAlias)
+    const configuredSshAlias = typeof rawConfig.sshAlias === 'string'
+      ? rawConfig.sshAlias.trim()
+      : (typeof currentSettings.localHttp?.sshAlias === 'string' ? currentSettings.localHttp.sshAlias.trim() : '')
+    nextConfig.sshAlias = configuredSshAlias === 'gz-cvm' ? '' : configuredSshAlias
+    if (nextConfig.backendMode === 'remote') {
+      if (!nextConfig.sshAlias) throw new TypeError('remote Backend SSH alias is required')
+      validateAlias(nextConfig.sshAlias)
+    }
     const configuredBackendPort = nextConfig.backendPort === undefined || nextConfig.backendPort === null || nextConfig.backendPort === ''
       ? currentSettings.localHttp?.backendPort || 48330
       : Number(nextConfig.backendPort)

@@ -1,7 +1,7 @@
 # OpenPet Agent Awareness Implementation Reference
 
 > Date: 2026-12-10
-> Baseline: `main@75b0e301` (2026-12-08)
+> Baseline: `main@3dbc70f2` (2026-12-10)
 > Scope: shipped implementation map for the bundled `openpet.agent-awareness` plugin
 
 This document is the maintainer-facing implementation companion for Agent Awareness. For product scope, current baseline, privacy boundary, and roadmap, start with [`docs/agent-awareness-development-design.md`](./agent-awareness-development-design.md).

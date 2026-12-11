@@ -27,8 +27,9 @@ test('cloneServiceStatus normalizes config logs through cloneServiceLogs', async
         }
       ],
       backendMode: 'local',
-      sshAlias: 'gz-cvm',
-      backendPort: 48330
+      sshAlias: 'resident-host',
+      backendPort: 48330,
+      hasRemoteSessionSecret: false
     },
     runtime: {
       enabled: true,
@@ -55,8 +56,9 @@ test('cloneServiceStatus normalizes config logs through cloneServiceLogs', async
         }
       ],
       backendMode: 'local',
-      sshAlias: 'gz-cvm',
-      backendPort: 48330
+      sshAlias: 'resident-host',
+      backendPort: 48330,
+      hasRemoteSessionSecret: false
     },
     runtime: {
       enabled: true,
@@ -65,4 +67,9 @@ test('cloneServiceStatus normalizes config logs through cloneServiceLogs', async
       mcp: { activeSessions: 1, sessionTtlMs: 5000 }
     }
   })
+})
+
+test('cloneServiceStatus leaves a missing remote SSH alias unconfigured', async () => {
+  const { cloneServiceStatus } = await import('../../apps/control-center/src/lib/defaults.ts')
+  assert.equal(cloneServiceStatus({ config: { backendMode: 'remote' } }).config.sshAlias, '')
 })

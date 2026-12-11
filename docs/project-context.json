@@ -43,7 +43,7 @@
     "Common provider presets such as OpenRouter and Together are endpoint templates; only the OpenPet 8317 gateway preset is tied to archived smoke evidence.",
     "Resident Desktop attachment uses a Shell-owned SecretService credential passed to the remote connector only for the authenticated session bootstrap; successful host health checks still do not prove Shell attachment.",
     "Creator dashboard retry requests and Shell retry-action, retry-identity, and accept-identity propagate client cancellation through the HTTP/service bridge, runExclusively, the Creator command bridge, and the plugin command runner; focused regressions verify process termination and no post-cancel success mutation.",
-    "Remote SSH settings still default to the retired gz-cvm alias; users must configure a live SSH alias manually."
+    "New and migrated remote SSH settings are unconfigured until the operator enters a validated live alias; the retired gz-cvm value is migrated to empty and is retained only in historical evidence."
   ],
   "apiSnapshot": {
     "asOf": "2026-12-08",

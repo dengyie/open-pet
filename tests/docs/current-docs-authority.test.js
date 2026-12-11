@@ -36,7 +36,7 @@ test('subsystem entry docs use the current deployment, source paths, and MCP cla
   assert.match(deploymentCurrent, /127\.0\.0\.1:48340/)
   assert.match(deploymentCurrent, /`gz-cvm`.*decommissioned/i)
 
-  assert.match(awareness, /main@75b0e301/)
+  assert.match(awareness, /main@3dbc70f2/)
   assert.doesNotMatch(awareness, /codex\/dev7|src\/control-center/)
   assert.match(awareness, /apps\/control-center\/src\/hooks\/usePluginsPane\.ts/)
   assert.match(awarenessReference, /apps\/desktop\/src\/services\/bootstrap\/create-plugin-services\.js/)
@@ -45,7 +45,7 @@ test('subsystem entry docs use the current deployment, source paths, and MCP cla
   assert.match(mcp, /Not verified in a real client/)
   assert.match(mcp, /not a long-lived bidirectional transport/)
   assert.match(mcp, /`DELETE \/mcp` revokes one session/)
-  assert.match(mcp, /2026-12-10.*main@75b0e301/)
+  assert.match(mcp, /2026-12-10.*main@3dbc70f2/)
 })
 
 test('current handoff and architecture describe real repository ownership', () => {
@@ -74,7 +74,7 @@ test('machine context paths, route snapshot, and scripts match the checkout', ()
   assert.match(context.currentFacts.join('\n'), /PetService.*single source of truth/i)
   assert.match(context.currentFacts.join('\n'), /Shell-owned SecretService credential passed to the remote connector/i)
   assert.match(context.currentFacts.join('\n'), /Creator dashboard retry requests.*propagate client cancellation through the HTTP\/service bridge/i)
-  assert.match(context.currentFacts.join('\n'), /retired gz-cvm alias/i)
+  assert.match(context.currentFacts.join('\n'), /retired gz-cvm value is migrated to empty/i)
 
   for (const sourcePath of Object.values(context.architecture)) {
     assert.ok(fs.existsSync(path.join(repoRoot, sourcePath)), sourcePath)
@@ -99,7 +99,7 @@ test('active work queue contains only unresolved target or conditional acceptanc
   assert.match(todo, /Creator dashboard retries and Shell retry-action, retry-identity, and accept-identity now propagate client cancellation/)
   assert.match(todo, /Make remote Desktop-to-resident-Backend session authentication executable/)
   assert.match(todo, /Shell stores the resident host credential in SecretService, using Electron `safeStorage` when available/i)
-  assert.match(todo, /retired `gz-cvm` SSH alias/i)
+  assert.match(todo, /retired `gz-cvm` alias migration/i)
   assert.match(todo, /Add further items only when.*reproducible gap/i)
 })
 
@@ -107,7 +107,7 @@ test('deployment authority distinguishes host readiness from remote Shell attach
   const deployment = readText('docs/deployment/openpet-mesh-backend.md')
   const current = deployment.split('## Historical Deployment Records')[0]
 
-  assert.match(current, /app default is still `gz-cvm`/i)
+  assert.match(current, /new and migrated settings leave this field empty/i)
   assert.match(current, /do not prove that the Desktop Shell can attach a session/i)
   assert.match(current, /OPENPET_HOST_SESSION_TOKEN/)
   assert.match(current, /Shell-owned SecretService/)
@@ -115,7 +115,7 @@ test('deployment authority distinguishes host readiness from remote Shell attach
 
 test('current release checklist does not revive obsolete signing gates', () => {
   const checklist = readText('docs/release-checklist.md')
-  assert.match(checklist, /Source baseline: `75b0e301`/)
+  assert.match(checklist, /Source baseline: `3dbc70f2`/)
   assert.match(checklist, /self-managed signing only/i)
   assert.match(checklist, /does not establish Gatekeeper approval, SmartScreen reputation, or publisher trust/i)
   assert.match(checklist, /11\/14/)
@@ -137,7 +137,7 @@ test('evidence indexes identify the newest matching runs without calling them cu
 
 test('current pet-generation contract no longer advertises an old branch owner', () => {
   const contract = readText('docs/pet-character-generation.md')
-  assert.match(contract, /Source baseline: `75b0e301`/)
+  assert.match(contract, /Source baseline: `3dbc70f2`/)
   assert.match(contract, /current implementation contract/i)
   assert.doesNotMatch(contract, /Owner: `codex\/dev8`|This branch does not claim/i)
   assert.match(contract, /does not claim `production-art-ready`/)

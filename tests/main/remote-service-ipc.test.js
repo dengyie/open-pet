@@ -47,7 +47,7 @@ function createHarness(initialSettings, { normalize = (_current, next) => ({ ...
 }
 
 test('changing Backend target restarts first, reads status from the new Backend, and never PUTs remote fields', async () => {
-  const harness = createHarness({ localHttp: { enabled: true, host: '127.0.0.1', port: 8341, token: 'local-token', backendMode: 'local', sshAlias: 'gz-cvm', backendPort: 48330 } }, {
+  const harness = createHarness({ localHttp: { enabled: true, host: '127.0.0.1', port: 8341, token: 'local-token', backendMode: 'local', sshAlias: '', backendPort: 48330 } }, {
     backendStatuses: [
       { enabled: false, host: 'old-backend', port: 1, mcp: { activeSessions: 0, sessionTtlMs: 0 } },
       { enabled: true, host: '127.0.0.1', port: 8341, mcp: { activeSessions: 2, sessionTtlMs: 1000 } },
@@ -55,7 +55,7 @@ test('changing Backend target restarts first, reads status from the new Backend,
   })
   const result = await harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, {
     enabled: true, host: '127.0.0.1', port: 8341, token: 'local-token',
-    backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 48330,
+    backendMode: 'remote', sshAlias: 'resident-host', backendPort: 48330,
   })
   assert.deepEqual(harness.transitions, ['stop', 'start'])
   assert.equal(result.runtime.port, 8341)
@@ -64,7 +64,7 @@ test('changing Backend target restarts first, reads status from the new Backend,
   assert.equal(harness.getSettings().localHttp.backendMode, 'remote')
 })
 test('ordinary service edits send only Backend-owned HTTP settings', async () => {
-  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 48330 } })
+  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'remote', sshAlias: 'resident-host', backendPort: 48330 } })
   await harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, { enabled: true, port: 8342 })
   const configRequest = harness.requests.find(({ url }) => url.endsWith('/service/config'))
   assert.deepEqual(JSON.parse(configRequest.options.body), {
@@ -77,7 +77,7 @@ test('ordinary service edits send only Backend-owned HTTP settings', async () =>
 })
 
 test('saving the unchanged remote target reconnects when the coordinator is degraded', async () => {
-  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 48330 } }, {
+  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'remote', sshAlias: 'resident-host', backendPort: 48330 } }, {
     initialBackendState: 'degraded',
     backendStatuses: [
       { enabled: false, host: '127.0.0.1', port: 0, mcp: { activeSessions: 0, sessionTtlMs: 0 } },
@@ -85,7 +85,7 @@ test('saving the unchanged remote target reconnects when the coordinator is degr
   })
   await harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, {
     enabled: false, host: '127.0.0.1', port: 0, token: 'local-token',
-    backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 48330,
+    backendMode: 'remote', sshAlias: 'resident-host', backendPort: 48330,
   })
   assert.deepEqual(harness.transitions, ['stop', 'start'])
   assert.equal(harness.requests.some(({ url }) => url.endsWith('/service/config')), false)
@@ -95,16 +95,45 @@ test('saving the unchanged remote target reconnects when the coordinator is degr
 test('rejects invalid SSH alias and remote port before persisting settings', async () => {
   const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'local', sshAlias: 'gz-cvm', backendPort: 48330 } })
   await assert.rejects(harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, { backendMode: 'remote', sshAlias: 'gz-cvm; touch /tmp/x' }), /invalid SSH alias/)
-  await assert.rejects(harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, { backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 0 }), /port must be between/)
+  await assert.rejects(harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, { backendMode: 'remote', sshAlias: 'resident-host', backendPort: 0 }), /port must be between/)
   assert.equal(harness.getSettings().localHttp.backendMode, 'local')
   assert.deepEqual(harness.requests, [])
 })
 
+test('remote mode requires an explicit SSH alias', async () => {
+  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'local', sshAlias: '', backendPort: 48330 } })
+  await assert.rejects(harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, { backendMode: 'remote', sshAlias: '' }), /remote Backend SSH alias is required/)
+  assert.equal(harness.getSettings().localHttp.backendMode, 'local')
+  assert.deepEqual(harness.transitions, [])
+  assert.deepEqual(harness.requests, [])
+})
+
+test('omitted alias from a retired remote setting does not reconnect to the old host', async () => {
+  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 48330 } })
+  await assert.rejects(harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, { backendMode: 'remote' }), /remote Backend SSH alias is required/)
+  assert.deepEqual(harness.transitions, [])
+  assert.deepEqual(harness.requests, [])
+})
+
+test('legacy retired alias is cleared when saving a local service config', async () => {
+  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'local', sshAlias: 'gz-cvm', backendPort: 48330 } })
+  await harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, { enabled: false, backendMode: 'local' })
+  assert.equal(harness.getSettings().localHttp.sshAlias, '')
+  assert.equal(harness.getSettings().localHttp.backendPort, 48330)
+})
+
+test('a configured live SSH alias remains selected for remote mode', async () => {
+  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'local', sshAlias: '', backendPort: 48330 } })
+  await harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, { backendMode: 'remote', sshAlias: 'resident-host', backendPort: 48330 })
+  assert.equal(harness.getSettings().localHttp.sshAlias, 'resident-host')
+  assert.deepEqual(harness.transitions, ['stop', 'start'])
+})
+
 test('stores the resident credential in Shell secret storage and reconnects without echoing it', async () => {
-  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 48330, remoteSessionSecret: 'stale-settings-secret', hasRemoteSessionSecret: true } })
+  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'remote', sshAlias: 'resident-host', backendPort: 48330, remoteSessionSecret: 'stale-settings-secret', hasRemoteSessionSecret: true } })
   const secret = ' resident-host-secret-value '
   const saved = await harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, {
-    backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 48330, remoteSessionSecret: secret,
+    backendMode: 'remote', sshAlias: 'resident-host', backendPort: 48330, remoteSessionSecret: secret,
   })
   assert.deepEqual(harness.transitions, ['stop', 'start'])
   assert.equal(harness.secrets.get('remote-backend.session'), secret)
@@ -116,10 +145,10 @@ test('stores the resident credential in Shell secret storage and reconnects with
 })
 
 test('clears the resident credential from Shell secret storage and reconnects', async () => {
-  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 48330 } })
+  const harness = createHarness({ localHttp: { enabled: false, host: '127.0.0.1', port: 0, token: 'local-token', backendMode: 'remote', sshAlias: 'resident-host', backendPort: 48330 } })
   harness.secrets.set('remote-backend.session', 'resident-host-secret-value')
   const saved = await harness.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, {
-    backendMode: 'remote', sshAlias: 'gz-cvm', backendPort: 48330, clearRemoteSessionSecret: true,
+    backendMode: 'remote', sshAlias: 'resident-host', backendPort: 48330, clearRemoteSessionSecret: true,
   })
   assert.deepEqual(harness.transitions, ['stop', 'start'])
   assert.equal(harness.secrets.has('remote-backend.session'), false)

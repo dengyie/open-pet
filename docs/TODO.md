@@ -25,13 +25,9 @@ Creator dashboard retries and Shell retry-action, retry-identity, and accept-ide
 - [ ] If the demo claims live Telegram, QQ, or WeCom behavior, run an authorized real-account smoke on a dedicated account and record the result. Existing protocol tests and read-only credential probes do not prove account-level delivery.
 - [ ] If generated artwork is presented as production-ready, complete the corresponding human review and import/activation checks. Keep provider completion, technical frame/atlas validity, and visual acceptance as separate claims. Follow [`pet-character-generation.md`](./pet-character-generation.md) and retain evidence in the release-evidence area.
 
-## P2: Remote Backend Defaults
-
-- [ ] Replace the retired `gz-cvm` SSH alias in settings defaults and connector fallbacks with an explicit empty/unconfigured state or a live documented alias. Until then, users selecting remote mode must set the SSH alias manually in Service settings.
-
 ## Closed Engineering Work
 
-Wave 5–10 implementation, IPC retirement, shared-runtime extraction, module decomposition, Windows x64 packaged runner coverage, and the plugin/ASAR fixes are merged on the reviewed baseline. Their implementation history is closed; only the separately listed acceptance and conditional items remain open. Add further items only when current source, test, or evidence review identifies a reproducible gap.
+Wave 5–10 implementation, IPC retirement, shared-runtime extraction, module decomposition, Windows x64 packaged runner coverage, plugin/ASAR fixes, and the retired `gz-cvm` alias migration are merged on the reviewed baseline. The migration now uses an empty alias for new or incomplete settings, converts the exact retired value during settings hydration and service save, and rejects remote mode until an operator supplies a validated live alias. Its implementation plan and focused regression evidence are recorded in [`remote Backend default alias migration`](./superpowers/plans/2026-12-11-remote-backend-default-alias-migration.md). Their implementation history is closed; only the separately listed acceptance and conditional items remain open. Add further items only when current source, test, or evidence review identifies a reproducible gap.
 
 ## Guardrails
 

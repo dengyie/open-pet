@@ -152,7 +152,7 @@ const createOpenPetRuntime = ({
     getRemoteBackend: () => {
       const config = settingsService.get()?.localHttp || {}
       if (config.backendMode !== 'remote') return null
-      return { sshAlias: config.sshAlias || 'gz-cvm', hostPort: Number(config.backendPort) || 48330 }
+      return { sshAlias: typeof config.sshAlias === 'string' ? config.sshAlias.trim() : '', hostPort: Number(config.backendPort) || 48330 }
     },
     onSettingsChanged: (message) => settingsSidecarBridge?.handle(message),
     onCreatorNativeApprovalRevoked: () => pluginService?.revokeCreatorNativeExecution(),

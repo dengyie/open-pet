@@ -268,13 +268,13 @@ const checkDocsDrift = ({ docsRoot, projectRoot = ROOT }) => {
       () => {
         const currentDeployment = docs['deployment/openpet-mesh-backend.md'].split('\n## Historical Deployment Records')[0]
         return /`tencent-lh`.*`10\.144\.144\.1`/.test(currentDeployment) &&
-          /app default is still `gz-cvm`/i.test(currentDeployment) &&
+          /new and migrated settings leave this field empty/i.test(currentDeployment) &&
           /do not prove that the Desktop Shell can attach a session/i.test(currentDeployment) &&
           /OPENPET_HOST_SESSION_TOKEN/.test(currentDeployment) &&
           /Shell-owned SecretService/.test(currentDeployment) &&
           /authenticated `POST \/__openpet\/session` handshake/.test(currentDeployment)
       },
-      'deployment/openpet-mesh-backend.md must name the current host, retired SSH default, and resident-session authentication boundary.'
+      'deployment/openpet-mesh-backend.md must name the current host, explain the empty migrated SSH default, and preserve the resident-session authentication boundary.'
     ),
     makeCheck(
       'api-ledger-snapshot',

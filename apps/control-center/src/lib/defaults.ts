@@ -295,7 +295,7 @@ export const defaultServiceStatus = {
     token: '',
     logs: [],
     backendMode: 'local',
-    sshAlias: 'gz-cvm',
+    sshAlias: '',
     backendPort: 48330,
     hasRemoteSessionSecret: false
   },
@@ -644,6 +644,9 @@ export const cloneServiceStatus = (status: Partial<ServiceStatusViewState> | nul
   config: {
     ...defaultServiceStatus.config,
     ...(status?.config || {}),
+    sshAlias: typeof status?.config?.sshAlias === 'string' && status.config.sshAlias.trim() !== 'gz-cvm'
+      ? status.config.sshAlias.trim()
+      : '',
     logs: cloneServiceLogs(status?.config?.logs)
   },
   runtime: {

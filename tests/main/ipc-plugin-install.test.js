@@ -794,7 +794,7 @@ test('service:get-status returns Control Center service status shape', async () 
       token: 'demo-token',
       logs: [],
       backendMode: 'local',
-      sshAlias: 'gz-cvm',
+      sshAlias: '',
       backendPort: 48330
     },
     runtime: {

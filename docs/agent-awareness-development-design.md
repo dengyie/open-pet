@@ -1,7 +1,7 @@
 # OpenPet Agent Awareness Development Design
 
 > Date: 2026-12-10
-> Baseline: `main@75b0e301` (2026-12-08)
+> Baseline: `main@3dbc70f2` (2026-12-10)
 > Status: current feature reference for Agent Awareness; feature acceptance and roadmap remain separate from the repository-wide release baseline
 
 ## Documentation Set
@@ -31,7 +31,7 @@ This document is the single live entry for the whole Agent Awareness program. Us
 
 ## Current Delivery Status
 
-The current `main@75b0e301` baseline includes the planned Phase A surface, the bundled-plugin/dashboard Phase B visible-information milestone, and the host Companion Intent Broker foundation. Manual-required desktop acceptance remains open.
+The current `main@3dbc70f2` baseline includes the planned Phase A surface, the bundled-plugin/dashboard Phase B visible-information milestone, and the host Companion Intent Broker foundation. Manual-required desktop acceptance remains open.
 
 ### Host Presentation Update (2026-11-01)
 

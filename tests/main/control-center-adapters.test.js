@@ -532,7 +532,7 @@ test('createServiceStatusView normalizes local HTTP config and runtime for Contr
       token: 'secret-token',
       logs: [{ id: '1', timestamp: 'now', method: 'GET', path: '/api/status', statusCode: 200, authorized: true, remoteAddress: '127.0.0.1', error: '' }],
       backendMode: 'remote',
-      sshAlias: 'gz-cvm',
+      sshAlias: 'resident-host',
       backendPort: '48331',
       remoteSessionSecret: 'must-not-be-returned',
       hasRemoteSessionSecret: true
@@ -554,7 +554,7 @@ test('createServiceStatusView normalizes local HTTP config and runtime for Contr
       token: 'secret-token',
       logs: [{ id: '1', timestamp: 'now', method: 'GET', path: '/api/status', statusCode: 200, authorized: true, remoteAddress: '127.0.0.1', error: '' }],
       backendMode: 'remote',
-      sshAlias: 'gz-cvm',
+      sshAlias: 'resident-host',
       backendPort: 48331,
       hasRemoteSessionSecret: true
     },
@@ -566,6 +566,14 @@ test('createServiceStatusView normalizes local HTTP config and runtime for Contr
       backendConnectionStatus: 'degraded'
     }
   })
+})
+
+test('createServiceStatusView leaves a missing remote SSH alias unconfigured', () => {
+  const status = createServiceStatusView(
+    { backendMode: 'remote' },
+    { enabled: false, host: '127.0.0.1', port: 0, mcp: { activeSessions: 0, sessionTtlMs: 0 } }
+  )
+  assert.equal(status.config.sshAlias, '')
 })
 
 test('createLocalHttpConfigView normalizes service logs to the shared log-entry shape', () => {
@@ -595,7 +603,7 @@ test('createLocalHttpConfigView normalizes service logs to the shared log-entry 
       'bad-log-entry'
     ],
     backendMode: 'local',
-    sshAlias: 'gz-cvm',
+    sshAlias: 'resident-host',
     backendPort: 48330
   }), {
     enabled: true,
@@ -625,7 +633,7 @@ test('createLocalHttpConfigView normalizes service logs to the shared log-entry 
       }
     ],
     backendMode: 'local',
-    sshAlias: 'gz-cvm',
+    sshAlias: 'resident-host',
     backendPort: 48330
   })
 })
@@ -638,7 +646,7 @@ test('local HTTP view adapters provide stable defaults for missing fields', () =
     token: '',
     logs: [],
     backendMode: 'local',
-    sshAlias: 'gz-cvm',
+    sshAlias: '',
     backendPort: 48330
   })
   assert.deepEqual(createLocalHttpRuntimeView(), {

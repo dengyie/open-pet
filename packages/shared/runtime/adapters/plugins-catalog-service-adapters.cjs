@@ -110,7 +110,9 @@ const createLocalHttpConfigView = (config = {}) => ({
     )
     : /** @type {ServiceLogEntry[]} */ ([]),
   backendMode: config.backendMode === 'remote' ? 'remote' : 'local',
-  sshAlias: typeof config.sshAlias === 'string' && config.sshAlias ? config.sshAlias : 'gz-cvm',
+  sshAlias: typeof config.sshAlias === 'string' && config.sshAlias.trim() !== 'gz-cvm'
+    ? config.sshAlias.trim()
+    : '',
   backendPort: toPort(config.backendPort || 48330),
   ...(Object.hasOwn(config, 'hasRemoteSessionSecret') ? { hasRemoteSessionSecret: Boolean(config.hasRemoteSessionSecret) } : {})
 })
