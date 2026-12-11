@@ -7,6 +7,7 @@ const path = require('path')
 const {
   applyDesktopPickerEvidence,
   cleanupRuntimeSmokeSession,
+  createChildTranscriptCapture,
   createRuntimeCheckEvidence,
   createRuntimeSmokeSession,
   loadDesktopPickerSmokeReport,
@@ -269,6 +270,40 @@ test('createRuntimeSmokeSession preserves explicit user data and does not claim 
   assert.equal(fs.existsSync(explicitUserDataDir), false)
   cleanupRuntimeSmokeSession(session)
   assert.equal(fs.existsSync(explicitUserDataDir), false)
+})
+
+test('createChildTranscriptCapture writes bounded stdout and stderr diagnostics', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-transcript-'))
+  const stdout = new (require('node:events').EventEmitter)()
+  const stderr = new (require('node:events').EventEmitter)()
+  const capture = createChildTranscriptCapture({
+    child: { stdout, stderr },
+    stdoutPath: path.join(tempDir, 'stdout.txt'),
+    stderrPath: path.join(tempDir, 'stderr.txt'),
+    maxChars: 8
+  })
+
+  stdout.emit('data', 'hello')
+  stdout.emit('data', ' world')
+  stderr.emit('data', Buffer.from('electron startup warning'))
+  const result = capture.flush()
+
+  assert.equal(fs.readFileSync(path.join(tempDir, 'stdout.txt'), 'utf8'), 'hello wo\n[truncated at 8 characters]\n')
+  assert.equal(fs.readFileSync(path.join(tempDir, 'stderr.txt'), 'utf8'), 'electron\n[truncated at 8 characters]\n')
+  assert.deepEqual(result.truncated, { stdout: true, stderr: true })
+})
+
+test('waitForEvidenceFile includes child transcript names in timeout diagnostics', async () => {
+  const { waitForEvidenceFile } = require('../../scripts/run-packaged-runtime-smoke')
+  await assert.rejects(
+    waitForEvidenceFile('/tmp/openpet-missing-runtime-evidence.json', 1, {
+      existsSync: () => false
+    }, {
+      stdoutPath: '/tmp/openpet-runtime-stdout.txt',
+      stderrPath: '/tmp/openpet-runtime-stderr.txt'
+    }),
+    /stdout=openpet-runtime-stdout\.txt stderr=openpet-runtime-stderr\.txt/
+  )
 })
 
 test('mergeRuntimeEvidenceIntoReport fails transparent background without renderer evidence', () => {

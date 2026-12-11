@@ -15,6 +15,9 @@ const DEFAULT_APP_PATH_LABEL = 'OpenPet.app'
 const DEFAULT_SCREENSHOT_LABEL = 'packaged-runtime.png'
 const DEFAULT_BUBBLE_SCREENSHOT_LABEL = 'packaged-runtime-bubble-chat.png'
 const DEFAULT_PICKER_REPORT_LABEL = 'desktop-picker-smoke-report.json'
+const DEFAULT_STDOUT_LABEL = 'packaged-runtime-stdout.txt'
+const DEFAULT_STDERR_LABEL = 'packaged-runtime-stderr.txt'
+const MAX_CHILD_TRANSCRIPT_CHARS = 64 * 1024
 
 const usage = () => [
   'Usage: node scripts/run-packaged-runtime-smoke.js [options]',
@@ -101,6 +104,8 @@ const createRuntimeSmokeSession = ({
   const evidencePath = path.join(sessionDir, 'packaged-runtime-smoke-evidence.json')
   const screenshotPath = path.join(sessionDir, 'screenshots', 'packaged-runtime.png')
   const bubbleScreenshotPath = path.join(sessionDir, 'screenshots', 'packaged-runtime-bubble-chat.png')
+  const stdoutPath = path.join(sessionDir, 'packaged-runtime-stdout.txt')
+  const stderrPath = path.join(sessionDir, 'packaged-runtime-stderr.txt')
   const explicitUserDataDir = String(env?.OPENPET_USER_DATA_DIR || '').trim()
   const ownsTempUserDataDir = !explicitUserDataDir
   const userDataDir = explicitUserDataDir
@@ -112,6 +117,8 @@ const createRuntimeSmokeSession = ({
     evidencePath,
     screenshotPath,
     bubbleScreenshotPath,
+    stdoutPath,
+    stderrPath,
     userDataDir,
     ownsTempUserDataDir,
     env: {
@@ -122,7 +129,41 @@ const createRuntimeSmokeSession = ({
       OPENPET_PACKAGED_RUNTIME_SMOKE_OUTPUT: evidencePath,
       OPENPET_PACKAGED_RUNTIME_SMOKE_SCREENSHOT: screenshotPath,
       OPENPET_PACKAGED_RUNTIME_SMOKE_BUBBLE_SCREENSHOT: bubbleScreenshotPath,
+      OPENPET_PACKAGED_RUNTIME_SMOKE_STDOUT: stdoutPath,
+      OPENPET_PACKAGED_RUNTIME_SMOKE_STDERR: stderrPath,
       OPENPET_PACKAGED_RUNTIME_SMOKE_APP_PATH: appPath || ''
+    }
+  }
+}
+
+const createChildTranscriptCapture = ({ child, stdoutPath, stderrPath, fsImpl = fs, maxChars = MAX_CHILD_TRANSCRIPT_CHARS } = {}) => {
+  const buffers = { stdout: [], stderr: [] }
+  const lengths = { stdout: 0, stderr: 0 }
+  const truncated = { stdout: false, stderr: false }
+  const append = (stream, chunk) => {
+    if (lengths[stream] >= maxChars) {
+      truncated[stream] = true
+      return
+    }
+    const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '')
+    const remaining = maxChars - lengths[stream]
+    buffers[stream].push(text.slice(0, remaining))
+    lengths[stream] += Math.min(text.length, remaining)
+    if (text.length > remaining) truncated[stream] = true
+  }
+  child?.stdout?.on?.('data', (chunk) => append('stdout', chunk))
+  child?.stderr?.on?.('data', (chunk) => append('stderr', chunk))
+  const write = (filePath, stream) => {
+    if (!filePath) return
+    fsImpl.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true })
+    const suffix = truncated[stream] ? `\n[truncated at ${maxChars} characters]\n` : ''
+    fsImpl.writeFileSync(path.resolve(filePath), `${buffers[stream].join('')}${suffix}`)
+  }
+  return {
+    flush() {
+      write(stdoutPath, 'stdout')
+      write(stderrPath, 'stderr')
+      return { stdoutPath, stderrPath, truncated: { ...truncated } }
     }
   }
 }
@@ -396,13 +437,15 @@ const applyDesktopPickerEvidence = (runtimeEvidence, desktopPickerEvidence) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-const waitForEvidenceFile = async (filePath, timeoutMs = DEFAULT_TIMEOUT_MS, fsImpl = fs) => {
+const waitForEvidenceFile = async (filePath, timeoutMs = DEFAULT_TIMEOUT_MS, fsImpl = fs, diagnostics = {}) => {
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
     if (fsImpl.existsSync(filePath)) return JSON.parse(fsImpl.readFileSync(filePath, 'utf-8'))
     await sleep(250)
   }
-  throw new Error(`Timed out waiting for packaged runtime smoke evidence: ${filePath}`)
+  const stdout = diagnostics.stdoutPath ? ` stdout=${path.basename(diagnostics.stdoutPath)}` : ''
+  const stderr = diagnostics.stderrPath ? ` stderr=${path.basename(diagnostics.stderrPath)}` : ''
+  throw new Error(`Timed out waiting for packaged runtime smoke evidence: ${filePath}.${stdout}${stderr}`)
 }
 
 const resolveMacExecutable = (appPath) => {
@@ -456,6 +499,7 @@ const runPackagedRuntimeSmoke = async ({
     mkdtempSyncImpl
   })
   let child = null
+  let transcriptCapture = null
   try {
     fsImpl.mkdirSync(session.sessionDir, { recursive: true })
 
@@ -470,10 +514,19 @@ const runPackagedRuntimeSmoke = async ({
       : null
     child = spawnImpl(executable, [], {
       env: session.env,
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
       detached: false
     })
-    const evidence = await waitForEvidenceFile(session.evidencePath, timeoutMs, fsImpl)
+    transcriptCapture = createChildTranscriptCapture({
+      child,
+      stdoutPath: session.stdoutPath,
+      stderrPath: session.stderrPath,
+      fsImpl
+    })
+    const evidence = await waitForEvidenceFile(session.evidencePath, timeoutMs, fsImpl, {
+      stdoutPath: session.stdoutPath,
+      stderrPath: session.stderrPath
+    })
     const runtimeEvidence = createRuntimeCheckEvidence({
       sessionId: session.sessionId,
       appPath: resolvedAppPath,
@@ -491,6 +544,7 @@ const runPackagedRuntimeSmoke = async ({
     return { session, evidence, report: merged, reportPath, validation }
   } finally {
     if (child?.pid && typeof child.kill === 'function') child.kill()
+    transcriptCapture?.flush?.()
     cleanupRuntimeSmokeSession(session, fsImpl)
   }
 }
@@ -517,6 +571,7 @@ if (require.main === module) {
 module.exports = {
   createRuntimeCheckEvidence,
   createRuntimeSmokeSession,
+  createChildTranscriptCapture,
   cleanupRuntimeSmokeSession,
   mergeRuntimeEvidenceIntoReport,
   parseArgs,
