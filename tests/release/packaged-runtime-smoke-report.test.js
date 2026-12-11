@@ -64,6 +64,49 @@ test('signature parsers extract macOS and Windows status hints', () => {
   assert.equal(parseAuthenticodeStatus('Status                 : Valid'), 'Valid')
 })
 
+test('signature evidence accepts stderr diagnostics and strips the local release path', () => {
+  const releaseDir = createReleaseDir()
+  const report = createPackagedRuntimeSmokeReport({
+    releaseDir,
+    platform: 'darwin',
+    allowAnyPlatform: true,
+    execFile: () => ({
+      stdout: '',
+      stderr: `${releaseDir}/mac-arm64/OpenPet.app: valid on disk\n${releaseDir}/mac-arm64/OpenPet.app: satisfies its Designated Requirement`
+    })
+  })
+
+  assert.equal(report.artifact.signatureStatus, 'Valid')
+  assert.match(report.artifact.signatureEvidence, /release\/mac-arm64\/OpenPet\.app/)
+  assert.equal(report.artifact.signatureEvidence.includes(releaseDir), false)
+})
+
+test('Windows signature evidence reads structured command output', () => {
+  const releaseDir = createReleaseDir()
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' })
+
+  try {
+    const report = createPackagedRuntimeSmokeReport({
+      releaseDir,
+      platform: 'win32',
+      arch: 'x64',
+      allowAnyPlatform: true,
+      execFile: () => ({
+        stdout: `Status                 : Valid\nPath                   : ${releaseDir}\\OpenPet-win32-x64-unsigned.exe`,
+        stderr: ''
+      })
+    })
+
+    assert.equal(report.artifact.authenticodeStatus, 'Valid')
+    assert.equal(report.artifact.signed, true)
+    assert.equal(report.artifact.authenticodeEvidence.includes(releaseDir), false)
+    assert.match(report.artifact.authenticodeEvidence, /release[\\/]OpenPet-win32-x64-unsigned\.exe/)
+  } finally {
+    Object.defineProperty(process, 'platform', originalPlatform)
+  }
+})
+
 test('defaultBuiltInPackFixtures documents the required built-in pack evidence targets', () => {
   const fixtures = defaultBuiltInPackFixtures()
   assert.deepEqual(Object.keys(fixtures).sort(), [...BUILT_IN_PACKS].sort())

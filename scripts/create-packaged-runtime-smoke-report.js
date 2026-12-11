@@ -1,7 +1,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { execFileSync } = require('child_process')
+const { spawnSync } = require('child_process')
 const { createSourceIdentity } = require('./smoke-report-source-identity')
 
 const { BUILT_IN_PACKS, REQUIRED_CHECKS } = require('./validate-packaged-runtime-smoke-report')
@@ -9,6 +9,40 @@ const { BUILT_IN_PACKS, REQUIRED_CHECKS } = require('./validate-packaged-runtime
 const DEFAULT_RELEASE_DIR = path.join(__dirname, '..', 'release')
 const DEFAULT_OUTPUT_PATH = path.join(DEFAULT_RELEASE_DIR, 'packaged-runtime-smoke-report.json')
 const DEFAULT_RELEASE_DIR_LABEL = 'release'
+
+const defaultExecFile = (file, args, options = {}) => {
+  const result = spawnSync(file, args, { ...options, encoding: options.encoding || 'utf-8' })
+  if (result.error || result.status !== 0) {
+    const error = result.error || new Error(`Command exited with status ${result.status}`)
+    error.stdout = result.stdout
+    error.stderr = result.stderr
+    throw error
+  }
+  return { stdout: result.stdout, stderr: result.stderr }
+}
+
+const commandOutputText = (output) => {
+  if (output && typeof output === 'object' && !Buffer.isBuffer(output)) {
+    return [output.stdout, output.stderr].filter(Boolean).map(String).join('')
+  }
+  return String(output || '')
+}
+
+const sanitizeCommandEvidence = (output, releaseDir) => {
+  let evidence = commandOutputText(output)
+  const absoluteReleaseDir = String(releaseDir || '')
+  if (!absoluteReleaseDir) return evidence
+
+  const variants = new Set([
+    absoluteReleaseDir,
+    absoluteReleaseDir.split(path.sep).join('/'),
+    absoluteReleaseDir.split(path.sep).join('\\')
+  ])
+  for (const variant of variants) {
+    if (variant) evidence = evidence.split(variant).join(DEFAULT_RELEASE_DIR_LABEL)
+  }
+  return evidence
+}
 
 const usage = () => [
   'Usage: node scripts/create-packaged-runtime-smoke-report.js [--platform <darwin|win32>] [--arch <arm64|x64|ia32>] [--source-branch <name>] [--source-commit <sha>] [--release-dir <dir>] [--output <report.json>] [--allow-any-platform]',
@@ -150,17 +184,17 @@ const parseAuthenticodeStatus = (output) => {
   return match ? match[1].trim() : ''
 }
 
-const getSignatureEvidence = ({ releaseDir, platform, artifact, execFile = execFileSync } = {}) => {
+const getSignatureEvidence = ({ releaseDir, platform, artifact, execFile = defaultExecFile } = {}) => {
   if (platform === 'darwin') {
     const target = artifact.appPath || artifact.installer
     if (!target) return { signed: false, signatureStatus: 'NotChecked', signatureEvidence: '' }
     try {
       const output = execFile('codesign', ['--verify', '--deep', '--strict', '--verbose=2', path.join(releaseDir, target)], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
-      const evidence = String(output || '').trim()
+      const evidence = sanitizeCommandEvidence(output, releaseDir).trim()
       const status = parseMacSignatureStatus(evidence) || 'Unknown'
       return { signed: status === 'Valid', signatureStatus: status, signatureEvidence: evidence }
     } catch (err) {
-      const evidence = String(err.stderr || err.stdout || err.message || err).trim()
+      const evidence = sanitizeCommandEvidence({ stdout: err.stdout, stderr: err.stderr }, releaseDir) || sanitizeCommandEvidence(String(err.message || err), releaseDir)
       const status = parseMacSignatureStatus(evidence) || 'Unknown'
       return { signed: status === 'Valid', signatureStatus: status, signatureEvidence: evidence }
     }
@@ -177,11 +211,11 @@ const getSignatureEvidence = ({ releaseDir, platform, artifact, execFile = execF
         '-Command',
         `Get-AuthenticodeSignature -LiteralPath ${JSON.stringify(path.join(releaseDir, artifact.installer))} | Format-List`
       ], { encoding: 'utf-8' })
-      const evidence = String(output || '').trim()
+      const evidence = sanitizeCommandEvidence(output, releaseDir).trim()
       const status = parseAuthenticodeStatus(evidence) || 'Unknown'
       return { signed: status.toLowerCase() === 'valid', authenticodeStatus: status, signatureEvidence: evidence, authenticodeEvidence: evidence }
     } catch (err) {
-      const evidence = `Get-AuthenticodeSignature failed: ${err.message || err}`
+      const evidence = sanitizeCommandEvidence({ stdout: err.stdout, stderr: err.stderr }, releaseDir) || sanitizeCommandEvidence(`Get-AuthenticodeSignature failed: ${err.message || err}`, releaseDir)
       return { signed: false, authenticodeStatus: 'Unknown', signatureEvidence: evidence, authenticodeEvidence: evidence }
     }
   }
@@ -224,7 +258,7 @@ const createPackagedRuntimeSmokeReport = ({
   sourceCommit = '',
   fsImpl = fs,
   env = process.env,
-  execFile = execFileSync,
+  execFile = defaultExecFile,
   hostname = os.hostname,
   now = () => new Date()
 } = {}) => {
