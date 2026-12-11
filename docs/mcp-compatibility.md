@@ -1,6 +1,6 @@
 # OpenPet MCP Compatibility Matrix
 
-> Last checked against source and tests: 2026-12-11 (`main@7a0215ec`)
+> Last checked against source and tests: 2026-12-11 (`main@e5a7cb61`)
 
 Automated tests establish the server-side protocol behavior. They do not establish that a named third-party client can connect and use it without client-specific configuration.
 
