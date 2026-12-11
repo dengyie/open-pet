@@ -1,7 +1,7 @@
 # Pet Character And Action Generation
 
 > Last updated: 2026-12-10
-> Source baseline: `1ff392d5` (`main`, 2026-12-11)
+> Source baseline: `7a0215ec` (`main`, 2026-12-11)
 > Status: current implementation contract; target-platform and human art acceptance remain separate from code-level verification
 
 The 2026-11-20 [package repair layering plan](superpowers/plans/2026-11-20-package-repair-layering.md) records the shared bounded final-package repair boundary and its lease, checkpoint and directional mirror guarantees.

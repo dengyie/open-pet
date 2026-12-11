@@ -1,7 +1,7 @@
 # OpenPet Active Work Queue
 
 > Last updated: 2026-12-11
-> Baseline reviewed: `1ff392d5` on `main` (2026-12-11); documentation review updated 2026-12-11
+> Baseline reviewed: `7a0215ec` on `main` (2026-12-11); documentation review updated 2026-12-11
 
 This is the only active project queue. The December Wave 5–10 implementation milestones are merged; the remaining entries track unverified acceptance, conditional product evidence, or a separate default migration.
 
