@@ -1,7 +1,7 @@
 # OpenPet Handoff
 
 > Last updated: 2026-12-11
-> Source baseline: `3dbc70f2` (`main`, 2026-12-10)
+> Source baseline: `dcb7d6c3` (`main`, 2026-12-11)
 
 This page records the latest reviewed repository baseline. It is not a deployment receipt. The active work queue is [`TODO.md`](./TODO.md); exact platform observations live in [`release-evidence/README.md`](./release-evidence/README.md).
 

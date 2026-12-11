@@ -36,7 +36,7 @@ test('subsystem entry docs use the current deployment, source paths, and MCP cla
   assert.match(deploymentCurrent, /127\.0\.0\.1:48340/)
   assert.match(deploymentCurrent, /`gz-cvm`.*decommissioned/i)
 
-  assert.match(awareness, /main@3dbc70f2/)
+  assert.match(awareness, /main@dcb7d6c3/)
   assert.doesNotMatch(awareness, /codex\/dev7|src\/control-center/)
   assert.match(awareness, /apps\/control-center\/src\/hooks\/usePluginsPane\.ts/)
   assert.match(awarenessReference, /apps\/desktop\/src\/services\/bootstrap\/create-plugin-services\.js/)
@@ -45,7 +45,7 @@ test('subsystem entry docs use the current deployment, source paths, and MCP cla
   assert.match(mcp, /Not verified in a real client/)
   assert.match(mcp, /not a long-lived bidirectional transport/)
   assert.match(mcp, /`DELETE \/mcp` revokes one session/)
-  assert.match(mcp, /2026-12-10.*main@3dbc70f2/)
+  assert.match(mcp, /2026-12-11.*main@dcb7d6c3/)
 })
 
 test('current handoff and architecture describe real repository ownership', () => {
@@ -69,7 +69,7 @@ test('current handoff and architecture describe real repository ownership', () =
 test('machine context paths, route snapshot, and scripts match the checkout', () => {
   const context = readJson('docs/project-context.json')
   assert.equal(context.schemaVersion, 2)
-  assert.equal(context.reviewedSource.commit, '3dbc70f2dade516c2c97968c2ebc05373126e1f4')
+  assert.equal(context.reviewedSource.commit, 'dcb7d6c3c8b1a04319c3134f346c2a27d5ad0fc1')
   assert.ok(Array.isArray(context.currentFacts) && context.currentFacts.length > 0)
   assert.match(context.currentFacts.join('\n'), /PetService.*single source of truth/i)
   assert.match(context.currentFacts.join('\n'), /Shell-owned SecretService credential passed to the remote connector/i)
@@ -115,7 +115,7 @@ test('deployment authority distinguishes host readiness from remote Shell attach
 
 test('current release checklist does not revive obsolete signing gates', () => {
   const checklist = readText('docs/release-checklist.md')
-  assert.match(checklist, /Source baseline: `3dbc70f2`/)
+  assert.match(checklist, /Source baseline: `dcb7d6c3`/)
   assert.match(checklist, /self-managed signing only/i)
   assert.match(checklist, /does not establish Gatekeeper approval, SmartScreen reputation, or publisher trust/i)
   assert.match(checklist, /11\/14/)
@@ -137,7 +137,7 @@ test('evidence indexes identify the newest matching runs without calling them cu
 
 test('current pet-generation contract no longer advertises an old branch owner', () => {
   const contract = readText('docs/pet-character-generation.md')
-  assert.match(contract, /Source baseline: `3dbc70f2`/)
+  assert.match(contract, /Source baseline: `dcb7d6c3`/)
   assert.match(contract, /current implementation contract/i)
   assert.doesNotMatch(contract, /Owner: `codex\/dev8`|This branch does not claim/i)
   assert.match(contract, /does not claim `production-art-ready`/)
