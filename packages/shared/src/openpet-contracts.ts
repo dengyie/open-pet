@@ -2737,6 +2737,11 @@ export interface DesktopPickerSmokeReportFixture {
   petPack: string
 }
 
+export interface SmokeReportSourceIdentity {
+  branch: string
+  commit: string
+}
+
 export interface DesktopPickerSmokeCheck {
   id: string
   status: DesktopPickerSmokeCheckStatus
@@ -2749,6 +2754,7 @@ export interface DesktopPickerSmokeReport {
   arch: string
   generatedAt: string
   source: string
+  sourceIdentity?: SmokeReportSourceIdentity
   environment: DesktopPickerSmokeReportEnvironment
   artifact: DesktopPickerSmokeReportArtifact
   fixture: DesktopPickerSmokeReportFixture
@@ -3533,6 +3539,7 @@ export interface PackagedRuntimeSmokeReport {
   arch: string
   generatedAt: string
   source: string
+  sourceIdentity?: SmokeReportSourceIdentity
   environment: PackagedRuntimeEnvironmentSummary
   artifact: PackagedRuntimeArtifactSummary
   fixtures: PackagedRuntimeFixtures

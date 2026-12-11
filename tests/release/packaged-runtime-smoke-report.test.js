@@ -10,6 +10,7 @@ const {
   defaultBuiltInPackFixtures,
   parseAuthenticodeStatus,
   parseMacSignatureStatus,
+  parseArgs,
   pickArtifacts,
   writeReport
 } = require('../../scripts/create-packaged-runtime-smoke-report')
@@ -180,6 +181,27 @@ test('createPackagedRuntimeSmokeReport infers Windows artifact arch from release
   } finally {
     Object.defineProperty(process, 'arch', originalArchDescriptor)
   }
+})
+
+test('packaged runtime report CLI accepts an explicit target architecture for cross-platform packets', () => {
+  const options = parseArgs(['--platform', 'win32', '--arch', 'x64', '--allow-any-platform'])
+  assert.equal(options.platform, 'win32')
+  assert.equal(options.arch, 'x64')
+  assert.equal(options.allowAnyPlatform, true)
+  assert.throws(() => parseArgs(['--arch', 'mips64']), /--arch must be arm64, x64, or ia32/)
+})
+
+test('packaged runtime readiness can explicitly require source identity', () => {
+  const report = createPackagedRuntimeSmokeReport({
+    releaseDir: createReleaseDir(),
+    platform: 'darwin',
+    allowAnyPlatform: true,
+    now: () => new Date('2026-06-16T00:00:00.000Z')
+  })
+  delete report.sourceIdentity
+  const result = validateReport(report, { allowPending: true, requireSourceIdentity: true })
+  assert.equal(result.ok, false)
+  assert.match(result.errors.join('\n'), /sourceIdentity object is required/)
 })
 
 test('validateReport rejects ready runtime reports without a linked desktop picker report', () => {

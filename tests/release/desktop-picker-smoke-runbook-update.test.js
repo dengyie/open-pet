@@ -88,6 +88,7 @@ test('createRunbook documents every required desktop picker smoke check', () => 
   assert.match(runbook, /Artifact: mac-arm64\/OpenPet\.app/)
   assert.match(runbook, /This file does not prove native picker success by itself/)
   assert.match(runbook, /npm run validate-desktop-picker-smoke-report -- release\/desktop-picker-smoke-report\.json/)
+  assert.match(runbook, /--require-source-identity/)
   assert.match(runbook, /--require-signature-integrity/)
 
   for (const check of REQUIRED_CHECKS) {

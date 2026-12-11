@@ -43,6 +43,7 @@ const usage = () => [
   '  --add-recording <path-or-url>  Link a recording artifact; repeatable',
   '  --validate-ready               Require all checks to pass after writing',
   '  --require-signature-integrity  Require valid signature-integrity evidence during validation',
+  '  --require-source-identity      Require source branch and commit during readiness validation',
   '',
   'Default validation is structural and allows pending checks so reports can be filled incrementally.'
 ].join('\n')
@@ -152,6 +153,7 @@ const parseArgs = (argv) => {
     validateReady: false,
     requireSignatureIntegrity: false,
     requireSigned: false,
+    requireSourceIdentity: false,
     help: false
   }
 
@@ -213,6 +215,8 @@ const parseArgs = (argv) => {
     } else if (arg === '--require-signed') {
       options.requireSignatureIntegrity = true
       options.requireSigned = true
+    } else if (arg === '--require-source-identity') {
+      options.requireSourceIdentity = true
     } else if (!options.reportPath) {
       options.reportPath = arg
     } else {
@@ -228,6 +232,9 @@ const parseArgs = (argv) => {
     throw new Error(options.requireSigned
       ? '--require-signed must be used with --validate-ready'
       : '--require-signature-integrity must be used with --validate-ready')
+  }
+  if (options.requireSourceIdentity && !options.validateReady) {
+    throw new Error('--require-source-identity must be used with --validate-ready')
   }
   return options
 }
@@ -343,7 +350,8 @@ const listChecks = () => REQUIRED_CHECKS.map((check) => `${check.id}\t${check.la
 
 const validateUpdatedReport = (report, options) => validateReport(report, {
   allowPending: !options.validateReady,
-  requireSignatureIntegrity: options.requireSignatureIntegrity
+  requireSignatureIntegrity: options.requireSignatureIntegrity,
+  requireSourceIdentity: options.requireSourceIdentity
 })
 
 const main = () => {

@@ -2,6 +2,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { execFileSync } = require('child_process')
+const { createSourceIdentity } = require('./smoke-report-source-identity')
 
 const { REQUIRED_CHECKS } = require('./validate-desktop-picker-smoke-report')
 
@@ -10,8 +11,9 @@ const DEFAULT_OUTPUT_PATH = path.join(DEFAULT_RELEASE_DIR, 'desktop-picker-smoke
 const DEFAULT_RELEASE_DIR_LABEL = 'release'
 
 const usage = () => [
-  'Usage: node scripts/create-desktop-picker-smoke-report.js [--platform <darwin|win32>] [--release-dir <dir>] [--output <report.json>] [--allow-any-platform]',
+  'Usage: node scripts/create-desktop-picker-smoke-report.js [--platform <darwin|win32>] [--arch <arm64|x64|ia32>] [--source-branch <name>] [--source-commit <sha>] [--release-dir <dir>] [--output <report.json>] [--allow-any-platform]',
   '',
+  'Source branch and commit must be supplied together; they declare the acceptance baseline, not proof of artifact provenance.',
   'Creates a pending packaged desktop native OS file picker smoke report.',
   'The report is a structure and evidence container only; real picker checks remain pending until a manual packaged-app smoke run fills them.'
 ].join('\n')
@@ -56,23 +58,19 @@ const inferArchFromFileName = (fileName) => {
   return match ? normalizeArchToken(match[2]) : ''
 }
 
-const inferArtifactArch = ({ artifact, files }) => {
+const inferArtifactArch = ({ artifact }) => {
   const candidates = [
     artifact?.appPath,
     artifact?.installer,
     artifact?.zip,
     artifact?.latestYml,
     ...(artifact?.blockmaps || []),
-    ...(artifact?.files || []).map((file) => file?.name),
-    ...(files || [])
+    ...(artifact?.files || []).map((file) => file?.name)
   ].filter(Boolean)
 
-  for (const candidate of candidates) {
-    const inferred = inferArchFromFileName(candidate)
-    if (inferred) return inferred
-  }
-
-  return ''
+  const inferred = [...new Set(candidates.map(inferArchFromFileName).filter(Boolean))]
+  if (inferred.length > 1) throw new Error('Conflicting artifact architectures; use a release directory for one target architecture')
+  return inferred[0] || ''
 }
 
 const listReleaseFiles = (releaseDir, fsImpl = fs) => {
@@ -200,12 +198,27 @@ const getRunnerEvidence = (env = process.env) => {
   return env.GITHUB_RUN_ID ? `GitHub Actions run ${env.GITHUB_RUN_ID}` : ''
 }
 
+const createEnvironment = ({ artifact, allowAnyPlatform, env, hostname }) => {
+  const hasArtifact = Boolean(artifact.appPath || artifact.installer || artifact.zip)
+  if (allowAnyPlatform && !hasArtifact) {
+    return { osRelease: '', machine: '', runner: '', evidence: '' }
+  }
+  return {
+    osRelease: os.release(),
+    machine: hostname(),
+    runner: env.GITHUB_RUNNER_NAME || env.RUNNER_NAME || '',
+    evidence: getRunnerEvidence(env)
+  }
+}
+
 const createDesktopPickerSmokeReport = ({
   releaseDir = DEFAULT_RELEASE_DIR,
   packageJsonPath = path.join(__dirname, '..', 'package.json'),
   platform = process.platform,
-  arch = process.arch,
+  arch,
   allowAnyPlatform = false,
+  sourceBranch = '',
+  sourceCommit = '',
   fsImpl = fs,
   env = process.env,
   execFile = execFileSync,
@@ -222,19 +235,19 @@ const createDesktopPickerSmokeReport = ({
   const artifact = pickArtifacts({ releaseDir: absoluteReleaseDir, platform, files, fsImpl })
   const packageJson = JSON.parse(fsImpl.readFileSync(packageJsonPath, 'utf-8'))
   const signature = getSignatureEvidence({ releaseDir: absoluteReleaseDir, platform, artifact, execFile })
-  const resolvedArch = inferArtifactArch({ artifact, files }) || arch
+  const inferredArch = inferArtifactArch({ artifact })
+  if (arch !== undefined && !['arm64', 'x64', 'ia32'].includes(arch)) throw new Error('--arch must be arm64, x64, or ia32')
+  if (arch && inferredArch && arch !== inferredArch) throw new Error('Requested architecture does not match selected artifacts')
+  const resolvedArch = arch || inferredArch || process.arch
+  const sourceIdentity = createSourceIdentity({ branch: sourceBranch, commit: sourceCommit })
 
   return {
     platform,
     arch: resolvedArch,
     generatedAt: now().toISOString(),
     source: 'scripts/create-desktop-picker-smoke-report.js',
-    environment: {
-      osRelease: os.release(),
-      machine: hostname(),
-      runner: env.GITHUB_RUNNER_NAME || env.RUNNER_NAME || '',
-      evidence: getRunnerEvidence(env)
-    },
+    ...(sourceIdentity ? { sourceIdentity } : {}),
+    environment: createEnvironment({ artifact, allowAnyPlatform, env, hostname }),
     artifact: {
       version: packageJson.version || '',
       releaseDir: createSafeProjectPath(absoluteReleaseDir, DEFAULT_RELEASE_DIR_LABEL),
@@ -253,6 +266,9 @@ const createDesktopPickerSmokeReport = ({
 const parseArgs = (argv) => {
   const options = {
     platform: process.platform,
+    arch: undefined,
+    sourceBranch: '',
+    sourceCommit: '',
     releaseDir: DEFAULT_RELEASE_DIR,
     outputPath: DEFAULT_OUTPUT_PATH,
     allowAnyPlatform: false,
@@ -270,6 +286,15 @@ const parseArgs = (argv) => {
     if (arg === '--platform') {
       options.platform = readValue(index, arg)
       index += 1
+    } else if (arg === '--arch') {
+      options.arch = readValue(index, arg)
+      index += 1
+    } else if (arg === '--source-branch') {
+      options.sourceBranch = readValue(index, arg)
+      index += 1
+    } else if (arg === '--source-commit') {
+      options.sourceCommit = readValue(index, arg)
+      index += 1
     } else if (arg === '--release-dir') {
       options.releaseDir = readValue(index, arg)
       index += 1
@@ -285,7 +310,9 @@ const parseArgs = (argv) => {
     }
   }
 
+  if (options.help) return options
   if (!['darwin', 'win32'].includes(options.platform)) throw new Error('--platform must be darwin or win32')
+  if (options.arch !== undefined && !['arm64', 'x64', 'ia32'].includes(options.arch)) throw new Error('--arch must be arm64, x64, or ia32')
   return options
 }
 
@@ -328,5 +355,6 @@ module.exports = {
   parseAuthenticodeStatus,
   parseMacSignatureStatus,
   pickArtifacts,
+  parseArgs,
   writeReport
 }

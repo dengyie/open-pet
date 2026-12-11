@@ -28,6 +28,8 @@ const usage = () => [
   '  --output-dir <dir>            Evidence session directory',
   '  --report-output <report.json> Write merged packaged runtime report here',
   '  --desktop-picker-report <json> Link a ready desktop picker smoke report',
+  '  --source-branch <name>        Declared source branch for the evidence baseline',
+  '  --source-commit <sha>         Declared source commit for the evidence baseline',
   '  --timeout-ms <ms>             Wait for packaged app evidence file',
   '  --allow-pending-picker        Link a structurally valid partial picker report; unresolved checks stay pending',
   '  --help',
@@ -49,6 +51,8 @@ const parseArgs = (argv) => {
     outputDir: DEFAULT_OUTPUT_DIR,
     reportOutput: '',
     desktopPickerSmokeReport: '',
+    sourceBranch: '',
+    sourceCommit: '',
     timeoutMs: DEFAULT_TIMEOUT_MS,
     allowPendingPicker: false,
     help: false
@@ -72,6 +76,12 @@ const parseArgs = (argv) => {
       index += 1
     } else if (arg === '--desktop-picker-report') {
       options.desktopPickerSmokeReport = readValue(argv, index, arg)
+      index += 1
+    } else if (arg === '--source-branch') {
+      options.sourceBranch = readValue(argv, index, arg)
+      index += 1
+    } else if (arg === '--source-commit') {
+      options.sourceCommit = readValue(argv, index, arg)
       index += 1
     } else if (arg === '--timeout-ms') {
       options.timeoutMs = Number(readValue(argv, index, arg))
@@ -307,7 +317,14 @@ const desktopPickerReportMatchesRuntime = (pickerReport, runtimeReport) => {
   const pickerArtifact = pickerReport?.artifact || {}
   const runtimeArtifact = runtimeReport?.artifact || {}
   const artifactTarget = (artifact) => artifact.appPath || artifact.installer || artifact.zip || ''
-  return pickerReport?.platform === runtimeReport?.platform
+  const pickerCommit = pickerReport?.sourceIdentity?.commit
+  const runtimeCommit = runtimeReport?.sourceIdentity?.commit
+  const sourceMatches = !pickerReport?.sourceIdentity && !runtimeReport?.sourceIdentity
+    ? true
+    : typeof pickerCommit === 'string' && typeof runtimeCommit === 'string'
+      && pickerCommit.toLowerCase() === runtimeCommit.toLowerCase()
+  return sourceMatches
+    && pickerReport?.platform === runtimeReport?.platform
     && pickerReport?.arch === runtimeReport?.arch
     && String(pickerArtifact.version || '') === String(runtimeArtifact.version || '')
     && String(pickerArtifact.releaseDir || '') === String(runtimeArtifact.releaseDir || '')
@@ -551,6 +568,8 @@ const runPackagedRuntimeSmoke = async ({
   outputDir = DEFAULT_OUTPUT_DIR,
   reportOutput = '',
   desktopPickerSmokeReport = '',
+  sourceBranch = '',
+  sourceCommit = '',
   timeoutMs = DEFAULT_TIMEOUT_MS,
   allowPendingPicker = false,
   allowAnyPlatform = false,
@@ -562,7 +581,7 @@ const runPackagedRuntimeSmoke = async ({
   env = process.env,
   mkdtempSyncImpl
 } = {}) => {
-  const baseReport = createPackagedRuntimeSmokeReport({ releaseDir, platform, arch, allowAnyPlatform })
+  const baseReport = createPackagedRuntimeSmokeReport({ releaseDir, platform, arch, allowAnyPlatform, sourceBranch, sourceCommit })
   const resolvedAppPath = appPath ? path.resolve(appPath) : discoverAppPath(baseReport)
   const session = createRuntimeSmokeSession({
     appPath: resolvedAppPath,

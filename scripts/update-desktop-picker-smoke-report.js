@@ -37,6 +37,7 @@ const usage = () => [
   '  --set-fixture <key=value>      Set fixture metadata; repeatable',
   '  --validate-ready               Require all checks to pass after writing',
   '  --require-signature-integrity  Require local artifact signature integrity during validation',
+  '  --require-source-identity      Require source branch and commit during readiness validation',
   '',
   'Default validation is structural and allows pending checks so reports can be filled incrementally.'
 ].join('\n')
@@ -121,6 +122,7 @@ const parseArgs = (argv) => {
     validateReady: false,
     requireSignatureIntegrity: false,
     requireSigned: false,
+    requireSourceIdentity: false,
     help: false
   }
 
@@ -169,6 +171,8 @@ const parseArgs = (argv) => {
       options.requireSignatureIntegrity = true
     } else if (arg === '--require-signed') {
       options.requireSigned = true
+    } else if (arg === '--require-source-identity') {
+      options.requireSourceIdentity = true
     } else if (!options.reportPath) {
       options.reportPath = arg
     } else {
@@ -184,6 +188,9 @@ const parseArgs = (argv) => {
     throw new Error(options.requireSigned
       ? '--require-signed must be used with --validate-ready'
       : '--require-signature-integrity must be used with --validate-ready')
+  }
+  if (options.requireSourceIdentity && !options.validateReady) {
+    throw new Error('--require-source-identity must be used with --validate-ready')
   }
   return options
 }
@@ -280,7 +287,8 @@ const listChecks = () => REQUIRED_CHECKS.map((check) => `${check.id}\t${check.la
 
 const validateUpdatedReport = (report, options) => validateReport(report, {
   allowPending: !options.validateReady,
-  requireSignatureIntegrity: options.requireSignatureIntegrity || options.requireSigned
+  requireSignatureIntegrity: options.requireSignatureIntegrity || options.requireSigned,
+  requireSourceIdentity: options.requireSourceIdentity
 })
 
 const main = () => {
@@ -296,10 +304,8 @@ const main = () => {
 
   const { absolutePath, report } = loadReport(options.reportPath)
   const updated = updateReport(report, options)
-  const outputPath = writeReport({ report: updated, outputPath: options.outputPath || absolutePath })
   const result = validateUpdatedReport(updated, options)
 
-  console.log(`Desktop picker smoke report updated: ${outputPath}`)
   console.log(`Checks: ${result.summary.passed}/${result.summary.total} passed`)
   for (const warning of result.warnings) console.warn(`Warning: ${warning}`)
 
@@ -307,6 +313,9 @@ const main = () => {
     for (const error of result.errors) console.error(`Error: ${error}`)
     process.exit(1)
   }
+
+  const outputPath = writeReport({ report: updated, outputPath: options.outputPath || absolutePath })
+  console.log(`Desktop picker smoke report updated: ${outputPath}`)
 
   if (options.validateReady) {
     console.log('Desktop picker smoke report passed readiness validation.')

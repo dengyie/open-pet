@@ -1,5 +1,6 @@
 const fs = require('fs')
 const path = require('path')
+const { validateSourceIdentity } = require('./smoke-report-source-identity')
 
 const REQUIRED_CHECKS = [
   { id: 'packaged-launch', label: 'Launch packaged OpenPet and keep it running' },
@@ -18,12 +19,13 @@ const VALID_PLATFORMS = new Set(['darwin', 'win32'])
 const VALID_STATUSES = new Set(['pass', 'fail', 'pending', 'blocked'])
 
 const usage = () => [
-  'Usage: node scripts/validate-desktop-picker-smoke-report.js <report.json> [--allow-pending] [--require-signature-integrity]',
+  'Usage: node scripts/validate-desktop-picker-smoke-report.js <report.json> [--allow-pending] [--require-signature-integrity] [--require-source-identity]',
   '',
   'Validates packaged desktop native OS file picker smoke evidence for macOS or Windows.',
   'By default every required picker smoke check must pass.',
   '--allow-pending validates generated or in-progress reports without claiming smoke success.',
-  '--require-signature-integrity additionally requires signature integrity evidence for the reported platform.'
+  '--require-signature-integrity additionally requires signature integrity evidence for the reported platform.',
+  '--require-source-identity requires a valid declared sourceIdentity branch and commit; it does not verify the artifact build.'
 ].join('\n')
 
 const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value)
@@ -41,6 +43,7 @@ const parseArgs = (argv) => {
     allowPending: false,
     requireSignatureIntegrity: false,
     requireSigned: false,
+    requireSourceIdentity: false,
     help: false
   }
 
@@ -51,6 +54,8 @@ const parseArgs = (argv) => {
       options.requireSignatureIntegrity = true
     } else if (arg === '--require-signed') {
       options.requireSigned = true
+    } else if (arg === '--require-source-identity') {
+      options.requireSourceIdentity = true
     } else if (arg === '--help' || arg === '-h') {
       options.help = true
     } else if (!options.reportPath) {
@@ -104,6 +109,8 @@ const validateReport = (report, options = {}) => {
   if (!isObject(report)) {
     return { ok: false, errors: ['Report must be a JSON object'], warnings, summary: { passed: 0, total: REQUIRED_CHECKS.length } }
   }
+
+  validateSourceIdentity({ report, errors, required: Boolean(options.requireSourceIdentity) })
 
   if (!VALID_PLATFORMS.has(report.platform)) errors.push('platform must be "darwin" or "win32"')
   if (!hasEvidence(report.arch)) errors.push('arch is required')

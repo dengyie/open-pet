@@ -11,8 +11,10 @@ const {
   createChildTranscriptCapture,
   createRuntimeCheckEvidence,
   createRuntimeSmokeSession,
+  desktopPickerReportMatchesRuntime,
   loadDesktopPickerSmokeReport,
-  mergeRuntimeEvidenceIntoReport
+  mergeRuntimeEvidenceIntoReport,
+  parseArgs
 } = require('../../scripts/run-packaged-runtime-smoke')
 const { createPackagedRuntimeSmokeReport } = require('../../scripts/create-packaged-runtime-smoke-report')
 const { createDesktopPickerSmokeReport } = require('../../scripts/create-desktop-picker-smoke-report')
@@ -193,6 +195,8 @@ test('runPackagedRuntimeSmoke merges evidence into a report file', async () => {
   const pickerReportPath = path.join(tempDir, 'desktop-picker-smoke-report.json')
   const pickerReport = markDesktopPickerReportReady(createDesktopPickerSmokeReport({
     releaseDir,
+    sourceBranch: 'main',
+    sourceCommit: 'a'.repeat(40),
     platform: 'darwin',
     arch: 'arm64',
     allowAnyPlatform: true,
@@ -232,6 +236,8 @@ test('runPackagedRuntimeSmoke merges evidence into a report file', async () => {
       releaseDir,
       outputDir: tempDir,
       reportOutput: reportPath,
+      sourceBranch: 'main',
+      sourceCommit: 'a'.repeat(40),
       desktopPickerSmokeReport: pickerReportPath,
       timeoutMs: 100,
       allowAnyPlatform: true,
@@ -245,12 +251,31 @@ test('runPackagedRuntimeSmoke merges evidence into a report file', async () => {
   }
 
   const written = JSON.parse(fs.readFileSync(result.reportPath, 'utf-8'))
+  assert.deepEqual(written.sourceIdentity, { branch: 'main', commit: 'a'.repeat(40) })
   assert.equal(result.validation.ok, true)
   assert.equal(written.checks.find((check) => check.id === 'packaged-launch').status, 'pass')
   assert.equal(written.linkedEvidence.desktopPickerSmokeReport, 'desktop-picker-smoke-report.json')
   assert.match(written.checks.find((check) => check.id === 'sprite-visible').evidence, /runtime\.png/)
   assert.equal(written.checks.find((check) => check.id === 'invalid-package-feedback').status, 'pass')
   assert.match(written.checks.find((check) => check.id === 'invalid-package-feedback').evidence, /invalid-package-feedback/)
+})
+
+test('runtime runner CLI accepts the declared source baseline', () => {
+  const options = parseArgs(['--source-branch', 'main', '--source-commit', 'a'.repeat(40)])
+  assert.equal(options.sourceBranch, 'main')
+  assert.equal(options.sourceCommit, 'a'.repeat(40))
+})
+
+test('runtime picker pairing rejects missing or different source identities', () => {
+  const runtime = createBaseReport()
+  const picker = { ...runtime }
+  assert.equal(desktopPickerReportMatchesRuntime(picker, runtime), true)
+  runtime.sourceIdentity = { branch: 'main', commit: 'a'.repeat(40) }
+  assert.equal(desktopPickerReportMatchesRuntime(picker, runtime), false)
+  picker.sourceIdentity = { branch: 'main', commit: 'b'.repeat(40) }
+  assert.equal(desktopPickerReportMatchesRuntime(picker, runtime), false)
+  picker.sourceIdentity = { branch: 'release', commit: 'a'.repeat(40) }
+  assert.equal(desktopPickerReportMatchesRuntime(picker, runtime), true)
 })
 
 test('runPackagedRuntimeSmoke rejects child error and preserves drained transcripts', async () => {

@@ -101,6 +101,7 @@ test('createRunbook documents every required packaged runtime check', () => {
   assert.match(runbook, /App path: mac-arm64\/OpenPet\.app/)
   assert.match(runbook, /This file does not prove runtime success by itself/)
   assert.match(runbook, /npm run validate-packaged-runtime-smoke-report -- release\/packaged-runtime-smoke-report\.json/)
+  assert.match(runbook, /--require-source-identity/)
   assert.match(runbook, /--require-signature-integrity/)
   assert.match(runbook, /does not establish Gatekeeper, SmartScreen, notarization, or publisher trust/)
 

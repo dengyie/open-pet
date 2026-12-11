@@ -9,6 +9,7 @@ const {
   createDesktopPickerSmokeReport,
   parseAuthenticodeStatus,
   parseMacSignatureStatus,
+  parseArgs,
   pickArtifacts,
   writeReport
 } = require('../../scripts/create-desktop-picker-smoke-report')
@@ -183,9 +184,30 @@ test('createDesktopPickerSmokeReport infers Windows artifact arch from release f
   }
 })
 
+test('desktop picker report CLI accepts an explicit target architecture for cross-platform packets', () => {
+  const options = parseArgs(['--platform', 'win32', '--arch', 'x64', '--allow-any-platform'])
+  assert.equal(options.platform, 'win32')
+  assert.equal(options.arch, 'x64')
+  assert.equal(options.allowAnyPlatform, true)
+  assert.throws(() => parseArgs(['--arch', 'mips64']), /--arch must be arm64, x64, or ia32/)
+})
+
 test('createDesktopPickerSmokeReport rejects unsupported platforms', () => {
   assert.throws(
     () => createDesktopPickerSmokeReport({ platform: 'linux', allowAnyPlatform: true }),
     /only support darwin and win32/
   )
+})
+
+test('desktop picker readiness can explicitly require source identity', () => {
+  const report = createDesktopPickerSmokeReport({
+    releaseDir: createReleaseDir(),
+    platform: 'darwin',
+    allowAnyPlatform: true,
+    now: () => new Date('2026-06-15T00:00:00.000Z')
+  })
+  delete report.sourceIdentity
+  const result = validateReport(report, { allowPending: true, requireSourceIdentity: true })
+  assert.equal(result.ok, false)
+  assert.match(result.errors.join('\n'), /sourceIdentity object is required/)
 })

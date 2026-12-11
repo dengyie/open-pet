@@ -1741,6 +1741,7 @@ const desktopPickerSmokeReportFixture = {
   arch: 'arm64',
   generatedAt: '2026-06-15T00:00:00.000Z',
   source: 'scripts/create-desktop-picker-smoke-report.js',
+  sourceIdentity: { branch: 'main', commit: 'a'.repeat(40) },
   environment: {
     osRelease: '25.5.0',
     machine: 'mac-smoke-host',
@@ -2066,6 +2067,7 @@ const packagedRuntimeSmokeReportFixture = {
   arch: 'arm64',
   generatedAt: '2026-06-16T14:52:13.073Z',
   source: 'scripts/create-packaged-runtime-smoke-report.js',
+  sourceIdentity: { branch: 'main', commit: 'a'.repeat(40) },
   environment: {
     osRelease: '25.5.0',
     machine: 'mangodeMacBook-Air.local',
