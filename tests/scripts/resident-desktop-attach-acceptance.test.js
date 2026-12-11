@@ -9,8 +9,9 @@ const {
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { createResidentDesktopAttachAcceptanceReport } = require('../../scripts/create-resident-desktop-attach-acceptance-report')
+const { createResidentDesktopAttachAcceptanceReport, writeReport: writeCreatedReport } = require('../../scripts/create-resident-desktop-attach-acceptance-report')
 const { parseArgs: parseUpdateArgs, updateReport } = require('../../scripts/update-resident-desktop-attach-acceptance-report')
+const { writeReport: writeUpdatedReport } = require('../../scripts/update-resident-desktop-attach-acceptance-report')
 const { createRunbook, parseArgs: parseRunbookArgs } = require('../../scripts/create-resident-desktop-attach-acceptance-runbook')
 
 const createPendingReport = () => ({
@@ -247,6 +248,25 @@ test('invalid updater input leaves the existing report bytes unchanged', () => {
   assert.notEqual(result.status, 0)
   assert.deepEqual(fs.readFileSync(reportPath), before)
   assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /not-a-port|report\.json/)
+})
+
+test('report writes replace the destination atomically when rename fails', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-resident-attach-atomic-'))
+  const reportPath = path.join(tempDir, 'report.json')
+  const original = `${JSON.stringify(createPendingReport(), null, 2)}\n`
+  fs.writeFileSync(reportPath, original, 'utf8')
+  const failingFs = {
+    mkdirSync: fs.mkdirSync.bind(fs),
+    writeFileSync: fs.writeFileSync.bind(fs),
+    renameSync: () => { throw new Error('simulated atomic rename failure') },
+    unlinkSync: fs.unlinkSync.bind(fs)
+  }
+  assert.throws(() => writeCreatedReport({ report: createPendingReport(), outputPath: reportPath, fsImpl: failingFs }), /simulated atomic rename failure/)
+  assert.equal(fs.readFileSync(reportPath, 'utf8'), original)
+  assert.equal(fs.readdirSync(tempDir).some((name) => name.includes('.tmp-')), false)
+  assert.throws(() => writeUpdatedReport({ report: createPendingReport(), outputPath: reportPath, fsImpl: failingFs }), /simulated atomic rename failure/)
+  assert.equal(fs.readFileSync(reportPath, 'utf8'), original)
+  assert.equal(fs.readdirSync(tempDir).some((name) => name.includes('.tmp-')), false)
 })
 
 test('CLI report round trip uses the real creator, updater, runbook, and validator processes', () => {

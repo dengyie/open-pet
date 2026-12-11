@@ -162,7 +162,14 @@ const updateReport = (report, options, fsImpl = fs) => {
 const writeReport = ({ report, outputPath, fsImpl = fs }) => {
   const absoluteOutputPath = path.resolve(outputPath)
   fsImpl.mkdirSync(path.dirname(absoluteOutputPath), { recursive: true })
-  fsImpl.writeFileSync(absoluteOutputPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+  const temporaryPath = `${absoluteOutputPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  try {
+    fsImpl.writeFileSync(temporaryPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+    fsImpl.renameSync(temporaryPath, absoluteOutputPath)
+  } catch (error) {
+    try { fsImpl.unlinkSync(temporaryPath) } catch {}
+    throw error
+  }
   return absoluteOutputPath
 }
 
