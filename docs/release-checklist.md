@@ -1,7 +1,7 @@
 # OpenPet Packaged Desktop Acceptance
 
 > Last updated: 2026-12-12
-> Reviewed runtime baseline: `e5a7cb61` (`main`, 2026-12-11); current documentation/tooling commit: `dfb20fb3` (`main`, 2026-12-12)
+> Reviewed runtime baseline: `e5a7cb61` (`main`, 2026-12-11); current documentation/tooling commit: `0aa13278` (`main`, 2026-12-12)
 
 This checklist covers source validation, packaged-app evidence, and platform acceptance. Current open acceptance work is tracked only in [`TODO.md`](./TODO.md); the current repository baseline and known evidence limits are summarized in [`HANDOFF.md`](./HANDOFF.md). The [`release-evidence/README.md`](./release-evidence/README.md) index links to immutable run archives.
 

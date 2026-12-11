@@ -1,7 +1,7 @@
 # OpenPet Active Work Queue
 
 > Last updated: 2026-12-12
-> Reviewed runtime baseline: `e5a7cb61` on `main` (2026-12-11); documentation/tooling sync: `dfb20fb3` (2026-12-12)
+> Reviewed runtime baseline: `e5a7cb61` on `main` (2026-12-11); documentation/tooling sync: `0aa13278` (2026-12-12)
 
 This is the only active project queue. The December Wave 5–10 implementation milestones are merged; the remaining entries track unverified acceptance, conditional product evidence, or a separate default migration.
 
