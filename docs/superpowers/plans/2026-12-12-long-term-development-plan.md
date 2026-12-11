@@ -77,12 +77,15 @@
 
 - [ ] Generate and run a fresh macOS arm64 packaged-runtime and picker packet against the current source baseline.
 - [x] Generate the current-main pending resident Desktop attach packet and runbook as the single operator entrypoint; no target-machine evidence is claimed.
+- [x] Generate source-bound pending packaged-runtime and native-picker packets for macOS arm64 and Windows x64; no target-platform evidence is claimed.
 - [ ] Append a current Windows x64 run closing the three picker-linked checks without rewriting the archived 11/14 report.
 - [ ] Complete the remaining manual observations in the Windows packaged plugin-cleanup report.
 - [ ] Run the nine-check resident Desktop attach packet, including accepted/rejected handshakes, authenticated API, Shell reverse channel, session end, and credential non-disclosure.
 - [ ] Keep live Telegram/QQ/WeCom and production-art claims conditional on dedicated-account delivery and human visual/import review.
 
 ### Task 5: Merge and publish only after fresh verification
+
+The completed steps below cover the initial installer and documentation delivery through `main@60fe7222`. Task 6 records the subsequent report-tooling iteration separately.
 
 **Files:**
 - Git history and protected `main`; no unrelated worktree cleanup.
@@ -95,3 +98,20 @@
 - [x] Fetch and rebase onto the latest `main`; resolve only task-owned conflicts.
 - [x] Rerun the required focused and repository gates after the rebase.
 - [x] Fast-forward or merge into the protected `main`, push `main`, and report the exact commit and any external acceptance items that remain open.
+
+### Task 6: Preserve target and source identity across acceptance tooling
+
+**Files:** `scripts/create-{packaged-runtime,desktop-picker}-smoke-report.js`, `scripts/validate-{packaged-runtime,desktop-picker}-smoke-report.js`, their runbook/updater scripts, `scripts/run-packaged-runtime-smoke.js`, `scripts/smoke-report-source-identity.js`, `packages/shared/src/openpet-contracts.ts`, and `tests/release/smoke-report-metadata.test.js` plus the existing runner/report tests.
+
+**Interfaces:** Generators accept `arch`, `sourceBranch`, and `sourceCommit`; the optional report `sourceIdentity` holds the declared acceptance baseline. Validators and updaters accept `requireSourceIdentity`, exposed as `--require-source-identity`. The runner preserves the declaration and pairs only equal commit strings when either report declares a commit. A matching branch name is not required because the same commit can exist on several branches. This is metadata reconciliation, not artifact attestation.
+
+- [x] Reproduce cross-platform architecture contamination and picker updater writes after failed validation with `node --test tests/release/smoke-report-metadata.test.js` (initially 7/12 failed).
+- [x] Add explicit CLI architecture support, infer only from selected artifacts, and reject conflicting architectures.
+- [x] Require explicit source declarations instead of inferring artifact provenance from the checkout. Reject malformed declarations; retain compatibility for old reports that omit the field.
+- [x] Reproduce and repair runner source propagation and mismatched picker pairing (three failing focused runner tests turned green).
+- [x] Validate picker updates before writing the report, preserving the original bytes on failure.
+- [x] Regenerate four pending packets for `main@988be2f4`, retain blank artifact and target-environment evidence, repair paired links, and include source checks in runbooks.
+- [ ] Run final `npm run test:tools`, `npm run check:syntax`, `npm run build:contracts`, `npm run check:api-contract`, `npm run check:channel-retirement`, `npm run check:docs-drift`, and `git diff --check` after the last edit.
+- [ ] Commit this iteration, rebase onto latest `origin/main`, verify the rebased change, fast-forward protected `main`, push, and verify the remote SHA.
+
+**Remaining external work:** Task 4 remains open until a matching macOS/Windows artifact and target environment are available. Packaged Desktop attach additionally needs the current resident host and credential configured through Shell settings. Account delivery and production-art acceptance stay conditional. The pending JSON, source declaration, automated tests, and old archives cannot close these items.

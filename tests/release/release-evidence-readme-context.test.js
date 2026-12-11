@@ -40,6 +40,36 @@ test('curated packaged-runtime and desktop-picker evidence directories keep READ
   assert.match(desktopPickerReadme, /arch=arm64|arm64/i)
 })
 
+test('current packaged runtime and picker packets remain pending and source-bound', () => {
+  const packets = [
+    ['packaged-runtime', 'packaged-runtime-smoke-report.json', 14],
+    ['desktop-picker', 'desktop-picker-smoke-report.json', 9]
+  ]
+  for (const [category, reportName, expectedChecks] of packets) {
+    for (const label of ['darwin-arm64', 'win32-x64']) {
+      const packetDir = `docs/release-evidence/${category}/2026-12-12T-current-main-988be2f4/${label}`
+      const report = JSON.parse(readText(`${packetDir}/${reportName}`))
+      const readme = readText(`${packetDir}/README.md`)
+      assert.equal(report.platform, label.startsWith('darwin') ? 'darwin' : 'win32')
+      assert.equal(report.arch, label.startsWith('darwin') ? 'arm64' : 'x64')
+      assert.deepEqual(report.sourceIdentity, { branch: 'main', commit: '988be2f4cac3981a90c8ebe4b14682af1e1d5f7b' })
+      assert.equal(Object.values(report.environment).every(value => value === ''), true)
+      assert.equal(report.checks.length, expectedChecks)
+      assert.equal(report.checks.every((check) => check.status === 'pending'), true)
+      assert.equal(report.artifact.appPath || report.artifact.installer || report.artifact.zip || '', '')
+      assert.match(readme, /main@988be2f4/)
+      assert.match(readme, /pending/i)
+      assert.match(readme, /cannot establish release readiness|no .* observation is claimed/i)
+      for (const [, target] of readme.matchAll(/\]\(([^)]+)\)/g)) {
+        assert.equal(fs.existsSync(path.resolve(repoRoot, packetDir, target)), true, target)
+      }
+      const validate = require(`../../scripts/validate-${category}-smoke-report`).validateReport
+      assert.equal(validate(report, { allowPending: true, requireSourceIdentity: true }).ok, true)
+      assert.equal(validate(report, { requireSourceIdentity: true }).ok, false)
+    }
+  }
+})
+
 test('current resident Desktop attach packet keeps pending and non-disclosure boundaries explicit', () => {
   const categoryReadmePath = 'docs/release-evidence/resident-desktop-attach/README.md'
   const packetDir = 'docs/release-evidence/resident-desktop-attach/2026-12-11T17-26-11Z-darwin-arm64-current-main-pending'

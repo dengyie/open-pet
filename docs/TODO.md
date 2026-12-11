@@ -1,7 +1,7 @@
 # OpenPet Active Work Queue
 
 > Last updated: 2026-12-12
-> Reviewed runtime baseline: `e5a7cb61` on `main` (2026-12-11); documentation/tooling sync: `80af0d60` (2026-12-12)
+> Reviewed runtime baseline: `e5a7cb61` on `main` (2026-12-11); source/tooling baseline: `988be2f4` (2026-12-12)
 
 This is the only active project queue. The December Wave 5–10 implementation milestones are merged; the remaining entries track unverified acceptance, conditional product evidence, or a separate default migration.
 
@@ -9,8 +9,8 @@ The execution sequence for the remaining work is [`long-term-development-plan.md
 
 ## P1: Target-Platform Acceptance
 
-- [ ] Run a fresh macOS arm64 packaged-runtime and picker acceptance against the current source baseline. The smoke runner now isolates each run with a temporary user-data directory, but the locally built ad-hoc artifact tested on 2026-12-11 stalled in macOS/Electron startup before emitting evidence; repeat with a manually approved or target-signed artifact and record any startup dialog. The latest archived macOS runtime report is from 2026-10-09 and predates the December changes; it is not evidence for the current build.
-- [ ] Close the three picker-linked checks in the Windows x64 packaged-runtime report (`2026-12-08T08-19-16-506Z-win32-x64`) using the current packaged app. Keep the report's 11/14 result and pending/blocked statuses intact; append a new run rather than rewriting it.
+- [ ] Run a fresh macOS arm64 packaged-runtime and picker acceptance against the current source baseline. Source-bound pending packets are [`packaged runtime`](./release-evidence/packaged-runtime/2026-12-12T-current-main-988be2f4/darwin-arm64/) and [`desktop picker`](./release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/darwin-arm64/); use them only with a real packaged artifact. The smoke runner now isolates each run with a temporary user-data directory, but the locally built ad-hoc artifact tested on 2026-12-11 stalled in macOS/Electron startup before emitting evidence; repeat with a manually approved or target-signed artifact and record any startup dialog. The latest archived macOS runtime report is from 2026-10-09 and predates the December changes; it is not evidence for the current build.
+- [ ] Close the three picker-linked checks in the Windows x64 packaged-runtime report (`2026-12-08T08-19-16-506Z-win32-x64`) using the current packaged app. The source-bound pending packets are [`packaged runtime`](./release-evidence/packaged-runtime/2026-12-12T-current-main-988be2f4/win32-x64/) and [`desktop picker`](./release-evidence/desktop-picker/2026-12-12T-current-main-988be2f4/win32-x64/); use them only with a real packaged artifact. Keep the report's 11/14 result and pending/blocked statuses intact; append a new run rather than rewriting it.
 - [ ] Complete the remaining manual observations in the Windows packaged plugin-cleanup report (`2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup`). Its 3/8 exit-confirmed checks are not full runtime acceptance.
 
 These tasks validate only flows included in the demo. Self-managed signing proves artifact integrity, not notarization, Gatekeeper approval, SmartScreen reputation, or publisher trust. Paid certificates and notarization are out of scope. Start with [`release-checklist.md`](./release-checklist.md) and preserve the evidence trail described in [`release-evidence/README.md`](./release-evidence/README.md).

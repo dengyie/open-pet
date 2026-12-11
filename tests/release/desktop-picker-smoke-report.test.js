@@ -93,7 +93,7 @@ test('createDesktopPickerSmokeReport writes a pending macOS report that passes s
   assert.equal(report.platform, 'darwin')
   assert.equal(report.arch, 'arm64')
   assert.equal(report.generatedAt, '2026-06-15T00:00:00.000Z')
-  assert.equal(report.environment.machine, 'mac-smoke-host')
+  assert.equal(report.environment.machine, process.platform === 'darwin' ? 'mac-smoke-host' : '')
   assert.equal(report.artifact.version, packageJson.version)
   assert.equal(report.artifact.releaseDir, 'release')
   assert.equal(report.artifact.appPath, path.join('mac-arm64', 'OpenPet.app'))
@@ -120,6 +120,7 @@ test('validateReport requires every picker check to pass before readiness', () =
     execFile: () => 'code object is not signed at all',
     now: () => new Date('2026-06-15T00:00:00.000Z')
   })
+  report.environment = { osRelease: 'Darwin 25.0.0', machine: 'mock-mac-host', runner: 'manual', evidence: 'synthetic target-host observation' }
 
   const pending = validateReport(report)
   assert.equal(pending.ok, false)
@@ -147,6 +148,7 @@ test('validateReport accepts a signed all-pass Windows picker smoke report', () 
     allowAnyPlatform: true,
     now: () => new Date('2026-06-15T00:00:00.000Z')
   })
+  report.environment = { osRelease: 'Windows 11', machine: 'windows-picker-host', runner: 'manual', evidence: 'target-host observation' }
   report.artifact.signed = true
   report.artifact.authenticodeStatus = 'Valid'
   report.artifact.authenticodeEvidence = 'Status                 : Valid'

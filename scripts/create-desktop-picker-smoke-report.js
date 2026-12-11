@@ -198,9 +198,9 @@ const getRunnerEvidence = (env = process.env) => {
   return env.GITHUB_RUN_ID ? `GitHub Actions run ${env.GITHUB_RUN_ID}` : ''
 }
 
-const createEnvironment = ({ artifact, allowAnyPlatform, env, hostname }) => {
+const createEnvironment = ({ artifact, allowAnyPlatform, platform, env, hostname }) => {
   const hasArtifact = Boolean(artifact.appPath || artifact.installer || artifact.zip)
-  if (allowAnyPlatform && !hasArtifact) {
+  if (allowAnyPlatform && (platform !== process.platform || !hasArtifact)) {
     return { osRelease: '', machine: '', runner: '', evidence: '' }
   }
   return {
@@ -247,7 +247,7 @@ const createDesktopPickerSmokeReport = ({
     generatedAt: now().toISOString(),
     source: 'scripts/create-desktop-picker-smoke-report.js',
     ...(sourceIdentity ? { sourceIdentity } : {}),
-    environment: createEnvironment({ artifact, allowAnyPlatform, env, hostname }),
+    environment: createEnvironment({ artifact, allowAnyPlatform, platform, env, hostname }),
     artifact: {
       version: packageJson.version || '',
       releaseDir: createSafeProjectPath(absoluteReleaseDir, DEFAULT_RELEASE_DIR_LABEL),

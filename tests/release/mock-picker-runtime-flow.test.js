@@ -135,6 +135,9 @@ const createReadyPickerArchive = ({
     hostname: () => `mock-picker-host-${platform}`,
     now: fixedNow
   })
+  pendingReport.environment = platform === 'win32'
+    ? { osRelease: 'Windows 11 23H2', machine: 'mock-picker-host-win32', runner: 'mock target host', evidence: 'synthetic target-platform observation' }
+    : { osRelease: 'Darwin 25.0.0', machine: 'mock-picker-host-darwin', runner: 'mock target host', evidence: 'synthetic target-platform observation' }
 
   const runbook = createRunbook({
     report: pendingReport,
@@ -404,6 +407,7 @@ test('mock darwin packaged runtime flow links the ready picker archive and valid
     hostname: () => `mock-runtime-host-${platform}`,
     now: fixedNow
   })
+  baseRuntimeReport.environment = { osRelease: 'Darwin 25.0.0', machine: 'mock-runtime-host-darwin', runner: 'mock target host', evidence: 'synthetic target-platform observation' }
   const runtimeEvidence = applyDesktopPickerEvidence(createRuntimeCheckEvidence({
     sessionId: session.sessionId,
     appPath,
@@ -452,6 +456,7 @@ test('mock win32 packaged runtime flow links the ready picker archive and valida
     hostname: () => `mock-runtime-host-${platform}`,
     now: fixedNow
   })
+  baseRuntimeReport.environment = { osRelease: 'Windows 11 23H2', machine: 'mock-runtime-host-win32', runner: 'mock target host', evidence: 'synthetic target-platform observation' }
   const runtimeEvidence = applyDesktopPickerEvidence(createRuntimeCheckEvidence({
     sessionId: session.sessionId,
     appPath,

@@ -90,6 +90,20 @@ for (const [kind, createName] of [
     assert.throws(() => pending({ releaseDir }), /arch.*match|conflict/i)
   })
 
+  test(`${kind}: existing foreign artifacts do not turn generator metadata into target environment evidence`, () => {
+    const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), `openpet-${kind}-foreign-host-`))
+    fs.writeFileSync(path.join(releaseDir, 'OpenPet-win32-x64.exe'), 'synthetic installer')
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { ...descriptor, value: 'darwin' })
+    try {
+      const report = pending({ releaseDir, hostname: () => 'generator-mac', env: { RUNNER_NAME: 'mac-runner' } })
+      assert.equal(report.artifact.installer, 'OpenPet-win32-x64.exe')
+      assert.deepEqual(report.environment, { osRelease: '', machine: '', runner: '', evidence: '' })
+    } finally {
+      Object.defineProperty(process, 'platform', descriptor)
+    }
+  })
+
   test(`${kind}: failed CLI validation preserves the original report`, () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), `openpet-${kind}-invalid-update-`))
     const reportPath = path.join(scratch, 'report.json')

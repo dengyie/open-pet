@@ -1,7 +1,7 @@
 # OpenPet Packaged Desktop Acceptance
 
 > Last updated: 2026-12-12
-> Reviewed runtime baseline: `e5a7cb61` (`main`, 2026-12-11); current documentation/tooling commit: `80af0d60` (`main`, 2026-12-12)
+> Reviewed runtime baseline: `e5a7cb61` (`main`, 2026-12-11); current source/tooling baseline: `988be2f4` (`main`, 2026-12-12)
 
 This checklist covers source validation, packaged-app evidence, and platform acceptance. Current open acceptance work is tracked only in [`TODO.md`](./TODO.md); the current repository baseline and known evidence limits are summarized in [`HANDOFF.md`](./HANDOFF.md). The [`release-evidence/README.md`](./release-evidence/README.md) index links to immutable run archives.
 
@@ -25,7 +25,7 @@ These results do not establish full platform release readiness. Do not rewrite a
 
 ## Source And Build Gates
 
-Run the release workflow for the exact candidate commit. It is the source of truth for platform build steps. Before building locally or reviewing a candidate, run the matching project checks:
+Run the release workflow for the exact candidate commit. It is the source of truth for platform build steps. For new packaged runtime and picker acceptance, declare `sourceIdentity.branch` and `sourceIdentity.commit` with `--source-branch` and `--source-commit`, and validate with `--require-source-identity`. Use the full commit hash consistently for paired reports. Legacy validation without this flag remains available for historical reports; it does not establish source identity. The declaration is metadata, so retain a build record matching the actual artifact to that commit before recording observations. Before building locally or reviewing a candidate, run the matching project checks:
 
 ```bash
 npm ci
@@ -46,8 +46,8 @@ For local development, `npm run pack` creates an unpacked package and `npm run d
 Run the packaged smoke against the artifact being evaluated, not an earlier local build:
 
 ```bash
-npm run run-packaged-runtime-smoke -- --app <OpenPet.app-or-exe> --output-dir docs/release-evidence/packaged-runtime
-npm run validate-packaged-runtime-smoke-report -- <session>/packaged-runtime-smoke-report.json
+npm run run-packaged-runtime-smoke -- --app <OpenPet.app-or-exe> --source-branch main --source-commit <full-candidate-commit> --output-dir docs/release-evidence/packaged-runtime
+npm run validate-packaged-runtime-smoke-report -- <session>/packaged-runtime-smoke-report.json --require-source-identity
 ```
 
 The smoke runner creates an isolated temporary `OPENPET_USER_DATA_DIR` for each run and removes it after the child exits. This avoids a stale shared Electron profile or single-instance lock contaminating evidence. If an operator supplies `OPENPET_USER_DATA_DIR`, the runner passes that path through and leaves it untouched; use an isolated path when reproducing a failure.
@@ -59,14 +59,16 @@ On macOS, an ad-hoc local artifact can still be stopped by an OS or Electron sta
 Generate and complete the native picker report on the matching target OS. A pending report or generated runbook is a work packet, not a passing result:
 
 ```bash
-npm run create-desktop-picker-smoke-report -- --platform <darwin-or-win32> --release-dir release --output release/desktop-picker-smoke-report.json
+npm run create-desktop-picker-smoke-report -- --platform <darwin-or-win32> --arch <arm64-or-x64> --source-branch main --source-commit <full-candidate-commit> --release-dir release --output release/desktop-picker-smoke-report.json
 npm run create-desktop-picker-smoke-runbook -- release/desktop-picker-smoke-report.json --output release/desktop-picker-smoke-runbook.md
 npm run update-desktop-picker-smoke-report -- release/desktop-picker-smoke-report.json --list-checks
 npm run update-desktop-picker-smoke-report -- release/desktop-picker-smoke-report.json --check <required-check-id> --status pass --evidence "<observed result>"
-npm run validate-desktop-picker-smoke-report -- release/desktop-picker-smoke-report.json
+npm run validate-desktop-picker-smoke-report -- release/desktop-picker-smoke-report.json --require-source-identity
 ```
 
 Only link a completed picker report into the packaged-runtime report after all required picker checks have concrete evidence. Use `--allow-pending` only to validate an in-progress report; it cannot support a passing claim. Use `--require-signature-integrity` only when checking the local artifact signature, and do not describe that result as OS trust.
+
+To prepare a runtime packet before the artifact exists, use `create-packaged-runtime-smoke-report` with the same platform, architecture, and source flags. Use `--allow-any-platform` only for structure preparation on another OS. Architecture inference uses selected artifacts only and rejects conflicts with an explicit `--arch`. The runner rejects paired reports with different or missing commit declarations when either report declares one. Neither a commit declaration nor matching artifact names constitute build provenance: use a new pending report for each different source or artifact and never transplant passed checks. A Windows packet prepared on macOS must not present the macOS generator environment as observed Windows runtime evidence.
 
 For packaged Desktop → resident Backend attachment, create a separate acceptance packet and runbook. The packet deliberately accepts only a non-secret SSH alias and archive-safe evidence paths:
 

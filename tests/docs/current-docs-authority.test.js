@@ -97,7 +97,7 @@ test('active work queue contains only unresolved target or conditional acceptanc
   const todo = readText('docs/TODO.md')
   assert.match(todo, /only active project queue/i)
   assert.match(todo, /Last updated: 2026-12-12/)
-  assert.match(todo, /documentation\/tooling sync: `80af0d60`/)
+  assert.match(todo, /source\/tooling baseline: `988be2f4`/)
   assert.match(todo, /fresh macOS arm64 packaged-runtime and picker acceptance/i)
   assert.match(todo, /three picker-linked checks/i)
   assert.match(todo, /remaining manual observations.*plugin-cleanup/i)
@@ -123,12 +123,12 @@ test('deployment authority distinguishes host readiness from remote Shell attach
   assert.match(current, /Shell-owned SecretService/)
 })
 
-test('current release authorities identify the documentation/tooling sync separately from the reviewed runtime baseline', () => {
+test('current release authorities identify the source/tooling baseline separately from the reviewed runtime baseline', () => {
   for (const relativePath of ['docs/HANDOFF.md', 'docs/release-checklist.md']) {
     const text = readText(relativePath)
     assert.match(text, /Last updated: 2026-12-12/)
     assert.match(text, /Reviewed runtime baseline: `e5a7cb61`/)
-    assert.match(text, /current documentation\/tooling commit: `80af0d60`/)
+    assert.match(text, /current source\/tooling baseline: `988be2f4`/)
   }
 })
 

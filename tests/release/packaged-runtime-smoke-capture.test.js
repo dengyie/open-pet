@@ -27,14 +27,14 @@ const createReleaseDir = () => {
   return releaseDir
 }
 
-const createBaseReport = () => createPackagedRuntimeSmokeReport({
+const createBaseReport = () => ({ ...createPackagedRuntimeSmokeReport({
   releaseDir: createReleaseDir(),
   platform: 'darwin',
   arch: 'arm64',
   allowAnyPlatform: true,
   execFile: () => 'code object is not signed at all',
   now: () => new Date('2026-06-16T00:00:00.000Z')
-})
+}), environment: { osRelease: 'Darwin 25.0.0', machine: 'mock-mac-host', runner: 'mock runner', evidence: 'synthetic target-platform observation' } })
 
 const createFakeChild = ({ pid = 4321 } = {}) => {
   const child = new EventEmitter()
@@ -62,6 +62,7 @@ const createFakeChild = ({ pid = 4321 } = {}) => {
 
 const markDesktopPickerReportReady = (report) => ({
   ...report,
+  environment: { osRelease: 'Darwin 25.0.0', machine: 'mock-mac-host', runner: 'mock runner', evidence: 'synthetic target-platform observation' },
   checks: report.checks.map((check) => ({
     ...check,
     status: 'pass',
@@ -228,7 +229,7 @@ test('runPackagedRuntimeSmoke merges evidence into a report file', async () => {
   }, null, 2))
 
   const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
-  Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'linux' })
+  Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'darwin' })
   let result
   try {
     result = await require('../../scripts/run-packaged-runtime-smoke').runPackagedRuntimeSmoke({
