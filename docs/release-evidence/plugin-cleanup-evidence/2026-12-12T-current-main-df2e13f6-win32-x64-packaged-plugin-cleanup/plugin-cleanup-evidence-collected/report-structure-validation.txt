@@ -1,0 +1,2 @@
+Plugin cleanup evidence report: plugin-cleanup-evidence-report.json
+Report structure is valid.

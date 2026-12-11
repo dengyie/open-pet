@@ -1,0 +1,3 @@
+2026-12-11T21:21:36.992Z | error | setup:prepare | Setup stopped
+2026-12-11T21:21:36.978Z | info | setup:prepare | Setup stop requested
+2026-12-11T21:21:36.749Z | info | setup:prepare | Setup started

@@ -2,6 +2,8 @@
 
 > **For agentic workers:** Execute this plan task-by-task with a fresh verification checkpoint after each task. Keep `docs/TODO.md` as the only active queue and record completed implementation work in the current authority pages.
 
+> Status: source/tooling hardening is complete through `e14defcb`; target-platform, resident-host, account-delivery, and visual acceptance items remain manual-required.
+
 **Goal:** Keep OpenPet's current Shell/Backend architecture, release evidence, and operator documentation aligned while closing the remaining target-platform acceptance gaps with reproducible evidence.
 
 **Architecture:** The Electron Shell remains the owner of native effects, pet state, and desktop secrets. The resident Backend owns HTTP, Jobs, persistence, and domain workflows; the Shell attaches through the authenticated sidecar/reverse-channel contract. Documentation will continue to separate source-level regressions, host-side readiness, packaged runtime evidence, and human platform acceptance.
@@ -75,7 +77,8 @@
 - Consumes: a current packaged artifact, target platform, operator account, resident host, and the report/runbook contracts already in `scripts/`.
 - Produces: append-only macOS arm64, Windows x64, plugin-cleanup, and packaged Desktop → resident Backend acceptance evidence.
 
-- [ ] Generate and run a fresh macOS arm64 packaged-runtime and picker packet against the current source baseline.
+- [x] Generate and run a fresh macOS arm64 packaged-runtime packet against the current source baseline; the result is 11/14 with picker-linked checks pending.
+- [x] Generate the paired current-source macOS picker packet and runbook; native picker observations remain pending.
 - [x] Generate the current-main pending resident Desktop attach packet and runbook as the single operator entrypoint; no target-machine evidence is claimed.
 - [x] Generate source-bound pending packaged-runtime and native-picker packets for macOS arm64 and Windows x64; no target-platform evidence is claimed.
 - [ ] Append a current Windows x64 run closing the three picker-linked checks without rewriting the archived 11/14 report.
@@ -111,10 +114,10 @@ The completed steps below cover the initial installer and documentation delivery
 - [x] Reproduce and repair runner source propagation and mismatched picker pairing (three failing focused runner tests turned green).
 - [x] Validate picker updates before writing the report, preserving the original bytes on failure.
 - [x] Reproduce generator-host leakage when foreign-platform artifacts exist (two failing regressions), keep cross-platform target environment empty, and make readiness fixtures supply explicit synthetic target observations.
-- [x] Regenerate four pending packets for `main@a11bc6e5`, retain blank artifact and target-environment evidence, repair paired links, and include source checks in runbooks.
-- [x] Run final `npm run test:tools` (751/751), `npm run check:syntax`, `npm run build:contracts`, `npm run check:api-contract`, `npm run check:channel-retirement`, `npm run check:docs-drift`, and `git diff --check` after the implementation and packet edits. This records source/tooling verification only.
+- [x] Generate current-source macOS runtime/picker evidence and Windows pending packets for `e14defcba3714fa46915fdf48e889ea0bb99ff26`, retain blank target-environment evidence where no Windows artifact exists, and include source checks in runbooks.
+- [x] Run final `npm run test:tools` (756/756), `npm run check:syntax`, `npm run build:contracts`, `npm run check:api-contract`, `npm run check:channel-retirement`, `npm run check:docs-drift`, and `git diff --check` after the implementation and packet edits. This records source/tooling verification only.
 - [ ] Commit this iteration, rebase onto latest `origin/main`, verify the rebased change, fast-forward protected `main`, push, and verify the remote SHA.
 
-The acceptance source/tooling baseline is `a11bc6e5a9c1fc87958cef4eb149bb54301b560e`; later documentation-only commits do not change it. Packet declarations are planned acceptance inputs, not artifact provenance or target-machine results. The separately archived resident attach packet retains its original source baseline.
+The acceptance source/tooling baseline is `e14defcba3714fa46915fdf48e889ea0bb99ff26`; later documentation-only commits do not change it. Packet declarations are planned acceptance inputs, not artifact provenance or target-machine results. The separately archived resident attach packet retains its original source baseline.
 
 **Remaining external work:** Task 4 remains open until a matching macOS/Windows artifact and target environment are available. Packaged Desktop attach additionally needs the current resident host and credential configured through Shell settings. Account delivery and production-art acceptance stay conditional. The pending JSON, source declaration, automated tests, and old archives cannot close these items.

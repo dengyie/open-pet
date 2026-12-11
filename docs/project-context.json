@@ -5,8 +5,8 @@
   "updated": "2026-12-12",
   "reviewedSource": {
     "branch": "main",
-    "commit": "e5a7cb61",
-    "date": "2026-12-11"
+    "commit": "e14defcb",
+    "date": "2026-12-12"
   },
   "scope": {
     "platforms": ["macOS", "Windows"],
@@ -70,20 +70,27 @@
     }
   },
   "evidenceSnapshot": {
-    "asOf": "2026-12-08",
-    "windowsPackagedRuntime": {
-      "path": "docs/release-evidence/packaged-runtime/2026-12-08T08-19-16-506Z-win32-x64/",
+    "asOf": "2026-12-12",
+    "macosPackagedRuntime": {
+      "path": "docs/release-evidence/packaged-runtime/2026-12-11T22-16-50-373Z-darwin-arm64/",
       "passed": 11,
       "total": 14,
       "pickerChecks": "pending or blocked"
     },
+    "windowsPackagedRuntime": {
+      "path": "docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/",
+      "passed": 11,
+      "total": 14,
+      "pickerChecks": "pending or blocked; preceding df2e13f6 baseline"
+    },
     "windowsPluginCleanup": {
-      "path": "docs/release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/",
+      "path": "docs/release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/",
       "exitConfirmed": "3/8",
       "manualChecksRemain": true
     },
     "windowsSignatureIntegrity": "ephemeral self-signed Authenticode integrity verified; OS trust not established",
-    "macosPackagedRuntime": "latest archived run predates the 2026-12-08 source baseline"
+    "macosPackagedRuntimeSignature": "local ad-hoc codesign integrity Valid; notarization and OS trust not established",
+    "currentSourceAcceptance": "e14defcb; Windows and native picker packets remain pending"
   },
   "docs": {
     "entry": "docs/README.md",

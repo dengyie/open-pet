@@ -1,0 +1,12 @@
+[6776:1212/061652.635952:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted
+[6776:1212/061652.648299:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted
+[6776:1212/061652.658893:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted
+[6776:1212/061652.666543:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted
+[6776:1212/061652.984313:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted
+[6776:1212/061653.674120:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted
+(node:6776) [DEP0180] DeprecationWarning: fs.Stats constructor is deprecated.
+(Use `OpenPet --trace-deprecation ...` to show where the warning was created)
+[6776:1212/061653.972074:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted
+[6776:1212/061654.283352:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted
+[6776:1212/061654.598179:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted
+[6776:1212/061654.895902:ERROR:electron/shell/common/platform_util_mac.mm:260] Unable to set login item: 無法完成作業。Operation not permitted

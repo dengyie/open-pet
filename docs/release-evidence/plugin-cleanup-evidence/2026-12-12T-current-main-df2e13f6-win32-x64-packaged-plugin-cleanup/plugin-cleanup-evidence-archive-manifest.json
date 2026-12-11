@@ -1,0 +1,144 @@
+{
+  "generatedAt": "2026-12-11T21:21:45.592Z",
+  "ok": true,
+  "cleanupReady": false,
+  "archive": {
+    "archiveDir": "docs/release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup",
+    "outputPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/plugin-cleanup-evidence-archive-manifest.json"
+  },
+  "files": [
+    {
+      "role": "report",
+      "path": "plugin-cleanup-evidence-report.json",
+      "exists": true,
+      "bytes": 2820,
+      "sha256": "bc9be232e395c9798b82f01058967727bb767d425b2f6ca7305609c4adafd0b9"
+    },
+    {
+      "role": "collector",
+      "path": "plugin-cleanup-evidence-collector.sh",
+      "exists": true,
+      "bytes": 4933,
+      "sha256": "979f2fc2021874c77937c28ba1dd25d1440a4e6ba8cbf708a01f00218ad2ac6b"
+    }
+  ],
+  "collector": {
+    "path": "plugin-cleanup-evidence-collector.sh",
+    "conservativeWording": true,
+    "avoidsPassShortcut": true
+  },
+  "evidence": {
+    "evidenceDir": "plugin-cleanup-evidence-collected",
+    "requiredFiles": [
+      "environment.txt",
+      "report-structure-validation.txt",
+      "cleanup-controlled-fixture-output.json",
+      "cleanup-controlled-fixture-stderr.txt",
+      "cleanup-controlled-fixture-status.txt",
+      "manual-checks.md",
+      "update-report-commands.md"
+    ],
+    "requiredFilesPresent": true,
+    "files": [
+      {
+        "role": "evidence",
+        "file": "cleanup-controlled-fixture-output.json",
+        "path": "plugin-cleanup-evidence-collected/cleanup-controlled-fixture-output.json",
+        "bytes": 345,
+        "sha256": "899ee86015d2c75c5b3990eb6c0222800729c58fe3f888239bb62ee42cb74102"
+      },
+      {
+        "role": "evidence",
+        "file": "cleanup-controlled-fixture-status.txt",
+        "path": "plugin-cleanup-evidence-collected/cleanup-controlled-fixture-status.txt",
+        "bytes": 80,
+        "sha256": "6f034732fc5cbab08d26e94fc03a453e23a7d986ac8c416989a7856d76372a50"
+      },
+      {
+        "role": "evidence",
+        "file": "cleanup-controlled-fixture-stderr.txt",
+        "path": "plugin-cleanup-evidence-collected/cleanup-controlled-fixture-stderr.txt",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "role": "evidence",
+        "file": "environment.txt",
+        "path": "plugin-cleanup-evidence-collected/environment.txt",
+        "bytes": 287,
+        "sha256": "411e8391b92ab42bbb47c075a770798eeb8b50bab348f5882c71403b2ebdb222"
+      },
+      {
+        "role": "evidence",
+        "file": "manual-checks.md",
+        "path": "plugin-cleanup-evidence-collected/manual-checks.md",
+        "bytes": 1962,
+        "sha256": "a89cc6098634ff1049c4c43dc7367f0aa48a8d3e8738028c158c40b67a46e446"
+      },
+      {
+        "role": "evidence",
+        "file": "report-structure-validation.txt",
+        "path": "plugin-cleanup-evidence-collected/report-structure-validation.txt",
+        "bytes": 95,
+        "sha256": "bceae47b345fb2e464706141a9869523c267ad46c757b5ad46599ce356e97339"
+      },
+      {
+        "role": "evidence",
+        "file": "update-report-commands.md",
+        "path": "plugin-cleanup-evidence-collected/update-report-commands.md",
+        "bytes": 912,
+        "sha256": "00ab63ff162fe0cf5fcd6f609127d5549731472675634b9410cb2af0e96a4160"
+      }
+    ]
+  },
+  "report": {
+    "path": "plugin-cleanup-evidence-report.json",
+    "schemaVersion": "openpet-plugin-cleanup-evidence/v1",
+    "generatedAt": "2026-12-11T21:21:36.031Z",
+    "source": "scripts/create-plugin-cleanup-evidence-report.js",
+    "environment": {
+      "platform": "win32",
+      "arch": "x64",
+      "node": "v24.21.0",
+      "machine": "DESKTOP-VST7EIE",
+      "runner": "",
+      "evidence": ""
+    },
+    "scenario": {
+      "pluginId": "openpet.cleanup-evidence-fixture",
+      "hostApp": "OpenPet.exe",
+      "notes": ""
+    },
+    "structuralValidation": {
+      "ok": true,
+      "errors": [],
+      "warnings": [],
+      "summary": {
+        "passed": 3,
+        "total": 8,
+        "cleanupReady": false
+      }
+    },
+    "readinessValidation": {
+      "ok": false,
+      "errors": [
+        "environment.evidence is required",
+        "service-tree-fallback-cleanup must pass before plugin cleanup readiness can be claimed",
+        "service-force-stop must pass before plugin cleanup readiness can be claimed",
+        "setup-tree-fallback-cleanup must pass before plugin cleanup readiness can be claimed",
+        "command-exit-confirmed-stop must pass before plugin cleanup readiness can be claimed",
+        "command-tree-fallback-cleanup must pass before plugin cleanup readiness can be claimed"
+      ],
+      "warnings": [],
+      "summary": {
+        "passed": 3,
+        "total": 8,
+        "cleanupReady": false
+      }
+    }
+  },
+  "errors": [],
+  "warnings": [
+    "archive is valid but does not prove plugin cleanup readiness until every required check passes with evidence"
+  ]
+}

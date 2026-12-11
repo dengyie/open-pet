@@ -1,7 +1,7 @@
 # OpenPet Packaged Desktop Acceptance
 
 > Last updated: 2026-12-12
-> Reviewed runtime baseline: `e5a7cb61` (`main`, 2026-12-11); current source/tooling baseline: `a11bc6e5` (`main`, 2026-12-12)
+> Reviewed runtime baseline: `e14defcb` (`main`, 2026-12-12); current source/tooling baseline: `e14defcb` before the documentation merge
 
 This checklist covers source validation, packaged-app evidence, and platform acceptance. Current open acceptance work is tracked only in [`TODO.md`](./TODO.md); the current repository baseline and known evidence limits are summarized in [`HANDOFF.md`](./HANDOFF.md). The [`release-evidence/README.md`](./release-evidence/README.md) index links to immutable run archives.
 
@@ -16,10 +16,11 @@ This checklist covers source validation, packaged-app evidence, and platform acc
 
 | Platform or area | Latest relevant observation | Remaining limit |
 | --- | --- | --- |
-| Windows x64 packaged runtime | 11/14 checks passed on 2026-12-08; report: [`packaged-runtime/2026-12-08T08-19-16-506Z-win32-x64/`](./release-evidence/packaged-runtime/2026-12-08T08-19-16-506Z-win32-x64/) | Three picker-linked checks remain pending or blocked. |
-| Windows plugin cleanup | 3/8 exit-confirmed checks passed on 2026-12-08; report: [`plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/`](./release-evidence/plugin-cleanup-evidence/2026-12-08T09-39-39-773Z-win32-x64-packaged-plugin-cleanup/) | Manual cleanup observations remain. |
+| macOS arm64 packaged runtime | 11/14 checks passed on 2026-12-11 against `e14defcb`; report: [`packaged-runtime/2026-12-11T22-16-50-373Z-darwin-arm64/`](./release-evidence/packaged-runtime/2026-12-11T22-16-50-373Z-darwin-arm64/) | Three picker-linked checks remain pending; local ad-hoc signature integrity is `Valid` only. |
+| Windows x64 packaged runtime | 11/14 checks passed on 2026-12-11 against preceding `df2e13f6`; report: [`packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/`](./release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/) | Historical until rebuilt from `e14defcb`; three picker-linked checks remain pending or blocked. |
+| Windows plugin cleanup | 3/8 exit-confirmed checks passed in the latest collected packet; report: [`plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/`](./release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/) | Historical after evidence-tool fixes; five cleanup observations remain. |
 | Windows signature integrity | Ephemeral self-signed Authenticode integrity was verified on 2026-12-08; details: [`windows-smoke/2026-12-08-win32-x64-self-signed-integrity.md`](./release-evidence/windows-smoke/2026-12-08-win32-x64-self-signed-integrity.md) | This does not prove trust or SmartScreen reputation. |
-| macOS arm64 packaged runtime | Latest archived run is 11/14 from 2026-10-09. | It predates the current source baseline; repeat packaged runtime and picker acceptance. |
+| Packaged Desktop → resident Backend | Pending operator packet remains source-bound to its prior baseline. | Requires target host, operator alias, credential handshake, reverse-channel observation, and non-disclosure review. |
 
 These results do not establish full platform release readiness. Do not rewrite archived reports to close a gap; record a new run against the candidate artifact.
 

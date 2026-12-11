@@ -40,7 +40,7 @@ test('subsystem entry docs use the current deployment, source paths, and MCP cla
   assert.match(deploymentCurrent, /active web-control installer also fails closed.*OPENPET_MESH_IP.*no default mesh address/i)
   assert.doesNotMatch(deploymentCurrent, /OPENPET_MESH_IP=10\.144\.144\.8/)
 
-  assert.match(awareness, /main@e5a7cb61/)
+  assert.match(awareness, /main@e14defcb/)
   assert.doesNotMatch(awareness, /codex\/dev7|src\/control-center/)
   assert.match(awareness, /apps\/control-center\/src\/hooks\/usePluginsPane\.ts/)
   assert.match(awarenessReference, /apps\/desktop\/src\/services\/bootstrap\/create-plugin-services\.js/)
@@ -49,7 +49,7 @@ test('subsystem entry docs use the current deployment, source paths, and MCP cla
   assert.match(mcp, /Not verified in a real client/)
   assert.match(mcp, /not a long-lived bidirectional transport/)
   assert.match(mcp, /`DELETE \/mcp` revokes one session/)
-  assert.match(mcp, /2026-12-11.*main@e5a7cb61/)
+  assert.match(mcp, /2026-12-12.*main@e14defcb/)
 })
 
 test('current handoff and architecture describe real repository ownership', () => {
@@ -73,7 +73,7 @@ test('current handoff and architecture describe real repository ownership', () =
 test('machine context paths, route snapshot, and scripts match the checkout', () => {
   const context = readJson('docs/project-context.json')
   assert.equal(context.schemaVersion, 2)
-  assert.equal(context.reviewedSource.commit, 'e5a7cb61')
+  assert.equal(context.reviewedSource.commit, 'e14defcb')
   assert.ok(Array.isArray(context.currentFacts) && context.currentFacts.length > 0)
   assert.match(context.currentFacts.join('\n'), /PetService.*single source of truth/i)
   assert.match(context.currentFacts.join('\n'), /Shell-owned SecretService credential passed to the remote connector/i)
@@ -97,7 +97,7 @@ test('active work queue contains only unresolved target or conditional acceptanc
   const todo = readText('docs/TODO.md')
   assert.match(todo, /only active project queue/i)
   assert.match(todo, /Last updated: 2026-12-12/)
-  assert.match(todo, /source\/tooling baseline: `a11bc6e5`/)
+  assert.match(todo, /source\/tooling baseline: `e14defcb`/)
   assert.match(todo, /fresh macOS arm64 packaged-runtime and picker acceptance/i)
   assert.match(todo, /three picker-linked checks/i)
   assert.match(todo, /remaining manual observations.*plugin-cleanup/i)
@@ -127,14 +127,14 @@ test('current release authorities identify the source/tooling baseline separatel
   for (const relativePath of ['docs/HANDOFF.md', 'docs/release-checklist.md']) {
     const text = readText(relativePath)
     assert.match(text, /Last updated: 2026-12-12/)
-    assert.match(text, /Reviewed runtime baseline: `e5a7cb61`/)
-    assert.match(text, /current source\/tooling baseline: `a11bc6e5`/)
+    assert.match(text, /Reviewed runtime baseline: `e14defcb`/)
+    assert.match(text, /current source\/tooling baseline: `e14defcb`/)
   }
 })
 
 test('current release checklist does not revive obsolete signing gates', () => {
   const checklist = readText('docs/release-checklist.md')
-  assert.match(checklist, /Reviewed runtime baseline: `e5a7cb61`/)
+  assert.match(checklist, /Reviewed runtime baseline: `e14defcb`/)
   assert.match(checklist, /self-managed signing only/i)
   assert.match(checklist, /does not establish Gatekeeper approval, SmartScreen reputation, or publisher trust/i)
   assert.match(checklist, /11\/14/)
@@ -151,8 +151,8 @@ test('evidence indexes identify the newest matching runs without calling them cu
   const runtimeIndex = readText('docs/release-evidence/packaged-runtime/README.md')
   const evidenceIndex = readText('docs/release-evidence/README.md')
 
-  assert.match(runtimeIndex, /latest fresh-build Windows x64 demo run.*2026-12-08/s)
-  assert.match(runtimeIndex, /macOS arm64.*predates the 2026-12-08 source baseline/s)
+  assert.match(runtimeIndex, /latest macOS arm64 packaged runtime.*2026-12-11T22-16-50-373Z/s)
+  assert.match(runtimeIndex, /Windows x64 packaged runtime.*preceding `df2e13f6` baseline/s)
   assert.match(runtimeIndex, /do not prove current release readiness/i)
   assert.match(evidenceIndex, /current verified repository state/i)
   assert.doesNotMatch(evidenceIndex, /project-status-review\.md.*current truth/i)
@@ -160,7 +160,7 @@ test('evidence indexes identify the newest matching runs without calling them cu
 
 test('current pet-generation contract no longer advertises an old branch owner', () => {
   const contract = readText('docs/pet-character-generation.md')
-  assert.match(contract, /Source baseline: `e5a7cb61`/)
+  assert.match(contract, /Source baseline: `e14defcb`/)
   assert.match(contract, /current implementation contract/i)
   assert.doesNotMatch(contract, /Owner: `codex\/dev8`|This branch does not claim/i)
   assert.match(contract, /does not claim `production-art-ready`/)

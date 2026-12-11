@@ -1,0 +1,141 @@
+{
+  "platform": "win32",
+  "arch": "x64",
+  "generatedAt": "2026-12-11T21:00:31.520Z",
+  "source": "scripts/create-packaged-runtime-smoke-report.js",
+  "sourceIdentity": {
+    "branch": "main",
+    "commit": "df2e13f6865049bbb0dbfb8458c8cd0bf2e5d753"
+  },
+  "environment": {
+    "osRelease": "10.0.22000",
+    "machine": "DESKTOP-VST7EIE",
+    "runner": "",
+    "evidence": ""
+  },
+  "artifact": {
+    "version": "1.0.1",
+    "releaseDir": "release/win-unpacked",
+    "appPath": "",
+    "installer": "OpenPet.exe",
+    "zip": "",
+    "latestYml": "",
+    "blockmaps": [],
+    "files": [
+      {
+        "name": "OpenPet.exe",
+        "size": 232287744
+      }
+    ],
+    "signed": false,
+    "authenticodeStatus": "NotSigned",
+    "signatureEvidence": "SignerCertificate      : \r\nTimeStamperCertificate : \r\nStatus                 : NotSigned\r\nStatusMessage          : The file E:\\code\\open-pet\\release\\win-unpacked\\OpenPet.exe is not digitally signed. You cannot\r\n                          run this script on the current system. For more information about running scripts and setting\r\n                          execution policy, see about_Execution_Policies at https:/go.microsoft.com/fwlink/?LinkID=1351\r\n                         70\r\nPath                   : E:\\code\\open-pet\\release\\win-unpacked\\OpenPet.exe\r\nSignatureType          : None\r\nIsOSBinary             : False",
+    "authenticodeEvidence": "SignerCertificate      : \r\nTimeStamperCertificate : \r\nStatus                 : NotSigned\r\nStatusMessage          : The file E:\\code\\open-pet\\release\\win-unpacked\\OpenPet.exe is not digitally signed. You cannot\r\n                          run this script on the current system. For more information about running scripts and setting\r\n                          execution policy, see about_Execution_Policies at https:/go.microsoft.com/fwlink/?LinkID=1351\r\n                         70\r\nPath                   : E:\\code\\open-pet\\release\\win-unpacked\\OpenPet.exe\r\nSignatureType          : None\r\nIsOSBinary             : False"
+  },
+  "fixtures": {
+    "builtInPacks": {
+      "legacy-cat": "cat_anime/",
+      "doro": "assets/pet-packs/doro/",
+      "duodong": "assets/pet-packs/duodong/",
+      "chispa": "assets/pet-packs/chispa/"
+    },
+    "pluginPackage": "Use a valid .openpet-plugin.zip fixture.",
+    "petPackZip": "Use a valid .codex-pet.zip or .openpet-pet.zip fixture.",
+    "invalidPackage": "Use a deliberately invalid plugin or pet package fixture."
+  },
+  "linkedEvidence": {
+    "desktopPickerSmokeReport": "",
+    "desktopPickerSmokeRunbook": "",
+    "screenshots": [
+      "docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime.png",
+      "docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime-bubble-chat.png"
+    ],
+    "recordings": []
+  },
+  "checks": [
+    {
+      "id": "packaged-launch",
+      "status": "pass",
+      "evidence": "session 2026-12-11T21-00-31-523Z-win32-x64 for release/win-unpacked/OpenPet.exe; launched with pid 30176",
+      "notes": "Packaged app launched under runtime smoke mode."
+    },
+    {
+      "id": "pet-window-created",
+      "status": "pass",
+      "evidence": "Pet BrowserWindow visible=true bounds={\"x\":759,\"y\":578,\"width\":150,\"height\":150}",
+      "notes": "Main process observed the packaged pet window."
+    },
+    {
+      "id": "transparent-background",
+      "status": "pass",
+      "evidence": "Window configured transparent; renderer background body=rgba(0, 0, 0, 0), html=rgba(0, 0, 0, 0); screenshot=docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime.png",
+      "notes": "Transparent window and renderer backgrounds were checked."
+    },
+    {
+      "id": "sprite-visible",
+      "status": "pass",
+      "evidence": "Sprite visible 55x130; background=url(\"[redacted-local-url]); screenshot=docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime.png",
+      "notes": "Renderer reported a visible sprite with a non-empty background image."
+    },
+    {
+      "id": "speech-bubble-rendered",
+      "status": "pass",
+      "evidence": "Floating bubble chat visible with text=\"OpenPet runtime smoke\"; items=[{\"kind\":\"dialogue\",\"role\":\"pet\",\"source\":\"packaged-runtime-smoke\",\"text\":\"OpenPet runtime smoke\"}]; noticeCount=0; dialogueCount=1; spriteVisible=true; legacyInlinePresent=true; legacyInlineVisible=false; petScreenshot=docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime.png; bubbleScreenshot=docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime-bubble-chat.png",
+      "notes": "Floating bubble chat rendered item content while the old inline pet bubble stayed hidden."
+    },
+    {
+      "id": "default-action-playback",
+      "status": "pass",
+      "evidence": "Requested action=eat_no_bg; current=; frameAdvanced=true",
+      "notes": "Renderer frame position advanced during smoke run."
+    },
+    {
+      "id": "pack-switch-legacy-cat",
+      "status": "pass",
+      "evidence": "Pack legacy-cat activated with 2 actions; default=bai_no_bg; spriteVisible=true",
+      "notes": "Built-in pack legacy-cat rendered in the packaged app."
+    },
+    {
+      "id": "pack-switch-doro",
+      "status": "pass",
+      "evidence": "Pack doro activated with 9 actions; default=idle; spriteVisible=true",
+      "notes": "Built-in pack doro rendered in the packaged app."
+    },
+    {
+      "id": "pack-switch-duodong",
+      "status": "pass",
+      "evidence": "Pack duodong activated with 9 actions; default=idle; spriteVisible=true",
+      "notes": "Built-in pack duodong rendered in the packaged app."
+    },
+    {
+      "id": "pack-switch-chispa",
+      "status": "pass",
+      "evidence": "Pack chispa activated with 9 actions; default=idle; spriteVisible=true",
+      "notes": "Built-in pack chispa rendered in the packaged app."
+    },
+    {
+      "id": "plugin-picker-evidence-linked",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Native plugin picker evidence must come from a paired desktop picker smoke report."
+    },
+    {
+      "id": "pet-picker-evidence-linked",
+      "status": "pending",
+      "evidence": "",
+      "notes": "Native pet pack picker evidence must come from a paired desktop picker smoke report."
+    },
+    {
+      "id": "invalid-package-feedback",
+      "status": "blocked",
+      "evidence": "",
+      "notes": "Native picker invalid-package path requires a paired desktop picker smoke report."
+    },
+    {
+      "id": "state-after-runtime-smoke",
+      "status": "pass",
+      "evidence": "Final state ok; activePackId=legacy-cat",
+      "notes": "Runtime smoke restored a stable active pet pack."
+    }
+  ]
+}

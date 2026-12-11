@@ -1,7 +1,7 @@
 # OpenPet Architecture
 
 > Last updated: 2026-12-10
-> Source baseline: `e5a7cb61` (`main`, 2026-12-11)
+> Source baseline: `e14defcb` (`main`, 2026-12-12)
 
 This page describes current runtime ownership. Use [`development-workflow.md`](./development-workflow.md) for commands and validation, [`testing-strategy.md`](./testing-strategy.md) for test coverage, and [`TODO.md`](./TODO.md) for open work. Historical migration plans are not current architecture specifications.
 

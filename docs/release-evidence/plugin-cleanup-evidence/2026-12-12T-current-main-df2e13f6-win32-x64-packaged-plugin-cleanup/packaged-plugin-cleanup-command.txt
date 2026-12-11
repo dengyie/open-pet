@@ -1,0 +1,7 @@
+2026-12-11T21:21:42.265Z | info | announce | Command stdout: command fixture heartbeat
+2026-12-11T21:21:42.260Z | error | announce | Plugin command timed out after 5000ms
+2026-12-11T21:21:41.137Z | info | announce | Command stdout: command fixture heartbeat
+2026-12-11T21:21:40.135Z | info | announce | Command stdout: command fixture heartbeat
+2026-12-11T21:21:39.130Z | info | announce | Command stdout: command fixture heartbeat
+2026-12-11T21:21:38.130Z | info | announce | Command stdout: command fixture heartbeat
+2026-12-11T21:21:37.008Z | info | announce | Command started
