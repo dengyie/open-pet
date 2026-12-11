@@ -6,6 +6,7 @@ const path = require('path')
 
 const {
   applyDesktopPickerEvidence,
+  cleanupRuntimeSmokeSession,
   createRuntimeCheckEvidence,
   createRuntimeSmokeSession,
   loadDesktopPickerSmokeReport,
@@ -243,6 +244,31 @@ test('createRuntimeSmokeSession writes launch environment without mutating the p
   assert.equal(session.env.OPENPET_PACKAGED_RUNTIME_SMOKE_OUTPUT, session.evidencePath)
   assert.equal(session.env.OPENPET_PACKAGED_RUNTIME_SMOKE_SCREENSHOT, session.screenshotPath)
   assert.equal(session.env.OPENPET_PACKAGED_RUNTIME_SMOKE_BUBBLE_SCREENSHOT, session.bubbleScreenshotPath)
+  assert.equal(session.env.OPENPET_USER_DATA_DIR, session.userDataDir)
+  assert.equal(session.ownsTempUserDataDir, true)
+  assert.equal(fs.existsSync(session.userDataDir), true)
+  cleanupRuntimeSmokeSession(session)
+  assert.equal(fs.existsSync(session.userDataDir), false)
+})
+
+test('createRuntimeSmokeSession preserves explicit user data and does not claim ownership', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-explicit-user-data-'))
+  const explicitUserDataDir = path.join(tempDir, 'profile')
+  const session = createRuntimeSmokeSession({
+    appPath: '/tmp/release/mac-arm64/OpenPet.app',
+    outputDir: tempDir,
+    env: { OPENPET_USER_DATA_DIR: explicitUserDataDir },
+    platform: 'darwin',
+    arch: 'arm64',
+    now: () => new Date('2026-06-16T01:02:03.000Z')
+  })
+
+  assert.equal(session.env.OPENPET_USER_DATA_DIR, path.resolve(explicitUserDataDir))
+  assert.equal(session.userDataDir, path.resolve(explicitUserDataDir))
+  assert.equal(session.ownsTempUserDataDir, false)
+  assert.equal(fs.existsSync(explicitUserDataDir), false)
+  cleanupRuntimeSmokeSession(session)
+  assert.equal(fs.existsSync(explicitUserDataDir), false)
 })
 
 test('mergeRuntimeEvidenceIntoReport fails transparent background without renderer evidence', () => {

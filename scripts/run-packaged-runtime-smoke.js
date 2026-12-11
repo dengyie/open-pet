@@ -85,21 +85,38 @@ const parseArgs = (argv) => {
 
 const sessionTimestamp = (date) => date.toISOString().replace(/[:.]/g, '-')
 
-const createRuntimeSmokeSession = ({ appPath, outputDir = DEFAULT_OUTPUT_DIR, platform = process.platform, arch = process.arch, now = () => new Date(), env = process.env } = {}) => {
+const createRuntimeSmokeSession = ({
+  appPath,
+  outputDir = DEFAULT_OUTPUT_DIR,
+  platform = process.platform,
+  arch = process.arch,
+  now = () => new Date(),
+  env = process.env,
+  fsImpl = fs,
+  mkdtempSyncImpl
+} = {}) => {
   const generatedAt = now()
   const sessionId = `${sessionTimestamp(generatedAt)}-${platform}-${arch}`
   const sessionDir = path.resolve(outputDir, sessionId)
   const evidencePath = path.join(sessionDir, 'packaged-runtime-smoke-evidence.json')
   const screenshotPath = path.join(sessionDir, 'screenshots', 'packaged-runtime.png')
   const bubbleScreenshotPath = path.join(sessionDir, 'screenshots', 'packaged-runtime-bubble-chat.png')
+  const explicitUserDataDir = String(env?.OPENPET_USER_DATA_DIR || '').trim()
+  const ownsTempUserDataDir = !explicitUserDataDir
+  const userDataDir = explicitUserDataDir
+    ? path.resolve(explicitUserDataDir)
+    : (mkdtempSyncImpl || fsImpl.mkdtempSync || fs.mkdtempSync)(path.join(os.tmpdir(), 'openpet-packaged-runtime-user-data-'))
   return {
     sessionId,
     sessionDir,
     evidencePath,
     screenshotPath,
     bubbleScreenshotPath,
+    userDataDir,
+    ownsTempUserDataDir,
     env: {
       ...env,
+      OPENPET_USER_DATA_DIR: userDataDir,
       OPENPET_PACKAGED_RUNTIME_SMOKE: '1',
       OPENPET_PACKAGED_RUNTIME_SMOKE_SESSION_ID: sessionId,
       OPENPET_PACKAGED_RUNTIME_SMOKE_OUTPUT: evidencePath,
@@ -108,6 +125,15 @@ const createRuntimeSmokeSession = ({ appPath, outputDir = DEFAULT_OUTPUT_DIR, pl
       OPENPET_PACKAGED_RUNTIME_SMOKE_APP_PATH: appPath || ''
     }
   }
+}
+
+const cleanupRuntimeSmokeSession = (session, fsImpl = fs) => {
+  if (!session?.ownsTempUserDataDir || !session.userDataDir) return
+  const rmSyncImpl = fsImpl.rmSync || fs.rmSync
+  if (typeof rmSyncImpl !== 'function') return
+  try {
+    rmSyncImpl(session.userDataDir, { recursive: true, force: true })
+  } catch (_) {}
 }
 
 const toPosixPath = (value) => String(value || '').split(path.sep).join('/')
@@ -413,28 +439,40 @@ const runPackagedRuntimeSmoke = async ({
   fsImpl = fs,
   now = () => new Date(),
   platform = process.platform,
-  arch = process.arch
+  arch = process.arch,
+  env = process.env,
+  mkdtempSyncImpl
 } = {}) => {
   const baseReport = createPackagedRuntimeSmokeReport({ releaseDir, platform, arch, allowAnyPlatform })
   const resolvedAppPath = appPath ? path.resolve(appPath) : discoverAppPath(baseReport)
-  const session = createRuntimeSmokeSession({ appPath: resolvedAppPath, outputDir, platform, arch, now })
-  fsImpl.mkdirSync(session.sessionDir, { recursive: true })
-
-  const executable = platform === 'darwin' ? resolveMacExecutable(resolvedAppPath) : resolvedAppPath
-  if (!fsImpl.existsSync(executable)) throw new Error(`Packaged app executable not found: ${executable}`)
-
-  const desktopPickerEvidence = desktopPickerSmokeReport
-    ? loadDesktopPickerSmokeReport(desktopPickerSmokeReport, fsImpl, {
-      allowPending: allowPendingPicker,
-      expectedReport: baseReport
-    })
-    : null
-  const child = spawnImpl(executable, [], {
-    env: session.env,
-    stdio: 'ignore',
-    detached: false
+  const session = createRuntimeSmokeSession({
+    appPath: resolvedAppPath,
+    outputDir,
+    platform,
+    arch,
+    now,
+    env,
+    fsImpl,
+    mkdtempSyncImpl
   })
+  let child = null
   try {
+    fsImpl.mkdirSync(session.sessionDir, { recursive: true })
+
+    const executable = platform === 'darwin' ? resolveMacExecutable(resolvedAppPath) : resolvedAppPath
+    if (!fsImpl.existsSync(executable)) throw new Error(`Packaged app executable not found: ${executable}`)
+
+    const desktopPickerEvidence = desktopPickerSmokeReport
+      ? loadDesktopPickerSmokeReport(desktopPickerSmokeReport, fsImpl, {
+        allowPending: allowPendingPicker,
+        expectedReport: baseReport
+      })
+      : null
+    child = spawnImpl(executable, [], {
+      env: session.env,
+      stdio: 'ignore',
+      detached: false
+    })
     const evidence = await waitForEvidenceFile(session.evidencePath, timeoutMs, fsImpl)
     const runtimeEvidence = createRuntimeCheckEvidence({
       sessionId: session.sessionId,
@@ -453,6 +491,7 @@ const runPackagedRuntimeSmoke = async ({
     return { session, evidence, report: merged, reportPath, validation }
   } finally {
     if (child?.pid && typeof child.kill === 'function') child.kill()
+    cleanupRuntimeSmokeSession(session, fsImpl)
   }
 }
 
@@ -478,6 +517,7 @@ if (require.main === module) {
 module.exports = {
   createRuntimeCheckEvidence,
   createRuntimeSmokeSession,
+  cleanupRuntimeSmokeSession,
   mergeRuntimeEvidenceIntoReport,
   parseArgs,
   runPackagedRuntimeSmoke,
