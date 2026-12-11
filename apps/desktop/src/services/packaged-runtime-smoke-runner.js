@@ -1,7 +1,7 @@
 const fs = require('fs')
 const path = require('path')
 const { IPC } = require('../shared/ipc-channels')
-const { sanitizeLogValue } = require('./log-safety')
+const { sanitizeLogText } = require('./log-safety')
 
 const BUILT_IN_PACKS = ['legacy-cat', 'doro', 'duodong', 'chispa']
 const DEFAULT_TIMEOUT_MS = 12000
@@ -17,8 +17,36 @@ const ensureParentDir = (filePath) => {
 
 const writeJson = (filePath, value) => {
   ensureParentDir(filePath)
-  const safeValue = sanitizeLogValue(value, { maxChars: 64 * 1024 })
+  const safeValue = sanitizeRuntimeEvidence(value)
   fs.writeFileSync(path.resolve(filePath), `${JSON.stringify(safeValue, null, 2)}\n`)
+}
+
+const safeEvidencePath = (value) => {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  if (/^file:\/\//i.test(raw)) return '[redacted-local-url]'
+  const normalized = raw.replace(/\\/g, '/')
+  if (/^[A-Za-z]:\//.test(normalized)) return path.posix.basename(normalized) || '[redacted-path]'
+  const absolute = path.resolve(raw)
+  const relative = path.relative(process.cwd(), absolute).split(path.sep).join('/')
+  if (relative && relative !== '..' && !relative.startsWith('../') && !/^[A-Za-z]:\//.test(relative)) return relative
+  return path.posix.basename(normalized) || '[redacted-path]'
+}
+
+const sanitizeRuntimeEvidence = (value, key = '') => {
+  if (value == null || typeof value === 'number' || typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    if (/path$/i.test(key)) return safeEvidencePath(value)
+    return sanitizeLogText(value, { maxChars: 64 * 1024 })
+  }
+  if (Array.isArray(value)) return value.map((entry) => sanitizeRuntimeEvidence(entry, key))
+  if (typeof value !== 'object') return sanitizeLogText(String(value), { maxChars: 64 * 1024 })
+  return Object.fromEntries(Object.entries(value).map(([entryKey, entryValue]) => [
+    entryKey,
+    /(?:api.?key|authorization|password|secret|token)/i.test(entryKey)
+      ? '[redacted-secret]'
+      : sanitizeRuntimeEvidence(entryValue, entryKey)
+  ]))
 }
 
 const writeScreenshot = async (targetWindow, screenshotPath, { retries = 10, delayMs = 250 } = {}) => {

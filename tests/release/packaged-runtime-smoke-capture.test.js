@@ -783,7 +783,7 @@ test('packaged runtime raw evidence redacts local paths before archive write', (
 
   const archived = fs.readFileSync(outputPath, 'utf8')
   assert.doesNotMatch(archived, /\/Users\/mango|file:\/\/|\/private\/tmp|should-never-be-archived/)
-  assert.match(archived, /\[redacted-path\]/)
+  assert.match(archived, /OpenPet\.app/)
   assert.match(archived, /\[redacted-local-url\]/)
   assert.match(archived, /\[redacted-secret\]/)
 })
