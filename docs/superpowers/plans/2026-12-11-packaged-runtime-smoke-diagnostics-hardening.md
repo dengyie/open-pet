@@ -250,13 +250,13 @@ Observed: 683 tests passed; three Electron-dependent files were cancelled while 
 
 Run: `git fetch origin main` then `git rebase origin/main`, followed by `git status --short --branch`, `git diff --stat origin/main...HEAD`, and `git diff --check`.
 
-- [ ] **Step 4: Commit the verified change.**
+- [x] **Step 4: Commit the verified change.**
 
 ```bash
 git add scripts/run-packaged-runtime-smoke.js tests/release/packaged-runtime-smoke-capture.test.js docs/release-checklist.md docs/HANDOFF.md docs/TODO.md docs/project-context.json docs/superpowers/plans/2026-12-11-packaged-runtime-smoke-diagnostics-hardening.md
 git commit -m "fix(release): harden packaged runtime smoke diagnostics"
 ```
 
-- [ ] **Step 5: Push the branch and update main only after verification.**
+- [x] **Step 5: Push the branch and update main only after verification.**
 
 Push the verified commit to the configured GitHub remote, then fast-forward the protected main worktree only if it is still clean and points at the expected main history. Preserve the unrelated dirty primary development worktree.
