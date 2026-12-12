@@ -7,7 +7,8 @@ const createAcceptCreatorActionCandidate = dependencies => {
     candidateId,
     sha256,
     qualityOverride = false,
-    acknowledgedWarningCodes = []
+    acknowledgedWarningCodes = [],
+    signal
   } = {}) => {
     const normalizedRunId = normalizeText(runId)
     const normalizedActionId = normalizeText(actionId)
@@ -37,7 +38,8 @@ const createAcceptCreatorActionCandidate = dependencies => {
     }
     return runExclusively({
       mode: 'full-pet',
-      message: `正在采用已有动作候选 ${normalizedActionId}/${normalizedCandidateId}`
+      message: `正在采用已有动作候选 ${normalizedActionId}/${normalizedCandidateId}`,
+      signal
     }, async () => {
       assertPluginReady()
       const pluginDataDir = pluginService.getPluginCreatorDataDir(CREATOR_STUDIO_PLUGIN_ID)
@@ -56,7 +58,8 @@ const createAcceptCreatorActionCandidate = dependencies => {
           candidateId: normalizedCandidateId,
           sha256: normalizedSha256,
           ...(qualityOverride === true ? { qualityOverride: true, acknowledgedWarningCodes: normalizedWarningCodes } : {})
-        }
+        },
+        { signal }
       )
       const run = getCreatorStudioRun(commandResult)
       if (!run?.runId) throw new Error('Creator Studio action candidate acceptance did not return a run')

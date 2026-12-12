@@ -633,15 +633,20 @@ const runPackagedRuntimeSmoke = async ({
     })
     const childLifecycle = observeChildLifecycle(child)
     const waitController = childLifecycle ? new AbortController() : null
+    let settled = false
     const evidencePromise = waitForEvidenceFile(session.evidencePath, timeoutMs, fsImpl, {
       stdoutPath: session.stdoutPath,
       stderrPath: session.stderrPath,
       signal: waitController?.signal
+    }).finally(() => {
+      settled = true
     })
     const evidence = childLifecycle
       ? await Promise.race([
         evidencePromise,
         childLifecycle.then((result) => {
+          if (settled) return null
+          settled = true
           waitController.abort()
           if (fsImpl.existsSync(session.evidencePath)) {
             return JSON.parse(fsImpl.readFileSync(session.evidencePath, 'utf-8'))
@@ -650,6 +655,7 @@ const runPackagedRuntimeSmoke = async ({
         })
       ])
       : await evidencePromise
+    settled = true
     const runtimeEvidence = createRuntimeCheckEvidence({
       sessionId: session.sessionId,
       appPath: resolvedAppPath,

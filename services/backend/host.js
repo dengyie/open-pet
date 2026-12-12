@@ -122,6 +122,9 @@ export function createBackendHost(options = {}) {
 		const reply = waitForReply ? new Promise((resolveReply, rejectReply) => {
 			active.pendingShell.set(envelope.id, { resolve: resolveReply, reject: rejectReply, timer })
 		}) : null
+		// Pre-attach a no-op rejection handler so failPending() during an in-flight
+		// fetchImpl call cannot trigger an unhandledRejection before await reply.
+		reply?.catch(() => {})
 		try {
 			const response = await config.fetchImpl(`http://127.0.0.1:${config.bridgePort}/message`, {
 				method: "POST",
@@ -277,11 +280,18 @@ export function createBackendHost(options = {}) {
 						}
 						return
 					}
+					const attachedSessionToken = active.desktopSessionToken
 					try {
 						const reply = await requestShell(active, envelope, wantsReply)
 						if (wantsReply && reply) safeChildSend(child, reply)
 					} catch (error) {
-						active.bridgeReady = false
+						if (active.resident) {
+							if (active.desktopAttached && active.desktopSessionToken === attachedSessionToken) {
+								detachDesktop(active, "bridge-failed")
+							}
+						} else {
+							active.bridgeReady = false
+						}
 						if (wantsReply) {
 							log("warn", "Shell bridge request failed", { type: envelope.body.type, error: error.message })
 							safeChildSend(child, { v: BRIDGE_VERSION, id: envelope.id, at: Date.now(), body: { type: "bridge.error", code: "BACKEND_UNAVAILABLE", message: "desktop Shell bridge is unavailable" } })

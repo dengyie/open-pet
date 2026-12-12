@@ -531,3 +531,186 @@ test('unattached resident host replies bridge.error BACKEND_UNAVAILABLE without 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('resident host atomically detaches session and revokes token when reverse-bridge fails', async () => {
+  const { createBackendHost } = await hostModule
+  const root = await mkdtemp(path.join(os.tmpdir(), 'openpet-resident-bridge-fail-'))
+  const dataDir = path.join(root, 'data')
+  await mkdir(dataDir, { mode: 0o700 })
+  const upstream = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ ok: true }))
+  })
+  const upstreamAddress = await new Promise((resolve) => upstream.listen(0, '127.0.0.1', () => resolve(upstream.address())))
+  const child = new EventEmitter()
+  child.pid = 9238
+  child.exitCode = null
+  child.sent = []
+  child.send = (envelope) => {
+    child.sent.push(envelope)
+    if (envelope.body.type === 'init') {
+      setImmediate(() => child.emit('message', {
+        v: 1,
+        id: 'resident-ready',
+        at: Date.now(),
+        body: { type: 'ready', port: upstreamAddress.port, apiVersion: 'v1', pid: child.pid, sessionToken: 'resident-bridge-fail-child-token-0123456', startupMs: 1 }
+      }))
+    }
+  }
+  child.kill = (signal) => {
+    child.exitCode = signal === 'SIGKILL' ? 137 : 0
+    setImmediate(() => child.emit('exit', child.exitCode, signal))
+  }
+  const host = createBackendHost({
+    port: 0,
+    bridgePort: 48_347,
+    backendPort: 48_348,
+    dataDir,
+    residentBackend: true,
+    sessionSecret: 'resident-bridge-fail-secret',
+    startupTimeoutMs: 1000,
+    fork: () => child,
+    fetchImpl: async (url, init) => {
+      if (String(url).startsWith('http://127.0.0.1:48347/')) {
+        throw new Error('bridge connection reset')
+      }
+      return fetch(url, init)
+    },
+  })
+  try {
+    const address = await host.listen()
+    const attached = await call(address, '/__openpet/session', {
+      method: 'POST',
+      headers: { authorization: 'Bearer resident-bridge-fail-secret' },
+      body: {
+        bridgeToken: '2'.repeat(64),
+        providerKeys: {},
+        localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 }
+      }
+    })
+    assert.equal(attached.status, 200)
+    const { sessionToken } = JSON.parse(attached.body).data
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${sessionToken}` } })).status, 200)
+
+    child.emit('message', {
+      v: 1,
+      id: 'bridge-fail-req-1',
+      at: Date.now(),
+      body: { type: 'plugin.production.request', operation: 'secret.state' }
+    })
+    for (let attempt = 0; attempt < 30 && !child.sent.some((envelope) => envelope.id === 'bridge-fail-req-1'); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const reply = child.sent.find((envelope) => envelope.id === 'bridge-fail-req-1')
+    assert.equal(reply?.body?.type, 'bridge.error')
+    assert.equal(reply?.body?.code, 'BACKEND_UNAVAILABLE')
+    assert.equal(child.exitCode, null)
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${sessionToken}` } })).status, 401)
+    assert.equal((await call(address, '/__openpet/heartbeat', { method: 'POST', headers: { authorization: `Bearer ${sessionToken}` } })).status, 401)
+
+    const reattached = await call(address, '/__openpet/session', {
+      method: 'POST',
+      headers: { authorization: 'Bearer resident-bridge-fail-secret' },
+      body: {
+        bridgeToken: '3'.repeat(64),
+        providerKeys: {},
+        localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 }
+      }
+    })
+    assert.equal(reattached.status, 200)
+    const { sessionToken: sessionToken2 } = JSON.parse(reattached.body).data
+    assert.notEqual(sessionToken2, sessionToken)
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${sessionToken2}` } })).status, 200)
+  } finally {
+    await host.close()
+    await new Promise((resolve) => upstream.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('resident host ignores late bridge failure from a prior detached session (ABA guard)', async () => {
+  const { createBackendHost } = await hostModule
+  const root = await mkdtemp(path.join(os.tmpdir(), 'openpet-resident-aba-guard-'))
+  const dataDir = path.join(root, 'data')
+  await mkdir(dataDir, { mode: 0o700 })
+  const upstream = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ ok: true }))
+  })
+  const upstreamAddress = await new Promise((resolve) => upstream.listen(0, '127.0.0.1', () => resolve(upstream.address())))
+  const child = new EventEmitter()
+  child.pid = 9239
+  child.exitCode = null
+  child.sent = []
+  child.send = (envelope) => {
+    child.sent.push(envelope)
+    if (envelope.body.type === 'init') {
+      setImmediate(() => child.emit('message', {
+        v: 1,
+        id: 'resident-ready',
+        at: Date.now(),
+        body: { type: 'ready', port: upstreamAddress.port, apiVersion: 'v1', pid: child.pid, sessionToken: 'resident-aba-child-token-0123456789', startupMs: 1 }
+      }))
+    }
+  }
+  child.kill = (signal) => {
+    child.exitCode = signal === 'SIGKILL' ? 137 : 0
+    setImmediate(() => child.emit('exit', child.exitCode, signal))
+  }
+  let rejectSlowBridge
+  const host = createBackendHost({
+    port: 0,
+    bridgePort: 48_349,
+    backendPort: 48_350,
+    dataDir,
+    residentBackend: true,
+    sessionSecret: 'resident-aba-secret',
+    startupTimeoutMs: 1000,
+    fork: () => child,
+    fetchImpl: async (url, init) => {
+      if (String(url).startsWith('http://127.0.0.1:48349/')) {
+        return new Promise((_resolve, reject) => { rejectSlowBridge = reject })
+      }
+      return fetch(url, init)
+    },
+  })
+  try {
+    const address = await host.listen()
+    const attach1 = await call(address, '/__openpet/session', {
+      method: 'POST',
+      headers: { authorization: 'Bearer resident-aba-secret' },
+      body: { bridgeToken: '4'.repeat(64), providerKeys: {}, localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 } }
+    })
+    const token1 = JSON.parse(attach1.body).data.sessionToken
+    child.emit('message', {
+      v: 1,
+      id: 'aba-slow-req',
+      at: Date.now(),
+      body: { type: 'plugin.production.request', operation: 'secret.state' }
+    })
+    for (let attempt = 0; attempt < 30 && !rejectSlowBridge; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(typeof rejectSlowBridge, 'function')
+
+    await call(address, '/__openpet/session/end', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token1}` }
+    })
+    const attach2 = await call(address, '/__openpet/session', {
+      method: 'POST',
+      headers: { authorization: 'Bearer resident-aba-secret' },
+      body: { bridgeToken: '5'.repeat(64), providerKeys: {}, localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 } }
+    })
+    assert.equal(attach2.status, 200)
+    const token2 = JSON.parse(attach2.body).data.sessionToken
+
+    rejectSlowBridge(new Error('late stale bridge failure'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${token2}` } })).status, 200)
+  } finally {
+    await host.close()
+    await new Promise((resolve) => upstream.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})

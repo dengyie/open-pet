@@ -804,3 +804,77 @@ test('packaged runtime raw evidence preserves in-repo paths, strips out-of-repo 
   assert.equal(parsed.screenshotPath, 'docs/release-evidence/sample.png')
   assert.equal(parsed.backgroundImage, 'url("[redacted-local-url]")')
 })
+
+test('runPackagedRuntimeSmoke ignores post-settlement child exit in finally without re-reading evidence', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-settled-guard-'))
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+  const releaseDir = createReleaseDir()
+  const appPath = path.join(releaseDir, 'mac-arm64', 'OpenPet.app')
+  const executablePath = path.join(appPath, 'Contents', 'MacOS', 'OpenPet')
+  fs.mkdirSync(path.dirname(executablePath), { recursive: true })
+  fs.writeFileSync(executablePath, '#!/bin/sh\n')
+
+  const child = createFakeChild({ pid: 9911 })
+  let evidenceReads = 0
+  const trackedFs = {
+    ...fs,
+    readFileSync: (filePath, ...args) => {
+      if (String(filePath).endsWith('packaged-runtime-smoke-evidence.json')) evidenceReads += 1
+      return fs.readFileSync(filePath, ...args)
+    }
+  }
+  const sessionDir = path.join(tempDir, '2026-12-13T01-10-00-000Z-darwin-arm64')
+  const fakeSpawn = () => {
+    const screenshotPath = path.join(sessionDir, 'screenshots', 'runtime.png')
+    fs.mkdirSync(path.dirname(screenshotPath), { recursive: true })
+    fs.writeFileSync(screenshotPath, 'png')
+    const bubbleShot = path.join(sessionDir, 'screenshots', 'bubble.png')
+    fs.writeFileSync(bubbleShot, 'png')
+    fs.writeFileSync(path.join(sessionDir, 'packaged-runtime-smoke-evidence.json'), JSON.stringify({
+      schemaVersion: 1,
+      sessionId: path.basename(sessionDir),
+      appPath,
+      state: {
+        launch: { ok: true, pid: 9911 },
+        window: { ok: true, bounds: { width: 300, height: 300 }, visible: true, transparent: true },
+        renderer: {
+          ok: true,
+          bodyBackground: 'rgba(0, 0, 0, 0)',
+          htmlBackground: 'rgba(0, 0, 0, 0)',
+          transparentBackground: true,
+          sprite: { visible: true, width: 128, height: 128, backgroundImage: 'url(file:///sprite.png)' },
+          legacyInlineBubble: { present: true, visible: false, text: '' },
+          bubbleChat: createBubbleChatEvidence('smoke', bubbleShot),
+          action: { requested: 'idle', current: 'idle', advanced: true }
+        },
+        packs: ['legacy-cat', 'doro', 'duodong', 'chispa'].map((id) => ({ id, ok: true, actionCount: 1, spriteVisible: true })),
+        finalState: { ok: true, activePackId: 'legacy-cat' }
+      }
+    }))
+    return child
+  }
+
+  const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'darwin' })
+  try {
+    const res = await require('../../scripts/run-packaged-runtime-smoke').runPackagedRuntimeSmoke({
+      appPath,
+      releaseDir,
+      outputDir: tempDir,
+      reportOutput: path.join(tempDir, 'report.json'),
+      timeoutMs: 1000,
+      allowPendingPicker: true,
+      allowAnyPlatform: true,
+      spawnImpl: fakeSpawn,
+      fsImpl: trackedFs,
+      now: () => new Date('2026-12-13T01:10:00.000Z'),
+      platform: 'darwin',
+      arch: 'arm64'
+    })
+    assert.equal(res.validation.ok, true)
+  } finally {
+    Object.defineProperty(process, 'platform', originalPlatformDescriptor)
+  }
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(evidenceReads, 1)
+})
