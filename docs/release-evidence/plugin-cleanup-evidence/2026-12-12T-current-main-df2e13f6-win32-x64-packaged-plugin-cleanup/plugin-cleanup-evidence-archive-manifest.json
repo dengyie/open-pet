@@ -11,15 +11,15 @@
       "role": "report",
       "path": "plugin-cleanup-evidence-report.json",
       "exists": true,
-      "bytes": 2820,
-      "sha256": "bc9be232e395c9798b82f01058967727bb767d425b2f6ca7305609c4adafd0b9"
+      "bytes": 2825,
+      "sha256": "8753d261ba448b24ff1ea7bb35e3484ba6dc6716cb89fb08e4de114394a07152"
     },
     {
       "role": "collector",
       "path": "plugin-cleanup-evidence-collector.sh",
       "exists": true,
-      "bytes": 4933,
-      "sha256": "979f2fc2021874c77937c28ba1dd25d1440a4e6ba8cbf708a01f00218ad2ac6b"
+      "bytes": 4874,
+      "sha256": "a39d7a8b29937bfd924794b70db00a39a4b5f0b954fb217bd5b4d0a3ccfdc419"
     }
   ],
   "collector": {
@@ -44,8 +44,8 @@
         "role": "evidence",
         "file": "cleanup-controlled-fixture-output.json",
         "path": "plugin-cleanup-evidence-collected/cleanup-controlled-fixture-output.json",
-        "bytes": 345,
-        "sha256": "899ee86015d2c75c5b3990eb6c0222800729c58fe3f888239bb62ee42cb74102"
+        "bytes": 321,
+        "sha256": "afcaf963ed674293d7b14e0c219d46c7e168c5431d657e0122347f06a406173a"
       },
       {
         "role": "evidence",
@@ -65,8 +65,8 @@
         "role": "evidence",
         "file": "environment.txt",
         "path": "plugin-cleanup-evidence-collected/environment.txt",
-        "bytes": 287,
-        "sha256": "411e8391b92ab42bbb47c075a770798eeb8b50bab348f5882c71403b2ebdb222"
+        "bytes": 270,
+        "sha256": "ee502ae0a10ec8852a2a9472c4213e890e1cc5f1d4d62006928fd6a7b6ff5162"
       },
       {
         "role": "evidence",
@@ -86,8 +86,8 @@
         "role": "evidence",
         "file": "update-report-commands.md",
         "path": "plugin-cleanup-evidence-collected/update-report-commands.md",
-        "bytes": 912,
-        "sha256": "00ab63ff162fe0cf5fcd6f609127d5549731472675634b9410cb2af0e96a4160"
+        "bytes": 878,
+        "sha256": "ff4954c784d0a238a395bd9409b3391d60d945ad4e4b9d9f08f4cc7fafa9fd33"
       }
     ]
   },
@@ -100,7 +100,7 @@
       "platform": "win32",
       "arch": "x64",
       "node": "v24.21.0",
-      "machine": "DESKTOP-VST7EIE",
+      "machine": "win32-x64-local-host",
       "runner": "",
       "evidence": ""
     },

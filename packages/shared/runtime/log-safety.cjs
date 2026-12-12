@@ -13,13 +13,13 @@ const SECRET_VALUE_PATTERNS = [
 ]
 
 const LOCAL_URL_PATTERNS = [
-  /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/[^\s]*)?/gi,
-  /file:\/\/[^\s,，。)]+/gi
+  /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/[^\s"'`,，。)]*)?/gi,
+  /file:\/\/[^\s"'`,，。)]+/gi
 ]
 
 const LOCAL_PATH_PATTERNS = [
-  /(?:\/Users|\/var|\/tmp|\/private|\/Volumes)\/[^\s,，。)]+/g,
-  /[A-Za-z]:\\[^\s,，。)]+/g
+  /(?:\/Users|\/var|\/tmp|\/private|\/Volumes)\/[^\s"'`,，。)]+/g,
+  /[A-Za-z]:\\[^\s"'`,，。)]+/g
 ]
 
 const EXPLICIT_SECRET_ASSIGNMENT_PATTERNS = [

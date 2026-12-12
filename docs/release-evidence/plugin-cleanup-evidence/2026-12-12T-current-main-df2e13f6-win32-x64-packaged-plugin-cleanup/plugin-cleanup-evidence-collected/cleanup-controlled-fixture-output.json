@@ -1,5 +1,5 @@
 {
   "ok": true,
   "claimBoundary": "Packaged app cleanup evidence automation records observed behavior for this launched app session only.",
-  "runtimeArtifactPath": "E:\\code\\open-pet\\docs\\release-evidence\\plugin-cleanup-evidence\\2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup\\packaged-plugin-cleanup-runtime.json"
+  "runtimeArtifactPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-runtime.json"
 }

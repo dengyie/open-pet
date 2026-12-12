@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "sessionId": "2026-12-11T21-00-31-523Z-win32-x64",
   "generatedAt": "2026-12-11T21:00:32.220Z",
-  "appPath": "E:\\code\\open-pet\\release\\win-unpacked\\OpenPet.exe",
+  "appPath": "release/win-unpacked/OpenPet.exe",
   "state": {
     "launch": {
       "ok": true,
@@ -30,7 +30,7 @@
         "visible": true,
         "width": 55,
         "height": 130,
-        "backgroundImage": "url(\"[redacted-local-url]win-unpacked/resources/app.asar/cat_anime/sprites/bai_no_bg.png?r=1\")"
+        "backgroundImage": "url(\"[redacted-local-url]\")"
       },
       "legacyInlineBubble": {
         "present": true,
@@ -49,7 +49,7 @@
         "hasWindow": true,
         "text": "OpenPet runtime smoke",
         "source": "packaged-runtime-smoke",
-        "screenshotPath": "E:\\code\\open-pet\\docs\\release-evidence\\packaged-runtime\\2026-12-11T21-00-31-523Z-win32-x64\\screenshots\\packaged-runtime-bubble-chat.png",
+        "screenshotPath": "docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime-bubble-chat.png",
         "items": [
           {
             "kind": "dialogue",
@@ -117,5 +117,5 @@
       "activePackId": "legacy-cat"
     }
   },
-  "screenshotPath": "E:\\code\\open-pet\\docs\\release-evidence\\packaged-runtime\\2026-12-11T21-00-31-523Z-win32-x64\\screenshots\\packaged-runtime.png"
+  "screenshotPath": "docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime.png"
 }

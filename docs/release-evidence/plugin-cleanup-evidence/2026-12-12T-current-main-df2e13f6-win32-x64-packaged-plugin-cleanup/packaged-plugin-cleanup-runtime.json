@@ -8,14 +8,14 @@
     "stopRequested": true,
     "exitConfirmed": true,
     "treeCleanupAttempted": false,
-    "transcriptPath": "E:\\code\\open-pet\\docs\\release-evidence\\plugin-cleanup-evidence\\2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup\\packaged-plugin-cleanup-setup.txt"
+    "transcriptPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-setup.txt"
   },
   "command": {
     "requested": true,
     "stopRequested": false,
     "exitConfirmed": false,
     "treeCleanupAttempted": false,
-    "transcriptPath": "E:\\code\\open-pet\\docs\\release-evidence\\plugin-cleanup-evidence\\2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup\\packaged-plugin-cleanup-command.txt"
+    "transcriptPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-command.txt"
   },
   "service": {
     "requested": true,
@@ -24,7 +24,7 @@
     "processGroupCleanupAttempted": true,
     "treeCleanupAttempted": false,
     "forceStopAttempted": false,
-    "transcriptPath": "E:\\code\\open-pet\\docs\\release-evidence\\plugin-cleanup-evidence\\2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup\\packaged-plugin-cleanup-service.txt"
+    "transcriptPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-service.txt"
   },
-  "logPath": "E:\\code\\open-pet\\docs\\release-evidence\\plugin-cleanup-evidence\\2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup\\packaged-plugin-cleanup-logs.json"
+  "logPath": "docs/release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/packaged-plugin-cleanup-logs.json"
 }

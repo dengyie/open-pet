@@ -9,7 +9,7 @@
   },
   "environment": {
     "osRelease": "25.6.0",
-    "machine": "mangodeMacBook-Air.local",
+    "machine": "darwin-arm64-local-host",
     "runner": "",
     "evidence": ""
   },
@@ -72,7 +72,7 @@
     {
       "id": "sprite-visible",
       "status": "pass",
-      "evidence": "Sprite visible 130x87; background=url(\"[redacted-local-url]); screenshot=docs/release-evidence/packaged-runtime/2026-12-11T22-16-50-373Z-darwin-arm64/screenshots/packaged-runtime.png",
+      "evidence": "Sprite visible 130x87; background=url(\"[redacted-local-url]\"); screenshot=docs/release-evidence/packaged-runtime/2026-12-11T22-16-50-373Z-darwin-arm64/screenshots/packaged-runtime.png",
       "notes": "Renderer reported a visible sprite with a non-empty background image."
     },
     {

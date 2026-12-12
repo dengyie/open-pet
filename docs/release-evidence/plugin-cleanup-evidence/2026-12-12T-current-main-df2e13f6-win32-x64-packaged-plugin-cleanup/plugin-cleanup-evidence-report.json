@@ -6,7 +6,7 @@
     "platform": "win32",
     "arch": "x64",
     "node": "v24.21.0",
-    "machine": "DESKTOP-VST7EIE",
+    "machine": "win32-x64-local-host",
     "runner": "",
     "evidence": ""
   },

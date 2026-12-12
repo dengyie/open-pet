@@ -190,3 +190,30 @@ test('fails the resident attach when the host rejects the session credential', a
   }), /unauthorized/)
   assert.equal(ssh.killedWith, 'SIGTERM')
 })
+
+test('waits for SSH exit and escalates to SIGKILL on error-path cleanup when SIGTERM is ignored', async () => {
+  const ssh = new EventEmitter()
+  ssh.pid = 4173
+  const signals = []
+  let exitedOnKill = false
+  ssh.kill = (signal) => {
+    signals.push(signal)
+    if (signal === 'SIGKILL') {
+      exitedOnKill = true
+      setImmediate(() => ssh.emit('exit', null, 'SIGKILL'))
+    }
+  }
+  await assert.rejects(connectRemoteBackend({
+    sshAlias: 'resident-host',
+    sessionSecret: 'wrong-secret',
+    timeoutMs: 500,
+    spawnImpl: () => ssh,
+    fetchImpl: async (url) => {
+      if (url.endsWith('/__openpet/health')) return response({ ok: true })
+      if (url.endsWith('/__openpet/session')) return response({ ok: false, error: 'unauthorized' }, 401)
+      return response({ ok: true })
+    },
+  }), /unauthorized/)
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'])
+  assert.equal(exitedOnKill, true)
+})

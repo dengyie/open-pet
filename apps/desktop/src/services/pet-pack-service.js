@@ -1,307 +1,42 @@
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
-const crypto = require('crypto')
-const { pathToFileURL } = require('url')
 const { isDeepStrictEqual } = require('util')
 const zipArchiveUtils = require('./zip-archive-utils')
-const { renameWithWindowsRetrySync, writeJsonAtomic } = require('./json-file-utils')
-const { getLegacyPetAnimations, loadLegacyPetPack, loadPetPackFromDirectory } = require('../pet/pet-pack/loader')
-const { normalizePetPackManifest } = require('../pet/pet-pack/schema')
-const { assertCompleteSprite, inspectSprite } = require('../pet/pet-pack/sprite-image')
+const { renameWithWindowsRetrySync } = require('./json-file-utils')
+const { getLegacyPetAnimations, loadPetPackFromDirectory } = require('../pet/pet-pack/loader')
+const {
+  BUILT_IN_PACK_ID,
+  isSafePackId,
+  ensureDirectory,
+  getFileHash,
+  readJsonFile,
+  writeJsonFile,
+  getDirectoryPackageHash,
+  extractZipToTemp,
+  findPetPackRoot,
+  normalizePetPackSettings,
+  createSelectionId,
+  createBuiltInPack,
+  listBundledPackRoots,
+  assertNoSymlinks,
+  invalidPack,
+  validatePackFiles,
+  validatePackSprites,
+  createPackSummary,
+  removeImportDirectory,
+  makeStagedPackWritable,
+  writePackManifest,
+  cloneCreatorPackManifestView,
+  validateCreatorPackManifestMutation,
+  buildCreatorManifestUpdatePayload,
+  buildInspectedPackSummary,
+  buildUpdatedPetJsonManifest,
+  isProtectedPackTarget
+} = require('./pet-pack/pack-validation')
 
-const BUILT_IN_PACK_ID = 'legacy-cat'
 const DEFAULT_BUNDLED_PACKS_DIR = path.join(__dirname, '..', '..', '..', '..', 'assets', 'pet-packs')
 const PET_PACK_SELECTION_TTL_MS = 10 * 60 * 1000
-// zip 安全策略（限制、超时、软链接/加密拒绝）与插件包共用 zip-archive-utils。
-const PET_PACK_ZIP_SUBJECT = 'Pet pack package'
-const PET_PACK_FOLDER_SUBJECT = 'Pet pack'
-const CREATOR_PACK_MANIFEST_FIELDS = new Set(['displayName', 'version', 'provenance'])
-const CREATOR_PACK_MANIFEST_PROVENANCE_FIELDS = new Set(['sourceUrl', 'assetAuthor', 'license', 'licenseUrl'])
-
-const isSafePackId = (packId) => /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(packId || '')
-
-const ensureDirectory = (dirPath) => fs.mkdirSync(dirPath, { recursive: true })
-
-const hashBuffer = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex')
-
-const getFileHash = (filePath) => hashBuffer(fs.readFileSync(filePath))
-
-const listFiles = (rootPath) => {
-  const files = []
-  const walk = (currentPath, relativeRoot = '') => {
-    const entries = fs.readdirSync(currentPath, { withFileTypes: true })
-    for (const entry of entries) {
-      const relativePath = relativeRoot ? `${relativeRoot}/${entry.name}` : entry.name
-      const entryPath = path.join(currentPath, entry.name)
-      if (entry.isDirectory()) walk(entryPath, relativePath)
-      else if (entry.isFile()) files.push(relativePath)
-    }
-  }
-  walk(rootPath)
-  return files.sort()
-}
-
-const readJsonFile = (filePath) => JSON.parse(fs.readFileSync(filePath, 'utf-8'))
-
-const writeJsonFile = (filePath, value) => writeJsonAtomic(filePath, value)
-
-const getDirectoryPackageHash = (rootPath) => hashBuffer(Buffer.from(listFiles(rootPath).map((relativePath) => {
-  const fileHash = hashBuffer(fs.readFileSync(path.join(rootPath, relativePath)))
-  return `${relativePath}:${fileHash}`
-}).join('\n'), 'utf-8'))
-
-const compareVersions = (left = '', right = '') => {
-  const parse = (value) => String(value || '')
-    .split(/[.-]/)
-    .map((part) => (/^\d+$/.test(part) ? Number(part) : part))
-
-  const leftParts = parse(left)
-  const rightParts = parse(right)
-  const length = Math.max(leftParts.length, rightParts.length, 3)
-  for (let index = 0; index < length; index += 1) {
-    const a = leftParts[index] ?? 0
-    const b = rightParts[index] ?? 0
-    if (typeof a === 'number' && typeof b === 'number') {
-      if (a !== b) return a > b ? 1 : -1
-    } else {
-      const result = String(a).localeCompare(String(b))
-      if (result !== 0) return result > 0 ? 1 : -1
-    }
-  }
-  return 0
-}
-
-const createVersionConflict = (manifest, installed = {}) => {
-  if (!installed.id) {
-    return {
-      installed: false,
-      decision: 'new-install',
-      requiresReview: false,
-      installedVersion: '',
-      incomingVersion: manifest.version
-    }
-  }
-
-  const comparison = compareVersions(manifest.version, installed.version)
-  const decision = comparison > 0
-    ? 'upgrade'
-    : comparison < 0
-      ? 'downgrade'
-      : 'same-version'
-  return {
-    installed: true,
-    decision,
-    requiresReview: true,
-    installedDisplayName: installed.displayName || '',
-    installedPackageHash: installed.packageHash || '',
-    installedVersion: installed.version || '',
-    incomingVersion: manifest.version
-  }
-}
-
-const extractZipToTemp = (zipPath, { limits, inspectArchive, extractArchive }) => zipArchiveUtils.extractZipToTemp(zipPath, {
-  subject: PET_PACK_ZIP_SUBJECT,
-  folderSubject: PET_PACK_FOLDER_SUBJECT,
-  tempPrefix: 'openpet-pet-pack-zip-',
-  limits,
-  inspectArchive,
-  extractArchive
-})
-
-const findPetPackRoot = (extractRoot) => {
-  if (fs.existsSync(path.join(extractRoot, 'pet.json'))) return extractRoot
-  const candidates = fs.readdirSync(extractRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => path.join(extractRoot, entry.name))
-    .filter((entryPath) => fs.existsSync(path.join(entryPath, 'pet.json')))
-  if (candidates.length !== 1) throw new Error('Pet pack package must contain exactly one pet.json root')
-  return candidates[0]
-}
-
-const normalizePetPackSettings = (settings = {}) => ({
-  activePackId: settings.activePackId || BUILT_IN_PACK_ID,
-  installed: settings.installed && typeof settings.installed === 'object' && !Array.isArray(settings.installed)
-    ? settings.installed
-    : {}
-})
-
-const createSelectionId = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`
-
-const createBuiltInPack = ({ projectRoot, loadLegacyAnimations }) => {
-  const pack = loadLegacyPetPack({
-    id: BUILT_IN_PACK_ID,
-    displayName: 'Legacy Cat',
-    getPetAnimations: loadLegacyAnimations
-  })
-  return {
-    ...pack,
-    rootPath: projectRoot,
-    source: { type: 'built-in', path: projectRoot }
-  }
-}
-
-const listBundledPackRoots = (bundledPacksDir) => {
-  if (!bundledPacksDir || !fs.existsSync(bundledPacksDir)) return []
-  return fs.readdirSync(bundledPacksDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => path.join(bundledPacksDir, entry.name))
-    .filter((entryPath) => fs.existsSync(path.join(entryPath, 'pet.json')))
-    .sort()
-}
-
-const assertInsideDirectory = (rootPath, targetPath, fieldName) => {
-  const rootRealPath = fs.realpathSync(rootPath)
-  const targetRealPath = fs.realpathSync(targetPath)
-  const left = process.platform === 'win32' ? rootRealPath.toLowerCase() : rootRealPath
-  const right = process.platform === 'win32' ? targetRealPath.toLowerCase() : targetRealPath
-  if (right !== left && !right.startsWith(`${left}${path.sep}`)) {
-    throw new Error(`Pet pack ${fieldName} must stay inside the pet pack directory`)
-  }
-}
-
-const assertNoSymlinks = (rootPath) => zipArchiveUtils.assertNoSymlinks(rootPath, { subject: PET_PACK_FOLDER_SUBJECT })
-
-const invalidPack = (message) => Object.assign(new Error(message), { code: 'VALIDATION_FAILED' })
-
-const resolveSpritePath = (pack, action) => {
-  const spritePath = path.join(pack.rootPath, action.sprite)
-  if (!fs.statSync(spritePath, { throwIfNoEntry: false })?.isFile()) {
-    throw invalidPack(`Pet pack action sprite does not exist: ${action.sprite}`)
-  }
-  assertInsideDirectory(pack.rootPath, spritePath, `action(${action.id}).sprite`)
-  return spritePath
-}
-
-const spriteDecodeError = (action, error) => invalidPack(`Pet pack action sprite could not be decoded: ${action.sprite} (${error.message})`)
-
-const validatePackFiles = (pack, { checkCompleteness = false } = {}) => {
-  const checked = new Set()
-  for (const action of pack.manifest.actions) {
-    const spritePath = resolveSpritePath(pack, action)
-    if (!checkCompleteness || checked.has(spritePath)) continue
-    try {
-      assertCompleteSprite(fs.readFileSync(spritePath))
-    } catch (error) {
-      throw spriteDecodeError(action, error)
-    }
-    checked.add(spritePath)
-  }
-}
-
-const validatePackSprites = async (pack) => {
-  const spriteActions = new Map()
-  for (const action of pack.manifest.actions) {
-    const spritePath = resolveSpritePath(pack, action)
-    if (!spriteActions.has(spritePath)) spriteActions.set(spritePath, [])
-    spriteActions.get(spritePath).push(action)
-  }
-
-  for (const [spritePath, actions] of spriteActions) {
-    let sprite
-    try {
-      sprite = await inspectSprite(await fs.promises.readFile(spritePath))
-    } catch (error) {
-      throw spriteDecodeError(actions[0], error)
-    }
-    const { width, height } = sprite
-    let declaredPixelCount
-    for (const action of actions) {
-      const columns = action.atlas?.columns ?? action.frameCount
-      const rows = action.atlas?.rows ?? 1
-      const expectedWidth = columns * action.frameWidth
-      const expectedHeight = rows * action.frameHeight
-      if (width !== expectedWidth || height !== expectedHeight
-          || (action.atlas && (action.atlas.width !== width || action.atlas.height !== height))
-          || (action.frameColumn ?? 0) + action.frameCount > columns || (action.frameRow ?? 0) >= rows) {
-        throw invalidPack(`Pet pack action ${action.id} sprite dimensions do not match the manifest: ${action.sprite} (${width}x${height}, expected ${expectedWidth}x${expectedHeight})`)
-      }
-      declaredPixelCount ??= expectedWidth * expectedHeight
-    }
-    try {
-      await sprite.decode?.(declaredPixelCount)
-    } catch (error) {
-      throw spriteDecodeError(actions[0], error)
-    }
-  }
-}
-
-const pickPreviewAction = (actions = []) => {
-  return actions.find((action) => action.kind === 'idle')
-    || actions.find((action) => action.kind === 'greeting')
-    || actions[0]
-}
-
-const createPackSummary = (pack, { active = false, installedAt = '', updatedAt = '' } = {}) => {
-  const previewAction = pickPreviewAction(pack.manifest.actions)
-  const provenance = {
-    ...(pack.manifest.provenance || {}),
-    ...(pack.metadata?.provenance || {})
-  }
-  return {
-    id: pack.manifest.id,
-    displayName: pack.manifest.displayName,
-    version: pack.manifest.version,
-    source: pack.source?.type || 'directory',
-    rootPath: pack.rootPath,
-    active,
-    installedAt,
-    updatedAt,
-    packageHash: pack.metadata?.packageHash || '',
-    sourcePackageHash: pack.metadata?.sourcePackageHash || '',
-    provenance,
-    actionCount: pack.manifest.actions.length,
-    defaultAction: pack.manifest.defaultAction,
-    clickAction: pack.manifest.clickAction,
-    presentation: pack.manifest.presentation ? structuredClone(pack.manifest.presentation) : null,
-    previewSprite: previewAction?.sprite
-      ? pathToFileURL(path.join(pack.rootPath, previewAction.sprite)).toString()
-      : '',
-    previewAction: previewAction ? {
-      id: previewAction.id,
-      label: previewAction.label || previewAction.id,
-      frameCount: previewAction.frameCount,
-      frameWidth: previewAction.frameWidth,
-      frameHeight: previewAction.frameHeight,
-      frameMs: previewAction.frameMs,
-      frameRow: previewAction.frameRow,
-      frameColumn: previewAction.frameColumn,
-      atlas: previewAction.atlas,
-      frameDurations: previewAction.frameDurations
-    } : null
-  }
-}
-
-const removeImportDirectory = (dirPath) => {
-  try {
-    fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 })
-  } catch (error) {
-    console.warn('Failed to clean up pet pack import:', error.message)
-  }
-}
-
-const makeStagedPackWritable = (entryPath) => {
-  const stats = fs.lstatSync(entryPath)
-  if (!stats.isDirectory() && !stats.isFile()) return
-  if (!(stats.mode & 0o200)) fs.chmodSync(entryPath, stats.mode | 0o200)
-  if (stats.isDirectory()) {
-    for (const name of fs.readdirSync(entryPath)) {
-      makeStagedPackWritable(path.join(entryPath, name))
-    }
-  }
-}
-
-const writePackManifest = (rootPath, pack) => {
-  const manifestPath = path.join(rootPath, 'pet.json')
-  const manifest = {
-    ...readJsonFile(manifestPath),
-    provenance: {
-      ...(pack.manifest.provenance || {}),
-      ...(pack.metadata?.provenance || {})
-    }
-  }
-  writeJsonFile(manifestPath, manifest)
-}
 
 const createPetPackService = ({
   settingsService,
@@ -366,7 +101,8 @@ const createPetPackService = ({
     if (isBuiltInPackId(packId)) throw invalidPack(`Pet pack id is reserved for a built-in pack: ${packId}`)
   }
 
-  const getPolicyStatus = ({ id, sha256, sourceSha256, packageHash } = {}) => getPetPackBlockStatus({ id, sha256, sourceSha256, packageHash }) || { blocked: false, reasons: [] }
+  const getPolicyStatus = ({ id, sha256, sourceSha256, packageHash } = {}) =>
+    getPetPackBlockStatus({ id, sha256, sourceSha256, packageHash }) || { blocked: false, reasons: [] }
 
   const assertPackAllowed = ({ id, sha256, sourceSha256, packageHash } = {}) => {
     const status = getPolicyStatus({ id, sha256, sourceSha256, packageHash })
@@ -444,7 +180,7 @@ const createPetPackService = ({
             installedAt: metadata.installedAt,
             updatedAt: metadata.updatedAt
           }),
-          blockStatus: getPolicyStatus({ id: packId, packageHash: metadata.packageHash, sourceSha256: metadata.sourcePackageHash }),
+          blockStatus: getPolicyStatus({ id: packId, packageHash: metadata.packageHash, sourceSha256: metadata.sourcePackageHash })
         })
       } catch (error) {
         packs.push({
@@ -470,6 +206,12 @@ const createPetPackService = ({
     return { activePackId: petPackSettings.activePackId, packs }
   }
 
+  const cleanupPendingSelection = () => {
+    const cleanupPath = pendingSelection?.cleanupPath
+    pendingSelection = null
+    if (cleanupPath) removeImportDirectory(cleanupPath)
+  }
+
   const inspectPackDirectory = async (sourceDir) => {
     const selectionId = createSelectionId()
     const result = {
@@ -492,18 +234,13 @@ const createPetPackService = ({
       const blockStatus = assertPackAllowed({ id: pack.manifest.id, sha256: packageHash })
       await validatePackSprites(pack)
       result.valid = true
-      result.pack = {
-        ...createPackSummary({
-          ...pack,
-          metadata: {
-            packageHash,
-            provenance: { originalFormat: pack.source?.type || 'directory' }
-          }
-        }),
+      result.pack = buildInspectedPackSummary({
+        pack,
         packageHash,
+        originalFormat: pack.source?.type || 'directory',
         blockStatus,
-        conflict: createVersionConflict(pack.manifest, getSettings().installed[pack.manifest.id])
-      }
+        installedMetadata: getSettings().installed[pack.manifest.id]
+      })
       pendingSelection = {
         id: selectionId,
         sourceDir,
@@ -518,12 +255,6 @@ const createPetPackService = ({
     }
 
     return result
-  }
-
-  const cleanupPendingSelection = () => {
-    const cleanupPath = pendingSelection?.cleanupPath
-    pendingSelection = null
-    if (cleanupPath) removeImportDirectory(cleanupPath)
   }
 
   const inspectPackSource = async (sourcePath) => {
@@ -561,20 +292,14 @@ const createPetPackService = ({
       await validatePackSprites(pack)
       result.valid = true
       result.rootPath = petPackRoot
-      result.pack = {
-        ...createPackSummary({
-          ...pack,
-          metadata: {
-            packageHash,
-            sourcePackageHash,
-            provenance: { originalFormat: sourceType === 'zip' ? 'openpet-pet-zip' : pack.source?.type || 'directory' }
-          }
-        }),
+      result.pack = buildInspectedPackSummary({
+        pack,
         packageHash,
         sourcePackageHash,
+        originalFormat: sourceType === 'zip' ? 'openpet-pet-zip' : pack.source?.type || 'directory',
         blockStatus,
-        conflict: createVersionConflict(pack.manifest, getSettings().installed[pack.manifest.id])
-      }
+        installedMetadata: getSettings().installed[pack.manifest.id]
+      })
       cleanupPendingSelection()
       pendingSelection = {
         id: selectionId,
@@ -756,35 +481,11 @@ const createPetPackService = ({
       throw new Error(`Pet pack manifest is missing: ${activePackId}`)
     }
     const currentManifest = loadPetPackFromDirectory(targetDir).manifest
-    const nextActions = Array.isArray(nextManifest.actions) ? nextManifest.actions : currentManifest.actions
-    const manifest = {
-      ...readJsonFile(path.join(targetDir, 'pet.json')),
-      defaultAction: nextManifest.defaultAction ?? currentManifest.defaultAction,
-      clickAction: nextManifest.clickAction ?? currentManifest.clickAction,
-      actions: nextActions,
-      ...(nextManifest.triggerProposalInbox !== undefined
-        ? { triggerProposalInbox: Array.isArray(nextManifest.triggerProposalInbox) ? nextManifest.triggerProposalInbox : [] }
-        : {}),
-      ...(nextManifest.triggerRules !== undefined
-        ? { triggerRules: Array.isArray(nextManifest.triggerRules) ? nextManifest.triggerRules : [] }
-        : {})
-    }
-    writeJsonFile(path.join(targetDir, 'pet.json'), manifest)
+    const manifestPath = path.join(targetDir, 'pet.json')
+    const manifest = buildUpdatedPetJsonManifest(readJsonFile(manifestPath), currentManifest, nextManifest)
+    writeJsonFile(manifestPath, manifest)
     return loadPetPackFromDirectory(targetDir).manifest
   }
-
-  const cloneCreatorPackManifestView = (pack) => ({
-    id: pack.manifest.id,
-    displayName: pack.manifest.displayName,
-    version: pack.manifest.version,
-    source: pack.source?.type || 'directory',
-    provenance: {
-      sourceUrl: pack.manifest.provenance?.sourceUrl || '',
-      assetAuthor: pack.manifest.provenance?.assetAuthor || '',
-      license: pack.manifest.provenance?.license || '',
-      licenseUrl: pack.manifest.provenance?.licenseUrl || ''
-    }
-  })
 
   const assertCreatorEditableActivePack = () => {
     const pack = getActivePetPack()
@@ -794,83 +495,16 @@ const createPetPackService = ({
     return pack
   }
 
-  const collectUnsupportedCreatorManifestErrors = (mutation = {}) => {
-    const errors = []
-    for (const field of Object.keys(mutation || {})) {
-      if (!CREATOR_PACK_MANIFEST_FIELDS.has(field)) {
-        errors.push(`Unsupported creator pack manifest field: ${field}`)
-      }
-    }
-    if (mutation.provenance && typeof mutation.provenance === 'object' && !Array.isArray(mutation.provenance)) {
-      for (const field of Object.keys(mutation.provenance)) {
-        if (!CREATOR_PACK_MANIFEST_PROVENANCE_FIELDS.has(field)) {
-          errors.push(`Unsupported creator pack manifest provenance field: ${field}`)
-        }
-      }
-    }
-    return errors
-  }
-
   const getActiveCreatorPackManifest = () => cloneCreatorPackManifestView(assertCreatorEditableActivePack())
 
   const validateActiveCreatorPackManifestMutation = (mutation = {}) => {
-    const errors = []
     let pack = null
     try {
       pack = assertCreatorEditableActivePack()
     } catch (error) {
       return { ok: false, errors: [error.message], warnings: [], manifest: null }
     }
-
-    if (!mutation || typeof mutation !== 'object' || Array.isArray(mutation)) {
-      return {
-        ok: false,
-        errors: ['Creator pack manifest mutation must be an object'],
-        warnings: [],
-        manifest: cloneCreatorPackManifestView(pack)
-      }
-    }
-
-    errors.push(...collectUnsupportedCreatorManifestErrors(mutation))
-
-    const nextDisplayName = mutation.displayName == null ? pack.manifest.displayName : String(mutation.displayName).trim()
-    const nextVersion = mutation.version == null ? pack.manifest.version : String(mutation.version).trim()
-    if (!nextDisplayName) errors.push('Creator pack manifest displayName is required')
-    if (!nextVersion) errors.push('Creator pack manifest version is required')
-    if (mutation.provenance != null && (!mutation.provenance || typeof mutation.provenance !== 'object' || Array.isArray(mutation.provenance))) {
-      errors.push('Creator pack manifest provenance must be an object')
-    }
-
-    const creatorProvenance = mutation.provenance && typeof mutation.provenance === 'object' && !Array.isArray(mutation.provenance)
-      ? Object.fromEntries(Object.entries(mutation.provenance).map(([key, value]) => [key, String(value ?? '').trim()]))
-      : {}
-    const nextProvenance = {
-      ...(pack.manifest.provenance || {}),
-      ...creatorProvenance
-    }
-    const mergedManifest = {
-      ...pack.manifest,
-      displayName: nextDisplayName,
-      version: nextVersion,
-      provenance: {
-        ...(pack.manifest.provenance || {}),
-        sourceUrl: nextProvenance.sourceUrl || '',
-        assetAuthor: nextProvenance.assetAuthor || '',
-        license: nextProvenance.license || '',
-        licenseUrl: nextProvenance.licenseUrl || '',
-        importedAt: pack.manifest.provenance?.importedAt || '',
-        originalFormat: pack.manifest.provenance?.originalFormat || ''
-      }
-    }
-
-    if (errors.length === 0) normalizePetPackManifest(mergedManifest)
-
-    return {
-      ok: errors.length === 0,
-      errors,
-      warnings: [],
-      manifest: cloneCreatorPackManifestView({ manifest: mergedManifest, source: pack.source })
-    }
+    return validateCreatorPackManifestMutation(pack, mutation)
   }
 
   const applyActiveCreatorPackManifestMutation = (mutation = {}) => {
@@ -882,24 +516,7 @@ const createPetPackService = ({
     const activePackId = current.activePackId
     const targetDir = path.join(userPacksDir, activePackId)
     const manifestPath = path.join(targetDir, 'pet.json')
-    const rawManifest = readJsonFile(manifestPath)
-    const nextManifest = {
-      ...rawManifest,
-      displayName: validation.manifest.displayName,
-      version: validation.manifest.version,
-      sourceUrl: validation.manifest.provenance.sourceUrl,
-      assetAuthor: validation.manifest.provenance.assetAuthor,
-      license: validation.manifest.provenance.license,
-      licenseUrl: validation.manifest.provenance.licenseUrl,
-      provenance: {
-        ...(rawManifest.provenance || {}),
-        sourceUrl: validation.manifest.provenance.sourceUrl,
-        assetAuthor: validation.manifest.provenance.assetAuthor,
-        license: validation.manifest.provenance.license,
-        licenseUrl: validation.manifest.provenance.licenseUrl
-      }
-    }
-    normalizePetPackManifest(nextManifest)
+    const nextManifest = buildCreatorManifestUpdatePayload(readJsonFile(manifestPath), validation.manifest)
     writeJsonFile(manifestPath, nextManifest)
     return cloneCreatorPackManifestView(loadInstalledPack(activePackId))
   }
@@ -943,13 +560,7 @@ const createPetPackService = ({
     if (fs.existsSync(userPacksDir)) {
       const targetDir = path.join(fs.realpathSync(userPacksDir), packId)
       const protectedRoots = [...listBundledPackRoots(bundledPacksDir), projectRoot]
-      if (protectedRoots.some((root) => {
-        if (!fs.existsSync(root)) return false
-        const realRoot = fs.realpathSync(root)
-        const compareRoot = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot
-        const compareTarget = process.platform === 'win32' ? targetDir.toLowerCase() : targetDir
-        return compareRoot === compareTarget || compareRoot.startsWith(`${compareTarget}${path.sep}`)
-      })) throw new Error('Cannot remove the built-in pet pack')
+      if (isProtectedPackTarget(targetDir, protectedRoots)) throw new Error('Cannot remove the built-in pet pack')
       fs.rmSync(targetDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 })
     }
     const nextInstalled = { ...current.installed }

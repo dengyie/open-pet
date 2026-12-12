@@ -359,6 +359,9 @@ test("Wave 1C: detachDesktop immediately fails in-flight pending Shell requests"
 		body: { bridgeToken: "e".repeat(64), providerKeys: {}, localHttpConfig: { enabled: false, host: "127.0.0.1", port: 0 } },
 	})
 	assert.equal(attachRes.status, 200)
+	const attachedBody = JSON.parse(attachRes.body)
+	const desktopSessionToken = attachedBody.data.sessionToken
+	assert.ok(desktopSessionToken)
 
 	child.emit("message", {
 		v: 1,
@@ -370,7 +373,7 @@ test("Wave 1C: detachDesktop immediately fails in-flight pending Shell requests"
 
 	const endRes = await httpCall(address, "/__openpet/session/end", {
 		method: "POST",
-		headers: { authorization: "Bearer resident-detach-token-0123456789012345" },
+		headers: { authorization: `Bearer ${desktopSessionToken}` },
 	})
 	assert.equal(endRes.status, 202)
 

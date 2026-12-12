@@ -9,25 +9,16 @@ import { createServer } from "node:http"
 import { randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { EVENT_BACKEND_SHUTTING_DOWN, EVENT_PET_PACK_ACTIVATED, EVENT_SETTINGS_CHANGED, SETTINGS_CANONICAL_PATHS, SETTINGS_TRUSTED_PATHS } from "@openpet/contracts"
+import { EVENT_BACKEND_SHUTTING_DOWN, EVENT_PET_PACK_ACTIVATED, EVENT_SETTINGS_CHANGED, SETTINGS_TRUSTED_PATHS } from "@openpet/contracts"
 
 import { createRouter } from "./http/router.js"
 import {
-	accessLog,
-	bearerAuth,
-	cors,
-	createAccessLogBuffer,
-	errorBoundary,
-	backendJsonBody,
-	loopbackOnly,
-	requestId,
+	accessLog, ApiError, backendJsonBody, bearerAuth, cors,
+	createAccessLogBuffer, errorBoundary, loopbackOnly, requestId,
 } from "./http/middleware.js"
-import { ApiError } from "./http/middleware.js"
 import { createShellClient } from "./bridge/shell-client.js"
-import { createPluginRuntimeServer } from "./bridge/plugin-runtime-server.js"
-import { createPluginCommandServer } from "./bridge/plugin-command-server.js"
 import { createProviderKeyStore } from "./secrets/provider-keys.js"
 import { createSettingsStore } from "./domains/settings.js"
 import { createSettingsCommands } from "./domains/settings-commands.js"
@@ -53,8 +44,7 @@ import { registerActionRoutes } from "./routes/actions.js"
 import { registerCatalogRoutes } from "./routes/catalog.js"
 import { registerJobRoutes } from "./routes/jobs.js"
 import { registerPluginRoutes } from "./routes/plugins.js"
-import { registerAiSecretRoutes } from "./routes/ai.js"
-import { registerAiRoutes } from "./routes/ai.js"
+import { registerAiRoutes, registerAiSecretRoutes } from "./routes/ai.js"
 import { createAiService } from "./domains/ai/image-generation.js"
 import { createAiDomain } from "./domains/ai/core.js"
 import { registerAiRuntimeRoutes } from "./routes/ai-runtime.js"
@@ -70,53 +60,31 @@ import { createCreatorDomain } from "./domains/creator/index.js"
 import { createCreatorJobHandlers } from "./jobs/handlers/creator.js"
 import { registerCreatorRoutes } from "./routes/creator.js"
 import { createResidentAiContext } from "./resident-context.js"
-import { omitImageProviderOwnerFields } from "./bridge/creator-image-request.js"
-import { runCreatorProviderCall, runCreatorVideoCall } from "./bridge/creator-provider-call.js"
-const require = createRequire(import.meta.url)
-const { normalizeNetworkRequest, requestPluginNetwork } = require("../../packages/shared/runtime/plugin-network-client.cjs")
-const { createHatchPetAgentService } = require("../../apps/desktop/src/services/hatch-pet-agent-service.js")
-const { deriveCreatorStudioRepairToken } = require("../../packages/shared/runtime/creator-studio-repair-auth.cjs")
-const { usesCreatorVideoActionPipeline } = require("../../examples/plugins/creator-studio/lib/video-provider-capabilities.js")
-const fs = require("node:fs")
+import { createPluginBridges } from "./bootstrap/create-plugin-bridges.js"
+import {
+	containedFile,
+	createAiHostRequester,
+	createAiRouteProxy,
+	createHatchAgentFactory,
+	createInitialRuntimeState,
+	createLogger,
+	hostEffectValues,
+} from "./bootstrap/runtime-helpers.js"
 
-const packageJson = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../package.json"), "utf8"))
+const require = createRequire(import.meta.url)
+const { createHatchPetAgentService } = require("../../apps/desktop/src/services/hatch-pet-agent-service.js")
+const { usesCreatorVideoActionPipeline } = require("../../examples/plugins/creator-studio/lib/video-provider-capabilities.js")
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..")
+const packageJson = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"))
 
 const INIT_TIMEOUT_MS = 10_000
 const SHUTDOWN_GRACE_MS = 5_000
-
-function readSettingsPath(values, path) {
-	let current = values
-	for (const segment of path.split(".")) {
-		if (current === null || typeof current !== "object" || Array.isArray(current) || !Object.hasOwn(current, segment)) return undefined
-		current = current[segment]
-	}
-	return current
-}
-
-function writeSettingsPath(values, path, value) {
-	const segments = path.split(".")
-	let current = values
-	for (const segment of segments.slice(0, -1)) {
-		if (current[segment] === null || typeof current[segment] !== "object" || Array.isArray(current[segment])) current[segment] = {}
-		current = current[segment]
-	}
-	current[segments.at(-1)] = structuredClone(value)
-}
-
-function hostEffectValues(values, paths) {
-	const result = {}
-	for (const path of SETTINGS_CANONICAL_PATHS) {
-		if (!paths.includes(path)) continue
-		const value = readSettingsPath(values, path)
-		if (value !== undefined) writeSettingsPath(result, path, value)
-	}
-	return result
-}
-
 const EXIT_NO_IPC = 64
 const EXIT_INIT_TIMEOUT = 65
 const EXIT_HTTP_FAILED = 66
 const EXIT_UNCAUGHT = 70
+const CREATOR_STUDIO_PLUGIN_ID = "openpet.creator-studio"
 
 // ⚠️ 这两行必须在任何 await 之前执行。
 // ESM 的顶层 await 会推迟模块求值,而 Shell 在 fork 返回后就可能立刻发 init;
@@ -128,35 +96,6 @@ let deliver = (raw) => {
 process.on("message", (raw) => deliver(raw))
 
 const logger = createLogger()
-
-function createLogger() {
-	// 结构化日志走 stderr,stdout 留给将来可能的二进制/流式输出。
-	// Shell 侧把两个流都转发进 app-log-service。
-	let sanitize = (value) => value
-	const safe = (value) => {
-		try {
-			return sanitize(value)
-		} catch {
-			return "[log-sanitization-failed]"
-		}
-	}
-	const write = (level, message, fields) => {
-		const sanitizedFields = safe(fields ?? {})
-		const line = {
-			at: new Date().toISOString(),
-			level,
-			message: safe(message),
-			...(sanitizedFields && typeof sanitizedFields === "object" && !Array.isArray(sanitizedFields) ? sanitizedFields : {}),
-		}
-		process.stderr.write(JSON.stringify(line) + "\n")
-	}
-	return {
-		info: (message, fields) => write("info", message, fields),
-		warn: (message, fields) => write("warn", message, fields),
-		error: (message, fields) => write("error", message, fields),
-		setSanitizer: (next) => { sanitize = typeof next === "function" ? next : (value) => value },
-	}
-}
 
 if (typeof process.send !== "function") {
 	logger.error("backend 必须由 Shell fork 启动,当前缺少 IPC 通道", {
@@ -178,107 +117,21 @@ const shell = createShellClient({
 // 若把排空提到注册之前,已经到达的 init 会在 pending/waiters/handlers 都为空时
 // 进入 receive(),被静默丢弃,后端随后等 10 秒超时退出。
 const initPromise = shell.waitFor("init", { timeoutMs: INIT_TIMEOUT_MS })
-
 deliver = (raw) => shell.receive(raw)
 for (const raw of inbox.splice(0)) shell.receive(raw)
 
 const privateInputs = new Map()
-
-const runtime = {
-	sessionToken: randomBytes(32).toString("hex"),
-	startedAt: Date.now(),
-	// ADR-010:密钥由 Shell 在 init 里一次性注入,只存在内存,不落盘、不出响应体。
-	secrets: null,
-	userDataDir: null,
-	// ADR-009:/api/pet/* 与 /mcp 沿用旧 token,由 init 带入;没带就等于关掉这两个入口。
-	legacyToken: null,
-	appInfo: null,
-	petState: null,
-	degraded: false,
-	degradedReason: null,
-	db: null,
-	settings: null,
-	jobs: null,
-	logs: null,
-	service: null,
-	catalog: null,
-	petPacks: null,
-	actions: null,
-	plugins: null,
-	commandServer: null,
-	about: null,
-	queue: null,
-	runner: null,
-	enqueueJob: null,
-	ai: null,
-	creator: null,
-	hatchAgent: null,
-	residentBackend: false,
-	residentAiContext: null,
-}
-
-const getHatchAgent = () => {
-	if (runtime.hatchAgent) return runtime.hatchAgent
-	if (!runtime.aiChat || !runtime.settings || !runtime.secrets) throw new ApiError("BACKEND_UNAVAILABLE", "Hatch-pet AI service is unavailable")
-	runtime.hatchAgent = createHatchPetAgentService({
-		aiService: {
-			completeStructuredTool: ({ signal, configOverride: _ignored, ...request } = {}) => runtime.aiChat.complete({ method: "completeStructuredTool", capability: "hatch-pet", request }, { signal }),
-			completeStructuredVisionTool: ({ signal, configOverride: _ignored, ...request } = {}) => runtime.aiChat.complete({ method: "completeStructuredTool", capability: "hatch-pet-vision", request }, { signal }),
-		},
-		configuration: {
-			getAiConfig: () => runtime.settings.read().values.ai || {},
-			getConfig: () => runtime.aiChat.getHatchConfig(),
-			saveConfig: (config) => { runtime.aiChat.saveConfig({ hatchPet: config }); return runtime.aiChat.getHatchConfig() },
-			saveApiKey: async (value) => { const result = await runtime.secrets.set("ai.hatch-pet", value); runtime.aiChat.publishSnapshot(); return { apiKeyRef: "ai.hatch-pet", hasApiKey: result.configured === true, updatedAt: new Date().toISOString() } },
-			clearApiKey: async () => { await runtime.secrets.clear("ai.hatch-pet"); runtime.aiChat.publishSnapshot(); return { apiKeyRef: "ai.hatch-pet", hasApiKey: false, updatedAt: new Date().toISOString() } },
-		},
-		pluginService: { getPluginCreatorDataDir: (pluginId) => {
-			if (!runtime.plugins?.runtimeDirs) throw new ApiError("BACKEND_UNAVAILABLE", "Creator plugin data directory is unavailable")
-			return runtime.plugins.runtimeDirs(pluginId).dataDir
-		} },
-		appLogService: { record: (entry) => logger?.[entry.level || "info"]?.(entry.message, entry.details) },
-	})
-	return runtime.hatchAgent
-}
-
-function isSameOrInsidePath(root, target) {
-	const rel = relative(root, target)
-	if (rel === "") return true
-	if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
-	if (process.platform === "win32") {
-		const left = root.toLowerCase()
-		const right = target.toLowerCase()
-		return right === left || right.startsWith(`${left}${sep}`)
+const runtime = createInitialRuntimeState(randomBytes(32).toString("hex"))
+const getHatchAgent = createHatchAgentFactory({ runtime, logger, createHatchPetAgentService })
+const assertCreatorStudioOwnership = (pluginId, capabilityLabel) => {
+	if (pluginId !== CREATOR_STUDIO_PLUGIN_ID) {
+		throw new ApiError("PERMISSION_DENIED", `Plugin ${String(pluginId || "")} does not have Creator Studio ${capabilityLabel} ownership`, {
+			details: { pluginId: pluginId ?? null },
+		})
 	}
-	return target === root || target.startsWith(`${root}${sep}`)
 }
-
-function containedFile(root, candidate, label) {
-	const realRoot = fs.realpathSync.native(resolve(root))
-	const target = resolve(candidate)
-	if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new ApiError("VALIDATION_FAILED", `${label} is missing`)
-	const realTarget = fs.realpathSync.native(target)
-	if (!isSameOrInsidePath(realRoot, realTarget) || realTarget === realRoot) {
-		throw new ApiError("PERMISSION_DENIED", `${label} must stay inside the plugin data directory`)
-	}
-	return realTarget
-}
-
-function containedRelative(root, value, label) {
-	const raw = String(value || "").trim().replaceAll("\\", "/")
-	if (!raw || raw.startsWith("/") || raw.split("/").includes("..") || /^[A-Za-z]:\//.test(raw)) {
-		throw new ApiError("VALIDATION_FAILED", `${label} is invalid`)
-	}
-	const rootPath = resolve(root)
-	const target = resolve(rootPath, raw)
-	const rel = relative(rootPath, target)
-	if (!rel || rel.startsWith("..") || pathIsOutside(rootPath, target)) throw new ApiError("PERMISSION_DENIED", `${label} must stay inside the plugin data directory`)
-	return raw
-}
-
-function pathIsOutside(root, target) {
-	return !isSameOrInsidePath(root, target)
-}
+const resolveCreatorReferencePath = (dataDir, reference, label) =>
+	containedFile(dataDir, reference?.path || resolve(dataDir, String(reference?.relativePath || "")), label)
 
 const initEnvelope = await initPromise.catch((error) => {
 	logger.error("等待 Shell 的 init 超时,退出", { timeoutMs: INIT_TIMEOUT_MS, error: String(error) })
@@ -320,6 +173,16 @@ const router = createRouter({ basePath: "/api/v1" })
 // ADR-015:事件总线是唯一的失效通知来源。SSE 订阅、设置变更、Job/恢复钩子都走它。
 const eventHub = createEventHub({ logger })
 runtime.events = eventHub
+const emitEvent = (name, payload) => eventHub.publish(name, payload)
+const emitSettingsEvent = (name, payload) => {
+	eventHub.publish(name, payload)
+	if (name === "settings.changed") shell.send({ type: "settings.changed", paths: payload.paths, version: payload.version })
+}
+const enqueueJob = (input) => {
+	if (!runtime.enqueueJob) throw new Error("Job service unavailable")
+	return runtime.enqueueJob(input)
+}
+
 shell.on(EVENT_PET_PACK_ACTIVATED, (envelope) => {
 	eventHub.publish(EVENT_PET_PACK_ACTIVATED, envelope.body.payload)
 	void runtime.aiChat?.hydratePack().catch((error) => logger.warn("AI pack hydration failed", { error: String(error) }))
@@ -330,11 +193,7 @@ router.use(errorBoundary({ logger }))
 router.use(accessLog({ buffer: accessLogs, logger, appendHttp: (entry) => runtime.logs?.appendHttp?.(entry) }))
 router.use(loopbackOnly())
 router.use(cors())
-router.use(
-	bearerAuth({
-		getSessionToken: () => runtime.sessionToken,
-	}),
-)
+router.use(bearerAuth({ getSessionToken: () => runtime.sessionToken }))
 router.use(backendJsonBody())
 
 // 03 篇 §4.1。注意 /health 也在 bearerAuth 之后 —— 未鉴权一律 401,不设例外。
@@ -359,12 +218,7 @@ const runtimeSettingsStore = {
 	read: (...args) => runtime.settings.read(...args),
 	patch: (...args) => runtime.settings.patch(...args),
 }
-const settingsMutationCoordinator = createSettingsMutationCoordinator({
-	emit: (name, payload) => {
-		eventHub.publish(name, payload)
-		if (name === "settings.changed") shell.send({ type: "settings.changed", paths: payload.paths, version: payload.version })
-	},
-})
+const settingsMutationCoordinator = createSettingsMutationCoordinator({ emit: emitSettingsEvent })
 const settingsMutationAuthority = createSettingsMutationAuthority({ store: runtimeSettingsStore, coordinator: settingsMutationCoordinator })
 registerSettingsRoutes({
 	router,
@@ -378,19 +232,12 @@ registerSettingsRoutes({
 		if (reply?.body?.ok !== true) throw new Error(reply?.body?.error || "Shell settings host effect failed")
 		return reply
 	},
-	emit: (name, payload) => {
-		eventHub.publish(name, payload)
-		if (name === "settings.changed") shell.send({ type: "settings.changed", paths: payload.paths, version: payload.version })
-	},
+	emit: emitSettingsEvent,
 })
+
 runtime.about = createAboutService({ pkg: packageJson, runtime: runtime.appInfo })
-registerAboutRoutes(router, {
-	about: runtime.about,
-	jobs: { insert: (input) => {
-		if (!runtime.enqueueJob) throw new Error("Job service unavailable")
-		return runtime.enqueueJob(input)
-	} },
-})
+registerAboutRoutes(router, { about: runtime.about, jobs: { insert: enqueueJob } })
+
 runtime.service = createLocalHttpManager({
 	settings: runtime.settings,
 	secrets: { localHttpToken: runtime.legacyToken },
@@ -407,115 +254,38 @@ if (legacyLocalHttpConfig.enabled) {
 }
 registerServiceRoutes(router, { manager: runtime.service })
 registerAiSecretRoutes(router, { secrets: runtime.secrets, onChanged: () => runtime.aiChat?.publishSnapshot() })
-const aiHostRequest = async (operation, payload = {}) => {
-	if (runtime.residentBackend) {
-		if (operation === "context") return runtime.residentAiContext
-		if (operation === "present") return payload.result
-		throw new ApiError("BACKEND_UNAVAILABLE", "Desktop Shell AI capability is unavailable in resident Backend mode")
-	}
-	const reply = await shell.request({ type: "ai.host.request", operation, payload })
-	if (!reply.body.ok) throw new Error(reply.body.error || "AI host request failed")
-	return reply.body.result
-}
+
+const aiHostRequest = createAiHostRequester({ runtime, shell })
 registerAiRuntimeRoutes(router, {
 	getDomain: () => runtime.aiChat,
 	getImageDomain: () => runtime.ai,
 	shell,
 	secrets: runtime.secrets,
 	residentBackend: runtime.residentBackend,
-	jobs: { insert: (input) => {
-		if (!runtime.enqueueJob) throw new ApiError("BACKEND_UNAVAILABLE", "Job service unavailable")
-		return runtime.enqueueJob(input)
-	} },
+	jobs: {
+		insert: (input) => {
+			if (!runtime.enqueueJob) throw new ApiError("BACKEND_UNAVAILABLE", "Job service unavailable")
+			return runtime.enqueueJob(input)
+		},
+	},
 	present: (result, context) => aiHostRequest("present", { result, context }),
 	getActions: async () => (await aiHostRequest("context")).actions,
 })
-registerAiRoutes(router, { jobs: { insert: (input) => {
-		if (!runtime.enqueueJob) throw new Error("Job service unavailable")
-		return runtime.enqueueJob(input)
-	} }, ai: {
-		getConfig: (...args) => {
-			if (!runtime.ai?.getConfig) throw new ApiError("BACKEND_UNAVAILABLE", "Image AI service unavailable")
-			return runtime.ai.getConfig(...args)
-		},
-		saveConfig: (...args) => {
-			if (!runtime.ai?.saveConfig) throw new ApiError("BACKEND_UNAVAILABLE", "Image AI service unavailable")
-			return runtime.ai.saveConfig(...args)
-		},
-		saveProviderApiKey: (...args) => {
-			if (!runtime.ai?.saveProviderApiKey) throw new ApiError("BACKEND_UNAVAILABLE", "Image AI service unavailable")
-			return runtime.ai.saveProviderApiKey(...args)
-		},
-		clearProviderApiKey: (...args) => {
-			if (!runtime.ai?.clearProviderApiKey) throw new ApiError("BACKEND_UNAVAILABLE", "Image AI service unavailable")
-			return runtime.ai.clearProviderApiKey(...args)
-		},
-		getVideoConfig: (...args) => {
-			if (!runtime.ai?.getVideoConfig) throw new ApiError("BACKEND_UNAVAILABLE", "Video AI service unavailable")
-			return runtime.ai.getVideoConfig(...args)
-		},
-		saveVideoConfig: (...args) => {
-			if (!runtime.ai?.saveVideoConfig) throw new ApiError("BACKEND_UNAVAILABLE", "Video AI service unavailable")
-			return runtime.ai.saveVideoConfig(...args)
-		},
-		saveVideoProviderApiKey: (...args) => {
-			if (!runtime.ai?.saveVideoProviderApiKey) throw new ApiError("BACKEND_UNAVAILABLE", "Video AI service unavailable")
-			return runtime.ai.saveVideoProviderApiKey(...args)
-		},
-		clearVideoProviderApiKey: (...args) => {
-			if (!runtime.ai?.clearVideoProviderApiKey) throw new ApiError("BACKEND_UNAVAILABLE", "Video AI service unavailable")
-			return runtime.ai.clearVideoProviderApiKey(...args)
-		},
-		discoverVideoModels: (...args) => {
-			if (!runtime.ai?.discoverVideoModels) throw new ApiError("BACKEND_UNAVAILABLE", "Video AI service unavailable")
-			return runtime.ai.discoverVideoModels(...args)
-		},
-		createWebImageInput: (...args) => {
-			if (!runtime.ai?.createWebImageInput) throw new ApiError("BACKEND_UNAVAILABLE", "Web image generation is unavailable")
-			return runtime.ai.createWebImageInput(...args)
-		},
-		previewGeneratedImage: (...args) => {
-			if (!runtime.ai?.previewGeneratedImage) throw new ApiError("BACKEND_UNAVAILABLE", "Image preview service unavailable")
-			return runtime.ai.previewGeneratedImage(...args)
-		},
-	} })
-runtime.catalog = createCatalogService({
-	root: join(dirname(fileURLToPath(import.meta.url)), "../.."),
-	db: runtime.db,
-	getDb: () => runtime.db,
-	logger,
-	shell,
-	emit: (name, payload) => eventHub.publish(name, payload),
-})
-registerCatalogRoutes(router, {
-	catalog: runtime.catalog,
-	jobs: { insert: (input) => runtime.enqueueJob?.(input) },
-})
-runtime.petPacks = createPetPackService({
-	shell,
-	jobs: { insert: (input) => runtime.enqueueJob?.(input) },
-	logger,
-})
-registerPetPackRoutes(router, { packs: runtime.petPacks })
-runtime.actions = createActionService({
-	shell,
-	jobs: { insert: (input) => runtime.enqueueJob?.(input) },
-	emit: (name, payload) => eventHub.publish(name, payload),
-	logger,
-})
-registerActionRoutes(router, { actions: runtime.actions })
+registerAiRoutes(router, { jobs: { insert: enqueueJob }, ai: createAiRouteProxy(runtime) })
 
+runtime.catalog = createCatalogService({ root: repoRoot, db: runtime.db, getDb: () => runtime.db, logger, shell, emit: emitEvent })
+registerCatalogRoutes(router, { catalog: runtime.catalog, jobs: { insert: (input) => runtime.enqueueJob?.(input) } })
+runtime.petPacks = createPetPackService({ shell, jobs: { insert: (input) => runtime.enqueueJob?.(input) }, logger })
+registerPetPackRoutes(router, { packs: runtime.petPacks })
+runtime.actions = createActionService({ shell, jobs: { insert: (input) => runtime.enqueueJob?.(input) }, emit: emitEvent, logger })
+registerActionRoutes(router, { actions: runtime.actions })
 registerEventRoutes({ router, hub: eventHub })
 
-const server = createServer((req, res) => {
-	void router.handle(req, res)
-})
-
+const server = createServer((req, res) => { void router.handle(req, res) })
 server.keepAliveTimeout = 65_000
 server.headersTimeout = 66_000
 // SSE 是长连接,不能让 Node 按固定时长掐断请求。
 server.requestTimeout = 0
-
 server.on("error", (error) => {
 	logger.error("HTTP server 出错", { error: String(error) })
 	shell.send({ type: "degraded", reason: "http-server-error" })
@@ -538,240 +308,101 @@ await initializeBackendRuntime({
 		createJobsRepository,
 		createLogsRepository,
 		recoverJobs: (options) => recoverJobs({ ...options, requeueRecovered: false }),
-		emit: (name, payload) => eventHub.publish(name, payload),
+		emit: emitEvent,
 		initializePlugins: () => {
-			let runtimeBridgeServer
-			const processLedger = createProcessLedger({ userDataDir: runtime.userDataDir, logger })
-			const creatorDataDir = (pluginId) => {
-				if (!runtime.plugins?.runtimeDirs) throw new ApiError("BACKEND_UNAVAILABLE", "Creator plugin data directory is unavailable")
-				return runtime.plugins.runtimeDirs(pluginId).dataDir
-			}
-			const CREATOR_STUDIO_PLUGIN_ID = "openpet.creator-studio"
-			const assertCreatorStudioOwnership = (pluginId, capabilityLabel) => {
-				if (pluginId !== CREATOR_STUDIO_PLUGIN_ID) {
-					throw new ApiError("PERMISSION_DENIED", `Plugin ${String(pluginId || "")} does not have Creator Studio ${capabilityLabel} ownership`, {
-						details: { pluginId: pluginId ?? null },
-					})
-				}
-			}
-			const creatorBridge = {
-				repair: async (payloadOrPluginId = {}, optionsOrPayload = {}, maybeOptions = {}) => {
-					const hasPluginArg = typeof payloadOrPluginId === "string"
-					const payload = hasPluginArg ? (optionsOrPayload && typeof optionsOrPayload === "object" ? optionsOrPayload : {}) : payloadOrPluginId
-					const options = hasPluginArg ? (maybeOptions && typeof maybeOptions === "object" ? maybeOptions : {}) : (optionsOrPayload && typeof optionsOrPayload === "object" ? optionsOrPayload : {})
-					const callerPluginId = hasPluginArg ? payloadOrPluginId : (payload?.pluginId ?? options?.pluginId)
-					if (callerPluginId !== undefined) assertCreatorStudioOwnership(callerPluginId, "repair")
-					const { command, runId, actionId } = payload ?? {}
-					const { signal } = options ?? {}
-					if (command !== "retry-action" && command !== "retry-identity") throw new ApiError("VALIDATION_FAILED", "Invalid Creator repair command")
-					if (typeof runId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(runId)) throw new ApiError("VALIDATION_FAILED", "Invalid Creator repair run id")
-					if (command === "retry-action" && (typeof actionId !== "string" || !/^[a-z][a-z-]*$/.test(actionId))) {
-						throw new ApiError("VALIDATION_FAILED", "Invalid Creator repair action id")
-					}
-					await getHatchAgent().renewBudgetWindow({ runId, reason: command, force: true })
-					const { result } = await runtime.plugins.runCreatorBackendCommand(command, { runId, ...(command === "retry-action" ? { actionId } : {}) }, { signal })
-					return result
-				},
-				modelSettings: (pluginId) => {
-					if (!runtime.ai?.getConfig) throw new ApiError("BACKEND_UNAVAILABLE", "Image model settings are unavailable")
-					const config = runtime.ai.getConfig()
-					const videoConfig = runtime.ai.getVideoConfig?.() || null
-					return { ok: true, config: { provider: config.provider, baseUrl: config.baseUrl, model: config.model, organization: config.organization, project: config.project, timeoutMs: config.timeoutMs, maxConcurrentJobs: config.maxConcurrentJobs, hasApiKey: config.hasApiKey, modelCatalog: config.modelCatalog, creatorWorkflowModelPolicy: config.creatorWorkflowModelPolicy, ...(videoConfig ? { videoGeneration: { provider: videoConfig.provider, baseUrl: videoConfig.baseUrl, model: videoConfig.model, timeoutMs: videoConfig.timeoutMs, maxConcurrentJobs: videoConfig.maxConcurrentJobs, hasApiKey: videoConfig.hasApiKey, modelCatalog: videoConfig.modelCatalog } } : {}) } }
-				},
-				modelHealthCheck: (_pluginId, { signal } = {}) => runtime.ai.checkHealth({ signal }),
-				modelImageGenerate: async (pluginId, payload = {}, { signal, actionImageRetry, actionEvaluatorRetry } = {}) => {
-					if (!runtime.ai?.generateImage) throw new ApiError("BACKEND_UNAVAILABLE", "Image model generation is unavailable")
-					const dataDir = creatorDataDir(pluginId)
-					const output = payload.output && typeof payload.output === "object" ? payload.output : {}
-					const dataRelativeDir = containedRelative(dataDir, output.dataRelativeDir, "Creator image output")
-					const referenceImages = Array.isArray(payload.referenceImages) ? payload.referenceImages.map((reference) => ({
-						...reference,
-						path: containedFile(dataDir, reference?.path || resolve(dataDir, String(reference?.relativePath || "")), "Creator reference image"),
-					})) : []
-					const canUseRetryAllowance = (actionImageRetry || actionEvaluatorRetry) && !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.())
-					return runCreatorProviderCall({
-						pluginId,
-						payload,
-						signal,
-						actionImageRetry: canUseRetryAllowance ? actionImageRetry : undefined,
-						actionEvaluatorRetry: canUseRetryAllowance ? actionEvaluatorRetry : undefined,
-						hatchAgentFactory: getHatchAgent,
-						operation: ({ signal: operationSignal, runProviderAttempt }) => runtime.ai.generateImage({
-							...omitImageProviderOwnerFields(payload),
-							referenceImages,
-							referenceDataDir: dataDir,
-							output: { dataDir, dataRelativeDir },
-							signal: operationSignal,
-						}, { runProviderAttempt }),
-					})
-				},
-				modelVideoGenerate: async (pluginId, payload = {}, { signal } = {}) => {
-					assertCreatorStudioOwnership(pluginId, "video generation")
-					if (!runtime.ai?.generateVideo) throw new ApiError("BACKEND_UNAVAILABLE", "Video model generation is unavailable")
-					const dataDir = creatorDataDir(pluginId)
-					const output = payload.output && typeof payload.output === "object" ? payload.output : {}
-					const dataRelativeDir = containedRelative(dataDir, output.dataRelativeDir, "Creator video output")
-					const referenceImages = Array.isArray(payload.referenceImages) ? payload.referenceImages.map((reference) => ({
-						...reference,
-						path: containedFile(dataDir, reference?.path || resolve(dataDir, String(reference?.relativePath || "")), "Creator video reference image"),
-					})) : []
-					return runCreatorVideoCall({
-						pluginId,
-						payload,
-						signal,
-					hatchAgentFactory: getHatchAgent,
-						operation: ({ signal: operationSignal }) => runtime.ai.generateVideo({
-							...omitImageProviderOwnerFields(payload),
-							referenceImages,
-							output: { ...output, dataDir, dataRelativeDir },
-							signal: operationSignal,
-						}),
-					})
-				},
-				hatchPetPlan: async (pluginId, payload, { signal } = {}) => {
-					assertCreatorStudioOwnership(pluginId, "hatch-pet planning")
-					return getHatchAgent().planSprite({ runId: String(payload?.runId || ""), userIntent: String(payload?.userIntent || ""), signal })
-				},
-				hatchPetEvaluate: async (pluginId, payload, { signal, actionEvaluatorRetry } = {}) => {
-					assertCreatorStudioOwnership(pluginId, "hatch-pet evaluation")
-					const dataDir = creatorDataDir(pluginId)
-					const board = payload?.board && typeof payload.board === "object" ? payload.board : {}
-					const boardPath = containedFile(dataDir, resolve(dataDir, String(board.relativePath || "")), "Creator review board")
-					return getHatchAgent().evaluateSprite({
-						runId: String(payload?.runId || ""), scope: String(payload?.scope || ""),
-						board: { path: boardPath, relativePath: String(board.relativePath || ""), sha256: String(board.sha256 || ""), regions: Array.isArray(board.regions) ? board.regions : [] },
-						qa: payload?.qa && typeof payload.qa === "object" ? payload.qa : {}, signal,
-						...(actionEvaluatorRetry && !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.())
-							? { actionEvaluatorRetry, finalPackageActionId: payload?.finalPackageActionId } : {}),
-					})
-				},
-			}
-			const pluginFacade = {
-				get: (id) => runtime.plugins?.get?.(id),
-				definition: (id) => runtime.plugins?.definition?.(id),
-				config: (id) => runtime.plugins?.config?.(id),
-				runtimeDirs: (id) => runtime.plugins?.runtimeDirs?.(id),
-				appendLog: (entry) => runtime.plugins?.appendLog?.(entry),
-				submitTriggerProposal: (pluginId, payload) => runtime.actions.submitProposal({ ...payload, sourcePluginId: pluginId }),
-				handleCommandCapability: (pluginId, capability, payload, options) => runtimeBridgeServer.handleCapability(pluginId, capability, payload, options),
-			}
-				runtimeBridgeServer = createPluginRuntimeServer({
-					shell,
-					plugins: pluginFacade,
-					settings: runtime.settings,
-					creator: creatorBridge,
-					creatorStudioRepairToken: deriveCreatorStudioRepairToken(runtime.sessionToken),
-				jobs: { insert: (input) => runtime.enqueueJob(input) },
-				logs: { appendPlugin: (entry) => runtime.plugins.appendLog(entry) },
-				network: {
-					fetch: (plugin, payload, { signal } = {}) => {
-						const manifest = plugin?.manifest ?? plugin
-						const { url, request } = normalizeNetworkRequest(manifest, payload)
-						return requestPluginNetwork({ manifest, url, request, signal })
-					},
-				},
+			const bridges = createPluginBridges({
+				runtime,
+				shell,
 				logger,
+				getHatchAgent,
+				usesCreatorVideoActionPipeline,
+				assertCreatorStudioOwnership,
+				resolveCreatorReferencePath,
 			})
-			const commandServer = createPluginCommandServer({
-				plugins: pluginFacade,
-				jobs: { insert: (input) => runtime.enqueueJob(input) },
-				openActionImageRetry: (scope) => getHatchAgent().openActionImageRetry(scope),
-				openActionEvaluatorRetry: (scope) => !usesCreatorVideoActionPipeline(runtime.ai.getVideoConfig?.()) ? getHatchAgent().openActionEvaluatorRetry(scope) : null,
-				processLedger,
-				logger,
-			})
-			runtime.commandServer = commandServer
+			runtime.commandServer = bridges.commandServer
+			runtime.closePluginBridges = bridges.closeBridges
 			return createInitializedPluginService({
 				db: runtime.db,
 				jobs: runtime.jobs,
 				logs: runtime.logs,
 				bridge: shell,
 				dialog: shell,
-				root: join(dirname(fileURLToPath(import.meta.url)), "../.."),
+				root: repoRoot,
 				userDataDir: runtime.userDataDir,
 				settings: runtime.settings,
 				mutationAuthority: settingsMutationAuthority,
 				logger,
-				emit: (name, payload) => eventHub.publish(name, payload),
-				runtimeBridgeServer,
-				commandServer,
-				processLedger,
+				emit: emitEvent,
+				runtimeBridgeServer: bridges.runtimeServer,
+				commandServer: bridges.commandServer,
+				processLedger: bridges.processLedger,
 			})
 		},
 	},
-	bind: () => new Promise((resolve, reject) => {
-		const onError = (error) => {
-			server.removeListener("listening", onListening)
-			reject(error)
-		}
-		const onListening = () => {
-			server.removeListener("error", onError)
-			resolve()
-		}
+	bind: () => new Promise((resolveBind, rejectBind) => {
+		const onError = (error) => { server.removeListener("listening", onListening); rejectBind(error) }
+		const onListening = () => { server.removeListener("error", onError); resolveBind() }
 		server.once("error", onError)
 		server.once("listening", onListening)
 		server.listen(requestedHttpPort, "127.0.0.1")
 	}),
 })
 
+const drainQueuedJobs = () => {
+	while (true) {
+		const next = runtime.queue.next()
+		if (!next) break
+		void runtime.runner.run(next).catch((error) => logger.error("恢复 Job 执行失败", { jobId: next.id, error: String(error) }))
+	}
+}
+
 if (!runtime.degraded && runtime.jobs) {
 	runtime.aiChat = createAiDomain({
-		settings: runtime.settings, secrets: runtime.secrets, mutationAuthority: settingsMutationAuthority,
+		settings: runtime.settings,
+		secrets: runtime.secrets,
+		mutationAuthority: settingsMutationAuthority,
 		mutationCoordinator: settingsMutationCoordinator,
 		repository: createConversationsRepository({ db: runtime.db }),
 		getActivePetPack: async () => (await aiHostRequest("context")).pack,
-		emit: (name, payload) => eventHub.publish(name, payload),
+		emit: emitEvent,
 		onSnapshot: (snapshot) => { if (!runtime.residentBackend) shell.send({ type: "ai.state", snapshot }) },
-		fetchImpl: globalThis.fetch, logger,
+		fetchImpl: globalThis.fetch,
+		logger,
 	})
-		runtime.ai = createAiService({
-			settings: {
-				read: () => runtimeSettingsStore.read(),
-				patch: (request, options) => settingsMutationAuthority.patch(request, options),
-			},
-			secrets: runtime.secrets,
-			fetchImpl: globalThis.fetch,
-			logger,
-			userDataDir: runtime.userDataDir,
-			mutationCoordinator: settingsMutationCoordinator,
-			emitSettingsChanged: (name, payload) => {
-				eventHub.publish(name, payload)
-				if (name === "settings.changed") shell.send({ type: "settings.changed", paths: payload.paths, version: payload.version })
-			},
-			applyModelConfig: runtime.residentBackend ? undefined : async ({ path: settingPath, capability, version, config }) => {
-				const modelKey = capability === "videoGeneration" || settingPath === "models.videoGeneration"
-					? "videoGeneration"
-					: "imageGeneration"
-				const reply = await shell.request({
-					type: "settings.apply.request",
-					paths: [settingPath],
-					version,
-					values: { models: { [modelKey]: config } },
-				})
-				if (reply?.body?.ok !== true) throw new ApiError("BACKEND_UNAVAILABLE", "Shell could not apply model provider settings")
-			},
-		})
-		runtime.queue = createQueue({
-			repo: runtime.jobs,
-			logger,
-			emit: (name, payload) => eventHub.publish(name, payload),
-			onJobTerminal: (job, meta) => {
-				if (meta?.reason === "queue-timeout" && job?.id) {
-					const expiredInput = privateInputs.get(job.id)
-					privateInputs.delete(job.id)
-					if (job.kind === "actions.import-frames" && typeof expiredInput?.selectionId === "string") {
-						void runtime.actions?.clearSelection?.({ selectionId: expiredInput.selectionId })?.catch?.(() => {})
-					}
+	runtime.ai = createAiService({
+		settings: {
+			read: () => runtimeSettingsStore.read(),
+			patch: (request, options) => settingsMutationAuthority.patch(request, options),
+		},
+		secrets: runtime.secrets,
+		fetchImpl: globalThis.fetch,
+		logger,
+		userDataDir: runtime.userDataDir,
+		mutationCoordinator: settingsMutationCoordinator,
+		emitSettingsChanged: emitSettingsEvent,
+		applyModelConfig: runtime.residentBackend ? undefined : async ({ path: settingPath, capability, version, config }) => {
+			const modelKey = capability === "videoGeneration" || settingPath === "models.videoGeneration" ? "videoGeneration" : "imageGeneration"
+			const reply = await shell.request({ type: "settings.apply.request", paths: [settingPath], version, values: { models: { [modelKey]: config } } })
+			if (reply?.body?.ok !== true) throw new ApiError("BACKEND_UNAVAILABLE", "Shell could not apply model provider settings")
+		},
+	})
+	runtime.queue = createQueue({
+		repo: runtime.jobs,
+		logger,
+		emit: emitEvent,
+		onJobTerminal: (job, meta) => {
+			if (meta?.reason === "queue-timeout" && job?.id) {
+				const expiredInput = privateInputs.get(job.id)
+				privateInputs.delete(job.id)
+				if (job.kind === "actions.import-frames" && typeof expiredInput?.selectionId === "string") {
+					void runtime.actions?.clearSelection?.({ selectionId: expiredInput.selectionId })?.catch?.(() => {})
 				}
-				if (job?.kind?.startsWith("creator.") || job?.kind?.startsWith("sprite.")) {
-					runtime.creator?.forgetJobInput?.(job.id)
-				}
-				if (job?.kind === "plugin.command") {
-					runtime.commandServer?.forgetInput?.(job.id)
-				}
-			},
-		})
-		runtime.creator = createCreatorDomain({
+			}
+			if (job?.kind?.startsWith("creator.") || job?.kind?.startsWith("sprite.")) runtime.creator?.forgetJobInput?.(job.id)
+			if (job?.kind === "plugin.command") runtime.commandServer?.forgetInput?.(job.id)
+		},
+	})
+	runtime.creator = createCreatorDomain({
 		db: runtime.db,
 		shell: runtime.residentBackend ? null : shell,
 		ai: runtime.ai,
@@ -779,20 +410,16 @@ if (!runtime.degraded && runtime.jobs) {
 		runPluginCommand: (command, payload, context = {}) => runtime.plugins?.runCreatorBackendCommand?.(command, payload, context),
 		creatorDataDir: (pluginId) => runtime.plugins?.runtimeDirs?.(pluginId)?.dataDir,
 		hatchPetAgent: getHatchAgent,
-		emit: (name, payload) => eventHub.publish(name, payload),
+		emit: emitEvent,
 		logger,
 	})
-		runtime.runner = createRunner({
+	runtime.runner = createRunner({
 		repo: runtime.jobs,
 		queue: runtime.queue,
 		logger,
-		emit: (name, payload) => eventHub.publish(name, payload),
+		emit: emitEvent,
 		tmpRoot: runtime.tmpDir ?? join(runtime.userDataDir, "backend", "tmp"),
-		takePrivateInput: (jobId) => {
-			const value = privateInputs.get(jobId)
-			privateInputs.delete(jobId)
-			return value
-		},
+		takePrivateInput: (jobId) => { const value = privateInputs.get(jobId); privateInputs.delete(jobId); return value },
 		forgetPrivateInput: (jobId) => {
 			privateInputs.delete(jobId)
 			runtime.creator?.forgetJobInput?.(jobId)
@@ -813,31 +440,17 @@ if (!runtime.degraded && runtime.jobs) {
 			"pet-pack.import": async ({ job, report, signal, finalize }) => runtime.petPacks.runImport({ ...job.input, signal, report, finalize }),
 			"pet-pack.export": async ({ job, report, signal, finalize }) => runtime.petPacks.runExport({ ...job.input, signal, report, finalize }),
 			"actions.import-frames": async ({ job, privateInput, report, signal, finalize }) => runtime.actions.runImportFrames({ ...(privateInput ?? job.input), signal, report, finalize }),
-			...createPluginJobHandlers({
-				db: runtime.db,
-				plugins: runtime.plugins,
-				logger,
-			}),
-				...createImageJobHandlers({ ai: runtime.ai }),
-				...createHatchJobHandlers({ shell, logger }),
-				...createCreatorJobHandlers({ creator: runtime.creator }),
-			},
+			...createPluginJobHandlers({ db: runtime.db, plugins: runtime.plugins, logger }),
+			...createImageJobHandlers({ ai: runtime.ai }),
+			...createHatchJobHandlers({ shell, logger }),
+			...createCreatorJobHandlers({ creator: runtime.creator }),
+		},
 	})
-	runtime.enqueueJob = createJobDispatcher({
-		queue: runtime.queue,
-		runner: runtime.runner,
-		publish: (name, payload) => eventHub.publish(name, payload),
-		logger,
-		privateInputs,
-	})
+	runtime.enqueueJob = createJobDispatcher({ queue: runtime.queue, runner: runtime.runner, publish: emitEvent, logger, privateInputs })
 	// Recovery already persisted queued jobs. Enqueue by id so the queue does
 	// not attempt to insert an existing SQLite row a second time.
 	for (const job of runtime.jobs.list({ status: "queued", limit: 1_000 }).slice().reverse()) runtime.queue.enqueue(job.id)
-	while (true) {
-		const next = runtime.queue.next()
-		if (!next) break
-		void runtime.runner.run(next).catch((error) => logger.error("恢复 Job 执行失败", { jobId: next.id, error: String(error) }))
-	}
+	drainQueuedJobs()
 } else {
 	runtime.enqueueJob = () => { throw new Error("Job service unavailable") }
 }
@@ -862,7 +475,6 @@ const pluginRouteFacade = new Proxy({}, {
 registerPluginRoutes(router, { plugins: pluginRouteFacade })
 
 const address = server.address()
-
 shell.send({
 	type: "ready",
 	port: address.port,
@@ -872,40 +484,22 @@ shell.send({
 	sessionToken: runtime.sessionToken,
 	startupMs: Date.now() - runtime.startedAt,
 })
+logger.info("backend ready", { port: address.port, pid: process.pid, startupMs: Date.now() - runtime.startedAt, routes: router.routes().length })
 
-logger.info("backend ready", {
-	port: address.port,
-	pid: process.pid,
-	startupMs: Date.now() - runtime.startedAt,
-	routes: router.routes().length,
-})
-
-shell.on("shutdown", () => {
-	void shutdown("shell-request", 0)
-})
-
+shell.on("shutdown", () => { void shutdown("shell-request", 0) })
 shell.on("pet.stateSnapshot", (envelope) => {
 	// ADR-003:PetService 留在主进程,后端只持有一份只读快照。
 	runtime.petState = envelope.body.state ?? null
 })
-
 shell.on("power.suspend", () => {
 	logger.info("收到 power.suspend")
 	runtime.queue?.pause?.()
 })
-
 shell.on("power.resume", () => {
 	logger.info("收到 power.resume")
 	runtime.queue?.resume?.()
-	if (!shuttingDown && runtime.queue && runtime.runner) {
-		while (true) {
-			const next = runtime.queue.next()
-			if (!next) break
-			void runtime.runner.run(next).catch((error) => logger.error("恢复 Job 执行失败", { jobId: next.id, error: String(error) }))
-		}
-	}
+	if (!shuttingDown && runtime.queue && runtime.runner) drainQueuedJobs()
 })
-
 // Host-normalized settings are persisted only across the private process
 // boundary. Renderer-originated HTTP PATCH requests cannot impersonate this.
 shell.on("settings.persist.request", (envelope) => {
@@ -919,18 +513,10 @@ shell.on("settings.persist.request", (envelope) => {
 			}
 			const mutation = settingsMutationAuthority.patch(request, { publish: false })
 			result = { version: mutation.version, ok: true, changedPaths: mutation.changedPaths }
-			if (mutation.changedPaths.length > 0) {
-				settingsMutationCoordinator.publish(EVENT_SETTINGS_CHANGED, { paths: mutation.changedPaths, version: mutation.version })
-			}
+			if (mutation.changedPaths.length > 0) settingsMutationCoordinator.publish(EVENT_SETTINGS_CHANGED, { paths: mutation.changedPaths, version: mutation.version })
 		} catch (error) {
 			const snapshot = runtime.settings.read()
-			result = {
-				version: snapshot.version,
-				ok: false,
-				changedPaths: [],
-				error: error?.message || String(error),
-				errorCode: error?.code || "INTERNAL",
-			}
+			result = { version: snapshot.version, ok: false, changedPaths: [], error: error?.message || String(error), errorCode: error?.code || "INTERNAL" }
 		}
 		shell.reply(envelope.id, { type: "settings.persist.result", ...result })
 	})
@@ -956,8 +542,9 @@ async function shutdown(reason, code) {
 	} catch (error) {
 		logger.error("插件日志关闭失败", { error: String(error) })
 	}
-	await runtime.plugins?.runtimeBridgeServer?.close?.()
-	await runtime.commandServer?.close?.()
+	await (runtime.closePluginBridges
+		? runtime.closePluginBridges()
+		: Promise.all([runtime.plugins?.runtimeBridgeServer?.close?.(), runtime.commandServer?.close?.()]))
 	try {
 		await runtime.service?.stop?.()
 	} catch (error) {
@@ -969,10 +556,7 @@ async function shutdown(reason, code) {
 		try {
 			await Promise.race([
 				Promise.resolve().then(() => runtime.aiChat.dispose()),
-				new Promise((resolve) => {
-					disposeTimer = setTimeout(resolve, 1_500)
-					disposeTimer.unref?.()
-				}),
+				new Promise((resolveDispose) => { disposeTimer = setTimeout(resolveDispose, 1_500); disposeTimer.unref?.() }),
 			])
 		} catch (error) {
 			logger.warn("AI chat dispose failed during shutdown", { error: String(error) })
@@ -981,7 +565,7 @@ async function shutdown(reason, code) {
 		}
 	}
 	runtime.queue?.stop?.()
-	await new Promise((resolve) => server.close(resolve))
+	await new Promise((resolveClose) => server.close(resolveClose))
 	if (runtime.db !== null) runtime.db.close()
 	shell.dispose()
 
@@ -991,12 +575,10 @@ async function shutdown(reason, code) {
 
 process.on("SIGTERM", () => void shutdown("SIGTERM", 0))
 process.on("SIGINT", () => void shutdown("SIGINT", 0))
-
 process.on("uncaughtException", (error) => {
 	logger.error("未捕获异常", { error: String(error), stack: error?.stack })
 	void shutdown("uncaughtException", EXIT_UNCAUGHT)
 })
-
 process.on("unhandledRejection", (reason) => {
 	// 不退进程:单个请求的 promise 崩了不该带走整个后端。
 	logger.error("未处理的 rejection", { reason: String(reason) })

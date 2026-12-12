@@ -5,8 +5,20 @@ const path = require('node:path')
 
 const read = (relativePath) => fs.readFileSync(path.resolve(__dirname, '../../', relativePath), 'utf8')
 
+function readCreatorPaneSurface() {
+  const creatorPaneDir = path.resolve(__dirname, '../../apps/control-center/src/panes/creator')
+  const parts = [read('apps/control-center/src/panes/CreatorPane.tsx')]
+  const childFiles = fs.readdirSync(creatorPaneDir)
+    .filter((fileName) => fileName.endsWith('.tsx'))
+    .sort()
+  for (const fileName of childFiles) {
+    parts.push(fs.readFileSync(path.join(creatorPaneDir, fileName), 'utf8'))
+  }
+  return parts.join('\n')
+}
+
 test('creator pane renders the mandatory canonical identity review contract', () => {
-  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const source = readCreatorPaneSurface()
   assert.match(source, /awaiting_identity_review/)
   assert.match(source, /canonical-candidates/)
   assert.match(source, /creator-identity-review/)
@@ -17,7 +29,7 @@ test('creator pane renders the mandatory canonical identity review contract', ()
 })
 
 test('creator pane renders recommended, warned, selected, and technically unusable paid identity assets with retry guidance', () => {
-  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const source = readCreatorPaneSurface()
   assert.match(source, /identity-generation-failed/)
   assert.match(source, /身份候选生成失败/)
   assert.match(source, /identityGenerationFailed\s*\?\s*\(progress\.failureReason/)
@@ -34,7 +46,7 @@ test('creator pane renders recommended, warned, selected, and technically unusab
 })
 
 test('creator pane offers an identity retry when planner failure occurred before quality-first state existed', () => {
-  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const source = readCreatorPaneSurface()
   assert.match(source, /creator-planning-failed/)
   assert.match(source, /progress\?\.runStatus === 'failed' && !progress\.qualityFirst/)
   assert.match(source, /creator-retry-planning/)
@@ -42,7 +54,7 @@ test('creator pane offers an identity retry when planner failure occurred before
 })
 
 test('creator pane treats quality as advice while reserving hard disablement for technical failures', () => {
-  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const source = readCreatorPaneSurface()
   const hook = read('apps/control-center/src/hooks/useCreatorPane.ts')
   assert.match(source, /未达推荐标准，但可以选择/)
   assert.match(source, /推荐使用/)
@@ -57,7 +69,7 @@ test('creator pane treats quality as advice while reserving hard disablement for
 })
 
 test('creator pane lets owners compare and select retained action candidates without retry generation', () => {
-  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const source = readCreatorPaneSurface()
   const hook = read('apps/control-center/src/hooks/useCreatorPane.ts')
   const contracts = read('packages/shared/src/openpet-contracts.ts')
   assert.match(source, /creator-action-candidate-review/)
@@ -71,7 +83,7 @@ test('creator pane lets owners compare and select retained action candidates wit
 })
 
 test('creator pane surfaces final package quality warnings after a human override', () => {
-  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const source = readCreatorPaneSurface()
   const contracts = read('packages/shared/src/openpet-contracts.ts')
   assert.match(source, /最终包未达推荐标准，但已保留给你复查/)
   assert.match(source, /packageReview/)
@@ -80,7 +92,7 @@ test('creator pane surfaces final package quality warnings after a human overrid
 })
 
 test('creator pane exposes bounded final-package repair progress and consumed-round state', () => {
-  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const source = readCreatorPaneSurface()
   const contracts = read('packages/shared/src/openpet-contracts.ts')
   assert.match(source, /最终包返修进行中/)
   assert.match(source, /最终包返修已完成/)
@@ -90,7 +102,7 @@ test('creator pane exposes bounded final-package repair progress and consumed-ro
 })
 
 test('creator pane exposes recovery bundle guidance for idle failure', () => {
-  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const source = readCreatorPaneSurface()
   assert.match(source, /recovery-required/)
   assert.match(source, /creator-export-recovery/)
   assert.match(source, /资产恢复包|恢复包/)
@@ -98,7 +110,7 @@ test('creator pane exposes recovery bundle guidance for idle failure', () => {
 })
 
 test('creator pane gives archived paid retry assets their own review surface', () => {
-  const source = read('apps/control-center/src/panes/CreatorPane.tsx')
+  const source = readCreatorPaneSurface()
   assert.match(source, /repair-archive/)
   assert.match(source, /creator-repair-assets/)
   assert.match(source, /历史重试资产|历史付费产物/)

@@ -787,3 +787,20 @@ test('packaged runtime raw evidence redacts local paths before archive write', (
   assert.match(archived, /\[redacted-local-url\]/)
   assert.match(archived, /\[redacted-secret\]/)
 })
+
+test('packaged runtime raw evidence preserves in-repo paths, strips out-of-repo Windows paths, and keeps backgroundImage quotes', () => {
+  const { writeJson } = require('../../apps/desktop/src/services/packaged-runtime-smoke-runner')
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-runtime-evidence-win-redaction-'))
+  const outputPath = path.join(tmpDir, 'evidence.json')
+
+  writeJson(outputPath, {
+    appPath: 'C:\\Users\\example\\secret\\OpenPet.exe',
+    screenshotPath: path.join(process.cwd(), 'docs', 'release-evidence', 'sample.png'),
+    backgroundImage: 'url("file:///Users/example/OpenPet/cat.png")'
+  })
+
+  const parsed = JSON.parse(fs.readFileSync(outputPath, 'utf8'))
+  assert.equal(parsed.appPath, 'OpenPet.exe')
+  assert.equal(parsed.screenshotPath, 'docs/release-evidence/sample.png')
+  assert.equal(parsed.backgroundImage, 'url("[redacted-local-url]")')
+})

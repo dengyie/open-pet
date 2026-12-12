@@ -461,3 +461,62 @@ test("version-mismatch retry does not forward the discarded child's exit", async
 	attemptExitHandlers[1](9)
 	assert.deepEqual(exits, [9])
 })
+
+test("uses extended timeout for long-running remote creator.request waiters and standard timeout for other requests", async () => {
+	const originalSetTimeout = globalThis.setTimeout
+	const scheduled = []
+	let onRemoteMessage = null
+	let handlerSend = null
+	const coordinator = createSidecarRuntimeCoordinator({
+		getRemoteBackend: () => ({ sshAlias: "gz-cvm", hostPort: 48_330 }),
+		connectRemoteBackend: async (options) => {
+			onRemoteMessage = options.onMessage
+			return {
+				child: { pid: 91, send() {}, kill() {} },
+				baseUrl: "http://127.0.0.1:48330/api/v1",
+				sessionToken: "active-session-token",
+				close: async () => {},
+			}
+		},
+		createMessageHandler: (options) => {
+			handlerSend = options.send
+			return { handle: async () => true }
+		},
+	})
+	await coordinator.start()
+	try {
+		globalThis.setTimeout = (fn, delay, ...args) => {
+			scheduled.push({ fn, delay })
+			return originalSetTimeout(fn, delay, ...args)
+		}
+		const longPromise = onRemoteMessage({
+			v: 1,
+			id: "creator-long-1",
+			at: Date.now(),
+			body: { type: "creator.request", operation: "generate-character", payload: {} },
+		})
+		assert.equal(scheduled.at(-1)?.delay, 43_560_000)
+		const expectedReply = {
+			v: 1,
+			id: "creator-long-1",
+			at: Date.now(),
+			body: { type: "creator.result", operation: "generate-character", ok: true, result: { ok: true } },
+		}
+		handlerSend(expectedReply)
+		assert.deepEqual(await longPromise, expectedReply)
+
+		const shortPromise = onRemoteMessage({
+			v: 1,
+			id: "creator-short-1",
+			at: Date.now(),
+			body: { type: "creator.request", operation: "get-state", payload: {} },
+		})
+		const shortEntry = scheduled.at(-1)
+		assert.equal(shortEntry?.delay, 65_000)
+		shortEntry.fn()
+		assert.equal(await shortPromise, undefined)
+	} finally {
+		globalThis.setTimeout = originalSetTimeout
+		await coordinator.stop()
+	}
+})

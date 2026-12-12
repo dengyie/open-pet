@@ -9,7 +9,7 @@
   },
   "environment": {
     "osRelease": "10.0.22000",
-    "machine": "DESKTOP-VST7EIE",
+    "machine": "win32-x64-local-host",
     "runner": "",
     "evidence": ""
   },
@@ -29,8 +29,8 @@
     ],
     "signed": false,
     "authenticodeStatus": "NotSigned",
-    "signatureEvidence": "SignerCertificate      : \r\nTimeStamperCertificate : \r\nStatus                 : NotSigned\r\nStatusMessage          : The file E:\\code\\open-pet\\release\\win-unpacked\\OpenPet.exe is not digitally signed. You cannot\r\n                          run this script on the current system. For more information about running scripts and setting\r\n                          execution policy, see about_Execution_Policies at https:/go.microsoft.com/fwlink/?LinkID=1351\r\n                         70\r\nPath                   : E:\\code\\open-pet\\release\\win-unpacked\\OpenPet.exe\r\nSignatureType          : None\r\nIsOSBinary             : False",
-    "authenticodeEvidence": "SignerCertificate      : \r\nTimeStamperCertificate : \r\nStatus                 : NotSigned\r\nStatusMessage          : The file E:\\code\\open-pet\\release\\win-unpacked\\OpenPet.exe is not digitally signed. You cannot\r\n                          run this script on the current system. For more information about running scripts and setting\r\n                          execution policy, see about_Execution_Policies at https:/go.microsoft.com/fwlink/?LinkID=1351\r\n                         70\r\nPath                   : E:\\code\\open-pet\\release\\win-unpacked\\OpenPet.exe\r\nSignatureType          : None\r\nIsOSBinary             : False"
+    "signatureEvidence": "SignerCertificate      : \r\nTimeStamperCertificate : \r\nStatus                 : NotSigned\r\nStatusMessage          : The file release\\win-unpacked\\OpenPet.exe is not digitally signed. You cannot\r\n                          run this script on the current system. For more information about running scripts and setting\r\n                          execution policy, see about_Execution_Policies at https:/go.microsoft.com/fwlink/?LinkID=1351\r\n                         70\r\nPath                   : release\\win-unpacked\\OpenPet.exe\r\nSignatureType          : None\r\nIsOSBinary             : False",
+    "authenticodeEvidence": "SignerCertificate      : \r\nTimeStamperCertificate : \r\nStatus                 : NotSigned\r\nStatusMessage          : The file release\\win-unpacked\\OpenPet.exe is not digitally signed. You cannot\r\n                          run this script on the current system. For more information about running scripts and setting\r\n                          execution policy, see about_Execution_Policies at https:/go.microsoft.com/fwlink/?LinkID=1351\r\n                         70\r\nPath                   : release\\win-unpacked\\OpenPet.exe\r\nSignatureType          : None\r\nIsOSBinary             : False"
   },
   "fixtures": {
     "builtInPacks": {
@@ -74,7 +74,7 @@
     {
       "id": "sprite-visible",
       "status": "pass",
-      "evidence": "Sprite visible 55x130; background=url(\"[redacted-local-url]); screenshot=docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime.png",
+      "evidence": "Sprite visible 55x130; background=url(\"[redacted-local-url]\"); screenshot=docs/release-evidence/packaged-runtime/2026-12-11T21-00-31-523Z-win32-x64/screenshots/packaged-runtime.png",
       "notes": "Renderer reported a visible sprite with a non-empty background image."
     },
     {

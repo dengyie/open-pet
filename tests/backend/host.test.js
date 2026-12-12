@@ -203,7 +203,7 @@ test('resident host keeps Backend online across desktop session end and persists
     providerKeysFile,
     residentBackend: true,
     sessionSecret: 'resident-host-secret',
-    sessionTtlMs: 15,
+    sessionTtlMs: 1000,
     startupTimeoutMs: 1000,
     fork: () => child,
     logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args), error: (...args) => logs.push(args) }
@@ -228,7 +228,13 @@ test('resident host keeps Backend online across desktop session end and persists
       }
     })
     assert.equal(attached.status, 200)
+    const { sessionToken } = JSON.parse(attached.body).data
+    assert.match(sessionToken, /^[a-f0-9]{64}$/)
+    assert.notEqual(sessionToken, 'resident-session-token-01234567890123456789')
     assert.equal(child.initEnvelope.body.providerKeys['ai.default'], 'server-provider-secret')
+
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${sessionToken}` } })).status, 200)
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: 'Bearer resident-session-token-01234567890123456789' } })).status, 401)
 
     child.emit('message', {
       v: 1,
@@ -269,11 +275,33 @@ test('resident host keeps Backend online across desktop session end and persists
 
     const detached = await call(address, '/__openpet/session/end', {
       method: 'POST',
-      headers: { authorization: 'Bearer resident-session-token-01234567890123456789' }
+      headers: { authorization: `Bearer ${sessionToken}` }
     })
     assert.equal(detached.status, 202)
     assert.equal(host.getState().status, 'ready')
+    assert.equal(host.getState().mode, 'resident')
     assert.equal(child.exitCode, null)
+
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${sessionToken}` } })).status, 401)
+    assert.equal((await call(address, '/__openpet/heartbeat', { method: 'POST', headers: { authorization: `Bearer ${sessionToken}` } })).status, 401)
+    assert.equal((await call(address, '/__openpet/shell', { method: 'POST', headers: { authorization: `Bearer ${sessionToken}` }, body: { v: 1, id: 'after-end', at: Date.now(), body: { type: 'power.suspend' } } })).status, 401)
+    assert.equal((await call(address, '/__openpet/session/end', { method: 'POST', headers: { authorization: `Bearer ${sessionToken}` } })).status, 401)
+
+    const reattached = await call(address, '/__openpet/session', {
+      method: 'POST',
+      headers: { authorization: 'Bearer resident-host-secret' },
+      body: {
+        bridgeToken: 'e'.repeat(64),
+        providerKeys: {},
+        localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 }
+      }
+    })
+    assert.equal(reattached.status, 200)
+    const { sessionToken: sessionToken2 } = JSON.parse(reattached.body).data
+    assert.match(sessionToken2, /^[a-f0-9]{64}$/)
+    assert.notEqual(sessionToken2, sessionToken)
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${sessionToken2}` } })).status, 200)
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${sessionToken}` } })).status, 401)
     assert.doesNotMatch(JSON.stringify(logs), /server-provider-secret|desktop-provider-secret|rotated-provider-secret/)
   } finally {
     await host.close()
@@ -359,6 +387,146 @@ test('resident host rejects POST /__openpet/session with 403 when sessionSecret 
     })
   } finally {
     if (previousEnvSecret !== undefined) process.env.OPENPET_HOST_SESSION_TOKEN = previousEnvSecret
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('resident host heartbeat timeout revokes desktopSessionToken without exiting child Backend', async () => {
+  const { createBackendHost } = await hostModule
+  const root = await mkdtemp(path.join(os.tmpdir(), 'openpet-resident-ttl-'))
+  const dataDir = path.join(root, 'data')
+  await mkdir(dataDir, { mode: 0o700 })
+  const upstream = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ ok: true }))
+  })
+  const upstreamAddress = await new Promise((resolve) => upstream.listen(0, '127.0.0.1', () => resolve(upstream.address())))
+  const child = new EventEmitter()
+  child.pid = 9236
+  child.exitCode = null
+  child.send = (envelope) => {
+    if (envelope.body.type === 'init') {
+      setImmediate(() => child.emit('message', {
+        v: 1,
+        id: 'resident-ready',
+        at: Date.now(),
+        body: { type: 'ready', port: upstreamAddress.port, apiVersion: 'v1', pid: child.pid, sessionToken: 'resident-ttl-child-token-0123456789', startupMs: 1 }
+      }))
+    }
+  }
+  child.kill = (signal) => {
+    child.exitCode = signal === 'SIGKILL' ? 137 : 0
+    setImmediate(() => child.emit('exit', child.exitCode, signal))
+  }
+  const host = createBackendHost({
+    port: 0,
+    bridgePort: 48_343,
+    backendPort: 48_344,
+    dataDir,
+    residentBackend: true,
+    sessionSecret: 'resident-ttl-secret',
+    sessionTtlMs: 25,
+    startupTimeoutMs: 1000,
+    fork: () => child,
+  })
+  try {
+    const address = await host.listen()
+    const attached = await call(address, '/__openpet/session', {
+      method: 'POST',
+      headers: { authorization: 'Bearer resident-ttl-secret' },
+      body: {
+        bridgeToken: 'f'.repeat(64),
+        providerKeys: {},
+        localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 }
+      }
+    })
+    assert.equal(attached.status, 200)
+    const { sessionToken } = JSON.parse(attached.body).data
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${sessionToken}` } })).status, 200)
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(child.exitCode, null)
+    assert.equal(host.getState().status, 'ready')
+    assert.equal(host.getState().mode, 'resident')
+    assert.equal((await call(address, '/api/v1/health', { headers: { authorization: `Bearer ${sessionToken}` } })).status, 401)
+    assert.equal((await call(address, '/__openpet/heartbeat', { method: 'POST', headers: { authorization: `Bearer ${sessionToken}` } })).status, 401)
+  } finally {
+    await host.close()
+    await new Promise((resolve) => upstream.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('unattached resident host replies bridge.error BACKEND_UNAVAILABLE without calling bridge fetch', async () => {
+  const { createBackendHost } = await hostModule
+  const root = await mkdtemp(path.join(os.tmpdir(), 'openpet-resident-unattached-bridge-'))
+  const dataDir = path.join(root, 'data')
+  await mkdir(dataDir, { mode: 0o700 })
+  const fetchCalls = []
+  const child = new EventEmitter()
+  child.pid = 9237
+  child.exitCode = null
+  child.sent = []
+  child.send = (envelope) => {
+    child.sent.push(envelope)
+    if (envelope.body.type === 'init') {
+      setImmediate(() => child.emit('message', {
+        v: 1,
+        id: 'resident-ready',
+        at: Date.now(),
+        body: { type: 'ready', port: 48_398, apiVersion: 'v1', pid: child.pid, sessionToken: 'resident-unattached-child-token-0123456789', startupMs: 1 }
+      }))
+    }
+  }
+  child.kill = (signal) => {
+    child.exitCode = signal === 'SIGKILL' ? 137 : 0
+    setImmediate(() => child.emit('exit', child.exitCode, signal))
+  }
+  const host = createBackendHost({
+    port: 0,
+    bridgePort: 48_345,
+    backendPort: 48_346,
+    dataDir,
+    residentBackend: true,
+    sessionSecret: 'resident-bridge-secret',
+    startupTimeoutMs: 1000,
+    fork: () => child,
+    fetchImpl: async (url) => {
+      fetchCalls.push(url)
+      throw new Error('bridge fetch should not be called while unattached')
+    },
+  })
+  try {
+    const address = await host.listen()
+    child.emit('message', {
+      v: 1,
+      id: 'unattached-req-1',
+      at: Date.now(),
+      body: { type: 'plugin.production.request', operation: 'secret.state' }
+    })
+    for (let attempt = 0; attempt < 30 && !child.sent.some((envelope) => envelope.id === 'unattached-req-1'); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const reply = child.sent.find((envelope) => envelope.id === 'unattached-req-1')
+    assert.deepEqual(reply?.body, {
+      type: 'bridge.error',
+      code: 'BACKEND_UNAVAILABLE',
+      message: 'desktop Shell bridge is unavailable'
+    })
+    assert.deepEqual(fetchCalls, [])
+
+    const attached = await call(address, '/__openpet/session', {
+      method: 'POST',
+      headers: { authorization: 'Bearer resident-bridge-secret' },
+      body: {
+        bridgeToken: '1'.repeat(64),
+        providerKeys: {},
+        localHttpConfig: { enabled: false, host: '127.0.0.1', port: 0 }
+      }
+    })
+    assert.equal(attached.status, 200)
+  } finally {
     await host.close()
     await rm(root, { recursive: true, force: true })
   }

@@ -234,7 +234,7 @@ test('desktop picker report CLI accepts an explicit target architecture for cros
   assert.equal(options.platform, 'win32')
   assert.equal(options.arch, 'x64')
   assert.equal(options.allowAnyPlatform, true)
-  assert.throws(() => parseArgs(['--arch', 'mips64']), /--arch must be arm64, x64, or ia32/)
+  assert.throws(() => parseArgs(['--platform', 'win32', '--arch', 'mips64']), /--arch must be arm64, x64, or ia32/)
 })
 
 test('createDesktopPickerSmokeReport rejects unsupported platforms', () => {
