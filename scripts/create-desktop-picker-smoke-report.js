@@ -11,7 +11,7 @@ const DEFAULT_OUTPUT_PATH = path.join(DEFAULT_RELEASE_DIR, 'desktop-picker-smoke
 const DEFAULT_RELEASE_DIR_LABEL = 'release'
 
 const defaultExecFile = (file, args, options = {}) => {
-  const result = spawnSync(file, args, { ...options, encoding: options.encoding || 'utf-8' })
+  const result = spawnSync(file, args, { windowsHide: true, ...options, encoding: options.encoding || 'utf-8' })
   if (result.error || result.status !== 0) {
     const error = result.error || new Error(`Command exited with status ${result.status}`)
     error.stdout = result.stdout
@@ -196,7 +196,7 @@ const getSignatureEvidence = ({ releaseDir, platform, artifact, execFile = defau
       const status = parseMacSignatureStatus(evidence) || 'Unknown'
       return { signed: status === 'Valid', signatureStatus: status, signatureEvidence: evidence }
     } catch (err) {
-      const evidence = sanitizeCommandEvidence({ stdout: err.stdout, stderr: err.stderr }, releaseDir) || sanitizeCommandEvidence(String(err.message || err), releaseDir)
+      const evidence = sanitizeCommandEvidence({ stdout: err.stdout, stderr: err.stderr }, releaseDir).trim() || sanitizeCommandEvidence(String(err.message || err), releaseDir).trim()
       const status = parseMacSignatureStatus(evidence) || 'Unknown'
       return { signed: status === 'Valid', signatureStatus: status, signatureEvidence: evidence }
     }
@@ -217,7 +217,7 @@ const getSignatureEvidence = ({ releaseDir, platform, artifact, execFile = defau
       const status = parseAuthenticodeStatus(evidence) || 'Unknown'
       return { signed: status.toLowerCase() === 'valid', authenticodeStatus: status, signatureEvidence: evidence, authenticodeEvidence: evidence }
     } catch (err) {
-      const evidence = sanitizeCommandEvidence({ stdout: err.stdout, stderr: err.stderr }, releaseDir) || sanitizeCommandEvidence(`Get-AuthenticodeSignature failed: ${err.message || err}`, releaseDir)
+      const evidence = sanitizeCommandEvidence({ stdout: err.stdout, stderr: err.stderr }, releaseDir).trim() || sanitizeCommandEvidence(`Get-AuthenticodeSignature failed: ${err.message || err}`, releaseDir).trim()
       return { signed: false, authenticodeStatus: 'Unknown', signatureEvidence: evidence, authenticodeEvidence: evidence }
     }
   }

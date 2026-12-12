@@ -30,7 +30,7 @@
         "visible": true,
         "width": 130,
         "height": 87,
-        "backgroundImage": "url(\"[redacted-local-url])"
+        "backgroundImage": "url(\"[redacted-local-url]\")"
       },
       "legacyInlineBubble": {
         "present": true,

@@ -26,7 +26,14 @@ const safeEvidencePath = (value) => {
   if (!raw) return ''
   if (/^file:\/\//i.test(raw)) return '[redacted-local-url]'
   const normalized = raw.replace(/\\/g, '/')
-  if (/^[A-Za-z]:\//.test(normalized)) return path.posix.basename(normalized) || '[redacted-path]'
+  const cwdNormalized = process.cwd().replace(/\\/g, '/').replace(/\/+$/, '')
+  if (/^[A-Za-z]:\//.test(normalized)) {
+    const sameDrivePrefix = process.platform === 'win32'
+      ? normalized.toLowerCase().startsWith(`${cwdNormalized.toLowerCase()}/`)
+      : normalized.startsWith(`${cwdNormalized}/`)
+    if (sameDrivePrefix) return normalized.slice(cwdNormalized.length + 1)
+    return path.posix.basename(normalized) || '[redacted-path]'
+  }
   const absolute = path.resolve(raw)
   const relative = path.relative(process.cwd(), absolute).split(path.sep).join('/')
   if (relative && relative !== '..' && !relative.startsWith('../') && !/^[A-Za-z]:\//.test(relative)) return relative

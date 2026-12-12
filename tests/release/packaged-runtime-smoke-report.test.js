@@ -233,7 +233,7 @@ test('packaged runtime report CLI accepts an explicit target architecture for cr
   assert.equal(options.platform, 'win32')
   assert.equal(options.arch, 'x64')
   assert.equal(options.allowAnyPlatform, true)
-  assert.throws(() => parseArgs(['--arch', 'mips64']), /--arch must be arm64, x64, or ia32/)
+  assert.throws(() => parseArgs(['--platform', 'win32', '--arch', 'mips64']), /--arch must be arm64, x64, or ia32/)
 })
 
 test('packaged runtime readiness can explicitly require source identity', () => {
@@ -277,4 +277,48 @@ test('createPackagedRuntimeSmokeReport rejects unsupported platforms', () => {
     () => createPackagedRuntimeSmokeReport({ platform: 'linux', allowAnyPlatform: true }),
     /only support darwin and win32/
   )
+})
+
+test('signature evidence falls back to err.message when error stderr is whitespace-only', () => {
+  const releaseDir = createReleaseDir()
+  const darwinReport = createPackagedRuntimeSmokeReport({
+    releaseDir,
+    platform: 'darwin',
+    arch: 'arm64',
+    allowAnyPlatform: true,
+    execFile: () => {
+      const error = new Error(`codesign failed for ${releaseDir}/mac-arm64/OpenPet.app`)
+      error.stdout = ''
+      error.stderr = '   \n\t  '
+      throw error
+    }
+  })
+
+  assert.equal(darwinReport.artifact.signed, false)
+  assert.equal(darwinReport.artifact.signatureStatus, 'Unknown')
+  assert.equal(darwinReport.artifact.signatureEvidence, 'codesign failed for release/mac-arm64/OpenPet.app')
+
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' })
+  try {
+    const winReport = createPackagedRuntimeSmokeReport({
+      releaseDir,
+      platform: 'win32',
+      arch: 'x64',
+      allowAnyPlatform: true,
+      execFile: () => {
+        const error = new Error('powershell invocation failed')
+        error.stdout = '   '
+        error.stderr = '\r\n  '
+        throw error
+      }
+    })
+
+    assert.equal(winReport.artifact.signed, false)
+    assert.equal(winReport.artifact.authenticodeStatus, 'Unknown')
+    assert.equal(winReport.artifact.signatureEvidence, 'Get-AuthenticodeSignature failed: powershell invocation failed')
+    assert.equal(winReport.artifact.authenticodeEvidence, 'Get-AuthenticodeSignature failed: powershell invocation failed')
+  } finally {
+    Object.defineProperty(process, 'platform', originalPlatform)
+  }
 })

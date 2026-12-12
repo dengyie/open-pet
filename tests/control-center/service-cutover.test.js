@@ -78,3 +78,18 @@ test("MCP revoke service operation has no legacy preload or registrar reachabili
 	assert.match(pane, /serviceHttpApi as api/)
 })
 
+test("Service log read/export/clear operations have no legacy preload, channel, or registrar reachability", () => {
+	const preload = read("apps/desktop/control-center-preload.js")
+	const channelsTs = read("apps/desktop/src/shared/ipc-channels.ts")
+	const channelsJs = read("apps/desktop/src/shared/ipc-channels.js")
+	const registrar = read("apps/desktop/src/ipc/register-service-ipc.js")
+	const apiSource = read("apps/control-center/src/features/service/api.ts")
+	assert.doesNotMatch(preload, /SERVICE_GET_LOGS|SERVICE_EXPORT_LOGS|SERVICE_CLEAR_LOGS|(getServiceLogs|exportServiceLogs|clearServiceLogs).*ipcRenderer/)
+	assert.doesNotMatch(channelsTs, /SERVICE_GET_LOGS|SERVICE_EXPORT_LOGS|SERVICE_CLEAR_LOGS/)
+	assert.doesNotMatch(channelsJs, /SERVICE_GET_LOGS|SERVICE_EXPORT_LOGS|SERVICE_CLEAR_LOGS/)
+	assert.doesNotMatch(registrar, /SERVICE_GET_LOGS|SERVICE_EXPORT_LOGS|SERVICE_CLEAR_LOGS/)
+	assert.match(apiSource, /getServiceLogs:[\s\S]*?useDemoApi\(\)\s*\?\s*controlCenterAPI\.getServiceLogs/)
+	assert.match(apiSource, /clearServiceLogs:[\s\S]*?useDemoApi\(\)\s*\?\s*controlCenterAPI\.clearServiceLogs/)
+	assert.match(apiSource, /exportServiceLogs:[\s\S]*?useDemoApi\(\)\s*\?\s*controlCenterAPI\.exportServiceLogs/)
+})
+

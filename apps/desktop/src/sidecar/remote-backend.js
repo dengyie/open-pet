@@ -133,6 +133,15 @@ async function connectRemoteBackend({
 			finish({ error })
 		})
 	})
+	const stopSsh = async () => {
+		if (exited) return
+		try { ssh.kill("SIGTERM") } catch {}
+		const stopped = await waitForExit(exitPromise, 2_000)
+		if (!stopped && !exited) {
+			try { ssh.kill("SIGKILL") } catch {}
+			await waitForExit(exitPromise, 1_000)
+		}
+	}
 	const startedAt = Date.now()
 	try {
 		let healthy = false
@@ -212,19 +221,12 @@ async function connectRemoteBackend({
 				try {
 					await fetchJson(fetchImpl, `http://127.0.0.1:${localPort}/__openpet/session/end`, { method: "POST", headers: { authorization: `Bearer ${data.sessionToken}` } }, 2_000)
 				} catch {}
-				if (!exited) {
-					try { ssh.kill("SIGTERM") } catch {}
-					const stopped = await waitForExit(exitPromise, 2_000)
-					if (!stopped) {
-						try { ssh.kill("SIGKILL") } catch {}
-						await waitForExit(exitPromise, 1_000)
-					}
-				}
+				await stopSsh()
 				await closeBridge()
 			},
 		}
 	} catch (error) {
-		try { ssh.kill("SIGTERM") } catch {}
+		await stopSsh()
 		await closeBridge()
 		throw error
 	}

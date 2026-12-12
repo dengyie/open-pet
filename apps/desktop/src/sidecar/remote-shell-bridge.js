@@ -67,6 +67,8 @@ function createRemoteShellBridge({ token, handler, host = "127.0.0.1", port = 0,
 		listen() {
 			if (server) return Promise.reject(new Error("remote Shell bridge already listening"))
 			server = createServer((request, response) => { void handle(request, response) })
+			server.requestTimeout = 0
+			server.headersTimeout = 75_000
 			return new Promise((resolve, reject) => {
 				server.once("error", reject)
 				server.listen(port, host, () => {

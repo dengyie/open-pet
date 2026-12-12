@@ -87,15 +87,6 @@ const registerServiceIpc = ({
     : createServiceStatus(petService.getSettings().localHttp, localHttpService.getStatus())
 
   ipcMainService.handle(IPC.SERVICE_GET_STATUS, getServiceStatusView)
-  ipcMainService.handle(IPC.SERVICE_GET_LOGS, (_event, filters) => sidecarConfigured
-    ? requestSidecar(`/service/logs?${new URLSearchParams(filters || {})}`)
-    : localHttpService.getLogPage(filters))
-  ipcMainService.handle(IPC.SERVICE_EXPORT_LOGS, (_event, filters) => sidecarConfigured
-    ? requestSidecar(`/service/logs?operation=export&${new URLSearchParams(filters || {})}`)
-    : localHttpService.exportLogs(filters))
-  ipcMainService.handle(IPC.SERVICE_CLEAR_LOGS, () => sidecarConfigured
-    ? requestSidecar('/service/logs', 'DELETE')
-    : localHttpService.clearLogs())
 
   const saveLocalHttpSettings = (nextConfig) => (
     typeof petService.updateSettings === 'function'

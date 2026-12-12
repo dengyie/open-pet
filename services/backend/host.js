@@ -1,302 +1,53 @@
-import { fork as nodeFork } from "node:child_process"
 import { createServer } from "node:http"
-import { chmod, mkdir, realpath, readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
-import { existsSync } from "node:fs"
-import { randomBytes, timingSafeEqual } from "node:crypto"
-import { extname, isAbsolute, join, resolve, relative, sep } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { mkdir, realpath } from "node:fs/promises"
+import { randomBytes } from "node:crypto"
+import { resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import { backendToShellEnvelopeSchema, shellToBackendEnvelopeSchema } from "@openpet/contracts"
+import {
+	BRIDGE_VERSION,
+	DEFAULT_BACKEND_PORT,
+	DEFAULT_BRIDGE_PORT,
+	DEFAULT_PORT,
+	MAX_REQUEST_BYTES,
+	MAX_SESSION_BYTES,
+	REQUEST_TYPES,
+	handleWebLogin,
+	isWebProxyRouteAllowed,
+	proxyHttpRequest,
+	readBearer,
+	readJson,
+	safeEqual,
+	sendJson,
+	serveStaticAsset,
+	shellRequestTimeoutMs,
+	stopChildProcess,
+	tokenMatches,
+	validateHostOptions,
+	validateInit,
+} from "./host/http-utils.js"
+import { createResidentProviderKeyStore } from "./host/provider-keys.js"
 
-const BRIDGE_VERSION = 1
-const DEFAULT_BIND_HOST = "127.0.0.1"
-const DEFAULT_PORT = 48_330
-const DEFAULT_BRIDGE_PORT = 48_331
-const DEFAULT_BACKEND_PORT = 48_332
-const DEFAULT_STARTUP_TIMEOUT_MS = 20_000
-const DEFAULT_SESSION_TTL_MS = 30_000
-const DEFAULT_WEB_TOKEN_TTL_MS = 4 * 60 * 60 * 1_000
-const DEFAULT_PROVIDER_KEYS_FILE = ""
-const CREATOR_EXECUTION_TIMEOUT_MS = 43_560_000
-const MAX_REQUEST_BYTES = 2 * 1024 * 1024
-const MAX_SESSION_BYTES = 1024 * 1024
-const MAX_WEB_LOGIN_BYTES = 16 * 1024
-const DEFAULT_MAX_WEB_LOGIN_FAILURES = 10
-const DEFAULT_WEB_LOGIN_FAILURE_WINDOW_MS = 60_000
-const HOP_BY_HOP_HEADERS = new Set([
-	"connection",
-	"keep-alive",
-	"transfer-encoding",
-	"proxy-authenticate",
-	"proxy-authorization",
-	"te",
-	"trailers",
-	"upgrade",
-])
-const REQUEST_TYPES = new Set([
-	"pet.command.request", "plugin.production.request", "dialog.request",
-	"settings.apply.request", "settings.command.request", "secrets.persist.request",
-	"catalog.request", "pet-packs.request", "ai.talk.request", "ai.host.request", "actions.request", "creator.request",
-])
-const shellRequestTimeoutMs = (body, fallback = 65_000) => (
-	body?.type === "creator.request" && new Set(["generate-character", "generate-action", "run-workflow", "retry-action", "retry-identity", "accept-identity", "accept-action-candidate"]).has(body.operation)
-		? CREATOR_EXECUTION_TIMEOUT_MS
-		: fallback
-)
-
-function safeEqual(left, right) {
-	if (typeof left !== "string" || typeof right !== "string") return false
-	const a = Buffer.from(left)
-	const b = Buffer.from(right)
-	return a.length === b.length && timingSafeEqual(a, b)
-}
-
-function readBearer(request) {
-	const value = request.headers.authorization
-	return typeof value === "string" && value.startsWith("Bearer ") ? value.slice(7) : ""
-}
-
-function sendJson(response, status, value) {
-	const body = JSON.stringify(value)
-	response.writeHead(status, {
-		"content-type": "application/json; charset=utf-8",
-		"content-length": Buffer.byteLength(body),
-		"cache-control": "no-store",
-		"x-content-type-options": "nosniff",
-	})
-	response.end(body)
-}
-
-function contentType(filePath) {
-	return {
-		".html": "text/html; charset=utf-8",
-		".css": "text/css; charset=utf-8",
-		".js": "text/javascript; charset=utf-8",
-		".json": "application/json; charset=utf-8",
-		".svg": "image/svg+xml",
-		".png": "image/png",
-		".jpg": "image/jpeg",
-		".jpeg": "image/jpeg",
-		".webp": "image/webp",
-		".ico": "image/x-icon",
-	}[extname(filePath).toLowerCase()] || "application/octet-stream"
-}
-
-const WINDOWS_RENAME_RETRYABLE_CODES = new Set(["EPERM", "EACCES", "EBUSY"])
-
-function isPathWithin(rootPath, candidatePath) {
-	const rel = relative(rootPath, candidatePath)
-	if (rel === "") return true
-	if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
-	if (process.platform === "win32") {
-		const left = rootPath.toLowerCase()
-		const right = candidatePath.toLowerCase()
-		return right === left || right.startsWith(`${left}${sep}`)
+function isAuthorizedDesktopSession(active, bearer) {
+	if (!active || !bearer) return false
+	if (active.resident) {
+		return Boolean(active.desktopAttached && active.desktopSessionToken && safeEqual(bearer, active.desktopSessionToken))
 	}
-	return candidatePath === rootPath || candidatePath.startsWith(`${rootPath}${sep}`)
-}
-
-function tokenMatches(expected, actual) {
-	if (typeof expected !== "string" || typeof actual !== "string") return false
-	const expectedBuf = Buffer.from(expected, "utf8")
-	const actualBuf = Buffer.from(actual, "utf8")
-	return expectedBuf.length > 0 && expectedBuf.length === actualBuf.length && timingSafeEqual(expectedBuf, actualBuf)
-}
-
-async function renameWithWindowsRetry(sourcePath, targetPath) {
-	for (let attempt = 0; ; attempt += 1) {
-		try {
-			await rename(sourcePath, targetPath)
-			return
-		} catch (error) {
-			if (process.platform !== "win32" || attempt >= 4 || !WINDOWS_RENAME_RETRYABLE_CODES.has(error?.code)) {
-				throw error
-			}
-			await new Promise((resolveWait) => setTimeout(resolveWait, 15 * (attempt + 1)))
-		}
-	}
-}
-
-function safeStaticPath(root, pathname) {
-	let decoded
-	try { decoded = decodeURIComponent(pathname) } catch { return null }
-	const requested = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "")
-	if (!requested || requested.split("/").includes("..") || requested.includes("\\") || requested.includes("\0")) return null
-	const rootPath = resolve(root)
-	const candidate = resolve(rootPath, requested)
-	if (!isPathWithin(rootPath, candidate)) return null
-	return candidate
-}
-
-function isWebProxyRouteAllowed(method, pathname) {
-	const requestMethod = String(method || "GET").toUpperCase()
-	let decodedPathname
-	try { decodedPathname = decodeURIComponent(pathname) } catch { return false }
-	if (requestMethod === "GET" && new Set([
-		"/api/v1/health",
-		"/api/v1/ai/images/preview",
-		"/api/v1/creator/state",
-		"/api/v1/creator/last-run",
-		"/api/v1/creator/assets/preview",
-	]).has(decodedPathname)) return true
-	if (requestMethod === "GET" && /^\/api\/v1\/jobs\/[A-Za-z0-9._:-]{1,256}$/.test(decodedPathname)) return true
-	if (requestMethod === "POST" && new Set([
-		"/api/v1/ai/images/web-generate",
-		"/api/v1/creator/characters/generate",
-		"/api/v1/creator/export",
-	]).has(decodedPathname)) return true
-	return requestMethod === "POST" && /^\/api\/v1\/creator\/runs\/[A-Za-z0-9_-]{1,128}\/(?:retry-action|retry-identity|accept-identity|accept-action-candidate|import-actions)$/.test(decodedPathname)
-}
-
-async function readRequestBuffer(request, limit) {
-	const chunks = []
-	let size = 0
-	for await (const chunk of request) {
-		size += chunk.length
-		if (size > limit) {
-			const error = new Error("request body too large")
-			error.statusCode = 413
-			throw error
-		}
-		chunks.push(chunk)
-	}
-	return Buffer.concat(chunks)
-}
-
-async function readJson(request, limit) {
-	const buffer = await readRequestBuffer(request, limit)
-	try {
-		return JSON.parse(buffer.toString("utf8"))
-	} catch {
-		const error = new Error("request body must be valid JSON")
-		error.statusCode = 400
-		throw error
-	}
-}
-
-function isAllowedSameOrigin(request) {
-	if (String(request.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") return false
-	const origin = request.headers.origin
-	if (origin === undefined) return true
-	const host = typeof request.headers.host === "string" ? request.headers.host.trim().toLowerCase() : ""
-	if (!host || typeof origin !== "string") return false
-	const normalizedOrigin = origin.trim().toLowerCase()
-	return normalizedOrigin === `http://${host}` || normalizedOrigin === `https://${host}`
-}
-
-function validateHostOptions(options) {
-	const bindHost = options.bindHost ?? DEFAULT_BIND_HOST
-	const port = options.port ?? DEFAULT_PORT
-	const bridgePort = options.bridgePort ?? DEFAULT_BRIDGE_PORT
-	const backendPort = options.backendPort ?? DEFAULT_BACKEND_PORT
-	const dataDir = resolve(options.dataDir ?? "/var/lib/openpet")
-	const entry = resolve(options.entry ?? fileURLToPath(new URL("./index.js", import.meta.url)))
-	const webRoot = resolve(options.webRoot ?? join(options.rootDir ?? join(entry, "..", "..", ".."), "dist", "web-control"))
-	const webPasswordFile = options.webPasswordFile ? resolve(options.webPasswordFile) : ""
-	const providerKeysFile = options.providerKeysFile ? resolve(options.providerKeysFile) : DEFAULT_PROVIDER_KEYS_FILE
-	if (bindHost !== DEFAULT_BIND_HOST) throw new TypeError("remote Backend host must bind to 127.0.0.1")
-	for (const [name, value] of [["port", port], ["bridgePort", bridgePort], ["backendPort", backendPort]]) {
-		const minimum = name === "port" ? 0 : 1
-		if (!Number.isInteger(value) || value < minimum || value > 65_535) throw new TypeError(`${name} must be a valid TCP port`)
-	}
-	if (new Set([port, bridgePort, backendPort]).size !== 3) throw new TypeError("host, reverse bridge, and child Backend ports must be different")
-	return {
-		bindHost,
-		port,
-		bridgePort,
-		backendPort,
-		dataDir,
-		entry,
-		rootDir: resolve(options.rootDir ?? join(entry, "..", "..", "..")),
-		startupTimeoutMs: options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
-		sessionTtlMs: options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS,
-		bridgeRequestTimeoutMs: options.bridgeRequestTimeoutMs ?? 65_000,
-		webRoot,
-		webPasswordFile,
-		webPassword: typeof options.webPassword === "string" ? options.webPassword : "",
-		webTokenTtlMs: options.webTokenTtlMs ?? DEFAULT_WEB_TOKEN_TTL_MS,
-		maxWebLoginFailures: Number.isInteger(options.maxWebLoginFailures) && options.maxWebLoginFailures > 0 ? options.maxWebLoginFailures : DEFAULT_MAX_WEB_LOGIN_FAILURES,
-		webLoginFailureWindowMs: Number.isInteger(options.webLoginFailureWindowMs) && options.webLoginFailureWindowMs > 0 ? options.webLoginFailureWindowMs : DEFAULT_WEB_LOGIN_FAILURE_WINDOW_MS,
-		sessionSecret: typeof options.sessionSecret === "string" ? options.sessionSecret : (process.env.OPENPET_HOST_SESSION_TOKEN ?? ""),
-		residentBackend: options.residentBackend === true,
-		allowUnauthenticatedSession: options.allowUnauthenticatedSession === true,
-		providerKeysFile,
-		fork: options.fork ?? nodeFork,
-		fetchImpl: options.fetchImpl ?? globalThis.fetch,
-		logger: options.logger ?? null,
-	}
+	return Boolean(active.ready?.sessionToken && safeEqual(bearer, active.ready.sessionToken))
 }
 
 export function createBackendHost(options = {}) {
 	const config = validateHostOptions(options)
 	if (typeof config.fetchImpl !== "function") throw new TypeError("host requires fetch")
+	const { readResidentProviderKeys, persistResidentProviderKey } = createResidentProviderKeyStore({
+		providerKeysFile: config.providerKeysFile,
+	})
 	let server = null
 	let session = null
 	let closing = false
 	let idleTimer = null
 	const webTokens = new Map()
 	const webLoginFailures = []
-	let providerWriteQueue = Promise.resolve()
-
-	function pruneWebLoginFailures(nowMs = Date.now()) {
-		const cutoff = nowMs - config.webLoginFailureWindowMs
-		while (webLoginFailures.length > 0 && webLoginFailures[0] <= cutoff) {
-			webLoginFailures.shift()
-		}
-	}
-
-	async function readResidentProviderKeys() {
-		if (!config.providerKeysFile) return {}
-		if (!existsSync(config.providerKeysFile)) return {}
-		const metadata = await stat(config.providerKeysFile)
-		// Windows stat/chmod do not expose POSIX mode bits (mode always reports 0666),
-		// so the 0600 check is POSIX-only; ACL enforcement on Windows stays with the directory.
-		if (process.platform !== "win32" && (metadata.mode & 0o077) !== 0) throw new Error("provider key file permissions must be 0600")
-		if (typeof process.getuid === "function" && metadata.uid !== process.getuid()) throw new Error("provider key file owner is invalid")
-		let parsed
-		try { parsed = JSON.parse(await readFile(config.providerKeysFile, "utf8")) } catch { throw new Error("provider key file is invalid JSON") }
-		const error = validateProviderKeys(parsed)
-		if (error) throw new Error(error)
-		return structuredClone(parsed)
-	}
-
-	function validateProviderKeys(value) {
-		if (!value || typeof value !== "object" || Array.isArray(value)) return "provider key file must contain an object"
-		if (Object.keys(value).length > 100) return "too many provider keys"
-		for (const [id, secret] of Object.entries(value)) {
-			if (!id || id.length > 160 || typeof secret !== "string" || !secret.trim() || secret.length > 8192) return "invalid provider key entry"
-		}
-		return null
-	}
-
-	async function persistResidentProviderKeyNow(providerId, value) {
-		if (!config.providerKeysFile) throw new Error("resident provider key file is not configured")
-		const current = await readResidentProviderKeys()
-		if (value === null) delete current[providerId]
-		else current[providerId] = value
-		const error = validateProviderKeys(current)
-		if (error) throw new Error(error)
-		const directory = resolve(config.providerKeysFile, "..")
-		await mkdir(directory, { recursive: true, mode: 0o700 })
-		const temporary = `${config.providerKeysFile}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`
-		try {
-			await writeFile(temporary, JSON.stringify(current) + "\n", { mode: 0o600, flag: "wx" })
-			await chmod(temporary, 0o600)
-			await renameWithWindowsRetry(temporary, config.providerKeysFile)
-		} finally {
-			if (existsSync(temporary)) {
-				try { await unlink(temporary) } catch {}
-			}
-		}
-	}
-
-	function persistResidentProviderKey(providerId, value) {
-		const operation = providerWriteQueue.then(
-			() => persistResidentProviderKeyNow(providerId, value),
-			() => persistResidentProviderKeyNow(providerId, value),
-		)
-		providerWriteQueue = operation.catch(() => undefined)
-		return operation
-	}
 
 	function log(level, message, fields = {}) {
 		try {
@@ -339,48 +90,23 @@ export function createBackendHost(options = {}) {
 		}
 	}
 
-	function stopChild(child, graceMs = 5_000) {
-		if (!child || child.exitCode !== null) return Promise.resolve()
-		return new Promise((resolveStop) => {
-			let sigtermTimer = null
-			const timer = setTimeout(() => {
-				try { child.kill("SIGKILL") } catch {}
-			}, graceMs)
-			timer.unref?.()
-			child.once("exit", () => {
-				clearTimeout(timer)
-				clearTimeout(sigtermTimer)
-				resolveStop()
-			})
-			// Deliver the graceful-shutdown envelope first and give the child a
-			// moment to run its drain path; SIGTERM arrives only as the next step.
-			// On Windows child.kill("SIGTERM") is TerminateProcess and would kill
-			// the child before the queued envelope is ever processed.
-			try {
-				child.send?.({ v: BRIDGE_VERSION, id: `host-shutdown-${Date.now()}`, at: Date.now(), body: { type: "shutdown" } })
-			} catch {}
-			sigtermTimer = setTimeout(() => {
-				try { child.kill?.("SIGTERM") } catch {}
-			}, 250)
-			sigtermTimer.unref?.()
-		})
-	}
-
 	async function endSession(active = session, reason = "client-request") {
 		if (!active || active !== session || active.closing) return
 		active.closing = true
+		active.desktopSessionToken = ""
 		clearTimeout(idleTimer)
 		failPending(active, "remote Backend session ended")
 		session = null
 		webTokens.clear()
-		await stopChild(active.child)
+		await stopChildProcess(active.child)
 		log("info", "remote Backend session stopped", { reason })
 	}
 
 	function detachDesktop(active, reason = "desktop-detached") {
 		if (!active || active !== session || !active.resident) return
-		active.bridgeReady = false
+		active.desktopSessionToken = ""
 		active.bridgeToken = ""
+		active.bridgeReady = false
 		active.desktopAttached = false
 		clearTimeout(idleTimer)
 		failPending(active, "desktop session detached")
@@ -427,23 +153,6 @@ export function createBackendHost(options = {}) {
 		}
 	}
 
-	function validateInit(body) {
-		if (!body || typeof body !== "object" || Array.isArray(body)) return "session body must be an object"
-		if (!body.providerKeys || typeof body.providerKeys !== "object" || Array.isArray(body.providerKeys)) return "providerKeys must be an object"
-		if (Object.keys(body.providerKeys).length > 100) return "too many provider keys"
-		for (const [id, value] of Object.entries(body.providerKeys)) {
-			if (!id || id.length > 160 || typeof value !== "string" || !value.trim() || value.length > 8192) return "invalid provider key entry"
-		}
-		if (typeof body.bridgeToken !== "string" || !/^[a-f0-9]{64}$/.test(body.bridgeToken)) return "invalid Shell bridge token"
-		if (body.legacyToken !== null && body.legacyToken !== undefined && typeof body.legacyToken !== "string") return "invalid local HTTP token"
-		if (body.localHttpConfig !== undefined) {
-			const local = body.localHttpConfig
-			if (!local || typeof local !== "object" || typeof local.enabled !== "boolean" || typeof local.host !== "string" || !Number.isInteger(local.port)) return "invalid local HTTP config"
-		}
-		if (body.appInfo !== undefined && (!body.appInfo || typeof body.appInfo !== "object" || Array.isArray(body.appInfo))) return "invalid app info"
-		return null
-	}
-
 	async function startSession(body, { resident = false } = {}) {
 		if (resident) {
 			if (session) return { status: 409, value: { ok: false, error: "resident Backend is already active" } }
@@ -463,17 +172,23 @@ export function createBackendHost(options = {}) {
 				if (session.desktopAttached && session.bridgeReady) {
 					return { status: 409, value: { ok: false, error: "a remote desktop bridge is already attached" } }
 				}
+				if (!session.ready) {
+					return { status: 503, value: { ok: false, error: "resident Backend is starting" } }
+				}
+				const desktopSessionToken = randomBytes(32).toString("hex")
+				session.desktopSessionToken = desktopSessionToken
 				session.bridgeToken = body.bridgeToken
 				session.bridgeReady = true
 				session.desktopAttached = true
 				touch(session)
-				return { status: 200, value: { ok: true, data: { apiVersion: session.ready.apiVersion, sessionToken: session.ready.sessionToken, port: config.port } } }
+				return { status: 200, value: { ok: true, data: { apiVersion: session.ready.apiVersion, sessionToken: desktopSessionToken, port: config.port } } }
 			}
 			return { status: 409, value: { ok: false, error: "a remote Backend session is already active" } }
 		}
 		const active = {
 			bridgeToken: body.bridgeToken,
 			bridgeReady: false,
+			desktopSessionToken: "",
 			child: null,
 			ready: null,
 			pendingShell: new Map(),
@@ -556,8 +271,13 @@ export function createBackendHost(options = {}) {
 						return
 					}
 					const wantsReply = REQUEST_TYPES.has(envelope.body.type)
+					if (active.resident && (!active.desktopAttached || !active.bridgeReady || !active.bridgeToken)) {
+						if (wantsReply) {
+							safeChildSend(child, { v: BRIDGE_VERSION, id: envelope.id, at: Date.now(), body: { type: "bridge.error", code: "BACKEND_UNAVAILABLE", message: "desktop Shell bridge is unavailable" } })
+						}
+						return
+					}
 					try {
-						active.bridgeReady = true
 						const reply = await requestShell(active, envelope, wantsReply)
 						if (wantsReply && reply) safeChildSend(child, reply)
 					} catch (error) {
@@ -621,6 +341,15 @@ export function createBackendHost(options = {}) {
 		}
 	}
 
+	function authenticateRequest(request, active) {
+		const bearer = readBearer(request)
+		const webTokenExpiry = webTokens.get(bearer)
+		const isWebToken = Number.isFinite(webTokenExpiry) && webTokenExpiry > Date.now()
+		if (Number.isFinite(webTokenExpiry) && !isWebToken) webTokens.delete(bearer)
+		const isSessionToken = isAuthorizedDesktopSession(active, bearer)
+		return { bearer, isWebToken, isSessionToken }
+	}
+
 	async function handleControl(request, response, pathname) {
 		if (request.method === "GET" && pathname === "/__openpet/health") {
 			const value = { ok: true, status: session ? "ready" : "idle", apiVersion: "v1" }
@@ -637,13 +366,9 @@ export function createBackendHost(options = {}) {
 				sendJson(response, 403, { ok: false, error: "session authentication token is required in resident mode" })
 				return true
 			}
-			if (config.sessionSecret) {
-				const authHeader = typeof request.headers.authorization === "string" ? request.headers.authorization : ""
-				const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : ""
-				if (!tokenMatches(config.sessionSecret, provided)) {
-					sendJson(response, 401, { ok: false, error: "unauthorized" })
-					return true
-				}
+			if (config.sessionSecret && !tokenMatches(config.sessionSecret, readBearer(request))) {
+				sendJson(response, 401, { ok: false, error: "unauthorized" })
+				return true
 			}
 			let body
 			try { body = await readJson(request, MAX_SESSION_BYTES) } catch (error) {
@@ -655,44 +380,7 @@ export function createBackendHost(options = {}) {
 			return true
 		}
 		if (request.method === "POST" && pathname === "/__openpet/web/login") {
-			if (!isAllowedSameOrigin(request)) {
-				sendJson(response, 403, { ok: false, error: "forbidden origin" })
-				return true
-			}
-			pruneWebLoginFailures()
-			if (webLoginFailures.length >= config.maxWebLoginFailures) {
-				sendJson(response, 429, { ok: false, error: "too many failed login attempts" })
-				return true
-			}
-			let body
-			try { body = await readJson(request, MAX_WEB_LOGIN_BYTES) } catch (error) {
-				sendJson(response, error.statusCode || 400, { ok: false, error: error.message })
-				return true
-			}
-			const password = typeof body?.password === "string" ? body.password : ""
-			let configuredPassword = config.webPassword
-			if (!configuredPassword && config.webPasswordFile && existsSync(config.webPasswordFile)) {
-				try { configuredPassword = (await readFile(config.webPasswordFile, "utf8")).trim() } catch {}
-			}
-			if (!configuredPassword) {
-				sendJson(response, 503, { ok: false, error: "web control is not configured" })
-				return true
-			}
-			if (Object.keys(body ?? {}).length !== 1 || password.length > 4096 || !safeEqual(password, configuredPassword)) {
-				webLoginFailures.push(Date.now())
-				sendJson(response, 401, { ok: false, error: "invalid web password" })
-				return true
-			}
-			for (const [issuedToken, expiresAt] of webTokens) if (expiresAt <= Date.now()) webTokens.delete(issuedToken)
-			while (webTokens.size >= 8) {
-				const oldest = webTokens.keys().next().value
-				webTokens.delete(oldest)
-			}
-			const token = randomBytes(32).toString("hex")
-			const expiresAt = Date.now() + config.webTokenTtlMs
-			webTokens.set(token, expiresAt)
-			sendJson(response, 200, { ok: true, data: { token, expiresAt } })
-			return true
+			return handleWebLogin(request, response, config, webTokens, webLoginFailures)
 		}
 		if (request.method === "POST" && pathname === "/__openpet/web/logout") {
 			const token = readBearer(request)
@@ -702,11 +390,7 @@ export function createBackendHost(options = {}) {
 		}
 		if (!pathname.startsWith("/__openpet/")) return false
 		const active = session
-		const bearer = readBearer(request)
-		const webTokenExpiry = webTokens.get(bearer)
-		const isWebToken = Number.isFinite(webTokenExpiry) && webTokenExpiry > Date.now()
-		if (Number.isFinite(webTokenExpiry) && !isWebToken) webTokens.delete(bearer)
-		const isSessionToken = Boolean(active && safeEqual(bearer, active.ready?.sessionToken))
+		const { isWebToken, isSessionToken } = authenticateRequest(request, active)
 		if (!active || (!isSessionToken && !isWebToken)) {
 			sendJson(response, 401, { ok: false, error: "unauthorized" })
 			return true
@@ -779,10 +463,7 @@ export function createBackendHost(options = {}) {
 
 	async function handleProxy(request, response, pathname, search) {
 		const active = session
-		const bearer = readBearer(request)
-		const webTokenExpiry = webTokens.get(bearer)
-		const isWebToken = Number.isFinite(webTokenExpiry) && webTokenExpiry > Date.now()
-		if (Number.isFinite(webTokenExpiry) && !isWebToken) webTokens.delete(bearer)
+		const { isWebToken, isSessionToken } = authenticateRequest(request, active)
 		if (isWebToken && !isWebProxyRouteAllowed(request.method, pathname)) {
 			sendJson(response, 403, { ok: false, error: "web token is not allowed to access this Backend route" })
 			return
@@ -794,106 +475,18 @@ export function createBackendHost(options = {}) {
 			})
 			return
 		}
-		const isSessionToken = safeEqual(bearer, active.ready.sessionToken)
 		if (!isSessionToken && !isWebToken) {
 			sendJson(response, 401, { ok: false, error: "unauthorized" })
 			return
 		}
 		if (isSessionToken) touch(active)
-		const headers = new Headers()
-		for (const [name, value] of Object.entries(request.headers)) {
-			const lower = name.toLowerCase()
-			if (typeof value === "string" && !HOP_BY_HOP_HEADERS.has(lower) && !["host", "content-length", "authorization"].includes(lower)) {
-				headers.set(name, value)
-			}
-		}
-		headers.set("authorization", `Bearer ${active.ready.sessionToken}`)
-		let body
-		if (!new Set(["GET", "HEAD"]).has(request.method || "GET")) {
-			try {
-				const buffer = await readRequestBuffer(request, MAX_REQUEST_BYTES)
-				if (buffer.length > 0) {
-					try {
-						body = JSON.parse(buffer.toString("utf8"))
-					} catch {
-						const error = new Error("request body must be valid JSON")
-						error.statusCode = 400
-						throw error
-					}
-				}
-			} catch (error) {
-				sendJson(response, error.statusCode || 400, { ok: false, error: error.message })
-				return
-			}
-		}
-		const ac = new AbortController()
-		const onAborted = () => ac.abort()
-		const onClose = () => { if (!response.writableEnded) ac.abort() }
-		request.once("aborted", onAborted)
-		response.once("close", onClose)
-		try {
-			const upstream = await config.fetchImpl(`http://127.0.0.1:${active.ready.port}${pathname}${search}`, {
-				method: request.method,
-				headers,
-				...(body === undefined ? {} : { body: JSON.stringify(body) }),
-				signal: ac.signal,
-			})
-			const responseHeaders = {}
-			for (const [name, value] of upstream.headers.entries()) {
-				if (!HOP_BY_HOP_HEADERS.has(name.toLowerCase())) responseHeaders[name] = value
-			}
-			response.writeHead(upstream.status, responseHeaders)
-			if (!upstream.body) {
-				response.end()
-				return
-			}
-			const [{ Readable }, { pipeline }] = await Promise.all([import("node:stream"), import("node:stream/promises")])
-			try {
-				await pipeline(Readable.fromWeb(upstream.body), response)
-			} catch (error) {
-				if (!response.headersSent && !response.destroyed) {
-					sendJson(response, 502, { ok: false, error: "proxy stream failed" })
-				} else if (!response.destroyed) {
-					response.destroy(error)
-				}
-			}
-		} catch (error) {
-			if (!response.headersSent && !response.destroyed) sendJson(response, 502, { ok: false, error: "remote Backend proxy failed" })
-			else if (!response.destroyed) response.destroy(error)
-		} finally {
-			request.removeListener("aborted", onAborted)
-			response.removeListener("close", onClose)
-		}
-	}
-
-	async function handleStatic(request, response, pathname) {
-		if (!new Set(["GET", "HEAD"]).has(request.method || "GET")) return false
-		let filePath = safeStaticPath(config.webRoot, pathname)
-		if (!filePath) { sendJson(response, 404, { ok: false, error: "not found" }); return true }
-		if (!existsSync(filePath) && !extname(filePath)) filePath = safeStaticPath(config.webRoot, "/index.html")
-		if (!filePath || !existsSync(filePath)) { sendJson(response, 404, { ok: false, error: "web control assets are unavailable" }); return true }
-		try {
-			const [rootRealPath, assetRealPath] = await Promise.all([realpath(config.webRoot), realpath(filePath)])
-			if (!isPathWithin(rootRealPath, assetRealPath)) {
-				sendJson(response, 404, { ok: false, error: "not found" })
-				return true
-			}
-			const body = await readFile(assetRealPath)
-			response.writeHead(200, {
-				"content-type": contentType(assetRealPath),
-				"cache-control": extname(assetRealPath).toLowerCase() === ".html" ? "no-store" : "public, max-age=300",
-				"x-content-type-options": "nosniff",
-				"x-frame-options": "DENY",
-				"referrer-policy": "no-referrer",
-				"content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
-				"content-length": body.byteLength,
-			})
-			if (request.method !== "HEAD") response.end(body)
-			else response.end()
-		} catch {
-			sendJson(response, 404, { ok: false, error: "web control asset is unavailable" })
-		}
-		return true
+		await proxyHttpRequest({
+			request,
+			response,
+			targetUrl: `http://127.0.0.1:${active.ready.port}${pathname}${search}`,
+			sessionToken: active.ready.sessionToken,
+			fetchImpl: config.fetchImpl,
+		})
 	}
 
 	async function handle(request, response) {
@@ -904,14 +497,10 @@ export function createBackendHost(options = {}) {
 		const url = new URL(request.url ?? "/", "http://127.0.0.1")
 		try {
 			if (url.pathname === "/" || url.pathname.startsWith("/assets/") || url.pathname.startsWith("/web-control/")) {
-				if (await handleStatic(request, response, url.pathname)) return
+				if (await serveStaticAsset(config.webRoot, request, response, url.pathname)) return
 			}
 			if (await handleControl(request, response, url.pathname)) return
-			if (url.pathname.startsWith("/__openpet/")) {
-				sendJson(response, 404, { ok: false, error: "not found" })
-				return
-			}
-			if (!url.pathname.startsWith("/api/v1/")) {
+			if (url.pathname.startsWith("/__openpet/") || !url.pathname.startsWith("/api/v1/")) {
 				sendJson(response, 404, { ok: false, error: "not found" })
 				return
 			}

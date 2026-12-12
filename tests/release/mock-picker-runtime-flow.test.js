@@ -509,6 +509,12 @@ test('mock signed release chain turns generated pending archives into a ready cl
     execFile: signedCodesignOutput,
     now: fixedNow
   })
+  baseRuntimeReport.environment = {
+    osRelease: 'Darwin 25.0.0',
+    machine: 'mock-runtime-host-darwin',
+    runner: 'mock packaged runtime flow',
+    evidence: 'synthetic target-platform observation'
+  }
   const runtimeEvidence = applyDesktopPickerEvidence(createRuntimeCheckEvidence({
     sessionId: session.sessionId,
     appPath,
@@ -582,6 +588,12 @@ test('mock signed release CLI flow turns synthetic signed evidence into ready ar
     execFile: signedCodesignOutput,
     now: fixedNow
   })
+  baseRuntimeReport.environment = {
+    osRelease: 'Darwin 25.0.0',
+    machine: 'mock-runtime-host-darwin',
+    runner: 'mock packaged runtime flow',
+    evidence: 'synthetic target-platform observation'
+  }
   const runtimeEvidence = applyDesktopPickerEvidence(createRuntimeCheckEvidence({
     sessionId: session.sessionId,
     appPath,

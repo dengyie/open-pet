@@ -2,9 +2,9 @@
 
 > v2.4 · 2026-12-08 · Wave 9 channel retirement · 以 `apps/desktop/src/shared/ipc-channels.ts` 为当前清单
 
-本台账登记当前 59 个 IPC 常量的去向。`keep` 是 02 篇允许长期存在的窗口/原生边界；`cutover:<domain>` 表示 03 篇已有 HTTP/SSE 对等入口；`blocked:Txx` 表示等待指定任务卡完成后再切换；`retired` 表示已从当前清单删除并保留历史记录；`dead` 仅用于确认没有生产调用方的遗留常量。
+本台账登记当前 56 个 IPC 常量的去向。`keep` 是 02 篇允许长期存在的窗口/原生边界；`cutover:<domain>` 表示 03 篇已有 HTTP/SSE 对等入口；`blocked:Txx` 表示等待指定任务卡完成后再切换；`retired` 表示已从当前清单删除并保留历史记录；`dead` 仅用于确认没有生产调用方的遗留常量。
 
-当前台账由 53 个 `ipcMainService.handle/on` 注册和 6 个事件-only 通道组成。Source 列是实际生产引用文件，不是推测路径；门禁会逐项检查 TS/JS 清单、注册/事件来源、重复项和未知 `IPC.*` 引用。
+当前台账由 50 个 `ipcMainService.handle/on` 注册和 6 个事件-only 通道组成。Source 列是实际生产引用文件，不是推测路径；门禁会逐项检查 TS/JS 清单、注册/事件来源、重复项和未知 `IPC.*` 引用。
 
 T40 卡面与 T39 后的 03 篇有一处数字演进：T40 的硬上限仍为 `keep ≤ 41`，因此新增的 QQ/WeCom 四个 host-secret 通道登记为 `blocked:T44`，而不是伪装成长期 keep。T44 的 host-secret 边界已经落地；这些通道仍因当前产品保留 Shell 原生凭据边界而不进入 HTTP cutover。T41 及后续任务可把已删除常量保留为 `retired` 历史行，并在 Retired by 列记录提交 SHA；历史行不计入当前通道对账或 keep 上限。
 
@@ -12,14 +12,14 @@ T40 卡面与 T39 后的 03 篇有一处数字演进：T40 的硬上限仍为 `k
 
 | Scope | Count |
 | --- | ---: |
-| Current IPC constants | 59 |
-| Current direct registrations | 53 |
+| Current IPC constants | 56 |
+| Current direct registrations | 50 |
 | Current event-only channels | 6 |
 | Current keep | 41 |
-| Current cutover | 6 |
+| Current cutover | 3 |
 | Current blocked | 12 |
 | Current dead | 0 |
-| Historical retired | 103 |
+| Historical retired | 106 |
 
 ## Ledger
 
@@ -174,9 +174,9 @@ T40 卡面与 T39 后的 03 篇有一处数字演进：T40 的硬上限仍为 `k
 | `creator:get-asset-preview` | `retired` | `GET /creator/assets/preview` | `apps/desktop/src/ipc/register-creator-ipc.js` | Asset previews are validated and served by the Backend Creator domain | 15758aec |
 | `service:get-status` | `cutover:service` | `GET /service/status` | `apps/desktop/src/ipc/register-service-ipc.js` | Existing backend route is the migration target | — |
 | `service:save-config` | `cutover:service` | `PUT /service/config` | `apps/desktop/src/ipc/register-service-ipc.js` | Existing backend route is the migration target | — |
-| `service:get-logs` | `cutover:service` | `GET /service/logs` | `apps/desktop/src/ipc/register-service-ipc.js` | Existing backend route is the migration target | — |
-| `service:export-logs` | `cutover:service` | `GET /service/logs?operation=export` | `apps/desktop/src/ipc/register-service-ipc.js` | Existing backend route is the migration target | — |
-| `service:clear-logs` | `cutover:service` | `DELETE /service/logs` | `apps/desktop/src/ipc/register-service-ipc.js` | Existing backend route is the migration target | — |
+| `service:get-logs` | `retired` | `GET /service/logs` | `apps/desktop/src/ipc/register-service-ipc.js` | Service pane reads paginated service logs through the authenticated Backend HTTP route; no preload or registrar caller remains | 763774b1 |
+| `service:export-logs` | `retired` | `GET /service/logs?operation=export` | `apps/desktop/src/ipc/register-service-ipc.js` | Service pane exports service logs through the authenticated Backend HTTP route; no preload or registrar caller remains | 763774b1 |
+| `service:clear-logs` | `retired` | `DELETE /service/logs` | `apps/desktop/src/ipc/register-service-ipc.js` | Service pane clears service logs through the authenticated Backend HTTP route; no preload or registrar caller remains | 763774b1 |
 | `service:rotate-token` | `cutover:service` | `POST /service/token/rotate` | `apps/desktop/src/ipc/register-service-ipc.js` | Existing backend route is the migration target | — |
 | `service:revoke-mcp-sessions` | `retired` | `POST /service/token/revoke-sessions` | `apps/desktop/src/ipc/register-service-ipc.js` | Service pane now calls the authenticated Backend HTTP route; no renderer, preload, or main-process caller remains | a6dd003c |
 | `about:get-info` | `retired` | `GET /about` | `apps/desktop/src/ipc/index.js` | Control Center reads the host About view through Backend HTTP | 413c5825 |
@@ -191,7 +191,7 @@ T40 卡面与 T39 后的 03 篇有一处数字演进：T40 的硬上限仍为 `k
 ## Operating rules
 
 - `npm run check:channel-retirement` 对当前 active 行与 TS 清单逐项对账；active 必须精确覆盖当前常量，历史 `retired` 行可以不再存在于当前源。
-- 当前 active 通道数为 59，后续提交只能减少 active 数量；新增 IPC 常量必须先更新本台账和对应任务依据。
+- 当前 active 通道数为 56，后续提交只能减少 active 数量；新增 IPC 常量必须先更新本台账和对应任务依据。
 - `retired` 行必须保留原 channel、真实历史 source、删除提交的完整或短 SHA（至少 7 位）；它不计入 current、keep、cutover、blocked、dead 计数。
 - `keep` 上限是 41。四个 QQ/WeCom host-secret 通道虽已具备 T44 的存储边界，但当前仍保留为明确的 Shell 原生凭据边界，不能借 `keep` 绕过上限或伪装成 HTTP cutover。
 - `cutover` 行必须在同一切换提交中完成 HTTP/SSE 接入、调用方切换、台账状态和 focused evidence；旧 IPC 只有在 renderer/preload、生产引用、测试和打包清单都完成 reachability proof 后才可改为 `retired`。迁移期间允许旧 IPC 与 HTTP 并存，但不得双写同一业务状态或把旧 IPC 当作 HTTP 的数据源。

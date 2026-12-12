@@ -6,7 +6,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPORT_PATH="${REPORT_PATH:-E:\\code\\open-pet\\docs\\release-evidence\\plugin-cleanup-evidence\\2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup\\plugin-cleanup-evidence-report.json}"
+REPORT_PATH="${REPORT_PATH:-docs/release-evidence/plugin-cleanup-evidence/2026-12-12T-current-main-df2e13f6-win32-x64-packaged-plugin-cleanup/plugin-cleanup-evidence-report.json}"
 EVIDENCE_DIR="${EVIDENCE_DIR:-$SCRIPT_DIR/plugin-cleanup-evidence-collected}"
 CONTROLLED_FIXTURE_DIR="$EVIDENCE_DIR/cleanup-controlled-fixture"
 

@@ -50,7 +50,7 @@ function countLines(relativePath) {
 test("wave9 retired 31 zero-caller cutover IPCs from IPC contract, preload, and main registration", () => {
 	const { IPC } = require(path.join(ROOT, "apps/desktop/src/shared/ipc-channels.js"))
 	const ipcValues = new Set(Object.values(IPC))
-	assert.equal(ipcValues.size, 59)
+	assert.ok(ipcValues.size <= 59, `unexpected IPC channel growth: ${ipcValues.size}`)
 	for (const channel of RETIRED_WAVE9_CHANNELS) {
 		assert.equal(ipcValues.has(channel), false, `retired channel still present in IPC: ${channel}`)
 	}

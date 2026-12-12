@@ -5,6 +5,17 @@ const { createMessageHandler: defaultCreateMessageHandler } = require("./message
 const { connectRemoteBackend: defaultConnectRemoteBackend } = require("./remote-backend")
 const { REMOTE_BACKEND_SESSION_SECRET_ID } = require("../services/secret-service")
 
+const LONG_RUNNING_CREATOR_OPERATIONS = new Set([
+	"generate-character",
+	"generate-action",
+	"run-workflow",
+	"retry-action",
+	"retry-identity",
+	"accept-identity",
+	"accept-action-candidate",
+])
+const CREATOR_EXECUTION_TIMEOUT_MS = 43_560_000
+
 function safeLog(logger, level, message, fields) {
 	try {
 		logger?.[level]?.(message, fields)
@@ -196,9 +207,12 @@ function createSidecarRuntimeCoordinator(options = {}) {
 								await messageHandler.handle(raw)
 								return undefined
 							}
+							const replyTimeoutMs = raw?.body?.type === "creator.request" && LONG_RUNNING_CREATOR_OPERATIONS.has(raw.body.operation)
+								? CREATOR_EXECUTION_TIMEOUT_MS
+								: 65_000
 							return new Promise((resolve) => {
 								let settled = false
-								const timer = setTimeout(() => settle(undefined), 65_000)
+								const timer = setTimeout(() => settle(undefined), replyTimeoutMs)
 								timer.unref?.()
 								const settle = (value) => {
 									if (settled) return

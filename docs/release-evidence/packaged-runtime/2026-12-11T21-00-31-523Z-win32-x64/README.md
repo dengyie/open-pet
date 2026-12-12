@@ -1,6 +1,6 @@
 # Packaged Runtime Smoke — Windows x64
 
-This append-only session ran the packaged Windows x64 app on `DESKTOP-VST7EIE` from
+This append-only session ran the packaged Windows x64 app on `win32-x64-local-host` from
 `main@df2e13f6865049bbb0dbfb8458c8cd0bf2e5d753` on 2026-12-11. The target machine built
 the unpacked package with Electron 42.4.0 and recorded the generated artifact and runtime
 evidence in this directory.

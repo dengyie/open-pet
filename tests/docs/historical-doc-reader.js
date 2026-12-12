@@ -19,7 +19,7 @@ const historicalPaths = new Map([
 
 const resolveHistoricalPath = (inputPath) => {
   const absolutePath = path.resolve(inputPath)
-  const relativePath = path.relative(repoRoot, absolutePath)
+  const relativePath = path.relative(repoRoot, absolutePath).split(path.sep).join('/')
   const historicalPath = historicalPaths.get(relativePath)
   return historicalPath ? path.join(repoRoot, historicalPath) : absolutePath
 }

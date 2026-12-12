@@ -102,10 +102,24 @@ for (const scenario of [
 		const backend = await coordinator.start()
 		assert.equal(coordinator.getState().status, scenario.expectedStatus)
 		if (scenario.expectedStatus === 'ready') {
-			assert.equal(backend?.sessionToken, 'resident-session-token-for-integration')
+			assert.match(backend?.sessionToken, /^[a-f0-9]{64}$/)
+			assert.notEqual(backend?.sessionToken, 'resident-session-token-for-integration')
 			assert.equal(sessionRequests[0]?.headers?.authorization, 'Bearer expected-resident-secret')
 			assert.equal(sessionRequests[0]?.body.includes('expected-resident-secret'), false)
+			const attachedHealth = await fetch(`http://127.0.0.1:${address.port}/api/v1/health`, {
+				headers: { authorization: `Bearer ${backend.sessionToken}` },
+			})
+			assert.equal(attachedHealth.status, 200)
 			await coordinator.stop()
+			const revokedHealth = await fetch(`http://127.0.0.1:${address.port}/api/v1/health`, {
+				headers: { authorization: `Bearer ${backend.sessionToken}` },
+			})
+			assert.equal(revokedHealth.status, 401)
+			const revokedHeartbeat = await fetch(`http://127.0.0.1:${address.port}/__openpet/heartbeat`, {
+				method: 'POST',
+				headers: { authorization: `Bearer ${backend.sessionToken}` },
+			})
+			assert.equal(revokedHeartbeat.status, 401)
 		} else {
 			assert.equal(backend, null)
 			assert.equal(coordinator.getBackend(), null)

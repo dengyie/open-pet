@@ -4,11 +4,23 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const creatorPanePath = path.resolve(__dirname, '../../apps/control-center/src/panes/CreatorPane.tsx')
+const creatorPaneDir = path.resolve(__dirname, '../../apps/control-center/src/panes/creator')
 const creatorPaneHookPath = path.resolve(__dirname, '../../apps/control-center/src/hooks/useCreatorPane.ts')
 const demoControlCenterApiPath = path.resolve(__dirname, '../../apps/control-center/src/api/demo-control-center-api.ts')
 
+function readCreatorPaneSurface() {
+  const parts = [fs.readFileSync(creatorPanePath, 'utf-8')]
+  const childFiles = fs.readdirSync(creatorPaneDir)
+    .filter((fileName) => fileName.endsWith('.tsx'))
+    .sort()
+  for (const fileName of childFiles) {
+    parts.push(fs.readFileSync(path.join(creatorPaneDir, fileName), 'utf-8'))
+  }
+  return parts.join('\n')
+}
+
 test('creator pane copy explains default-first progressive creation', () => {
-  const source = fs.readFileSync(creatorPanePath, 'utf-8')
+  const source = readCreatorPaneSurface()
 
   assert.doesNotMatch(source, /不要使用拼图、三视图或多视图合成图/)
   assert.match(source, /先生成 idle 即可启用桌宠/)
@@ -16,7 +28,7 @@ test('creator pane copy explains default-first progressive creation', () => {
 })
 
 test('creator pane exposes only bounded hatch-pet diagnostics fields', () => {
-  const source = fs.readFileSync(creatorPanePath, 'utf-8')
+  const source = readCreatorPaneSurface()
   assert.match(source, /hatchPetAgent\.mode/)
   assert.match(source, /hatchPetAgent\.status/)
   assert.match(source, /hatchPetAgent\.decision/)
@@ -25,7 +37,7 @@ test('creator pane exposes only bounded hatch-pet diagnostics fields', () => {
 })
 
 test('creator pane renders workflow stage and action progress feedback', () => {
-  const source = fs.readFileSync(creatorPanePath, 'utf-8')
+  const source = readCreatorPaneSurface()
   assert.match(source, /creator-progress-stages/)
   assert.match(source, /creator-progress-actions/)
   assert.match(source, /creator-progress-summary/)
@@ -34,7 +46,7 @@ test('creator pane renders workflow stage and action progress feedback', () => {
 })
 
 test('creator pane renders safe Provider attempt diagnostics for failed paid candidates', () => {
-  const source = fs.readFileSync(creatorPanePath, 'utf-8')
+  const source = readCreatorPaneSurface()
 
   assert.match(source, /candidate\.modelAttempts/)
   assert.match(source, /Provider 请求记录/)
@@ -55,7 +67,7 @@ test('creator pane hook gives explicit feedback and starts a stopped dashboard s
 
 
 test('creator pane exposes partial import CTA, asset review bench, and retry entry points', () => {
-  const source = fs.readFileSync(creatorPanePath, 'utf-8')
+  const source = readCreatorPaneSurface()
   assert.match(source, /creator-asset-review/)
   assert.match(source, /creator-action-matrix/)
   assert.match(source, /creator-import-available-actions/)
@@ -67,7 +79,7 @@ test('creator pane exposes partial import CTA, asset review bench, and retry ent
 })
 
 test('creator pane asset review shows compare, process assets, lazy preview and copy feedback', () => {
-  const source = fs.readFileSync(creatorPanePath, 'utf-8')
+  const source = readCreatorPaneSurface()
   assert.match(source, /creator-asset-compare/)
   assert.match(source, /creator-process-assets/)
   assert.match(source, /creator-asset-review-guide/)
@@ -80,7 +92,7 @@ test('creator pane asset review shows compare, process assets, lazy preview and 
 })
 
 test('creator pane explains degraded placeholder actions instead of presenting them as quality-passed', () => {
-  const source = fs.readFileSync(creatorPanePath, 'utf-8')
+  const source = readCreatorPaneSurface()
   assert.match(source, /creator-degraded-actions/)
   assert.match(source, /降级占位动作/)
   assert.match(source, /不是通过质量门的真实动作/)
@@ -110,7 +122,7 @@ test('creator pane hook loads asset previews on demand and marks prompt copy sta
 })
 
 test('creator pane explains every disabled generation prerequisite', () => {
-  const pane = fs.readFileSync(creatorPanePath, 'utf-8')
+  const pane = readCreatorPaneSurface()
   const hook = fs.readFileSync(creatorPaneHookPath, 'utf-8')
   assert.match(hook, /newCharacterBlockers/)
   assert.match(hook, /existingActionBlockers/)
@@ -122,7 +134,7 @@ test('creator pane explains every disabled generation prerequisite', () => {
 })
 
 test('creator pane distinguishes a slow Provider probe from missing configuration guidance', () => {
-  const source = fs.readFileSync(creatorPanePath, 'utf-8')
+  const source = readCreatorPaneSurface()
   const hook = fs.readFileSync(creatorPaneHookPath, 'utf-8')
   assert.match(source, /health_check_timeout/)
   assert.match(source, /Image Provider check delayed/)
@@ -131,7 +143,7 @@ test('creator pane distinguishes a slow Provider probe from missing configuratio
 })
 
 test('creator pane blocks only full-pet creation on Hatch-pet readiness with actionable guidance', () => {
-  const pane = fs.readFileSync(creatorPanePath, 'utf-8')
+  const pane = readCreatorPaneSurface()
   const hook = fs.readFileSync(creatorPaneHookPath, 'utf-8')
 
   assert.match(pane, /creator-hatch-pet-readiness/)

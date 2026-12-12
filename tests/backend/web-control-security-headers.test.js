@@ -4,7 +4,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const root = path.resolve(__dirname, '../..')
-const host = fs.readFileSync(path.join(root, 'services/backend/host.js'), 'utf8')
+const host = [
+  fs.readFileSync(path.join(root, 'services/backend/host.js'), 'utf8'),
+  fs.readFileSync(path.join(root, 'services/backend/host/http-utils.js'), 'utf8')
+].join('\n')
 const nginx = fs.readFileSync(path.join(root, 'deploy/openpet-web-control.nginx.conf'), 'utf8')
 
 test('web-control Nginx owns security headers and hides upstream copies', () => {
