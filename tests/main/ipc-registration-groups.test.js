@@ -450,24 +450,24 @@ test('registerServiceIpc forwards remaining service operations to the sidecar', 
   })
 
   await ipcMain.handlers.get(IPC.SERVICE_GET_STATUS)()
-  await ipcMain.handlers.get(IPC.SERVICE_GET_LOGS)(null, { page: 1 })
-  await ipcMain.handlers.get(IPC.SERVICE_EXPORT_LOGS)(null, { format: 'json' })
-  await ipcMain.handlers.get(IPC.SERVICE_CLEAR_LOGS)()
   await ipcMain.handlers.get(IPC.SERVICE_ROTATE_TOKEN)()
   const saved = await ipcMain.handlers.get(IPC.SERVICE_SAVE_CONFIG)(null, { ...settings.localHttp, port: 8456 })
 
+  assert.equal(ipcMain.handlers.has('service:get-logs'), false)
+  assert.equal(ipcMain.handlers.has('service:export-logs'), false)
+  assert.equal(ipcMain.handlers.has('service:clear-logs'), false)
+  assert.equal(Object.hasOwn(IPC, 'SERVICE_GET_LOGS'), false)
+  assert.equal(Object.hasOwn(IPC, 'SERVICE_EXPORT_LOGS'), false)
+  assert.equal(Object.hasOwn(IPC, 'SERVICE_CLEAR_LOGS'), false)
   assert.deepEqual(requests.map((request) => new URL(request.url).pathname + (new URL(request.url).search ? new URL(request.url).search : '')), [
     '/api/v1/service/status',
-    '/api/v1/service/logs?page=1',
-    '/api/v1/service/logs?operation=export&format=json',
-    '/api/v1/service/logs',
     '/api/v1/service/token/rotate',
     '/api/v1/service/status',
     '/api/v1/service/config',
     '/api/v1/service/status'
   ])
-  assert.equal(JSON.parse(requests[6].options.body).enabled, true)
-  assert.equal(JSON.parse(requests[6].options.body).port, 8456)
+  assert.equal(JSON.parse(requests[3].options.body).enabled, true)
+  assert.equal(JSON.parse(requests[3].options.body).port, 8456)
   assert.deepEqual(saved.runtime.mcp, { activeSessions: 0, sessionTtlMs: 1000 })
   assert.equal(savedSettings.length, 2)
 })

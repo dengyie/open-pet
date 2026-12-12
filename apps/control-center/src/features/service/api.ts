@@ -71,11 +71,11 @@ const useShellServiceApi = () => useDemoApi() || useDesktopIpc()
 
 export const serviceHttpApi = {
   getServiceStatus: () => useShellServiceApi() ? controlCenterAPI.getServiceStatus() : httpApi.getStatus(),
-  getServiceLogs: (filters?: ServiceLogPageRequest) => useShellServiceApi() ? controlCenterAPI.getServiceLogs(filters) : httpApi.getLogs(filters),
+  getServiceLogs: (filters?: ServiceLogPageRequest) => useDemoApi() ? controlCenterAPI.getServiceLogs(filters) : httpApi.getLogs(filters),
   saveServiceConfig: (config: ServiceConfigSaveRequest) => useShellServiceApi() ? controlCenterAPI.saveServiceConfig(config) : httpApi.saveConfig(config),
   rotateServiceToken: () => useShellServiceApi() ? controlCenterAPI.rotateServiceToken() : httpApi.rotateToken(),
   revokeMcpSessions: () => useDemoApi() ? controlCenterAPI.revokeMcpSessions() : httpApi.revokeMcpSessions(),
-  clearServiceLogs: () => useShellServiceApi() ? controlCenterAPI.clearServiceLogs() : httpApi.clearLogs(),
-  exportServiceLogs: (filters?: ServiceLogPageRequest) => useShellServiceApi() ? controlCenterAPI.exportServiceLogs(filters) : httpApi.exportLogs(filters),
+  clearServiceLogs: () => useDemoApi() ? controlCenterAPI.clearServiceLogs() : httpApi.clearLogs(),
+  exportServiceLogs: (filters?: ServiceLogPageRequest) => useDemoApi() ? controlCenterAPI.exportServiceLogs(filters) : httpApi.exportLogs(filters),
 } satisfies Pick<ControlCenterApi, 'getServiceStatus' | 'getServiceLogs' | 'saveServiceConfig' | 'rotateServiceToken' | 'revokeMcpSessions' | 'clearServiceLogs' | 'exportServiceLogs'>
 

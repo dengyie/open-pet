@@ -31,9 +31,6 @@ const IPC = {
   CREATOR_PICK_REFERENCE_IMAGE: 'creator:pick-reference-image',
   SERVICE_GET_STATUS: 'service:get-status',
   SERVICE_SAVE_CONFIG: 'service:save-config',
-  SERVICE_GET_LOGS: 'service:get-logs',
-  SERVICE_EXPORT_LOGS: 'service:export-logs',
-  SERVICE_CLEAR_LOGS: 'service:clear-logs',
   SERVICE_ROTATE_TOKEN: 'service:rotate-token',
 }
 
@@ -60,9 +57,6 @@ contextBridge.exposeInMainWorld('controlCenterAPI', {
   inspectPluginPackage: () => ipcRenderer.invoke(IPC.PLUGINS_INSPECT_PACKAGE),
   getServiceStatus: () => ipcRenderer.invoke(IPC.SERVICE_GET_STATUS),
   saveServiceConfig: (config) => ipcRenderer.invoke(IPC.SERVICE_SAVE_CONFIG, config),
-  getServiceLogs: (filters) => ipcRenderer.invoke(IPC.SERVICE_GET_LOGS, filters),
-  exportServiceLogs: (filters) => ipcRenderer.invoke(IPC.SERVICE_EXPORT_LOGS, filters),
-  clearServiceLogs: () => ipcRenderer.invoke(IPC.SERVICE_CLEAR_LOGS),
   rotateServiceToken: () => ipcRenderer.invoke(IPC.SERVICE_ROTATE_TOKEN),
   close: () => ipcRenderer.send(IPC.SETTINGS_CLOSE)
 })
