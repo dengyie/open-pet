@@ -3067,6 +3067,13 @@ for (const [operation, invoke] of [
     candidateId: 'canonical-1',
     sha256: 'a'.repeat(64),
     signal
+  })],
+  ['accept-action-candidate', (service, signal, runId) => service.acceptCreatorActionCandidate({
+    runId,
+    actionId: 'waving',
+    candidateId: 'candidate-2',
+    sha256: 'c'.repeat(64),
+    signal
   })]
 ]) {
   test(`Creator ${operation} cancellation reaches the command and prevents success mutation`, async (t) => {

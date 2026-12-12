@@ -205,6 +205,7 @@ const checkBootstrapRuntime = async (homeEnabled) => {
         retryFullPetAction: async (payload) => { creatorOperationCalls.push({ operation: 'retry-action', payload }); return { ok: true } },
         retryFullPetIdentity: async (payload) => { creatorOperationCalls.push({ operation: 'retry-identity', payload }); return { ok: true } },
         acceptCreatorIdentity: async (payload) => { creatorOperationCalls.push({ operation: 'accept-identity', payload }); return { ok: true } },
+        acceptCreatorActionCandidate: async (payload) => { creatorOperationCalls.push({ operation: 'accept-action-candidate', payload }); return { ok: true } },
         runWorkflow: async (payload) => ({ ok: true, marker: 'workflow', payload }),
         bindReference: async (payload) => ({ ok: true, marker: 'bound', payload })
       }),
@@ -320,14 +321,16 @@ const checkBootstrapRuntime = async (homeEnabled) => {
   for (const [operation, payload] of [
     ['retry-action', { runId: 'run-1', actionId: 'waving' }],
     ['retry-identity', { runId: 'run-1' }],
-    ['accept-identity', { runId: 'run-1', candidateId: 'canonical-1', sha256: 'a'.repeat(64) }]
+    ['accept-identity', { runId: 'run-1', candidateId: 'canonical-1', sha256: 'a'.repeat(64) }],
+    ['accept-action-candidate', { runId: 'run-1', actionId: 'waving', candidateId: 'cand-1', sha256: 'b'.repeat(64) }]
   ]) {
     await coordinatorDependencies.onCreatorRequest({ operation, payload }, { signal })
   }
   assert.deepEqual(creatorOperationCalls, [
     { operation: 'retry-action', payload: { runId: 'run-1', actionId: 'waving', retainedCandidateId: undefined, signal } },
     { operation: 'retry-identity', payload: { runId: 'run-1', signal } },
-    { operation: 'accept-identity', payload: { runId: 'run-1', candidateId: 'canonical-1', sha256: 'a'.repeat(64), signal } }
+    { operation: 'accept-identity', payload: { runId: 'run-1', candidateId: 'canonical-1', sha256: 'a'.repeat(64), signal } },
+    { operation: 'accept-action-candidate', payload: { runId: 'run-1', actionId: 'waving', candidateId: 'cand-1', sha256: 'b'.repeat(64), signal } }
   ])
   assert.deepEqual(await coordinatorDependencies.onCatalogRequest({ operation: 'listCatalog' }), {
     schemaVersion: 1,

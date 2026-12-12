@@ -47,12 +47,12 @@ export function ServicePane({ serviceStatus, logs, logsPage, status, saving, onC
   const isRemoteBackend = config.backendMode === 'remote'
   const endpoint = runtime.enabled && runtime.port
     ? isRemoteBackend
-      ? `广州服务器 127.0.0.1:${runtime.port}/api/status（需 SSH 转发）`
+      ? `远端服务器 127.0.0.1:${runtime.port}/api/status（需 SSH 转发）`
       : `http://${runtime.host}:${runtime.port}/api/status`
     : '未启动'
   const mcpEndpoint = runtime.enabled && runtime.port
     ? isRemoteBackend
-      ? `广州服务器 127.0.0.1:${runtime.port}/mcp（需 SSH 转发）`
+      ? `远端服务器 127.0.0.1:${runtime.port}/mcp（需 SSH 转发）`
       : `http://${runtime.host}:${runtime.port}/mcp`
     : '未启动'
   const backendConnectionLabel = runtime.backendConnectionStatus === 'ready'
@@ -83,7 +83,7 @@ export function ServicePane({ serviceStatus, logs, logsPage, status, saving, onC
           <span className="field-label">Backend 运行位置</span>
           <select className="text-input" value={config.backendMode || 'local'} onChange={(event) => onChange({ backendMode: event.target.value as 'local' | 'remote' })}>
             <option value="local">本机</option>
-            <option value="remote">广州服务器（EasyTier）</option>
+            <option value="remote">远端服务器（EasyTier / SSH）</option>
           </select>
         </label>
         {config.backendMode === 'remote' ? <>

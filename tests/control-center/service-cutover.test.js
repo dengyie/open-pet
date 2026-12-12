@@ -93,3 +93,9 @@ test("Service log read/export/clear operations have no legacy preload, channel, 
 	assert.match(apiSource, /exportServiceLogs:[\s\S]*?useDemoApi\(\)\s*\?\s*controlCenterAPI\.exportServiceLogs/)
 })
 
+test("ServicePane uses remote-server copy with no retired gz-cvm or 广州服务器 references", () => {
+	const paneSource = read("apps/control-center/src/panes/ServicePane.tsx")
+	assert.doesNotMatch(paneSource, /广州服务器|gz-cvm/)
+	assert.match(paneSource, /远端服务器（EasyTier \/ SSH）/)
+})
+

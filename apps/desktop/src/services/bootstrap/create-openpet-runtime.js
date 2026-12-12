@@ -234,7 +234,7 @@ const createOpenPetRuntime = ({
         case 'retry-action': return creatorWorkflowService.retryFullPetAction({ runId: payload.runId, actionId: payload.actionId, retainedCandidateId: payload.retainedCandidateId, signal })
         case 'retry-identity': return creatorWorkflowService.retryFullPetIdentity({ runId: payload.runId, signal })
         case 'accept-identity': return creatorWorkflowService.acceptCreatorIdentity({ ...payload, signal })
-        case 'accept-action-candidate': return creatorWorkflowService.acceptCreatorActionCandidate(payload)
+        case 'accept-action-candidate': return creatorWorkflowService.acceptCreatorActionCandidate({ ...payload, signal })
         case 'export-recovery': return creatorWorkflowService.exportRecoveryBundle({ runId: payload.runId })
         case 'import-actions': return creatorWorkflowService.importAvailableActions({ runId: payload.runId, activate: payload.activate !== false })
         case 'run-workflow': {
