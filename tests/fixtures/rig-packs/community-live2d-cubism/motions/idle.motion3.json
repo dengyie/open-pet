@@ -1,0 +1,23 @@
+{
+  "Version": 3,
+  "Meta": {
+    "Duration": 2,
+    "Loop": true
+  },
+  "Curves": [
+    {
+      "Target": "Parameter",
+      "Id": "ParamAngleZ",
+      "Segments": [
+        0,
+        -4,
+        0,
+        1,
+        4,
+        0,
+        2,
+        -4
+      ]
+    }
+  ]
+}

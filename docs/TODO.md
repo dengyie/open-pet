@@ -13,7 +13,7 @@ Architecture roadmap: [`2026-12-15-live2d-skeleton-architecture.md`](./superpowe
 
 - [x] **Wave 13 (Phase 1 Vertical Foundation)**: Pet Pack Schema v2, MIT `openpet-rig-v1`, Spine 3.8–4.2 importer, single-image multi-backend decomposition (`psd-import`/`see-through-http`/`api-multiscale`/`fixture`), 7-gate rig QA, and desktop `PetStageController` (`live2d-open`, `skeleton-spine`, BYO `live2d-cubism`).
 - [x] **Wave 14 (Full-Stack Integration & Quality Upgrades)**: Wire `creationMode` + `decomposeBackend` across `@openpet/contracts`, Backend Creator, Creator Studio plugin, Control Center & Web Control UI; upgrade `warpGrid`/clipping/lip-sync and full Track 2 BYO `live2dcubismcore.min.js` WebGL2 runtime.
-- [ ] **Wave 15 (`See-through` GPU Worker & Live Stage E2E)**: Production SIGGRAPH 2026 `See-through` FastAPI + RTX 3070/Colab Pro+ worker kit (`tools/see-through-worker/`) and headless Chromium multi-mode stage smoke (`scripts/smoke-rig-stage.js`).
+- [x] **Wave 15 (`See-through` GPU Worker & Live Stage E2E)**: Production SIGGRAPH 2026 `See-through` FastAPI + RTX 3070/Colab Pro+ worker kit (`tools/see-through-worker/`) and headless Chromium multi-mode stage smoke (`scripts/smoke-rig-stage.js`).
 - [ ] **Wave 16 (External `psd2live` Export Plugin & Cutover)**: Process-isolated optional GPL-3.0 `.moc3`/`.cmo3` exporter plugin (`examples/plugins/psd2live-exporter/`) + canonical docs sync + `home-win` / `tencent-lh` rollout.
 
 ## P1: Target-Platform Acceptance

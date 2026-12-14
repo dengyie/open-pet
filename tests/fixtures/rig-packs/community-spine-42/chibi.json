@@ -1,0 +1,273 @@
+{
+  "skeleton": {
+    "spine": "4.2.10",
+    "width": 256,
+    "height": 256
+  },
+  "bones": [
+    {
+      "name": "root"
+    },
+    {
+      "name": "torso",
+      "parent": "root",
+      "y": 70,
+      "length": 64
+    },
+    {
+      "name": "head",
+      "parent": "torso",
+      "y": 64,
+      "length": 52
+    },
+    {
+      "name": "cape_tip",
+      "parent": "torso",
+      "x": -30,
+      "y": 20,
+      "length": 48
+    },
+    {
+      "name": "arm_u",
+      "parent": "torso",
+      "x": 34,
+      "y": 42,
+      "length": 28
+    },
+    {
+      "name": "arm_l",
+      "parent": "arm_u",
+      "x": 28,
+      "length": 28
+    }
+  ],
+  "ik": [
+    {
+      "name": "arm_ik",
+      "bones": [
+        "arm_u",
+        "arm_l"
+      ],
+      "bendPositive": false,
+      "mix": 0.75
+    }
+  ],
+  "slots": [
+    {
+      "name": "cape_slot",
+      "bone": "torso",
+      "attachment": "cape",
+      "blend": "multiply"
+    },
+    {
+      "name": "torso_slot",
+      "bone": "torso",
+      "attachment": "torso"
+    },
+    {
+      "name": "limb_slot",
+      "bone": "arm_u",
+      "attachment": "limb"
+    },
+    {
+      "name": "head_slot",
+      "bone": "head",
+      "attachment": "head"
+    }
+  ],
+  "skins": [
+    {
+      "name": "default",
+      "attachments": {
+        "cape_slot": {
+          "cape": {
+            "type": "mesh",
+            "uvs": [
+              0,
+              0,
+              1,
+              0,
+              1,
+              1,
+              0,
+              1
+            ],
+            "triangles": [
+              0,
+              1,
+              2,
+              0,
+              2,
+              3
+            ],
+            "vertices": [
+              1,
+              1,
+              -24,
+              36,
+              1,
+              1,
+              1,
+              24,
+              36,
+              1,
+              2,
+              1,
+              24,
+              -36,
+              0.4,
+              3,
+              -10,
+              -36,
+              0.6,
+              2,
+              1,
+              -24,
+              -36,
+              0.5,
+              3,
+              -24,
+              0,
+              0.5
+            ]
+          }
+        },
+        "torso_slot": {
+          "torso": {
+            "type": "region",
+            "width": 80,
+            "height": 96
+          }
+        },
+        "limb_slot": {
+          "limb": {
+            "type": "region",
+            "width": 32,
+            "height": 64
+          }
+        },
+        "head_slot": {
+          "head": {
+            "type": "region",
+            "width": 80,
+            "height": 80
+          }
+        }
+      }
+    }
+  ],
+  "animations": {
+    "idle": {
+      "bones": {
+        "torso": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": -3
+            },
+            {
+              "time": 0.8,
+              "value": 3
+            },
+            {
+              "time": 1.6,
+              "value": -3
+            }
+          ]
+        },
+        "head": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 2
+            },
+            {
+              "time": 0.8,
+              "value": -2
+            },
+            {
+              "time": 1.6,
+              "value": 2
+            }
+          ]
+        }
+      }
+    },
+    "walking": {
+      "bones": {
+        "torso": {
+          "translate": [
+            {
+              "time": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "time": 0.3,
+              "x": 0,
+              "y": 12
+            },
+            {
+              "time": 0.6,
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0,
+              "value": -8
+            },
+            {
+              "time": 0.3,
+              "value": 8
+            },
+            {
+              "time": 0.6,
+              "value": -8
+            }
+          ]
+        },
+        "arm_u": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 25
+            },
+            {
+              "time": 0.3,
+              "value": -25
+            },
+            {
+              "time": 0.6,
+              "value": 25
+            }
+          ]
+        }
+      }
+    },
+    "jumping": {
+      "bones": {
+        "torso": {
+          "translate": [
+            {
+              "time": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "time": 0.4,
+              "x": 0,
+              "y": 36
+            },
+            {
+              "time": 0.8,
+              "x": 0,
+              "y": 0
+            }
+          ]
+        }
+      }
+    }
+  }
+}

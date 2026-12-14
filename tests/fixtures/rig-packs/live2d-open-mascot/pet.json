@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 2,
+  "renderMode": "live2d-open",
+  "id": "live2d-open-mascot",
+  "displayName": "Live2D Open Mascot",
+  "version": "1.0.0",
+  "provenance": {
+    "originalFormat": "live2d-open:fixture"
+  },
+  "model": {
+    "entry": "rig.json",
+    "preview": "preview.png",
+    "canvasWidth": 256,
+    "canvasHeight": 256
+  },
+  "defaultAction": "idle",
+  "clickAction": "waving",
+  "actions": [
+    {
+      "id": "idle",
+      "label": "Idle",
+      "kind": "idle",
+      "loop": true,
+      "clipId": "idle"
+    },
+    {
+      "id": "waving",
+      "label": "Waving",
+      "kind": "greeting",
+      "loop": false,
+      "clipId": "waving"
+    },
+    {
+      "id": "happy",
+      "label": "Happy",
+      "kind": "custom",
+      "loop": false,
+      "clipId": "happy",
+      "expression": "happy"
+    },
+    {
+      "id": "speaking",
+      "label": "Speaking",
+      "kind": "custom",
+      "loop": true,
+      "clipId": "speaking"
+    }
+  ]
+}

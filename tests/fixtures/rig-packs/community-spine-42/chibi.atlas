@@ -1,0 +1,14 @@
+
+chibi.png
+size: 256, 256
+format: RGBA8888
+filter: Linear, Linear
+torso
+  bounds: 2, 2, 80, 96
+head
+  bounds: 86, 2, 80, 80
+cape
+  bounds: 170, 2, 48, 80
+  rotate: 90
+limb
+  bounds: 2, 104, 32, 64
