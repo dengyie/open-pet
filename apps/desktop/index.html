@@ -69,6 +69,16 @@
             z-index: 1;
         }
 
+        #pet-stage-canvas {
+            position: absolute;
+            left: 0;
+            bottom: 0;
+            display: none;
+            filter: drop-shadow(0 12px 14px rgba(0, 0, 0, 0.22));
+            pointer-events: none;
+            z-index: 1;
+        }
+
         /*
            自定义 cursor 用 DOM 图层绘制，而不是完全依赖系统 CSS cursor。
            透明 Electron 窗口下原生 cursor 在部分区域更新不稳定，DOM 图层更可控。
@@ -133,6 +143,9 @@
         <!-- 小猫帧动画使用 div + background-image 逐帧偏移播放。 -->
         <div id="cat"></div>
 
+        <!-- Live2D / 2D 骨架多渲染后端画布（sprite-atlas 模式下默认隐藏）。 -->
+        <canvas id="pet-stage-canvas" aria-hidden="true"></canvas>
+
         <!-- 透明窗口下的可见自定义鼠标指针，由 renderer.js 跟随 pointer 坐标。 -->
         <img id="custom-cursor-overlay" alt="" aria-hidden="true">
 
@@ -141,6 +154,10 @@
     <script src="../../packages/shared/src/cursor-style.js"></script>
     <script src="../../packages/shared/src/pet-hitbox.js"></script>
     <script src="src/shared/pet-action-motion.js"></script>
+    <script src="src/stage/rig-evaluator.js"></script>
+    <script src="src/stage/open-rig-stage.js"></script>
+    <script src="src/stage/live2d-cubism-stage.js"></script>
+    <script src="src/stage/pet-stage-controller.js"></script>
     <!-- 渲染层入口，组装各模块并绑定事件、启动应用。 -->
     <script src="renderer.js"></script>
 </body>

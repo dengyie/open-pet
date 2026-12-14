@@ -7,6 +7,15 @@ This is the only active project queue. The December Wave 5–10 implementation m
 
 The execution sequence for the remaining work is [`long-term-development-plan.md`](./superpowers/plans/2026-12-12-long-term-development-plan.md). This plan is subordinate to this queue and does not create a second backlog.
 
+## P1: OpenPet 2.0 Dual-Track Live2D & 2D Skeleton/Spine Program
+
+Architecture roadmap: [`2026-12-15-live2d-skeleton-architecture.md`](./superpowers/plans/2026-12-15-live2d-skeleton-architecture.md); canonical dev spec: [`2026-12-15-openpet-2.0-live2d-skeleton-dev-spec.md`](./superpowers/specs/2026-12-15-openpet-2.0-live2d-skeleton-dev-spec.md) (subordinate to this queue).
+
+- [x] **Wave 13 (Phase 1 Vertical Foundation)**: Pet Pack Schema v2, MIT `openpet-rig-v1`, Spine 3.8–4.2 importer, single-image multi-backend decomposition (`psd-import`/`see-through-http`/`api-multiscale`/`fixture`), 7-gate rig QA, and desktop `PetStageController` (`live2d-open`, `skeleton-spine`, BYO `live2d-cubism`).
+- [ ] **Wave 14 (Full-Stack Integration & Quality Upgrades)**: Wire `creationMode` + `decomposeBackend` across `@openpet/contracts`, Backend Creator, Creator Studio plugin, Control Center & Web Control UI; upgrade `warpGrid`/clipping/lip-sync and full Track 2 BYO `live2dcubismcore.min.js` WebGL2 runtime.
+- [ ] **Wave 15 (`See-through` GPU Worker & Live Stage E2E)**: Production SIGGRAPH 2026 `See-through` FastAPI + RTX 3070/Colab Pro+ worker kit (`tools/see-through-worker/`) and headless Chromium multi-mode stage smoke (`scripts/smoke-rig-stage.js`).
+- [ ] **Wave 16 (External `psd2live` Export Plugin & Cutover)**: Process-isolated optional GPL-3.0 `.moc3`/`.cmo3` exporter plugin (`examples/plugins/psd2live-exporter/`) + canonical docs sync + `home-win` / `tencent-lh` rollout.
+
 ## P1: Target-Platform Acceptance
 
 - [ ] Close the fresh macOS arm64 packaged-runtime and picker acceptance. The packaged runtime session [`2026-12-11T22-16-50-373Z-darwin-arm64`](./release-evidence/packaged-runtime/2026-12-11T22-16-50-373Z-darwin-arm64/) against `e14defcb` records **11/14** automated checks and local signature integrity `Valid`; three picker-linked checks remain pending. The paired [picker packet](./release-evidence/desktop-picker/2026-12-12T-current-e14defcb-darwin-arm64/) has all nine native checks pending; complete them with real packaged-app interaction.

@@ -2,6 +2,7 @@ const fs = require('fs')
 const path = require('path')
 const { isCodexPetManifest, normalizeCodexPetManifest } = require('./pet-pack-codex.cjs')
 const { normalizePetPackManifest } = require('./pet-pack-schema.cjs')
+const { detectCommunityPetPack } = require('./rig/pet-pack-importers.cjs')
 
 const PET_MANIFEST_FILE = 'pet.json'
 const LEGACY_DEFAULT_FRAME_COUNT = 1
@@ -17,8 +18,22 @@ const withLegacyActionDefaults = (action = {}) => ({
   frameHeight: action.frameHeight || LEGACY_DEFAULT_FRAME_SIZE
 })
 
-const loadPetPackFromDirectory = (rootPath) => {
+const loadPetPackFromDirectory = (rootPath, { allowCommunityAutoDetect = false } = {}) => {
   const manifestPath = path.join(rootPath, PET_MANIFEST_FILE)
+  if (!fs.existsSync(manifestPath) && allowCommunityAutoDetect) {
+    const detected = detectCommunityPetPack(rootPath)
+    if (detected) {
+      return {
+        rootPath: detected.sourceRoot,
+        manifest: normalizePetPackManifest(detected.manifest),
+        source: {
+          type: detected.detectedFormat,
+          path: detected.sourceRoot
+        },
+        synthesizedManifest: true
+      }
+    }
+  }
   const rawManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
   const isCodexPet = isCodexPetManifest(rawManifest)
   const manifest = isCodexPet

@@ -7,6 +7,9 @@ const { writeJsonAtomic } = require('../json-file-utils')
 const { loadLegacyPetPack } = require('../../pet/pet-pack/loader')
 const { normalizePetPackManifest } = require('../../pet/pet-pack/schema')
 const { assertCompleteSprite, inspectSprite } = require('../../pet/pet-pack/sprite-image')
+const { detectCommunityPetPack } = require('../../../../../packages/shared/runtime/rig/pet-pack-importers.cjs')
+const { validateRigDocument } = require('../../../../../packages/shared/runtime/rig/rig-schema.cjs')
+const { parseSpineAtlas } = require('../../../../../packages/shared/runtime/rig/spine-importer.cjs')
 
 const BUILT_IN_PACK_ID = 'legacy-cat'
 // zip 安全策略（限制、超时、软链接/加密拒绝）与插件包共用 zip-archive-utils。
@@ -105,14 +108,18 @@ const extractZipToTemp = (zipPath, { limits, inspectArchive, extractArchive }) =
   extractArchive
 })
 
-const findPetPackRoot = (extractRoot) => {
+const findPetPackRoot = (extractRoot, { allowCommunityAutoDetect = false } = {}) => {
   if (fs.existsSync(path.join(extractRoot, 'pet.json'))) return extractRoot
   const candidates = fs.readdirSync(extractRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => path.join(extractRoot, entry.name))
     .filter((entryPath) => fs.existsSync(path.join(entryPath, 'pet.json')))
-  if (candidates.length !== 1) throw new Error('Pet pack package must contain exactly one pet.json root')
-  return candidates[0]
+  if (candidates.length === 1) return candidates[0]
+  if (candidates.length === 0 && allowCommunityAutoDetect) {
+    const detected = detectCommunityPetPack(extractRoot)
+    if (detected?.sourceRoot) return detected.sourceRoot
+  }
+  throw new Error('Pet pack package must contain exactly one pet.json root')
 }
 
 const normalizePetPackSettings = (settings = {}) => ({
@@ -171,7 +178,97 @@ const resolveSpritePath = (pack, action) => {
 
 const spriteDecodeError = (action, error) => invalidPack(`Pet pack action sprite could not be decoded: ${action.sprite} (${error.message})`)
 
+const resolveSafePackFile = (rootPath, relativePath, fieldName) => {
+  const filePath = path.join(rootPath, relativePath)
+  if (!fs.statSync(filePath, { throwIfNoEntry: false })?.isFile()) {
+    throw invalidPack(`Pet pack ${fieldName} does not exist: ${relativePath}`)
+  }
+  assertInsideDirectory(rootPath, filePath, fieldName)
+  return filePath
+}
+
+const validatePackModelAssets = (pack) => {
+  const renderMode = pack.manifest.renderMode || 'sprite-atlas'
+  if (renderMode === 'sprite-atlas') return
+  const model = pack.manifest.model || {}
+  if (model.preview) {
+    resolveSafePackFile(pack.rootPath, model.preview, 'model.preview')
+  }
+
+  if (renderMode === 'live2d-open' || (renderMode === 'skeleton-spine' && (model.format || 'openpet-rig-v1') === 'openpet-rig-v1')) {
+    const rigPath = resolveSafePackFile(pack.rootPath, model.entry, 'model.entry')
+    let rigJson
+    try {
+      rigJson = readJsonFile(rigPath)
+    } catch (error) {
+      throw invalidPack(`Pet pack rig JSON could not be parsed: ${model.entry} (${error.message})`)
+    }
+    const check = validateRigDocument(rigJson)
+    if (!check.ok) {
+      throw invalidPack(`Pet pack rig document is invalid: ${check.errors.join('; ')}`)
+    }
+    const checkedImages = new Set()
+    for (const part of check.rig.parts) {
+      if (checkedImages.has(part.image)) continue
+      resolveSafePackFile(pack.rootPath, part.image, `rig.part(${part.id}).image`)
+      checkedImages.add(part.image)
+    }
+    return
+  }
+
+  if (renderMode === 'skeleton-spine' && model.format === 'spine-json') {
+    const skelPath = resolveSafePackFile(pack.rootPath, model.entry, 'model.entry')
+    const atlasPath = resolveSafePackFile(pack.rootPath, model.atlas, 'model.atlas')
+    let skel
+    try {
+      skel = readJsonFile(skelPath)
+    } catch (error) {
+      throw invalidPack(`Spine skeleton JSON could not be parsed: ${model.entry} (${error.message})`)
+    }
+    if (!skel || typeof skel !== 'object' || !Array.isArray(skel.bones)) {
+      throw invalidPack(`Spine skeleton JSON missing bones array: ${model.entry}`)
+    }
+    const atlas = parseSpineAtlas(fs.readFileSync(atlasPath, 'utf-8'))
+    const atlasDir = path.dirname(model.atlas)
+    for (const page of atlas.pages) {
+      if (!page.name) continue
+      const pageRel = atlasDir && atlasDir !== '.' ? path.posix.join(atlasDir.replace(/\\/g, '/'), page.name) : page.name
+      resolveSafePackFile(pack.rootPath, pageRel, `spine.atlas.page(${page.name})`)
+    }
+    return
+  }
+
+  if (renderMode === 'live2d-cubism') {
+    const modelJsonPath = resolveSafePackFile(pack.rootPath, model.modelJson, 'model.modelJson')
+    let model3
+    try {
+      model3 = readJsonFile(modelJsonPath)
+    } catch (error) {
+      throw invalidPack(`Live2D model3 JSON could not be parsed: ${model.modelJson} (${error.message})`)
+    }
+    const refs = model3?.FileReferences || {}
+    if (!refs.Moc || typeof refs.Moc !== 'string') {
+      throw invalidPack(`Live2D model3 missing FileReferences.Moc: ${model.modelJson}`)
+    }
+    const modelBaseDir = path.dirname(model.modelJson)
+    const joinModelRel = (rel) => (modelBaseDir && modelBaseDir !== '.'
+      ? path.posix.join(modelBaseDir.replace(/\\/g, '/'), rel.replace(/\\/g, '/'))
+      : rel.replace(/\\/g, '/'))
+    resolveSafePackFile(pack.rootPath, joinModelRel(refs.Moc), 'model3.FileReferences.Moc')
+    if (!Array.isArray(refs.Textures) || refs.Textures.length === 0) {
+      throw invalidPack(`Live2D model3 missing FileReferences.Textures: ${model.modelJson}`)
+    }
+    for (const tex of refs.Textures) {
+      resolveSafePackFile(pack.rootPath, joinModelRel(tex), `model3.Texture(${tex})`)
+    }
+  }
+}
+
 const validatePackFiles = (pack, { checkCompleteness = false } = {}) => {
+  if ((pack.manifest.renderMode || 'sprite-atlas') !== 'sprite-atlas') {
+    validatePackModelAssets(pack)
+    return
+  }
   const checked = new Set()
   for (const action of pack.manifest.actions) {
     const spritePath = resolveSpritePath(pack, action)
@@ -186,6 +283,10 @@ const validatePackFiles = (pack, { checkCompleteness = false } = {}) => {
 }
 
 const validatePackSprites = async (pack) => {
+  if ((pack.manifest.renderMode || 'sprite-atlas') !== 'sprite-atlas') {
+    validatePackModelAssets(pack)
+    return
+  }
   const spriteActions = new Map()
   for (const action of pack.manifest.actions) {
     const spritePath = resolveSpritePath(pack, action)
@@ -230,6 +331,7 @@ const pickPreviewAction = (actions = []) => {
 
 const createPackSummary = (pack, { active = false, installedAt = '', updatedAt = '' } = {}) => {
   const previewAction = pickPreviewAction(pack.manifest.actions)
+  const previewRelPath = previewAction?.sprite || pack.manifest.model?.preview || ''
   const provenance = {
     ...(pack.manifest.provenance || {}),
     ...(pack.metadata?.provenance || {})
@@ -238,6 +340,8 @@ const createPackSummary = (pack, { active = false, installedAt = '', updatedAt =
     id: pack.manifest.id,
     displayName: pack.manifest.displayName,
     version: pack.manifest.version,
+    schemaVersion: pack.manifest.schemaVersion || 1,
+    renderMode: pack.manifest.renderMode || 'sprite-atlas',
     source: pack.source?.type || 'directory',
     rootPath: pack.rootPath,
     active,
@@ -250,8 +354,8 @@ const createPackSummary = (pack, { active = false, installedAt = '', updatedAt =
     defaultAction: pack.manifest.defaultAction,
     clickAction: pack.manifest.clickAction,
     presentation: pack.manifest.presentation ? structuredClone(pack.manifest.presentation) : null,
-    previewSprite: previewAction?.sprite
-      ? pathToFileURL(path.join(pack.rootPath, previewAction.sprite)).toString()
+    previewSprite: previewRelPath
+      ? pathToFileURL(path.join(pack.rootPath, previewRelPath)).toString()
       : '',
     previewAction: previewAction ? {
       id: previewAction.id,
@@ -458,9 +562,11 @@ module.exports = {
   assertInsideDirectory,
   assertNoSymlinks,
   invalidPack,
+  resolveSafePackFile,
   resolveSpritePath,
   spriteDecodeError,
   validatePackFiles,
+  validatePackModelAssets,
   validatePackSprites,
   pickPreviewAction,
   createPackSummary,

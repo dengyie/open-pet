@@ -58,6 +58,8 @@ When a Backend operation needs a native picker, host effect, pet mutation, or an
 
 `PetService` is the single source of truth for pet speech, actions, and events. Backend Jobs may coordinate actions or asset operations, but native file access, picker selections, activation effects, and renderer animation refresh remain Shell-owned. Preserve `cat_anime/` material layout.
 
+Pet Pack Schema v2 extends rendering across four `renderMode` targets (`sprite-atlas`, `live2d-open`, `skeleton-spine`, and `live2d-cubism`). Headless rig schemas, auto-rigging, Spine `.json`/`.atlas` interop, community auto-detection, and deterministic QA live under `packages/shared/runtime/rig/` (keeping the top-level 28 shared-runtime shims intact), while desktop stage dispatching and WebGL2/Canvas2D playback live under `apps/desktop/src/stage/`. Proprietary Live2D Core (`live2dcubismcore.min.js`) is never bundled and may only be supplied by the user via Shell-validated BYO configuration.
+
 ### Secrets and AI
 
 Desktop provider credentials are persisted by the Shell. The local Backend child may receive an in-memory initialization copy for provider calls and sends persistence requests back through the Shell bridge. A resident host can also read or persist a separately managed protected provider-key file; keep that host-side store outside the repository and ordinary application data. Never put credentials in renderer state, API responses, logs, evidence archives, or ordinary plugin bridges.

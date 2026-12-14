@@ -450,11 +450,28 @@ const createActionService = ({ petPackService, loadPetPack, loadLegacyAnimations
     return emptyPetPack
   }
 
+  const resolvePackFileUrl = (rootPath, relPath) => (
+    relPath ? pathToFileURL(path.join(rootPath, relPath)).toString() : ''
+  )
+
   const getConfig = () => {
     const petPack = getPetPack()
     const config = petPack.manifest || emptyConfig
     const spriteRoot = petPack.rootPath || projectRoot
+    const renderMode = config.renderMode || 'sprite-atlas'
+    const resolvedModel = renderMode !== 'sprite-atlas' && config.model
+      ? {
+          ...config.model,
+          baseUrl: pathToFileURL(spriteRoot + path.sep).toString(),
+          ...(config.model.entry ? { entryUrl: resolvePackFileUrl(spriteRoot, config.model.entry) } : {}),
+          ...(config.model.atlas ? { atlasUrl: resolvePackFileUrl(spriteRoot, config.model.atlas) } : {}),
+          ...(config.model.modelJson ? { modelJsonUrl: resolvePackFileUrl(spriteRoot, config.model.modelJson) } : {}),
+          ...(config.model.preview ? { previewUrl: resolvePackFileUrl(spriteRoot, config.model.preview) } : {})
+        }
+      : null
     return {
+      ...(renderMode !== 'sprite-atlas' ? { renderMode } : {}),
+      ...(resolvedModel ? { model: resolvedModel } : {}),
       defaultAction: config.defaultAction || '',
       clickAction: config.clickAction || '',
       ...(config.presentation ? { presentation: structuredClone(config.presentation) } : {}),

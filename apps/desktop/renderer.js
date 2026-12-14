@@ -15,6 +15,7 @@
 
 const pet = document.getElementById('pet')       // 主容器，承载所有指针事件
 const catEl = document.getElementById('cat')     // 小猫元素，精灵图渲染目标
+const petStageCanvas = document.getElementById('pet-stage-canvas')
 const bubble = document.getElementById('bubble') // 头顶气泡
 const cursorOverlay = document.getElementById('custom-cursor-overlay') || {
   style: {},
@@ -118,6 +119,20 @@ const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
     setAction(state.defaultAction, { announce: false })
   },
   onError: error => logPetEvent('pet.motion.failed', { message: String(error?.message || error) }, { level: 'warn' })
+})
+
+const petStage = window.OpenPetPetStage?.createPetStageController({
+  canvas: petStageCanvas,
+  catEl,
+  onViewport: (viewport) => {
+    window.petAPI.setViewport?.(viewport)
+  },
+  onActionComplete: (fallbackAction) => {
+    if (fallbackAction) setAction(fallbackAction, { announce: false })
+  },
+  onDiagnostic: (diag) => {
+    if (diag?.event) logPetEvent(diag.event, diag, { level: diag.level || 'info', message: diag.message || diag.event })
+  }
 })
 
 const roundNumber = (value) => Math.round((Number(value) || 0) * 100) / 100
@@ -337,6 +352,11 @@ const renderCurrentFrame = () => {
 }
 
 const applyCurrentActionScale = () => {
+  if (petStage && !petStage.isSpriteMode()) {
+    petStage.setScale(state.scale)
+    refreshMouseStateFromLastPoint()
+    return
+  }
   const currentAction = state.currentAnimation
   if (!currentAction) return
   const dims = getDisplayDimensions(currentAction)
@@ -376,6 +396,10 @@ const setMousePassthrough = (passthrough) => {
 
 const isPointInsideCurrentFrame = (clientX, clientY) => {
   if (state.drag || state.walking) return true
+  if (petStage && !petStage.isSpriteMode()) {
+    const hit = petStage.hitTest(clientX, clientY)
+    return hit ? Boolean(hit.hit) : true
+  }
   const animation = state.currentAnimation
   const layout = state.currentLayout
   if (!animation || !layout) return true
@@ -510,6 +534,11 @@ const refreshMouseStateFromLastPoint = () => {
 
 const updateMousePassthroughFromPoint = (event) => {
   state.lastPointerPoint = { clientX: event.clientX, clientY: event.clientY, screenX: event.screenX, screenY: event.screenY }
+  if (petStage && !petStage.isSpriteMode()) {
+    const nx = ((Number(event.clientX) || 0) / Math.max(1, window.innerWidth) - 0.5) * 2
+    const ny = -(((Number(event.clientY) || 0) / Math.max(1, window.innerHeight) - 0.5) * 2)
+    petStage.setLookAt(nx, ny)
+  }
   const insideFrame = isPointInsideCurrentFrame(event.clientX, event.clientY)
   const insideCursorRegion = isPointInsideCursorRegion(event.clientX, event.clientY)
   const isInsideWindow = isPointInsidePetWindow(event.clientX, event.clientY)
@@ -563,6 +592,32 @@ const clearPointerHoverState = (event = {}) => {
  */
 const setAction = (action, options = {}) => {
   const a = state.animations[action]
+  if (petStage && !petStage.isSpriteMode()) {
+    const targetAction = a || state.animations[state.defaultAction]
+    if (!targetAction) return
+    const previousAction = state.action
+    state.action = targetAction.id
+    state.currentAnimation = targetAction
+    state.spritePending = false
+    window.clearTimeout(state.frameTimer)
+    petStage.setAction(targetAction.clipId || targetAction.id, {
+      expression: options.expression || targetAction.expression
+    })
+    if (!options.preserveMotion) {
+      if (options.scheduleFrame === false || state.walking) actionMotion?.stop().catch(() => {})
+      else actionMotion?.start(targetAction, state.scale).catch(() => {})
+    }
+    if (options.announce !== false && targetAction.id === state.clickAction && targetAction.id !== state.defaultAction) {
+      stopWalk()
+      say(targetAction.label)
+    }
+    logPetEvent('pet.action.changed', {
+      previousAction,
+      nextAction: targetAction.id,
+      renderMode: petStage.getMode()
+    }, { level: 'info', message: 'Pet rig action changed' })
+    return
+  }
   if (!a?.sprite) {
     logPetEvent('pet.action.ignored', {
       requestedAction: action,
@@ -825,6 +880,9 @@ const moveDragTo = ({ offset, lastMove }) => {
 const onPointerMove = (event) => {
   const drag = state.drag
   if (!drag || event.pointerId !== drag.pointerId) return
+  if (petStage && !petStage.isSpriteMode() && drag.lastMove) {
+    petStage.setPhysicsImpulse(event.screenX - drag.lastMove.screenX, event.screenY - drag.lastMove.screenY)
+  }
   drag.lastMove = { screenX: event.screenX, screenY: event.screenY }
   if (drag.offset) moveDragTo(drag)
 }
@@ -873,7 +931,8 @@ const onPointerUp = (event) => {
 // 6. 右键菜单 — 主进程原生菜单 + 命令分发
 // ═══════════════════════════════════════════
 
-const applyAnimationsConfig = ({ actions, defaultAction, clickAction }) => {
+const applyAnimationsConfig = (config = {}) => {
+  const { actions = [], defaultAction, clickAction, renderMode = 'sprite-atlas' } = config
   state.spriteRequest += 1
   const spriteRevision = state.spriteRequest
   state.spritePending = false
@@ -886,6 +945,22 @@ const applyAnimationsConfig = ({ actions, defaultAction, clickAction }) => {
       ? { ...a, sprite: formatSpriteCssUrl(withFileSpriteRevision(a.sprite, spriteRevision)) }
       : a
   ]))
+  if (petStage && renderMode !== 'sprite-atlas') {
+    Promise.resolve(petStage.configure(config, state.scale))
+      .then(() => {
+        if (state.defaultAction) setAction(state.defaultAction, { announce: false })
+      })
+      .catch((error) => {
+        logPetEvent('pet.stage.configure.failed', {
+          renderMode,
+          message: String(error?.message || error)
+        }, { level: 'error', message: 'Pet stage configure failed' })
+      })
+    return
+  }
+  if (petStage && !petStage.isSpriteMode()) {
+    Promise.resolve(petStage.configure({ ...config, renderMode: 'sprite-atlas' }, state.scale)).catch(() => {})
+  }
   if (state.defaultAction) setAction(state.defaultAction)
 }
 
@@ -969,6 +1044,9 @@ window.petAPI.onSettingsChanged((s) => {
 
 window.petAPI.onPetSay((payload) => {
   if (!payload?.text) return
+  if (petStage && !petStage.isSpriteMode()) {
+    petStage.setLipSync(0.8, Math.min(4000, Math.max(800, String(payload.text).length * 90)))
+  }
   hideLegacyBubble()
   logPetEvent('pet.say.legacy-ignored', {
     source: payload.source || '',
@@ -979,7 +1057,9 @@ window.petAPI.onPetSay((payload) => {
 window.petAPI.onPetAction((payload) => {
   if (payload?.actionId) {
     stopWalk()
-    setAction(payload.actionId, { announce: false })
+    setAction(payload.actionId, { announce: false, expression: payload.expression })
+  } else if (payload?.expression && petStage && !petStage.isSpriteMode()) {
+    petStage.setExpression(payload.expression)
   }
 })
 

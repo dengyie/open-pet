@@ -229,7 +229,7 @@ const createPetPackService = ({
       }
       assertNoSymlinks(sourceDir)
       const packageHash = getDirectoryPackageHash(sourceDir)
-      const pack = loadPetPackFromDirectory(sourceDir)
+      const pack = loadPetPackFromDirectory(sourceDir, { allowCommunityAutoDetect: true })
       assertInstallablePackId(pack.manifest.id)
       const blockStatus = assertPackAllowed({ id: pack.manifest.id, sha256: packageHash })
       await validatePackSprites(pack)
@@ -243,7 +243,7 @@ const createPetPackService = ({
       })
       pendingSelection = {
         id: selectionId,
-        sourceDir,
+        sourceDir: pack.rootPath || sourceDir,
         inspectedAt: nowMs(),
         packId: pack.manifest.id,
         sourceType: 'directory',
@@ -282,11 +282,11 @@ const createPetPackService = ({
         cleanupPath = sourceDir
         sourceType = 'zip'
       }
-      const petPackRoot = findPetPackRoot(sourceDir)
+      const petPackRoot = findPetPackRoot(sourceDir, { allowCommunityAutoDetect: true })
       assertNoSymlinks(petPackRoot)
       const packageHash = getDirectoryPackageHash(petPackRoot)
       const sourcePackageHash = sourceType === 'zip' ? getFileHash(sourcePath) : ''
-      const pack = loadPetPackFromDirectory(petPackRoot)
+      const pack = loadPetPackFromDirectory(petPackRoot, { allowCommunityAutoDetect: true })
       assertInstallablePackId(pack.manifest.id)
       const blockStatus = assertPackAllowed({ id: pack.manifest.id, sha256: packageHash, sourceSha256: sourcePackageHash })
       await validatePackSprites(pack)
@@ -337,7 +337,7 @@ const createPetPackService = ({
   const importPack = async (selectionId, { packageHash = '', sourcePackageHash = '', expectedInstalledPackageHash } = {}) => {
     const selection = getPendingSelection(selectionId)
     assertNoSymlinks(selection.sourceDir)
-    const pack = loadPetPackFromDirectory(selection.sourceDir)
+    const pack = loadPetPackFromDirectory(selection.sourceDir, { allowCommunityAutoDetect: true })
     const packId = pack.manifest.id
     assertInstallablePackId(packId)
     ensureDirectory(userPacksDir)
@@ -361,6 +361,10 @@ const createPetPackService = ({
       fs.cpSync(selection.sourceDir, stagedDir, { recursive: true })
       assertNoSymlinks(stagedDir)
       makeStagedPackWritable(stagedDir)
+      const stagedManifestPath = path.join(stagedDir, 'pet.json')
+      if (pack.synthesizedManifest && !fs.existsSync(stagedManifestPath)) {
+        writeJsonFile(stagedManifestPath, pack.manifest)
+      }
       const stagedPack = loadPetPackFromDirectory(stagedDir)
       if (stagedPack.manifest.id !== packId) throw new Error('Pet pack id changed during import')
       await validatePackSprites(stagedPack)

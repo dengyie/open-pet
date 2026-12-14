@@ -1,0 +1,144 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory()
+  } else {
+    root.OpenPetPetStage = factory()
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window, function () {
+  const MAX_STAGE_DISPLAY = 260
+  const BUBBLE_TOP_INSET = 64
+
+  const createPetStageController = ({
+    canvas = null,
+    catEl = null,
+    openRigStageFactory = (opts) => ((typeof window !== 'undefined' && window.OpenPetOpenRigStage) || require('./open-rig-stage.js')).createOpenRigStage(opts),
+    cubismStageFactory = (opts) => ((typeof window !== 'undefined' && window.OpenPetLive2DCubismStage) || require('./live2d-cubism-stage.js')).createLive2DCubismStage(opts),
+    onViewport = () => {},
+    onActionComplete = () => {},
+    onDiagnostic = () => {}
+  } = {}) => {
+    let activeMode = 'sprite-atlas'
+    let activeAdapter = null
+    let currentConfig = null
+    let currentScale = 0.5
+    let currentViewport = null
+
+    const computeRigViewport = (config, scale) => {
+      const cw = Math.max(64, Number(config?.model?.canvasWidth || 512))
+      const ch = Math.max(64, Number(config?.model?.canvasHeight || 512))
+      const fitScale = Math.min(1, MAX_STAGE_DISPLAY / Math.max(cw, ch))
+      const logicalW = Math.max(64, Math.round(cw * fitScale))
+      const logicalH = Math.max(64, Math.round(ch * fitScale))
+      const padding = 8
+      return {
+        viewport: {
+          x: 0,
+          y: 0,
+          width: logicalW,
+          height: logicalH,
+          padding,
+          topInset: BUBBLE_TOP_INSET,
+          scale
+        },
+        cssWidth: Math.max(1, Math.round(logicalW * scale)),
+        cssHeight: Math.max(1, Math.round(logicalH * scale))
+      }
+    }
+
+    const syncVisibility = (mode) => {
+      const isSprite = mode === 'sprite-atlas'
+      if (canvas?.style) canvas.style.display = isSprite ? 'none' : 'block'
+      if (catEl?.style) catEl.style.display = isSprite ? '' : 'none'
+    }
+
+    const applyStageLayout = (config, scale) => {
+      if (activeMode === 'sprite-atlas') return null
+      const { viewport, cssWidth, cssHeight } = computeRigViewport(config, scale)
+      currentViewport = viewport
+      const dpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio)) || 1
+      activeAdapter?.resize?.(cssWidth, cssHeight, dpr)
+      if (canvas?.style) {
+        const winW = Math.max(1, Math.round((viewport.width + viewport.padding * 2) * scale))
+        canvas.style.left = `${Math.round((winW - cssWidth) / 2)}px`
+        canvas.style.bottom = `${Math.round(viewport.padding * scale)}px`
+      }
+      onViewport(viewport)
+      return viewport
+    }
+
+    const disposeActiveAdapter = () => {
+      activeAdapter?.dispose?.()
+      activeAdapter = null
+    }
+
+    const configure = async (config, scale = currentScale) => {
+      currentConfig = config
+      currentScale = scale
+      const nextMode = config?.renderMode || 'sprite-atlas'
+      activeMode = nextMode
+      disposeActiveAdapter()
+      syncVisibility(nextMode)
+
+      if (nextMode === 'sprite-atlas') {
+        currentViewport = null
+        return { mode: 'sprite-atlas' }
+      }
+
+      if (nextMode === 'live2d-cubism') {
+        activeAdapter = cubismStageFactory({ canvas, onDiagnostic })
+      } else {
+        activeAdapter = openRigStageFactory({
+          canvas,
+          onActionComplete: () => onActionComplete(config.defaultAction),
+          onDiagnostic
+        })
+      }
+
+      applyStageLayout(config, scale)
+      await activeAdapter.load(config)
+      return { mode: nextMode, state: activeAdapter.getState?.() || null }
+    }
+
+    const setScale = (scale) => {
+      currentScale = scale
+      if (activeMode !== 'sprite-atlas' && currentConfig) {
+        applyStageLayout(currentConfig, scale)
+      }
+    }
+
+    return {
+      isSpriteMode: () => activeMode === 'sprite-atlas',
+      getMode: () => activeMode,
+      getCurrentViewport: () => currentViewport,
+      configure,
+      setScale,
+      setAction(actionId, opts) {
+        if (activeMode === 'sprite-atlas') return false
+        return Boolean(activeAdapter?.setAction?.(actionId, opts))
+      },
+      setExpression(expr) {
+        if (activeMode !== 'sprite-atlas') activeAdapter?.setExpression?.(expr)
+      },
+      setLookAt(nx, ny) {
+        if (activeMode !== 'sprite-atlas') activeAdapter?.setLookAt?.(nx, ny)
+      },
+      setLipSync(level, durationMs) {
+        if (activeMode !== 'sprite-atlas') activeAdapter?.setLipSync?.(level, durationMs)
+      },
+      setPhysicsImpulse(vx, vy) {
+        if (activeMode !== 'sprite-atlas') activeAdapter?.setPhysicsImpulse?.(vx, vy)
+      },
+      hitTest(clientX, clientY) {
+        if (activeMode === 'sprite-atlas') return null
+        return activeAdapter?.hitTest?.(clientX, clientY) || { hit: true, areaId: '', partId: '' }
+      },
+      dispose() {
+        disposeActiveAdapter()
+        activeMode = 'sprite-atlas'
+        currentConfig = null
+      }
+    }
+  }
+
+  return { createPetStageController }
+})
