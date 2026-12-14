@@ -58,7 +58,7 @@ When a Backend operation needs a native picker, host effect, pet mutation, or an
 
 `PetService` is the single source of truth for pet speech, actions, and events. Backend Jobs may coordinate actions or asset operations, but native file access, picker selections, activation effects, and renderer animation refresh remain Shell-owned. Preserve `cat_anime/` material layout.
 
-Pet Pack Schema v2 extends rendering across four `renderMode` targets (`sprite-atlas`, `live2d-open`, `skeleton-spine`, and `live2d-cubism`). Headless rig schemas, auto-rigging, Spine `.json`/`.atlas` interop, community auto-detection, and deterministic QA live under `packages/shared/runtime/rig/` (keeping the top-level 28 shared-runtime shims intact), while desktop stage dispatching and WebGL2/Canvas2D playback live under `apps/desktop/src/stage/`. Proprietary Live2D Core (`live2dcubismcore.min.js`) is never bundled and may only be supplied by the user via Shell-validated BYO configuration.
+Pet Pack Schema v2 extends rendering across four `renderMode` targets (`sprite-atlas`, `live2d-open`, `skeleton-spine`, and `live2d-cubism`). Headless rig schemas, auto-rigging, Spine 3.8–4.2 `.json`/`.atlas` interop, community auto-detection, and deterministic 7-gate QA live under `packages/shared/runtime/rig/` (`rig-schema.cjs`, `auto-rigger.cjs`, `spine-importer.cjs`, `pet-pack-importers.cjs`, `rig-qa.cjs`, keeping the top-level shared-runtime shims intact). Desktop multi-mode stage dispatching and WebGL2/Canvas2D playback live under `apps/desktop/src/stage/` (`pet-stage-controller.js`, `open-rig-stage.js`, `live2d-cubism-stage.js`, `rig-evaluator.js`), supporting `warpGrid` FFD, `clippingMask`, `blendMode`, 5-vowel lip-sync, HitArea reactions, and dynamic BYO `live2dcubismcore.min.js` WebGL2 Track 2 playback. Proprietary Live2D Core (`live2dcubismcore.min.js`) is never bundled and may only be supplied by the user via Shell-validated BYO configuration. Headless Chromium WebGL2 multi-mode verification uses `tests/fixtures/rig-packs/`, `scripts/smoke-rig-stage.js`, and `tests/main/rig-stage-e2e.test.js`.
 
 ### Secrets and AI
 
@@ -67,6 +67,8 @@ Desktop provider credentials are persisted by the Shell. The local Backend child
 ### Extensions
 
 Extension package inspection, permissions, lifecycle, logs, and long-running work span the Shell and Backend according to capability. Extensions receive declared, bounded host APIs; they do not receive arbitrary Node/Electron access or unrestricted filesystem grants. Windows command processes use the Windows Job Object runner. Do not generalize this guarantee to every platform or claim a complete sandbox for arbitrary local software.
+
+External optional tooling follows strict process isolation: `tools/see-through-worker/` runs as a standalone FastAPI HTTP worker (RTX 3070 `low-vram-rtx-8gb` or Colab Pro+ `full` zero-tunnel relay) with worker bearer tokens stored in Shell `SecretService`; any optional GPL-3.0 `psd2live` export bridge (`examples/plugins/psd2live-exporter/` on Wave 16 branch `wave16/psd2live-export-plugin-and-release`) runs solely as an external process-isolated subprocess plugin for `.moc3`/`.cmo3` export and is never linked into OpenPet's MIT core.
 
 ### Local HTTP and MCP
 
@@ -81,8 +83,9 @@ apps/web-control/             Separate browser client
 services/backend/             HTTP, domains, Jobs, SQLite, SSE, Shell bridge
 packages/contracts/           Shared Zod and TypeScript contracts
 packages/shared/runtime/       Headless shared runtime modules
-examples/plugins/             Bundled and sample extensions
-assets/pet-packs/              Built-in read-only pet packs
+examples/plugins/             Bundled and sample extensions (incl. creator-studio, agent-awareness, im-gateway, and Wave 16 optional psd2live-exporter)
+tools/see-through-worker/     Optional FastAPI GPU worker kit (RTX 3070 / Colab Pro+) for see-through-http layer decomposition
+assets/pet-packs/             Built-in read-only pet packs
 cat_anime/                     Legacy pet material; keep its structure intact
 tests/                         Mirrored runtime, UI, tools, release, and docs tests
 docs/                          Current guides plus preserved history/evidence

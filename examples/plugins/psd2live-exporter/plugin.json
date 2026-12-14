@@ -1,0 +1,35 @@
+{
+  "id": "openpet.example.psd2live-exporter",
+  "name": "PSD2Live Cubism Exporter",
+  "version": "1.0.0",
+  "profile": "creator-tools",
+  "description": "Optional external GPL-3.0 psd2live process bridge for exporting OpenPet rigs and layered PSD files to Live2D Cubism (.moc3, .cmo3, .model3.json). MIT OpenPet code bundles no GPL-3.0 code and communicates strictly over an external subprocess boundary.",
+  "configSchema": "config.schema.json",
+  "permissions": ["assets:inspect"],
+  "entries": {
+    "commands": [
+      {
+        "id": "check-runtime",
+        "title": "Check psd2live Runtime",
+        "command": "node ./commands/check-runtime.js",
+        "cwd": ".",
+        "timeoutMs": 15000
+      },
+      {
+        "id": "export-cubism",
+        "title": "Export to Cubism via psd2live",
+        "command": "node ./commands/export-cubism.js",
+        "cwd": ".",
+        "timeoutMs": 300000
+      }
+    ]
+  },
+  "manifest": {
+    "outputFormat": "live2d-cubism",
+    "licenseBoundary": "external-gpl3-process",
+    "capabilities": {
+      "nativeExecutionRequired": true,
+      "externalGpl3Subprocess": true
+    }
+  }
+}

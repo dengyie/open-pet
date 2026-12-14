@@ -1,0 +1,49 @@
+{
+  "title": "PSD2Live Exporter Settings",
+  "description": "Configure the operator-installed external GPL-3.0 psd2live CLI path and default Cubism export parameters.",
+  "type": "object",
+  "properties": {
+    "cliPath": {
+      "type": "string",
+      "title": "External psd2live CLI path",
+      "description": "Path to an operator-installed external GPL-3.0 psd2live executable or script (can also be set via OPENPET_PSD2LIVE_CLI).",
+      "default": ""
+    },
+    "probeArg": {
+      "type": "string",
+      "title": "Runtime probe argument",
+      "description": "Argument passed to external psd2live CLI when probing availability.",
+      "default": "--version"
+    },
+    "defaultOutputDir": {
+      "type": "string",
+      "title": "Default output directory",
+      "description": "Optional default directory where exported Cubism files are written.",
+      "default": ""
+    },
+    "defaultScale": {
+      "type": "number",
+      "title": "Default export scale",
+      "description": "Default scale factor forwarded to psd2live --scale.",
+      "default": 1
+    },
+    "defaultFps": {
+      "type": "number",
+      "title": "Default export FPS",
+      "description": "Default frame rate forwarded to psd2live --fps.",
+      "default": 30
+    },
+    "timeoutMs": {
+      "type": "number",
+      "title": "Subprocess timeout (ms)",
+      "description": "Maximum execution duration in milliseconds before terminating the external psd2live process.",
+      "default": 120000
+    },
+    "keepTempPsd": {
+      "type": "boolean",
+      "title": "Keep temporary PSD",
+      "description": "Retain generated temporary PSD files after export instead of deleting them in cleanup.",
+      "default": false
+    }
+  }
+}
