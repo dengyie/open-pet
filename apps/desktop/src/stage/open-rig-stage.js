@@ -1,0 +1,397 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory()
+  } else {
+    root.OpenPetOpenRigStage = factory()
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window, function () {
+  const VS_SOURCE = `#version 300 es
+    in vec2 a_pos;
+    in vec2 a_uv;
+    uniform vec2 u_res;
+    out vec2 v_uv;
+    void main() {
+      vec2 clip = (a_pos / u_res) * 2.0 - 1.0;
+      gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+      v_uv = a_uv;
+    }
+  `
+
+  const FS_SOURCE = `#version 300 es
+    precision mediump float;
+    in vec2 v_uv;
+    uniform sampler2D u_tex;
+    uniform float u_opacity;
+    out vec4 outColor;
+    void main() {
+      vec4 c = texture(u_tex, v_uv);
+      outColor = vec4(c.rgb, c.a * u_opacity);
+    }
+  `
+
+  const createWebGl2Renderer = (canvas) => {
+    const gl = canvas?.getContext?.('webgl2', { alpha: true, premultipliedAlpha: false, antialias: true })
+    if (!gl) return null
+
+    const compile = (type, src) => {
+      const sh = gl.createShader(type)
+      gl.shaderSource(sh, src)
+      gl.compileShader(sh)
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh)
+        return null
+      }
+      return sh
+    }
+
+    const vs = compile(gl.VERTEX_SHADER, VS_SOURCE)
+    const fs = compile(gl.FRAGMENT_SHADER, FS_SOURCE)
+    if (!vs || !fs) return null
+    const program = gl.createProgram()
+    gl.attachShader(program, vs)
+    gl.attachShader(program, fs)
+    gl.linkProgram(program)
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null
+
+    const posLoc = gl.getAttribLocation(program, 'a_pos')
+    const uvLoc = gl.getAttribLocation(program, 'a_uv')
+    const resLoc = gl.getUniformLocation(program, 'u_res')
+    const opacityLoc = gl.getUniformLocation(program, 'u_opacity')
+    const posBuf = gl.createBuffer()
+    const uvBuf = gl.createBuffer()
+    const idxBuf = gl.createBuffer()
+    const textures = new Map()
+
+    const getTexture = (key, img) => {
+      if (textures.has(key)) return textures.get(key)
+      const tex = gl.createTexture()
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img)
+      textures.set(key, tex)
+      return tex
+    }
+
+    const render = (evaluated, imagesByRelPath) => {
+      gl.viewport(0, 0, canvas.width, canvas.height)
+      gl.clearColor(0, 0, 0, 0)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      gl.enable(gl.BLEND)
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      gl.useProgram(program)
+      gl.uniform2f(resLoc, evaluated.canvas.width, evaluated.canvas.height)
+
+      for (const item of evaluated.drawList) {
+        const img = imagesByRelPath[item.image]
+        if (!img) continue
+        const tex = getTexture(item.image, img)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, tex)
+        gl.uniform1f(opacityLoc, item.opacity ?? 1)
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, item.vertices, gl.DYNAMIC_DRAW)
+        gl.enableVertexAttribArray(posLoc)
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0)
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(item.uvs), gl.DYNAMIC_DRAW)
+        gl.enableVertexAttribArray(uvLoc)
+        gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 0, 0)
+
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf)
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(item.triangles), gl.DYNAMIC_DRAW)
+        gl.drawElements(gl.TRIANGLES, item.triangles.length, gl.UNSIGNED_SHORT, 0)
+      }
+    }
+
+    const dispose = () => {
+      for (const tex of textures.values()) gl.deleteTexture(tex)
+      textures.clear()
+      gl.deleteBuffer(posBuf)
+      gl.deleteBuffer(uvBuf)
+      gl.deleteBuffer(idxBuf)
+      gl.deleteProgram(program)
+    }
+
+    return { kind: 'webgl2', render, dispose }
+  }
+
+  const createCanvas2DRenderer = (canvas) => {
+    const ctx = canvas?.getContext?.('2d')
+    if (!ctx) return null
+
+    const render = (evaluated, imagesByRelPath) => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      const sx = canvas.width / Math.max(1, evaluated.canvas.width)
+      const sy = canvas.height / Math.max(1, evaluated.canvas.height)
+
+      for (const item of evaluated.drawList) {
+        const img = imagesByRelPath[item.image]
+        if (!img || !(img.width > 0 && img.height > 0)) continue
+        const verts = item.vertices
+        const uvs = item.uvs
+        const tris = item.triangles
+        ctx.save()
+        ctx.globalAlpha = Math.max(0, Math.min(1, item.opacity ?? 1))
+
+        for (let t = 0; t < tris.length; t += 3) {
+          const i0 = tris[t]
+          const i1 = tris[t + 1]
+          const i2 = tris[t + 2]
+          const x0 = verts[i0 * 2] * sx
+          const y0 = verts[i0 * 2 + 1] * sy
+          const x1 = verts[i1 * 2] * sx
+          const y1 = verts[i1 * 2 + 1] * sy
+          const x2 = verts[i2 * 2] * sx
+          const y2 = verts[i2 * 2 + 1] * sy
+          const u0 = uvs[i0 * 2] * img.width
+          const v0 = uvs[i0 * 2 + 1] * img.height
+          const u1 = uvs[i1 * 2] * img.width
+          const v1 = uvs[i1 * 2 + 1] * img.height
+          const u2 = uvs[i2 * 2] * img.width
+          const v2 = uvs[i2 * 2 + 1] * img.height
+          const denom = u0 * (v1 - v2) - v0 * (u1 - u2) + (u1 * v2 - v1 * u2)
+          if (Math.abs(denom) < 1e-6) continue
+
+          const a = (x0 * (v1 - v2) - v0 * (x1 - x2) + (x1 * v2 - v1 * x2)) / denom
+          const b = (y0 * (v1 - v2) - v0 * (y1 - y2) + (y1 * v2 - v1 * y2)) / denom
+          const c = (u0 * (x1 - x2) - x0 * (u1 - u2) + (u1 * x2 - x1 * u2)) / denom
+          const d = (u0 * (y1 - y2) - y0 * (u1 - u2) + (u1 * y2 - y1 * u2)) / denom
+          const e = (u0 * (v1 * x2 - v2 * x1) - v0 * (u1 * x2 - u2 * x1) + x0 * (u1 * v2 - u2 * v1)) / denom
+          const f = (u0 * (v1 * y2 - v2 * y1) - v0 * (u1 * y2 - u2 * y1) + y0 * (u1 * v2 - u2 * v1)) / denom
+
+          ctx.save()
+          ctx.beginPath()
+          ctx.moveTo(x0, y0)
+          ctx.lineTo(x1, y1)
+          ctx.lineTo(x2, y2)
+          ctx.closePath()
+          ctx.clip()
+          ctx.transform(a, b, c, d, e, f)
+          ctx.drawImage(img, 0, 0)
+          ctx.restore()
+        }
+        ctx.restore()
+      }
+    }
+
+    return { kind: 'canvas2d', render, dispose() {} }
+  }
+
+  const defaultFetchJson = async (url) => {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`Failed to fetch ${url}: ${res.status}`)
+    return res.json()
+  }
+
+  const defaultLoadImage = (url) => new Promise((resolve, reject) => {
+    const img = new window.Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error(`Failed to load part texture: ${url}`))
+    img.src = url
+  })
+
+  const createOpenRigStage = ({
+    canvas,
+    evaluatorApi = (typeof window !== 'undefined' ? window.OpenPetRigEvaluator : null) || require('./rig-evaluator.js'),
+    fetchJson = defaultFetchJson,
+    loadImage = defaultLoadImage,
+    scheduleFrame = (cb) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : setTimeout(() => cb(Date.now()), 16)),
+    cancelScheduledFrame = (id) => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id)),
+    onActionComplete = () => {},
+    onDiagnostic = () => {}
+  } = {}) => {
+    let rig = null
+    let evaluator = null
+    let images = {}
+    let renderer = null
+    let rafId = 0
+    let disposed = false
+    let loadSeq = 0
+    let lastTickTs = 0
+    let actionStartedTs = 0
+    let currentAction = 'idle'
+    let currentExpression = 'normal'
+    let lookAtX = 0
+    let lookAtY = 0
+    let lipSync = 0
+    let lipDecayTs = 0
+    let impulseX = 0
+    let impulseY = 0
+    let cssWidth = 256
+    let cssHeight = 256
+
+    const ensureRenderer = () => {
+      if (renderer || !canvas) return renderer
+      renderer = createWebGl2Renderer(canvas) || createCanvas2DRenderer(canvas)
+      return renderer
+    }
+
+    const renderNow = (nowTs = Date.now()) => {
+      if (disposed || !evaluator || !rig) return null
+      const dtMs = lastTickTs ? Math.min(33, Math.max(1, nowTs - lastTickTs)) : 16.67
+      lastTickTs = nowTs
+
+      if (lipSync > 0 && lipDecayTs > 0 && nowTs > lipDecayTs) {
+        lipSync = Math.max(0, lipSync * 0.85)
+        if (lipSync < 0.02) {
+          lipSync = 0
+          lipDecayTs = 0
+        }
+      }
+
+      const clip = rig.animations?.[currentAction]
+      const elapsed = Math.max(0, nowTs - actionStartedTs)
+      if (clip && !clip.loop && elapsed >= clip.durationMs) {
+        onActionComplete(currentAction)
+      }
+
+      const evaluated = evaluator.step({
+        timeMs: elapsed,
+        dtMs,
+        actionId: currentAction,
+        expression: currentExpression,
+        lookAtX,
+        lookAtY,
+        lipSync: lipSync > 0 ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync : 0,
+        impulseX,
+        impulseY
+      })
+      impulseX *= 0.72
+      impulseY *= 0.72
+      if (Math.abs(impulseX) < 0.05) impulseX = 0
+      if (Math.abs(impulseY) < 0.05) impulseY = 0
+
+      ensureRenderer()?.render(evaluated, images)
+      return evaluated
+    }
+
+    const loop = (nowTs) => {
+      if (disposed || !evaluator) return
+      renderNow(typeof nowTs === 'number' ? nowTs : Date.now())
+      rafId = scheduleFrame(loop)
+    }
+
+    const load = async (config) => {
+      const seq = ++loadSeq
+      const model = config?.model || {}
+      if (!model.entryUrl) throw new Error('OpenRigStage requires config.model.entryUrl')
+      const loadedRig = await fetchJson(model.entryUrl)
+      if (seq !== loadSeq || disposed) return
+      const loadedImages = {}
+      const uniqueImages = [...new Set((loadedRig.parts || []).map((p) => p.image))]
+      await Promise.all(uniqueImages.map(async (relPath) => {
+        const base = model.baseUrl || ''
+        const resolvedUrl = new URL(relPath, base).toString()
+        loadedImages[relPath] = await loadImage(resolvedUrl)
+      }))
+      if (seq !== loadSeq || disposed) return
+
+      rig = loadedRig
+      images = loadedImages
+      evaluator = evaluatorApi.createRigEvaluator(rig)
+      currentAction = config.defaultAction || 'idle'
+      currentExpression = 'normal'
+      actionStartedTs = Date.now()
+      lastTickTs = actionStartedTs
+      if (rafId) cancelScheduledFrame(rafId)
+      renderNow(actionStartedTs)
+      rafId = scheduleFrame(loop)
+      onDiagnostic({ event: 'rig.stage.loaded', renderer: renderer?.kind || 'none', parts: uniqueImages.length })
+      return { ok: true, rig, renderer: renderer?.kind || 'none' }
+    }
+
+    const setAction = (actionId, { expression } = {}) => {
+      if (!rig) return false
+      currentAction = actionId || currentAction
+      actionStartedTs = Date.now()
+      if (expression) currentExpression = expression
+      return true
+    }
+
+    const setExpression = (expression) => {
+      if (expression) currentExpression = expression
+    }
+
+    const setLookAt = (nx, ny) => {
+      lookAtX = Math.max(-1, Math.min(1, Number(nx) || 0))
+      lookAtY = Math.max(-1, Math.min(1, Number(ny) || 0))
+    }
+
+    const setLipSync = (level, durationMs = 1800) => {
+      lipSync = Math.max(0, Math.min(1, Number(level) || 0))
+      lipDecayTs = durationMs > 0 ? Date.now() + durationMs : 0
+    }
+
+    const setPhysicsImpulse = (vx, vy) => {
+      impulseX = Math.max(-30, Math.min(30, Number(vx) || 0))
+      impulseY = Math.max(-30, Math.min(30, Number(vy) || 0))
+    }
+
+    const hitTest = (clientX, clientY) => {
+      if (!evaluator || !rig) return { hit: true, areaId: '', partId: '' }
+      const rect = canvas?.getBoundingClientRect?.() || { left: 0, top: 0, width: cssWidth, height: cssHeight }
+      const nx = (clientX - rect.left) / Math.max(1, rect.width)
+      const ny = (clientY - rect.top) / Math.max(1, rect.height)
+      return evaluator.hitTest(nx * rig.canvas.width, ny * rig.canvas.height)
+    }
+
+    const resize = (width, height, dpr = 1) => {
+      cssWidth = Math.max(1, Math.round(width))
+      cssHeight = Math.max(1, Math.round(height))
+      if (canvas) {
+        canvas.width = Math.max(1, Math.round(cssWidth * dpr))
+        canvas.height = Math.max(1, Math.round(cssHeight * dpr))
+        if (canvas.style) {
+          canvas.style.width = `${cssWidth}px`
+          canvas.style.height = `${cssHeight}px`
+        }
+      }
+    }
+
+    const getState = () => ({
+      loaded: Boolean(rig),
+      rigType: rig?.rigType || '',
+      rendererKind: renderer?.kind || 'none',
+      currentAction,
+      currentExpression,
+      lookAtX,
+      lookAtY,
+      lipSync
+    })
+
+    const dispose = () => {
+      disposed = true
+      loadSeq += 1
+      if (rafId) {
+        cancelScheduledFrame(rafId)
+        rafId = 0
+      }
+      renderer?.dispose?.()
+      renderer = null
+      evaluator = null
+      rig = null
+      images = {}
+    }
+
+    return {
+      load,
+      renderNow,
+      setAction,
+      setExpression,
+      setLookAt,
+      setLipSync,
+      setPhysicsImpulse,
+      hitTest,
+      resize,
+      getState,
+      dispose
+    }
+  }
+
+  return { createOpenRigStage }
+})

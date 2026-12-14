@@ -1,5 +1,9 @@
 const DEFAULT_VERSION = '1.0.0'
 const DEFAULT_SCHEMA_VERSION = 1
+const SUPPORTED_SCHEMA_VERSIONS = new Set([1, 2])
+const RENDER_MODES = new Set(['sprite-atlas', 'live2d-open', 'live2d-cubism', 'skeleton-spine'])
+const DEFAULT_RENDER_MODE = 'sprite-atlas'
+const SKELETON_FORMATS = new Set(['openpet-rig-v1', 'spine-json'])
 const MIN_FRAME_MS = 16
 const MAX_FRAME_MS = 5000
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/
@@ -184,6 +188,115 @@ const normalizeAction = (action) => {
   return normalized
 }
 
+const normalizeOptionalMap = (value, fieldName) => {
+  if (value == null) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`pet pack ${fieldName} must be a plain object`)
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [String(k), typeof v === 'string' ? v : JSON.parse(JSON.stringify(v))])
+  )
+}
+
+const normalizeModelDescriptor = (model, renderMode) => {
+  if (renderMode === DEFAULT_RENDER_MODE) return null
+  if (!model || typeof model !== 'object' || Array.isArray(model)) {
+    throw new Error(`pet pack model descriptor is required for renderMode=${renderMode}`)
+  }
+  const canvasWidth = toPositiveInteger(model.canvasWidth ?? 512, 'model.canvasWidth', { min: 64, max: 4096 })
+  const canvasHeight = toPositiveInteger(model.canvasHeight ?? 512, 'model.canvasHeight', { min: 64, max: 4096 })
+  const preview = model.preview != null && String(model.preview).trim() !== ''
+    ? assertSafeRelativePath(model.preview, 'model.preview')
+    : undefined
+
+  if (renderMode === 'live2d-open') {
+    const entry = assertSafeRelativePath(model.entry, 'model.entry')
+    return {
+      entry,
+      canvasWidth,
+      canvasHeight,
+      ...(preview ? { preview } : {})
+    }
+  }
+
+  if (renderMode === 'skeleton-spine') {
+    const format = optionalString(model.format) || 'openpet-rig-v1'
+    if (!SKELETON_FORMATS.has(format)) {
+      throw new Error(`pet pack model.format is unsupported: ${format}`)
+    }
+    const entry = assertSafeRelativePath(model.entry, 'model.entry')
+    const atlas = model.atlas != null && String(model.atlas).trim() !== ''
+      ? assertSafeRelativePath(model.atlas, 'model.atlas')
+      : undefined
+    if (format === 'spine-json' && !atlas) {
+      throw new Error('pet pack model.atlas is required for skeleton-spine format=spine-json')
+    }
+    return {
+      format,
+      entry,
+      canvasWidth,
+      canvasHeight,
+      ...(atlas ? { atlas } : {}),
+      ...(preview ? { preview } : {})
+    }
+  }
+
+  // live2d-cubism (Track 2 BYO proprietary Core at runtime)
+  const modelJson = assertSafeRelativePath(model.modelJson, 'model.modelJson')
+  const cubismVersion = model.cubismVersion != null
+    ? toPositiveInteger(model.cubismVersion, 'model.cubismVersion', { min: 2, max: 5 })
+    : undefined
+  const parameterMap = normalizeOptionalMap(model.parameterMap, 'model.parameterMap')
+  const expressionMap = normalizeOptionalMap(model.expressionMap, 'model.expressionMap')
+  const motionMap = normalizeOptionalMap(model.motionMap, 'model.motionMap')
+  const hitAreaMap = normalizeOptionalMap(model.hitAreaMap, 'model.hitAreaMap')
+  return {
+    modelJson,
+    canvasWidth,
+    canvasHeight,
+    ...(cubismVersion != null ? { cubismVersion } : {}),
+    ...(preview ? { preview } : {}),
+    ...(parameterMap ? { parameterMap } : {}),
+    ...(expressionMap ? { expressionMap } : {}),
+    ...(motionMap ? { motionMap } : {}),
+    ...(hitAreaMap ? { hitAreaMap } : {})
+  }
+}
+
+const normalizeRigAction = (action) => {
+  assertSafeId(action?.id, 'action.id')
+  const normalized = {
+    id: action.id,
+    label: action.label || action.id,
+    kind: action.kind || inferActionKind(action.id),
+    loop: Boolean(action.loop)
+  }
+  if (action.sprite != null && String(action.sprite).trim() !== '') {
+    normalized.sprite = assertSafeRelativePath(action.sprite, `action(${action.id}).sprite`)
+  }
+  if (typeof action.clipId === 'string' && action.clipId.trim()) normalized.clipId = action.clipId.trim()
+  if (typeof action.motionGroup === 'string' && action.motionGroup.trim()) normalized.motionGroup = action.motionGroup.trim()
+  if (action.motionIndex != null) {
+    normalized.motionIndex = toPositiveInteger(action.motionIndex, `action(${action.id}).motionIndex`, { min: 0 })
+  }
+  if (typeof action.expression === 'string' && action.expression.trim()) normalized.expression = action.expression.trim()
+  if (action.durationMs != null) {
+    normalized.durationMs = toPositiveInteger(action.durationMs, `action(${action.id}).durationMs`, { min: MIN_FRAME_MS, max: 60000 })
+  }
+  if (action.motion != null) {
+    if (!['none', 'run', 'jump'].includes(action.motion?.type)) throw new Error(`pet pack action(${action.id}).motion.type is invalid`)
+    normalized.motion = { type: action.motion.type }
+    for (const field of ['speed', 'height']) {
+      if (action.motion[field] != null) normalized.motion[field] = toPositiveInteger(action.motion[field], `action(${action.id}).motion.${field}`, { max: 1000 })
+    }
+    if (action.motion.direction != null) {
+      if (![1, -1].includes(action.motion.direction)) throw new Error(`pet pack action(${action.id}).motion.direction is invalid`)
+      normalized.motion.direction = action.motion.direction
+    }
+  }
+  return normalized
+}
+
 const normalizeTriggerRule = (rule, actionIds) => {
   assertNonEmptyString(rule?.id, 'triggerRule.id')
   if (!SAFE_TRIGGER_RULE_ID_PATTERN.test(rule.id)) {
@@ -286,8 +399,22 @@ const resolvePresentation = (manifest, status) => {
 
 const normalizePetPackManifest = (manifest) => {
   assertSafeId(manifest?.id, 'id')
+  const schemaVersion = Number(manifest.schemaVersion || DEFAULT_SCHEMA_VERSION)
+  if (!SUPPORTED_SCHEMA_VERSIONS.has(schemaVersion)) {
+    throw new Error(`pet pack schemaVersion is unsupported: ${manifest.schemaVersion}`)
+  }
+  const hasExplicitRenderMode = manifest.renderMode !== undefined
+  const renderMode = optionalString(manifest.renderMode) || DEFAULT_RENDER_MODE
+  if (!RENDER_MODES.has(renderMode)) {
+    throw new Error(`pet pack renderMode is unsupported: ${renderMode}`)
+  }
+  if (renderMode !== DEFAULT_RENDER_MODE && schemaVersion < 2) {
+    throw new Error(`pet pack renderMode=${renderMode} requires schemaVersion >= 2`)
+  }
 
-  const actions = Array.isArray(manifest.actions) ? manifest.actions.map(normalizeAction) : []
+  const actions = Array.isArray(manifest.actions)
+    ? manifest.actions.map(renderMode === DEFAULT_RENDER_MODE ? normalizeAction : normalizeRigAction)
+    : []
   if (!actions.length) throw new Error('pet pack must include at least one action')
 
   const defaultAction = manifest.defaultAction || actions[0].id
@@ -299,13 +426,17 @@ const normalizePetPackManifest = (manifest) => {
     throw new Error(`pet pack clickAction does not exist: ${clickAction}`)
   }
 
+  const model = normalizeModelDescriptor(manifest.model, renderMode)
+
   const normalized = {
-    schemaVersion: Number(manifest.schemaVersion || DEFAULT_SCHEMA_VERSION),
+    schemaVersion,
+    ...(hasExplicitRenderMode || schemaVersion >= 2 ? { renderMode } : {}),
     id: manifest.id,
     displayName: manifest.displayName || manifest.id,
     version: normalizeVersion(manifest.version || DEFAULT_VERSION),
     provenance: normalizeProvenance(manifest),
     persona: normalizePersona(manifest.persona),
+    ...(model ? { model } : {}),
     defaultAction,
     clickAction,
     actions
@@ -338,14 +469,20 @@ const normalizePetPackManifest = (manifest) => {
 }
 
 module.exports = {
+  DEFAULT_RENDER_MODE,
   PRESENTATION_EXPRESSIONS,
   PRESENTATION_SCHEMA_VERSION,
   PRESENTATION_STATUSES,
+  RENDER_MODES,
+  SKELETON_FORMATS,
+  SUPPORTED_SCHEMA_VERSIONS,
   inferActionKind,
   normalizeAction,
+  normalizeModelDescriptor,
   normalizePersona,
   normalizePetPackManifest,
   normalizePresentation,
   normalizeProvenance,
+  normalizeRigAction,
   resolvePresentation
 }
