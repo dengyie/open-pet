@@ -344,9 +344,11 @@ const createWorkflowResult = ({
   persistFailed: Boolean(persistFailed)
 })
 
-const createFullPetTask = ({ characterName, stylePrompt = '' }) => ({
+const createFullPetTask = ({ characterName, stylePrompt = '', creationMode, decomposeBackend }) => ({
   mode: 'full-pet',
   pipeline: 'quality-first-v1',
+  ...(creationMode ? { creationMode } : {}),
+  ...(decomposeBackend ? { decomposeBackend } : {}),
   targetPet: 'new',
   styleSource: 'referenceImage',
   characterBrief: normalizeText(stylePrompt) || 'Preserve the selected reference as one reusable full-body animated character.',

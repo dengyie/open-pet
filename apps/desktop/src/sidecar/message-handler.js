@@ -510,9 +510,9 @@ function parseEnvelope(raw) {
 			if (!Array.isArray(body.paths) || body.paths.some((path) => typeof path !== "string") || !Number.isInteger(body.version) || body.version < 0 || (body.values !== undefined && (body.values === null || typeof body.values !== "object" || Array.isArray(body.values)))) return fail("bad-body", "settings.apply.request")
 			break
 		case "settings.command.request": {
-			if (!exactKeys(body, ["type", "operation", "payload"]) || !["preview-scale", "import-cursor"].includes(body.operation) || !isPlainObject(body.payload)) return fail("bad-body", "settings.command.request")
+			if (!exactKeys(body, ["type", "operation", "payload"]) || !["preview-scale", "import-cursor", "get-live2d-core", "pick-cubism-core", "clear-cubism-core"].includes(body.operation) || !isPlainObject(body.payload)) return fail("bad-body", "settings.command.request")
 			if (body.operation === "preview-scale" && (!exactKeys(body.payload, ["scale"]) || typeof body.payload.scale !== "number" || !Number.isFinite(body.payload.scale) || body.payload.scale < 0.5 || body.payload.scale > 1.5)) return fail("bad-body", "settings.command.request.preview-scale")
-			if (body.operation === "import-cursor" && !exactKeys(body.payload, [])) return fail("bad-body", "settings.command.request.import-cursor")
+			if (["import-cursor", "get-live2d-core", "pick-cubism-core", "clear-cubism-core"].includes(body.operation) && !exactKeys(body.payload, [])) return fail("bad-body", `settings.command.request.${body.operation}`)
 			break
 		}
 		case "pet-packs.request":

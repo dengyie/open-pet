@@ -11,6 +11,7 @@ const { createSettingsHostEffect } = require('../settings-host-effects')
 const { createCatalogSidecarBridge } = require('../catalog-sidecar-bridge')
 const { createActionsSidecarBridge } = require('../actions-sidecar-bridge')
 const { createSettingsPersistenceQueue } = require('../settings-persistence-queue')
+const { createLive2dCoreCommandHandler } = require('../live2d-core-settings')
 
 const createSidecarLogger = ({ appLogService, safeRecordAppLog }) => Object.fromEntries(
   ['info', 'warn', 'error'].map((level) => [level, (message, details) => {
@@ -110,6 +111,8 @@ const createOpenPetRuntime = ({
     ...options,
     homeAnchor: getSavedHomeAnchor(petService.getSettings())
   })
+  let live2dCoreCommandHandler = null
+  const LIVE2D_CORE_OPERATIONS = new Set(['get-live2d-core', 'pick-cubism-core', 'clear-cubism-core'])
   let catalogSidecarBridge = null
   let actionsSidecarBridge = null
   // Startup repairs can finish before the sidecar has completed its handshake.
@@ -157,7 +160,11 @@ const createOpenPetRuntime = ({
     onSettingsChanged: (message) => settingsSidecarBridge?.handle(message),
     onCreatorNativeApprovalRevoked: () => pluginService?.revokeCreatorNativeExecution(),
     onSettingsApplyRequest: (message) => settingsSidecarBridge?.handle(message),
-    onSettingsCommandRequest: (request) => ipcRuntimeHelpers.handleSettingsCommand(request),
+    onSettingsCommandRequest: (request) => (
+      LIVE2D_CORE_OPERATIONS.has(request?.operation) && typeof live2dCoreCommandHandler === 'function'
+        ? live2dCoreCommandHandler(request.operation)
+        : ipcRuntimeHelpers.handleSettingsCommand(request)
+    ),
     onCatalogRequest: (request) => {
       if (!catalogSidecarBridge) throw new Error('Shell Catalog service unavailable')
       return catalogSidecarBridge.handle(request)
@@ -220,6 +227,8 @@ const createOpenPetRuntime = ({
           characterName: payload.characterName,
           stylePrompt: payload.stylePrompt,
           referenceImageToken: payload.referenceImageToken,
+          creationMode: payload.creationMode,
+          decomposeBackend: payload.decomposeBackend,
           jobId: payload.jobId,
           signal
         })
@@ -604,6 +613,30 @@ const createOpenPetRuntime = ({
       await persistSettingsWhenBackendReady({ settings, paths: ['customCursorScope'] }, { applyMergedSettings: false })
       applyCanonicalSettings(settings)
       return settings
+    }
+  })
+
+  live2dCoreCommandHandler = createLive2dCoreCommandHandler({
+    settingsService,
+    pickFile: async () => {
+      const dialogOptions = {
+        title: 'Select Live2D Cubism Core (live2dcubismcore.min.js)',
+        properties: ['openFile'],
+        filters: [{ name: 'JavaScript', extensions: ['js'] }]
+      }
+      const ownerWin = getPetWindow()?.settingsWindow
+      const hasNativeOwner = Boolean(
+        ownerWin &&
+        !ownerWin.isDestroyed?.() &&
+        typeof ownerWin.getNativeWindowHandle === 'function'
+      )
+      return hasNativeOwner
+        ? dialog.showOpenDialog(ownerWin, dialogOptions)
+        : dialog.showOpenDialog(dialogOptions)
+    },
+    onChanged: async () => {
+      actionService.invalidatePetPack?.()
+      reloadAndSendAnimations?.()
     }
   })
 

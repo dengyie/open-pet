@@ -13,6 +13,7 @@ import type {
   CompletedActionFrameInspectionResult,
   CreatorReferenceTargetType,
   CreatorReferenceViewState,
+  CreatorWorkflowProgressViewState,
   CreatorWorkflowResult,
   CustomCursorRecord,
   JsonObject,
@@ -483,6 +484,36 @@ export const resolveDemoCreatorStudioAutoAnswer = (question: Record<string, unkn
   String(question.id || '') === 'trigger' ? 'manual' : ''
 )
 
+export const createDemoRigQaReport = (
+  creationMode: 'live2d-rig' | 'skeleton-spine',
+  decomposeBackend = 'fixture'
+) => {
+  const rigType = creationMode === 'skeleton-spine' ? 'skeleton-spine' : 'live2d-open'
+  const renderMode = rigType
+  return {
+    ok: true,
+    creationMode,
+    decomposeBackend,
+    renderMode,
+    rigType,
+    contactSheetRelativePath: 'qa/contact-sheet.png',
+    metrics: {
+      partsCount: 16,
+      bonesCount: rigType === 'skeleton-spine' ? 14 : 9,
+      coverage: 0.44
+    },
+    gates: [
+      { id: 'schema-valid', ok: true, detail: 'openpet-rig-v1 valid' },
+      { id: 'mesh-integrity', ok: true, detail: '16 parts loaded' },
+      { id: 'alpha-coverage', ok: true, detail: 'coverage=44.00% nan=false' },
+      { id: 'motion-distinctness', ok: true, detail: 'lookDiff=3.12% poseDiff=5.40%' },
+      { id: 'physics-stability', ok: true, detail: 'maxAngleDeg=14.20' },
+      { id: 'ik-validity', ok: true, detail: `${rigType === 'skeleton-spine' ? 14 : 9} bones finite` },
+      { id: 'hit-areas-valid', ok: true, detail: 'centerHit=true(head) outsideHit=false' }
+    ]
+  }
+}
+
 export const createDemoCreatorDiagnostics = (
   hatchPetAgent: {
     mode: string
@@ -490,7 +521,8 @@ export const createDemoCreatorDiagnostics = (
     code: string
     decision: string
     decisionId: string
-  }
+  },
+  extraProgress?: CreatorWorkflowProgressViewState
 ) => ({
   runStatus: 'completed',
   currentStep: 'complete',
@@ -504,6 +536,7 @@ export const createDemoCreatorDiagnostics = (
   failedAt: '',
   failureReason: '',
   conditioning: null,
+  ...(extraProgress ? { progress: extraProgress } : {}),
   hatchPetAgent
 })
 

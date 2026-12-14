@@ -1,6 +1,8 @@
 const RIG_SCHEMA_VERSION = 1
 const RIG_FORMAT = 'openpet-rig-v1'
 const RIG_TYPES = new Set(['live2d-open', 'skeleton-spine'])
+const BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'add'])
+const ANIMATION_INTERPOLATIONS = new Set(['linear', 'ease-in-out', 'step'])
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
@@ -113,6 +115,44 @@ const normalizeMesh = (mesh, partId, boneIds) => {
   return { vertices, uvs, triangles, ...(boneWeights ? { boneWeights } : {}) }
 }
 
+const normalizeWarpGrid = (warpGrid, partId, deformerIdx) => {
+  if (!isPlainObject(warpGrid)) {
+    throw new Error(`part(${partId}).deformers[${deformerIdx}].warpGrid must be an object`)
+  }
+  const cols = Number(warpGrid.cols)
+  const rows = Number(warpGrid.rows)
+  if (!Number.isInteger(cols) || cols < 1 || !Number.isInteger(rows) || rows < 1) {
+    throw new Error(`part(${partId}).deformers[${deformerIdx}].warpGrid cols and rows must be integers >= 1`)
+  }
+  if (!isPlainObject(warpGrid.bounds)) {
+    throw new Error(`part(${partId}).deformers[${deformerIdx}].warpGrid.bounds must be an object`)
+  }
+  const bx = Number(warpGrid.bounds.x)
+  const by = Number(warpGrid.bounds.y)
+  const bw = Number(warpGrid.bounds.width)
+  const bh = Number(warpGrid.bounds.height)
+  if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bw) || bw <= 0 || !Number.isFinite(bh) || bh <= 0) {
+    throw new Error(`part(${partId}).deformers[${deformerIdx}].warpGrid.bounds is invalid`)
+  }
+  const expectedLength = (cols + 1) * (rows + 1) * 2
+  if (!Array.isArray(warpGrid.deltas) || warpGrid.deltas.length !== expectedLength) {
+    throw new Error(`part(${partId}).deformers[${deformerIdx}].warpGrid.deltas length must be ${expectedLength}`)
+  }
+  const deltas = warpGrid.deltas.map((rawVal, dIdx) => {
+    const val = typeof rawVal === 'number' ? rawVal : Number(rawVal)
+    if (rawVal === null || rawVal === '' || typeof rawVal === 'boolean' || !Number.isFinite(val)) {
+      throw new Error(`part(${partId}).deformers[${deformerIdx}].warpGrid.deltas[${dIdx}] must be a finite number`)
+    }
+    return val
+  })
+  return {
+    cols,
+    rows,
+    bounds: { x: bx, y: by, width: bw, height: bh },
+    deltas
+  }
+}
+
 const normalizeDeformers = (deformers, partId, paramIds, vertexCount) => {
   if (!Array.isArray(deformers)) return []
   return deformers.map((deformer, idx) => {
@@ -140,6 +180,9 @@ const normalizeDeformers = (deformers, partId, paramIds, vertexCount) => {
             }
             normalizedPoint.vertexDeltas = pt.vertexDeltas.map((n) => Number(n) || 0)
           }
+          if (pt.warpGrid !== undefined && pt.warpGrid !== null) {
+            normalizedPoint.warpGrid = normalizeWarpGrid(pt.warpGrid, partId, idx)
+          }
           return normalizedPoint
         })
         .sort((a, b) => a.value - b.value)
@@ -162,6 +205,32 @@ const normalizePart = (part, index, boneIds, paramIds) => {
   if (parentBoneId && !boneIds.has(parentBoneId)) {
     throw new Error(`part(${id}) references missing parentBoneId "${parentBoneId}"`)
   }
+  let blendMode = 'normal'
+  if (part.blendMode !== undefined && part.blendMode !== null) {
+    if (typeof part.blendMode !== 'string' || !BLEND_MODES.has(part.blendMode.trim())) {
+      throw new Error(`part(${id}).blendMode is unsupported: ${part.blendMode}`)
+    }
+    blendMode = part.blendMode.trim()
+  }
+  let clippingMask
+  if (part.clippingMask !== undefined && part.clippingMask !== null) {
+    if (!Array.isArray(part.clippingMask)) {
+      throw new Error(`part(${id}).clippingMask must be an array`)
+    }
+    const seen = new Set()
+    clippingMask = []
+    for (let mIdx = 0; mIdx < part.clippingMask.length; mIdx += 1) {
+      const maskId = part.clippingMask[mIdx]
+      if (typeof maskId !== 'string' || !maskId.trim()) {
+        throw new Error(`part(${id}).clippingMask[${mIdx}] must be a non-empty string`)
+      }
+      const trimmed = maskId.trim()
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed)
+        clippingMask.push(trimmed)
+      }
+    }
+  }
   const mesh = normalizeMesh(part.mesh, id, boneIds)
   const vertexCount = mesh ? mesh.vertices.length / 2 : 0
   return {
@@ -171,6 +240,8 @@ const normalizePart = (part, index, boneIds, paramIds) => {
     zIndex: Number(part.zIndex ?? index) || 0,
     opacity: Math.min(1, Math.max(0, isFiniteNumber(Number(part.opacity ?? 1)) ? Number(part.opacity ?? 1) : 1)),
     visible: part.visible !== false,
+    blendMode,
+    ...(clippingMask && clippingMask.length > 0 ? { clippingMask } : {}),
     parentBoneId,
     x: Number(part.x ?? 0) || 0,
     y: Number(part.y ?? 0) || 0,
@@ -242,6 +313,22 @@ const normalizeRigDocument = (rawRig) => {
     if (chain.boneId && !boneIds.has(chain.boneId)) {
       throw new Error(`physics[${i}].boneId references missing bone "${chain.boneId}"`)
     }
+    let segments = 1
+    if (chain.segments !== undefined && chain.segments !== null) {
+      const parsedSegments = Number(chain.segments)
+      if (!Number.isInteger(parsedSegments) || parsedSegments < 1) {
+        throw new Error(`physics[${i}].segments must be an integer >= 1`)
+      }
+      segments = parsedSegments
+    }
+    let windScale = 0
+    if (chain.windScale !== undefined && chain.windScale !== null) {
+      const parsedWindScale = Number(chain.windScale)
+      if (chain.windScale === '' || typeof chain.windScale === 'boolean' || !Number.isFinite(parsedWindScale) || parsedWindScale < 0) {
+        throw new Error(`physics[${i}].windScale must be a finite number >= 0`)
+      }
+      windScale = parsedWindScale
+    }
     return {
       id: chain.id.trim(),
       ...(chain.boneId ? { boneId: chain.boneId } : {}),
@@ -250,6 +337,8 @@ const normalizeRigDocument = (rawRig) => {
         id: String(item.id || ''),
         weight: Number(item.weight ?? 1) || 0
       })) : [],
+      segments,
+      windScale,
       stiffness: Math.max(1, Number(chain.stiffness ?? 22) || 22),
       damping: Math.max(0.05, Math.min(1, Number(chain.damping ?? 0.35) || 0.35)),
       maxAngleDeg: Math.max(1, Math.min(85, Number(chain.maxAngleDeg ?? 25) || 25)),
@@ -258,7 +347,37 @@ const normalizeRigDocument = (rawRig) => {
   })
 
   const expressions = isPlainObject(rawRig.expressions) ? structuredClone(rawRig.expressions) : {}
-  const animations = isPlainObject(rawRig.animations) ? structuredClone(rawRig.animations) : {}
+  const animations = {}
+  if (isPlainObject(rawRig.animations)) {
+    for (const [clipId, rawAnim] of Object.entries(rawRig.animations)) {
+      if (!isPlainObject(rawAnim)) {
+        throw new Error(`animations.${clipId} must be an object`)
+      }
+      const anim = structuredClone(rawAnim)
+      if (rawAnim.fadeInMs !== undefined && rawAnim.fadeInMs !== null) {
+        const fadeInMs = Number(rawAnim.fadeInMs)
+        if (rawAnim.fadeInMs === '' || typeof rawAnim.fadeInMs === 'boolean' || !Number.isFinite(fadeInMs) || fadeInMs < 0) {
+          throw new Error(`animations.${clipId}.fadeInMs must be a non-negative finite number`)
+        }
+        anim.fadeInMs = Math.round(fadeInMs)
+      }
+      if (rawAnim.fadeOutMs !== undefined && rawAnim.fadeOutMs !== null) {
+        const fadeOutMs = Number(rawAnim.fadeOutMs)
+        if (rawAnim.fadeOutMs === '' || typeof rawAnim.fadeOutMs === 'boolean' || !Number.isFinite(fadeOutMs) || fadeOutMs < 0) {
+          throw new Error(`animations.${clipId}.fadeOutMs must be a non-negative finite number`)
+        }
+        anim.fadeOutMs = Math.round(fadeOutMs)
+      }
+      if (rawAnim.interpolation !== undefined && rawAnim.interpolation !== null) {
+        const interpolation = typeof rawAnim.interpolation === 'string' ? rawAnim.interpolation.trim() : ''
+        if (!ANIMATION_INTERPOLATIONS.has(interpolation)) {
+          throw new Error(`animations.${clipId}.interpolation is unsupported: ${rawAnim.interpolation}`)
+        }
+        anim.interpolation = interpolation
+      }
+      animations[clipId] = anim
+    }
+  }
   const hitAreas = (Array.isArray(rawRig.hitAreas) ? rawRig.hitAreas : []).map((area, i) => ({
     id: String(area?.id || `area-${i}`),
     x: Number(area?.x ?? 0) || 0,

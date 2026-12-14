@@ -3,6 +3,7 @@ import type {
   CreatorStateViewState,
   CreatorWorkflowResult
 } from '@openpet/shared/src/openpet-contracts.ts'
+import type { CreatorCreationMode, CreatorDecomposeBackend } from '../features/creator/api.ts'
 import { ResultCard, formatTimestamp, formatWorkflowState } from './creator/ResultCard.tsx'
 import {
   type CandidateAcceptanceOptions,
@@ -12,11 +13,28 @@ import {
 
 export type CreatorPaneMode = 'new-character' | 'existing-character'
 
+const CREATION_MODE_OPTIONS: ReadonlyArray<{ value: CreatorCreationMode; label: string; hint: string }> = [
+  { value: 'live2d-rig', label: 'Live2D 绑定', hint: '单图语义分层 -> 参数化 Live2D（视线/眨眼/呼吸/物理/口型）' },
+  { value: 'skeleton-spine', label: '骨架 / Spine', hint: '单图分层 -> 2D 骨骼蒙皮与双骨 IK（走路/奔跑/跳跃/挥手）' },
+  { value: 'video-sprite', label: '视频 / 精灵', hint: '视频动作生成 -> 精灵帧图集（quality-first-v1）' },
+  { value: 'image-sprite', label: '纯图像精灵', hint: '多帧图像生成 -> 精灵帧图集' }
+]
+
+const DECOMPOSE_BACKEND_OPTIONS: ReadonlyArray<{ value: CreatorDecomposeBackend; label: string }> = [
+  { value: 'hybrid-quality', label: 'hybrid-quality（See-through + 云端面部精修）' },
+  { value: 'see-through-http', label: 'see-through-http（本地 RTX / Colab GPU Worker）' },
+  { value: 'api-multiscale', label: 'api-multiscale（云端 VLM 多尺度分层）' },
+  { value: 'psd-import', label: 'psd-import（8-bit RGBA PSD / 分层图导入）' },
+  { value: 'fixture', label: 'fixture（离线确定性模板）' }
+]
+
 interface NewCharacterDraft {
   characterName: string
   stylePrompt: string
   referenceImageToken: string
   referenceFileName: string
+  creationMode?: CreatorCreationMode
+  decomposeBackend?: CreatorDecomposeBackend
 }
 
 interface ExistingActionDraft {
@@ -106,6 +124,10 @@ export function CreatorPane({
   const providerCheckDelayed = !providerReady && creatorState.provider.code === 'health_check_timeout'
   const hatchPetReady = creatorState.hatchPetAgent.ok
   const hasEditableReference = Boolean(creatorState.editableReference)
+  const creationMode: CreatorCreationMode = newCharacterDraft.creationMode || 'video-sprite'
+  const decomposeBackend: CreatorDecomposeBackend = newCharacterDraft.decomposeBackend || 'hybrid-quality'
+  const isRigCreationMode = creationMode === 'live2d-rig' || creationMode === 'skeleton-spine'
+  const activeCreationModeOption = CREATION_MODE_OPTIONS.find((option) => option.value === creationMode) || CREATION_MODE_OPTIONS[2]
 
   return (
     <section className="pane creator-pane">
@@ -176,6 +198,54 @@ export function CreatorPane({
 
       {mode === 'new-character' ? (
         <div className="creator-card-stack">
+          <div className="field-row tall">
+            <span className="field-label">Creation mode</span>
+            <div>
+              <div
+                className="segmented creator-creation-mode-segmented"
+                role="group"
+                aria-label="生成模式"
+                data-testid="creator-creation-mode-selector"
+              >
+                {CREATION_MODE_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={creationMode === option.value ? 'active' : ''}
+                    aria-pressed={creationMode === option.value}
+                    data-testid={`creator-creation-mode-${option.value}`}
+                    onClick={() => onChangeNewCharacterDraft({ creationMode: option.value })}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <p className="field-note">{activeCreationModeOption.hint}</p>
+            </div>
+          </div>
+          {isRigCreationMode ? (
+            <div className="field-row">
+              <label className="field-label" htmlFor="creator-decompose-backend">Decomposition backend</label>
+              <div>
+                <select
+                  id="creator-decompose-backend"
+                  className="text-input"
+                  data-testid="creator-decompose-backend-select"
+                  value={decomposeBackend}
+                  onChange={(event) => onChangeNewCharacterDraft({ decomposeBackend: event.target.value as CreatorDecomposeBackend })}
+                >
+                  {DECOMPOSE_BACKEND_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+                <p className="field-note">
+                  {['fixture', 'psd-import', 'see-through-http'].includes(decomposeBackend)
+                    ? '离线 / 本地 Worker 模式不依赖云端 Hatch Pet Agent 预检。'
+                    : '云端多尺度 / 混合质量模式会使用已配置的图像与规划能力。'}
+                </p>
+              </div>
+            </div>
+          ) : null}
           <div className="field-row">
             <label className="field-label" htmlFor="creator-character-name">Character name</label>
             <div>

@@ -181,5 +181,37 @@ test('detectCommunityPetPack auto-detects Live2D .model3.json and Spine .json+.a
       actions: [{ id: 'idle', loop: true, clipId: 'idle' }]
     }))
     validatePackModelAssets(loadPetPackFromDirectory(openDir))
+
+    // 4. live2d-open with Wave 14 warpGrid, clippingMask, blendMode, multi-segment physics
+    const richOpenDir = path.join(root, 'RichOpenRigPack')
+    fs.mkdirSync(path.join(richOpenDir, 'layers'), { recursive: true })
+    fs.writeFileSync(path.join(richOpenDir, 'layers/face.png'), texPng)
+    fs.writeFileSync(path.join(richOpenDir, 'layers/eye_l.png'), texPng)
+    fs.writeFileSync(path.join(richOpenDir, 'layers/pupil_l.png'), texPng)
+    fs.writeFileSync(path.join(richOpenDir, 'layers/front_hair.png'), texPng)
+    fs.writeFileSync(path.join(richOpenDir, 'preview.png'), texPng)
+    const richRig = buildLive2DOpenRig({
+      layers: [
+        { id: 'face', image: 'layers/face.png', x: 64, y: 48, width: 128, height: 128 },
+        { id: 'eye_l', image: 'layers/eye_l.png', x: 92, y: 92, width: 28, height: 20 },
+        { id: 'pupil_l', image: 'layers/pupil_l.png', x: 98, y: 95, width: 14, height: 14 },
+        { id: 'front_hair', image: 'layers/front_hair.png', x: 56, y: 32, width: 144, height: 64 }
+      ],
+      canvas: { width: 256, height: 256 }
+    })
+    richRig.parts[0].blendMode = 'multiply'
+    fs.writeFileSync(path.join(richOpenDir, 'rig.json'), JSON.stringify(richRig))
+    fs.writeFileSync(path.join(richOpenDir, 'pet.json'), JSON.stringify({
+      schemaVersion: 2,
+      renderMode: 'live2d-open',
+      id: 'rich-open-rig-pack',
+      model: { entry: 'rig.json', preview: 'preview.png', canvasWidth: 256, canvasHeight: 256 },
+      defaultAction: 'idle',
+      actions: [
+        { id: 'idle', loop: true, clipId: 'idle' },
+        { id: 'speaking', loop: true, clipId: 'speaking' }
+      ]
+    }))
+    validatePackModelAssets(loadPetPackFromDirectory(richOpenDir))
   })
 })

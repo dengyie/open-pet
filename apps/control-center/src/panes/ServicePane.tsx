@@ -4,8 +4,13 @@ import type {
   ServiceLogEntry,
   ServiceStatusViewState
 } from '@openpet/shared/src/openpet-contracts.ts'
+import type {
+  Live2dCoreStatus,
+  RigWorkerSettingsViewState,
+  RigWorkerTestResult
+} from '../features/service/api.ts'
 import { Button } from '../components/Button.tsx'
-import { Card } from '../components/Card.tsx'
+import { Card, CardHeader } from '../components/Card.tsx'
 import { FieldRow, ReadonlyRow } from '../components/Field.tsx'
 import { EmptyState, StatusLine } from '../components/Feedback.tsx'
 import { PaneScaffold } from '../components/PaneScaffold.tsx'
@@ -32,6 +37,18 @@ export interface ServicePaneProps {
   hasRemoteSessionSecret: boolean
   onRemoteSessionSecretDraftChange: (value: string) => void
   onClearRemoteSessionSecret: () => void
+  live2dCoreStatus?: Live2dCoreStatus
+  rigWorkerSettings?: RigWorkerSettingsViewState
+  rigWorkerTokenDraft?: string
+  rigWorkerTestResult?: RigWorkerTestResult | null
+  rigWorkerBusy?: boolean
+  onPickLive2dCore?: () => void | Promise<void>
+  onClearLive2dCore?: () => void | Promise<void>
+  onChangeRigWorkerSettings?: (partial: Partial<RigWorkerSettingsViewState>) => void
+  onChangeRigWorkerTokenDraft?: (value: string) => void
+  onSaveRigWorker?: () => void | Promise<void>
+  onClearRigWorkerToken?: () => void | Promise<void>
+  onTestRigWorker?: () => void | Promise<void>
 }
 
 const formatLogTime = (timestamp: string) => {
@@ -41,7 +58,38 @@ const formatLogTime = (timestamp: string) => {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-export function ServicePane({ serviceStatus, logs, logsPage, status, saving, onChange, onSave, onRotateToken, onRevokeMcpSessions, onRefreshLogs, onPrevLogsPage, onNextLogsPage, onExportLogs, onClearLogs, remoteSessionSecretDraft, hasRemoteSessionSecret, onRemoteSessionSecretDraftChange, onClearRemoteSessionSecret }: ServicePaneProps) {
+export function ServicePane({
+  serviceStatus,
+  logs,
+  logsPage,
+  status,
+  saving,
+  onChange,
+  onSave,
+  onRotateToken,
+  onRevokeMcpSessions,
+  onRefreshLogs,
+  onPrevLogsPage,
+  onNextLogsPage,
+  onExportLogs,
+  onClearLogs,
+  remoteSessionSecretDraft,
+  hasRemoteSessionSecret,
+  onRemoteSessionSecretDraftChange,
+  onClearRemoteSessionSecret,
+  live2dCoreStatus = { configured: false, fileName: '' },
+  rigWorkerSettings = { version: 0, seeThroughUrl: '', timeoutMs: 180000, hasToken: false },
+  rigWorkerTokenDraft = '',
+  rigWorkerTestResult = null,
+  rigWorkerBusy = false,
+  onPickLive2dCore,
+  onClearLive2dCore,
+  onChangeRigWorkerSettings,
+  onChangeRigWorkerTokenDraft,
+  onSaveRigWorker,
+  onClearRigWorkerToken,
+  onTestRigWorker
+}: ServicePaneProps) {
   const config = serviceStatus.config
   const runtime = serviceStatus.runtime
   const isRemoteBackend = config.backendMode === 'remote'
@@ -122,6 +170,129 @@ export function ServicePane({ serviceStatus, logs, logsPage, status, saving, onC
               撤销全部
             </Button>
           </div>
+        </div>
+      </Card>
+
+      <Card className="service-live2d-rig-worker-card" >
+        <div data-testid="service-live2d-rig-worker-card">
+          <CardHeader
+            title="Live2D & Rig Worker"
+            description="BYO Live2D Cubism Core 本地运行时配置与 See-through GPU 分层 Worker"
+          />
+
+          <div className="readonly-row" data-testid="live2d-core-status">
+            <span>BYO Live2D Cubism Core</span>
+            <div className="inline-action">
+              <strong>{live2dCoreStatus.configured ? `已配置: ${live2dCoreStatus.fileName}` : '未配置'}</strong>
+              <Button
+                variant="ghost"
+                onClick={onPickLive2dCore}
+                disabled={rigWorkerBusy || !onPickLive2dCore}
+              >
+                选择 Core JS
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={onClearLive2dCore}
+                disabled={rigWorkerBusy || !live2dCoreStatus.configured || !onClearLive2dCore}
+              >
+                清除
+              </Button>
+            </div>
+          </div>
+
+          <p className="field-note" data-testid="live2d-core-license-note">
+            MIT / BYO 许可说明：OpenPet 核心引擎（含 openpet-rig-v1 与 Spine 解析）采用 100% MIT 协议，不内置任何专有 SDK。如需播放社区 .model3.json / .moc3 模型，请由您自行选择本地 live2dcubismcore.min.js（BYO Core）；本地文件路径仅由桌面 Shell 校验与保存，不会暴露给 HTTP 接口。
+          </p>
+
+          <label className="field-row" htmlFor="service-rig-worker-url">
+            <span className="field-label">See-through GPU Worker URL</span>
+            <input
+              id="service-rig-worker-url"
+              className="text-input"
+              data-testid="rig-worker-url-input"
+              type="url"
+              value={rigWorkerSettings.seeThroughUrl}
+              placeholder="http://127.0.0.1:8788"
+              onChange={(event) => onChangeRigWorkerSettings?.({ seeThroughUrl: event.target.value })}
+            />
+          </label>
+
+          <label className="field-row" htmlFor="service-rig-worker-timeout">
+            <span className="field-label">Rig Worker 超时 (ms)</span>
+            <input
+              id="service-rig-worker-timeout"
+              className="text-input"
+              data-testid="rig-worker-timeout-input"
+              type="number"
+              min={5000}
+              max={600000}
+              step={1000}
+              value={rigWorkerSettings.timeoutMs}
+              onChange={(event) => onChangeRigWorkerSettings?.({ timeoutMs: Number(event.target.value) })}
+            />
+          </label>
+
+          <label className="field-row" htmlFor="service-rig-worker-token">
+            <span className="field-label">Rig Worker Bearer Token</span>
+            <input
+              id="service-rig-worker-token"
+              className="text-input"
+              data-testid="rig-worker-token-input"
+              type="password"
+              autoComplete="new-password"
+              maxLength={8192}
+              value={rigWorkerTokenDraft}
+              placeholder={rigWorkerSettings.hasToken ? '已配置，留空保持不变' : '可选（保存在 Shell SecretService）'}
+              onChange={(event) => onChangeRigWorkerTokenDraft?.(event.target.value)}
+            />
+          </label>
+
+          <div className="readonly-row">
+            <span>Worker Token 状态</span>
+            <div className="inline-action">
+              <strong data-testid="rig-worker-token-status">{rigWorkerSettings.hasToken ? '已配置' : '未配置'}</strong>
+              <Button
+                variant="ghost"
+                onClick={onClearRigWorkerToken}
+                disabled={rigWorkerBusy || !rigWorkerSettings.hasToken || !onClearRigWorkerToken}
+              >
+                清除 Token
+              </Button>
+            </div>
+          </div>
+
+          <div className="section-actions service-rig-worker-actions">
+            <Button
+              variant="ghost"
+              onClick={onTestRigWorker}
+              disabled={rigWorkerBusy || !onTestRigWorker}
+            >
+              测试连接
+            </Button>
+            <Button
+              variant="primary"
+              onClick={onSaveRigWorker}
+              disabled={rigWorkerBusy || !onSaveRigWorker}
+            >
+              保存 Rig Worker
+            </Button>
+          </div>
+
+          {rigWorkerTestResult ? (
+            <div
+              className={`provider-feedback ${rigWorkerTestResult.ok ? 'ok' : 'error'}`}
+              data-testid="rig-worker-test-result"
+            >
+              <strong>{rigWorkerTestResult.ok ? 'Worker 连接正常' : 'Worker 连接异常'}</strong>
+              <span>
+                {rigWorkerTestResult.message || (rigWorkerTestResult.ok ? '健康检查通过' : '连接失败')}
+                {rigWorkerTestResult.device ? ` · ${rigWorkerTestResult.device}` : ''}
+                {rigWorkerTestResult.mode ? ` · ${rigWorkerTestResult.mode}` : ''}
+                {typeof rigWorkerTestResult.vramMb === 'number' ? ` · ${rigWorkerTestResult.vramMb} MB VRAM` : ''}
+              </span>
+            </div>
+          ) : null}
         </div>
       </Card>
 

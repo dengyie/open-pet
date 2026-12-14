@@ -4,6 +4,8 @@ const {
   CREATOR_STUDIO_GENERATE_COMMAND_ID,
   CREATOR_STUDIO_PLUGIN_ID,
   CREATOR_STUDIO_SERVICE_ID,
+  LOCAL_RIG_DECOMPOSE_BACKENDS,
+  RIG_CREATION_MODES,
   normalizeText
 } = require('./values')
 const {
@@ -78,9 +80,16 @@ const createRunWorkflow = ({
     referenceTarget,
     prepareReference = null,
     isFullPet = false,
+    creationMode = '',
+    decomposeBackend = '',
     signal
   }) => {
     signal?.throwIfAborted()
+    const effectiveCreationMode = normalizeText(creationMode || task?.creationMode || payload?.creationMode)
+    const effectiveDecomposeBackend = normalizeText(decomposeBackend || task?.decomposeBackend || payload?.decomposeBackend)
+    const isRigMode = RIG_CREATION_MODES.has(effectiveCreationMode)
+    const isLocalRigSynthesis = isRigMode && LOCAL_RIG_DECOMPOSE_BACKENDS.has(effectiveDecomposeBackend)
+    const skipCloudGates = isFullPet && isLocalRigSynthesis
     const commandOptions = signal ? { signal } : undefined
     const requestId = idFactory()
     const startedAt = Date.now()
@@ -94,13 +103,15 @@ const createRunWorkflow = ({
         requestId,
         mode,
         isFullPet,
+        ...(effectiveCreationMode ? { creationMode: effectiveCreationMode } : {}),
+        ...(effectiveDecomposeBackend ? { decomposeBackend: effectiveDecomposeBackend } : {}),
         providerModel: normalizeText(providerConfig?.model),
         serviceStatus: getPluginServiceRuntimeStatus(plugin, CREATOR_STUDIO_SERVICE_ID)
       }
     })
 
-    const hatchPetStaticReadiness = isFullPet ? getHatchPetStaticReadiness() : null
-    if (isFullPet && hatchPetStaticReadiness?.ok !== true) {
+    const hatchPetStaticReadiness = isFullPet && !skipCloudGates ? getHatchPetStaticReadiness() : null
+    if (isFullPet && !skipCloudGates && hatchPetStaticReadiness?.ok !== true) {
       recordLog({
         level: 'error',
         event: 'creator.workflow.blocked',
@@ -120,34 +131,37 @@ const createRunWorkflow = ({
       })
     }
 
-    const health = await getProviderHealth({ signal })
-    signal?.throwIfAborted()
-    const providerReadiness = createCreatorProviderReadiness({
-      config: imageGenerationModelService.getConfig(),
-      health
-    })
-    if (!providerReadiness.ok) {
-      recordLog({
-        level: 'error',
-        event: 'creator.workflow.blocked',
-        message: 'Creator workflow blocked by image provider health',
-        details: {
-          requestId,
-          mode,
-          providerCode: normalizeText(providerReadiness.code),
-          providerMessage: sanitizeLogText(providerReadiness.message || '', { maxChars: 240 })
-        }
+    let health = null
+    if (!skipCloudGates) {
+      health = await getProviderHealth({ signal })
+      signal?.throwIfAborted()
+      const providerReadiness = createCreatorProviderReadiness({
+        config: imageGenerationModelService.getConfig(),
+        health
       })
-      return buildBlockedResult({
-        state: 'provider-not-ready',
-        code: normalizeText(providerReadiness.code) || 'provider_not_ready',
-        message: createProviderBlockedMessage(providerReadiness)
-      })
+      if (!providerReadiness.ok) {
+        recordLog({
+          level: 'error',
+          event: 'creator.workflow.blocked',
+          message: 'Creator workflow blocked by image provider health',
+          details: {
+            requestId,
+            mode,
+            providerCode: normalizeText(providerReadiness.code),
+            providerMessage: sanitizeLogText(providerReadiness.message || '', { maxChars: 240 })
+          }
+        })
+        return buildBlockedResult({
+          state: 'provider-not-ready',
+          code: normalizeText(providerReadiness.code) || 'provider_not_ready',
+          message: createProviderBlockedMessage(providerReadiness)
+        })
+      }
     }
 
-    const hatchPetCapability = isFullPet ? await checkHatchPetGenerationCapability(signal) : null
+    const hatchPetCapability = isFullPet && !skipCloudGates ? await checkHatchPetGenerationCapability(signal) : null
     signal?.throwIfAborted()
-    if (isFullPet && hatchPetCapability?.ok !== true) {
+    if (isFullPet && !skipCloudGates && hatchPetCapability?.ok !== true) {
       recordLog({
         level: 'error',
         event: 'creator.workflow.blocked',
@@ -277,12 +291,14 @@ const createRunWorkflow = ({
       })
       startProgressPolling()
 
-      creatorReferenceService.copyReferenceIntoRun({
-        targetType: referenceTarget.targetType,
-        targetId: referenceTarget.targetId,
-        pluginDataDir,
-        runId
-      })
+      if (typeof prepareReference === 'function' || !isLocalRigSynthesis || creatorReferenceService.getReference?.(referenceTarget)) {
+        creatorReferenceService.copyReferenceIntoRun({
+          targetType: referenceTarget.targetType,
+          targetId: referenceTarget.targetId,
+          pluginDataDir,
+          runId
+        })
+      }
 
       let run = draftRun
       if (normalizeText(run?.taskStatus) !== 'confirmed') {
@@ -300,7 +316,11 @@ const createRunWorkflow = ({
       }
 
       activeCommandId = CREATOR_STUDIO_GENERATE_COMMAND_ID
-      const generated = await pluginService.runCommand(CREATOR_STUDIO_PLUGIN_ID, CREATOR_STUDIO_GENERATE_COMMAND_ID, { runId }, commandOptions)
+      const generated = await pluginService.runCommand(CREATOR_STUDIO_PLUGIN_ID, CREATOR_STUDIO_GENERATE_COMMAND_ID, {
+        runId,
+        ...(effectiveCreationMode ? { creationMode: effectiveCreationMode } : {}),
+        ...(effectiveDecomposeBackend ? { decomposeBackend: effectiveDecomposeBackend } : {})
+      }, commandOptions)
       signal?.throwIfAborted()
       lastCommandResult = generated
       run = getCreatorStudioRun(generated)
@@ -359,7 +379,7 @@ const createRunWorkflow = ({
         return result
       }
 
-      const generatedCoverage = isFullPet
+      const generatedCoverage = isFullPet && !isRigMode
         ? readBasicActionCoverage({ pluginDataDir, runId })
         : null
       const {
@@ -368,6 +388,7 @@ const createRunWorkflow = ({
       } = resolveOfficialActionCoverage(generatedCoverage)
       if (
         isFullPet &&
+        !isRigMode &&
         normalizeText(run?.status) === 'ready_for_review' &&
         missingOfficialActionIds.length > 0
       ) {

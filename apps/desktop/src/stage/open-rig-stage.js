@@ -22,15 +22,28 @@
     in vec2 v_uv;
     uniform sampler2D u_tex;
     uniform float u_opacity;
+    uniform float u_alphaCutoff;
+    uniform float u_premultiply;
     out vec4 outColor;
     void main() {
       vec4 c = texture(u_tex, v_uv);
-      outColor = vec4(c.rgb, c.a * u_opacity);
+      float a = c.a * u_opacity;
+      if (u_alphaCutoff > 0.0 && c.a <= u_alphaCutoff) {
+        discard;
+      }
+      outColor = u_premultiply > 0.5 ? vec4(c.rgb * a, a) : vec4(c.rgb, a);
     }
   `
 
+  const mapBlendModeToCompositeOp = (blendMode) => {
+    if (blendMode === 'multiply') return 'multiply'
+    if (blendMode === 'screen') return 'screen'
+    if (blendMode === 'add') return 'lighter'
+    return 'source-over'
+  }
+
   const createWebGl2Renderer = (canvas) => {
-    const gl = canvas?.getContext?.('webgl2', { alpha: true, premultipliedAlpha: false, antialias: true })
+    const gl = canvas?.getContext?.('webgl2', { alpha: true, premultipliedAlpha: false, antialias: true, stencil: true })
     if (!gl) return null
 
     const compile = (type, src) => {
@@ -57,6 +70,8 @@
     const uvLoc = gl.getAttribLocation(program, 'a_uv')
     const resLoc = gl.getUniformLocation(program, 'u_res')
     const opacityLoc = gl.getUniformLocation(program, 'u_opacity')
+    const alphaCutoffLoc = gl.getUniformLocation(program, 'u_alphaCutoff')
+    const premultiplyLoc = gl.getUniformLocation(program, 'u_premultiply')
     const posBuf = gl.createBuffer()
     const uvBuf = gl.createBuffer()
     const idxBuf = gl.createBuffer()
@@ -75,36 +90,85 @@
       return tex
     }
 
+    const applyBlendMode = (blendMode) => {
+      gl.blendEquation(gl.FUNC_ADD)
+      if (blendMode === 'add') {
+        gl.uniform1f(premultiplyLoc, 0.0)
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      } else if (blendMode === 'screen') {
+        gl.uniform1f(premultiplyLoc, 0.0)
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_COLOR, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      } else if (blendMode === 'multiply') {
+        gl.uniform1f(premultiplyLoc, 1.0)
+        gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      } else {
+        gl.uniform1f(premultiplyLoc, 0.0)
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      }
+    }
+
+    const drawGeometry = (item, tex, opacity, alphaCutoff) => {
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.uniform1f(opacityLoc, opacity)
+      gl.uniform1f(alphaCutoffLoc, alphaCutoff)
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, item.vertices, gl.DYNAMIC_DRAW)
+      gl.enableVertexAttribArray(posLoc)
+      gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0)
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, item.uvs instanceof Float32Array ? item.uvs : new Float32Array(item.uvs), gl.DYNAMIC_DRAW)
+      gl.enableVertexAttribArray(uvLoc)
+      gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 0, 0)
+
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf)
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, item.triangles instanceof Uint16Array ? item.triangles : new Uint16Array(item.triangles), gl.DYNAMIC_DRAW)
+      gl.drawElements(gl.TRIANGLES, item.triangles.length, gl.UNSIGNED_SHORT, 0)
+    }
+
     const render = (evaluated, imagesByRelPath) => {
       gl.viewport(0, 0, canvas.width, canvas.height)
       gl.clearColor(0, 0, 0, 0)
-      gl.clear(gl.COLOR_BUFFER_BIT)
+      gl.clearStencil(0)
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT)
       gl.enable(gl.BLEND)
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      gl.disable(gl.STENCIL_TEST)
       gl.useProgram(program)
       gl.uniform2f(resLoc, evaluated.canvas.width, evaluated.canvas.height)
+
+      const drawablesById = new Map(evaluated.drawList.map((d) => [d.id, d]))
 
       for (const item of evaluated.drawList) {
         const img = imagesByRelPath[item.image]
         if (!img) continue
         const tex = getTexture(item.image, img)
-        gl.activeTexture(gl.TEXTURE0)
-        gl.bindTexture(gl.TEXTURE_2D, tex)
-        gl.uniform1f(opacityLoc, item.opacity ?? 1)
+        const maskItems = Array.isArray(item.clippingMask) && item.clippingMask.length > 0
+          ? item.clippingMask.map((id) => drawablesById.get(id)).filter((m) => m && imagesByRelPath[m.image])
+          : []
 
-        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, item.vertices, gl.DYNAMIC_DRAW)
-        gl.enableVertexAttribArray(posLoc)
-        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0)
-
-        gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(item.uvs), gl.DYNAMIC_DRAW)
-        gl.enableVertexAttribArray(uvLoc)
-        gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 0, 0)
-
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf)
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(item.triangles), gl.DYNAMIC_DRAW)
-        gl.drawElements(gl.TRIANGLES, item.triangles.length, gl.UNSIGNED_SHORT, 0)
+        if (maskItems.length > 0) {
+          gl.enable(gl.STENCIL_TEST)
+          gl.clear(gl.STENCIL_BUFFER_BIT)
+          gl.colorMask(false, false, false, false)
+          gl.stencilFunc(gl.ALWAYS, 1, 0xFF)
+          gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
+          gl.uniform1f(premultiplyLoc, 0.0)
+          for (const maskItem of maskItems) {
+            const maskTex = getTexture(maskItem.image, imagesByRelPath[maskItem.image])
+            drawGeometry(maskItem, maskTex, 1.0, 0.05)
+          }
+          gl.colorMask(true, true, true, true)
+          gl.stencilFunc(gl.EQUAL, 1, 0xFF)
+          gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+          applyBlendMode(item.blendMode)
+          drawGeometry(item, tex, item.opacity ?? 1, 0.0)
+          gl.disable(gl.STENCIL_TEST)
+        } else {
+          applyBlendMode(item.blendMode)
+          drawGeometry(item, tex, item.opacity ?? 1, 0.0)
+        }
       }
     }
 
@@ -128,6 +192,7 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       const sx = canvas.width / Math.max(1, evaluated.canvas.width)
       const sy = canvas.height / Math.max(1, evaluated.canvas.height)
+      const drawablesById = new Map(evaluated.drawList.map((d) => [d.id, d]))
 
       for (const item of evaluated.drawList) {
         const img = imagesByRelPath[item.image]
@@ -136,7 +201,29 @@
         const uvs = item.uvs
         const tris = item.triangles
         ctx.save()
+        ctx.globalCompositeOperation = mapBlendModeToCompositeOp(item.blendMode)
         ctx.globalAlpha = Math.max(0, Math.min(1, item.opacity ?? 1))
+
+        const maskItems = Array.isArray(item.clippingMask) && item.clippingMask.length > 0
+          ? item.clippingMask.map((id) => drawablesById.get(id)).filter(Boolean)
+          : []
+        if (maskItems.length > 0) {
+          ctx.beginPath()
+          for (const maskItem of maskItems) {
+            const mv = maskItem.vertices
+            const mt = maskItem.triangles
+            for (let t = 0; t < mt.length; t += 3) {
+              const m0 = mt[t]
+              const m1 = mt[t + 1]
+              const m2 = mt[t + 2]
+              ctx.moveTo(mv[m0 * 2] * sx, mv[m0 * 2 + 1] * sy)
+              ctx.lineTo(mv[m1 * 2] * sx, mv[m1 * 2 + 1] * sy)
+              ctx.lineTo(mv[m2 * 2] * sx, mv[m2 * 2 + 1] * sy)
+              ctx.closePath()
+            }
+          }
+          ctx.clip()
+        }
 
         for (let t = 0; t < tris.length; t += 3) {
           const i0 = tris[t]
@@ -203,8 +290,10 @@
     scheduleFrame = (cb) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : setTimeout(() => cb(Date.now()), 16)),
     cancelScheduledFrame = (id) => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id)),
     onActionComplete = () => {},
+    onHitArea = null,
     onDiagnostic = () => {}
   } = {}) => {
+    const notifyHitArea = typeof onHitArea === 'function' ? onHitArea : () => {}
     let rig = null
     let evaluator = null
     let images = {}
@@ -215,10 +304,15 @@
     let lastTickTs = 0
     let actionStartedTs = 0
     let currentAction = 'idle'
+    let prevAction = ''
+    let prevActionStartedTs = 0
+    let fadeStartedTs = 0
+    let fadeDurationMs = 0
     let currentExpression = 'normal'
     let lookAtX = 0
     let lookAtY = 0
     let lipSync = 0
+    let lipVowel = 'neutral'
     let lipDecayTs = 0
     let impulseX = 0
     let impulseY = 0
@@ -240,6 +334,7 @@
         lipSync = Math.max(0, lipSync * 0.85)
         if (lipSync < 0.02) {
           lipSync = 0
+          lipVowel = 'neutral'
           lipDecayTs = 0
         }
       }
@@ -250,14 +345,31 @@
         onActionComplete(currentAction)
       }
 
+      let crossfadeAlpha = 1
+      let previousTimeMs = 0
+      if (fadeDurationMs > 0 && prevAction) {
+        const fadeElapsed = Math.max(0, nowTs - fadeStartedTs)
+        if (fadeElapsed < fadeDurationMs) {
+          crossfadeAlpha = Math.max(0, Math.min(1, fadeElapsed / fadeDurationMs))
+          previousTimeMs = Math.max(0, nowTs - prevActionStartedTs)
+        } else {
+          prevAction = ''
+          fadeDurationMs = 0
+        }
+      }
+
       const evaluated = evaluator.step({
         timeMs: elapsed,
         dtMs,
         actionId: currentAction,
+        previousActionId: prevAction,
+        previousTimeMs,
+        crossfadeAlpha,
         expression: currentExpression,
         lookAtX,
         lookAtY,
         lipSync: lipSync > 0 ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync : 0,
+        vowel: lipVowel,
         impulseX,
         impulseY
       })
@@ -295,6 +407,8 @@
       images = loadedImages
       evaluator = evaluatorApi.createRigEvaluator(rig)
       currentAction = config.defaultAction || 'idle'
+      prevAction = ''
+      fadeDurationMs = 0
       currentExpression = 'normal'
       actionStartedTs = Date.now()
       lastTickTs = actionStartedTs
@@ -305,10 +419,25 @@
       return { ok: true, rig, renderer: renderer?.kind || 'none' }
     }
 
-    const setAction = (actionId, { expression } = {}) => {
+    const setAction = (actionId, { expression, fadeInMs } = {}) => {
       if (!rig) return false
-      currentAction = actionId || currentAction
-      actionStartedTs = Date.now()
+      const now = Date.now()
+      const nextAction = actionId || currentAction
+      if (nextAction !== currentAction) {
+        const resolvedFade = fadeInMs ?? rig.animations?.[nextAction]?.fadeInMs ?? 180
+        const clampedFade = Math.max(0, Number(resolvedFade) || 0)
+        if (clampedFade > 0) {
+          prevAction = currentAction
+          prevActionStartedTs = actionStartedTs
+          fadeStartedTs = now
+          fadeDurationMs = clampedFade
+        } else {
+          prevAction = ''
+          fadeDurationMs = 0
+        }
+      }
+      currentAction = nextAction
+      actionStartedTs = now
       if (expression) currentExpression = expression
       return true
     }
@@ -322,8 +451,9 @@
       lookAtY = Math.max(-1, Math.min(1, Number(ny) || 0))
     }
 
-    const setLipSync = (level, durationMs = 1800) => {
+    const setLipSync = (level, durationMs = 1800, vowel = 'neutral') => {
       lipSync = Math.max(0, Math.min(1, Number(level) || 0))
+      lipVowel = typeof vowel === 'string' && vowel ? vowel : 'neutral'
       lipDecayTs = durationMs > 0 ? Date.now() + durationMs : 0
     }
 
@@ -332,12 +462,14 @@
       impulseY = Math.max(-30, Math.min(30, Number(vy) || 0))
     }
 
-    const hitTest = (clientX, clientY) => {
+    const hitTest = (clientX, clientY, { notify = true } = {}) => {
       if (!evaluator || !rig) return { hit: true, areaId: '', partId: '' }
       const rect = canvas?.getBoundingClientRect?.() || { left: 0, top: 0, width: cssWidth, height: cssHeight }
       const nx = (clientX - rect.left) / Math.max(1, rect.width)
       const ny = (clientY - rect.top) / Math.max(1, rect.height)
-      return evaluator.hitTest(nx * rig.canvas.width, ny * rig.canvas.height)
+      const result = evaluator.hitTest(nx * rig.canvas.width, ny * rig.canvas.height)
+      if (notify && result?.hit) notifyHitArea(result)
+      return result
     }
 
     const resize = (width, height, dpr = 1) => {

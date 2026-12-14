@@ -16,8 +16,18 @@ before(async () => {
 	settingsRoutes = await import("../../services/backend/routes/settings.js")
 })
 
-function createStore() {
-	let current = { version: 3, values: { "pet.scale": 1, apiKey: "sk-plain", apiKeyRef: "ai.default", localHttp: { token: "secret-token" }, secretTokens: ["array-secret"] } }
+function createStore(extraValues = {}) {
+	let current = {
+		version: 3,
+		values: {
+			"pet.scale": 1,
+			apiKey: "sk-plain",
+			apiKeyRef: "ai.default",
+			localHttp: { token: "secret-token" },
+			secretTokens: ["array-secret"],
+			...extraValues,
+		},
+	}
 	return {
 		read: () => structuredClone(current),
 		patch({ ifVersion, patch }) {
@@ -35,15 +45,15 @@ function createStore() {
 	}
 }
 
-async function withServer(run, commands) {
+async function withServer(run, commands, extras = {}) {
 	const router = createRouter({ basePath: "/api/v1" })
-	const store = createStore()
+	const store = createStore(extras.extraValues)
 	const events = []
 	router.use(middleware.requestId())
 	router.use(middleware.errorBoundary())
 	router.use(middleware.loopbackOnly())
 	router.use(middleware.jsonBody())
-	settingsRoutes.registerSettingsRoutes({ router, store, commands, emit: (...event) => events.push(event) })
+	settingsRoutes.registerSettingsRoutes({ router, store, commands, emit: (...event) => events.push(event), ...extras })
 	const server = createServer((req, res) => void router.handle(req, res))
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
 	try {
@@ -68,7 +78,7 @@ describe("T10 settings routes", () => {
 			const [method, path] = route.split(" ")
 			return `${method} /api/v1${path}`
 		}))
-		assert.equal(router.routes().length, 5)
+		assert.equal(router.routes().length, 10)
 	})
 
 	it("serves its schema and requires the Shell owner for native commands", async () => {
@@ -357,6 +367,152 @@ describe("T10 settings routes", () => {
 			assert.deepEqual((await (await getPromise).json()).data.values, { "pet.scale": 1, apiKeyRef: "ai.default", localHttp: {} })
 		} finally {
 			await new Promise((resolve) => server.close(resolve))
+		}
+	})
+
+	it("redacts live2d.cubismCorePath, blocks direct PATH writes, and validates rigWorker settings", async () => {
+		await withServer(async ({ url }) => {
+			const snapshot = await (await fetch(url + "/settings")).json()
+			assert.equal(snapshot.data.values.live2d.cubismCorePath, undefined)
+			assert.equal(JSON.stringify(snapshot).includes("/Users/private"), false)
+
+			const blocked = await jsonRequest(url + "/settings", {
+				method: "PATCH",
+				body: JSON.stringify({ ifVersion: 3, patch: { "live2d.cubismCorePath": "/tmp/evil.js" } }),
+			})
+			assert.equal(blocked.status, 403)
+
+			const badUrl = await jsonRequest(url + "/settings", {
+				method: "PATCH",
+				body: JSON.stringify({ ifVersion: 3, patch: { "rigWorker.seeThroughUrl": "file:///etc/passwd" } }),
+			})
+			assert.equal(badUrl.status, 400)
+
+			const badBackend = await jsonRequest(url + "/settings", {
+				method: "PATCH",
+				body: JSON.stringify({ ifVersion: 3, patch: { "rigWorker.backend": "arbitrary" } }),
+			})
+			assert.equal(badBackend.status, 400)
+
+			const valid = await jsonRequest(url + "/settings", {
+				method: "PATCH",
+				body: JSON.stringify({
+					ifVersion: 3,
+					patch: {
+						"live2d.enabled": false,
+						"rigWorker.backend": "see-through-http",
+						"rigWorker.seeThroughUrl": "http://127.0.0.1:8787/",
+						"rigWorker.timeoutMs": 90000,
+					},
+				}),
+			})
+			assert.equal(valid.status, 200)
+		}, undefined, { extraValues: { live2d: { enabled: true, cubismCorePath: "/Users/private/live2dcubismcore.min.js" } } })
+	})
+
+	it("handles Live2D core status/pick/clear without leaking paths", async () => {
+		let state = { configured: false, fileName: "" }
+		await withServer(async ({ url }) => {
+			const initial = await (await fetch(url + "/settings/live2d-core")).json()
+			assert.deepEqual(initial.data, { configured: false, fileName: "" })
+
+			const picked = await jsonRequest(url + "/settings/live2d-core", {
+				method: "POST",
+				body: JSON.stringify({ operation: "pick" }),
+			})
+			assert.equal(picked.status, 200)
+			assert.deepEqual((await picked.json()).data, { canceled: false, configured: true, fileName: "live2dcubismcore.min.js" })
+
+			const cleared = await jsonRequest(url + "/settings/live2d-core", {
+				method: "POST",
+				body: JSON.stringify({ operation: "clear" }),
+			})
+			assert.equal(cleared.status, 200)
+			assert.deepEqual((await cleared.json()).data, { configured: false, fileName: "" })
+
+			const invalidOp = await jsonRequest(url + "/settings/live2d-core", {
+				method: "POST",
+				body: JSON.stringify({ operation: "delete-all" }),
+			})
+			assert.equal(invalidOp.status, 400)
+		}, {
+			getLive2dCore: async () => state,
+			pickCubismCore: async () => {
+				state = { configured: true, fileName: "live2dcubismcore.min.js" }
+				return { canceled: false, ...state }
+			},
+			clearCubismCore: async () => {
+				state = { configured: false, fileName: "" }
+				return state
+			},
+		})
+	})
+
+	it("manages rig-worker bearer token in SecretService and probes worker /health without leaking token", async () => {
+		let storedToken = ""
+		const secrets = {
+			get: () => storedToken,
+			set: async (_id, token) => {
+				storedToken = token
+				return { configured: true, maskedTail: "…" + token.slice(-4) }
+			},
+			clear: async () => {
+				storedToken = ""
+				return { configured: false, maskedTail: "" }
+			},
+			sanitizeLogValue: (val) => (storedToken ? String(val).split(storedToken).join("[REDACTED]") : val),
+		}
+		const worker = createServer((req, res) => {
+			if (req.url === "/health" && req.headers.authorization === "Bearer worker-secret-9988") {
+				res.writeHead(200, { "content-type": "application/json" })
+				res.end(JSON.stringify({ ok: true, engine: "see-through", device: "cuda:0", vramMb: 12288, mode: "live2d" }))
+				return
+			}
+			res.writeHead(401, { "content-type": "application/json" })
+			res.end(JSON.stringify({ ok: false }))
+		})
+		await new Promise((resolve) => worker.listen(0, "127.0.0.1", resolve))
+		try {
+			const workerUrl = `http://127.0.0.1:${worker.address().port}`
+			await withServer(async ({ url }) => {
+				const putToken = await jsonRequest(url + "/settings/rig-worker/token", {
+					method: "PUT",
+					body: JSON.stringify({ token: "worker-secret-9988" }),
+				})
+				assert.equal(putToken.status, 200)
+				assert.deepEqual((await putToken.json()).data, { configured: true, maskedTail: "…9988" })
+				const activeSettings = await (await fetch(url + "/settings")).json()
+				assert.equal(activeSettings.data.values.rigWorker.hasToken, true)
+				assert.equal(JSON.stringify(activeSettings).includes("worker-secret-9988"), false)
+
+				const probeOk = await jsonRequest(url + "/settings/rig-worker/test", {
+					method: "POST",
+					body: JSON.stringify({ seeThroughUrl: workerUrl }),
+				})
+				assert.equal(probeOk.status, 200)
+				const okPayload = await probeOk.json()
+				assert.equal(okPayload.data.ok, true)
+				assert.equal(okPayload.data.hasToken, true)
+				assert.equal(okPayload.data.engine, "see-through")
+				assert.equal(okPayload.data.device, "cuda:0")
+				assert.equal(okPayload.data.vramMb, 12288)
+				assert.equal(JSON.stringify(okPayload).includes("worker-secret-9988"), false)
+
+				const delToken = await jsonRequest(url + "/settings/rig-worker/token", { method: "DELETE" })
+				assert.equal(delToken.status, 200)
+				assert.deepEqual((await delToken.json()).data, { configured: false, maskedTail: "" })
+
+				const probeUnauth = await jsonRequest(url + "/settings/rig-worker/test", {
+					method: "POST",
+					body: JSON.stringify({ seeThroughUrl: workerUrl }),
+				})
+				assert.equal(probeUnauth.status, 200)
+				assert.equal((await probeUnauth.json()).data.ok, false)
+				const settingsSnapshot = await (await fetch(url + "/settings")).json()
+				assert.equal(JSON.stringify(settingsSnapshot).includes("worker-secret-9988"), false)
+			}, undefined, { secrets })
+		} finally {
+			await new Promise((resolve) => worker.close(resolve))
 		}
 	})
 })

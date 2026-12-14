@@ -1042,12 +1042,38 @@ export interface PetPackVersionConflict {
   incomingVersion: string
 }
 
+export type PetPackRenderMode = 'sprite-atlas' | 'live2d-open' | 'skeleton-spine' | 'live2d-cubism'
+
+export interface PetPackRigInteropReport {
+  supported?: boolean
+  sourceVersion?: string
+  importedBones?: number
+  importedParts?: number
+  importedIk?: number
+  importedAnimations?: string[]
+  warnings?: string[]
+  unsupportedFeatures?: string[]
+}
+
+export interface PetPackRigSummary {
+  partCount: number
+  boneCount: number
+  ikCount: number
+  animationCount: number
+  requiresCubismCore: boolean
+  coreAvailable?: boolean
+  interopReport?: PetPackRigInteropReport | null
+}
+
 export interface PetPackSummary {
   id: string
   displayName: string
   version: string
   source: string
   rootPath: string
+  schemaVersion?: number
+  renderMode?: PetPackRenderMode
+  rigSummary?: PetPackRigSummary | null
   active?: boolean
   installedAt?: string
   updatedAt?: string
@@ -1077,6 +1103,9 @@ export interface PetPackInspectionResult {
   valid?: boolean
   errors?: string[]
   warnings?: string[]
+  schemaVersion?: number
+  renderMode?: PetPackRenderMode
+  rigSummary?: PetPackRigSummary | null
   pack?: Omit<PetPackSummary, 'rootPath'> | null
 }
 
@@ -2089,10 +2118,43 @@ export interface CreatorBindReferenceRequest {
   referenceToken: string
 }
 
+export type CreatorCreationMode =
+  | 'live2d-rig'
+  | 'skeleton-spine'
+  | 'video-sprite'
+  | 'image-sprite'
+
+export type CreatorDecomposeBackend =
+  | 'hybrid-quality'
+  | 'see-through-http'
+  | 'api-multiscale'
+  | 'psd-import'
+  | 'fixture'
+
+export interface CreatorRigQaGate {
+  id: string
+  ok: boolean
+  detail: string
+}
+
+export interface CreatorRigQaViewState {
+  ok: boolean
+  creationMode: string
+  decomposeBackend: string
+  renderMode: string
+  rigType: string
+  gates: CreatorRigQaGate[]
+  metrics?: Record<string, unknown>
+  contactSheetRelativePath?: string
+  previewRelativePath?: string
+}
+
 export interface CreatorGenerateNewCharacterRequest {
   characterName: string
   stylePrompt?: string
   referenceImageToken: string
+  creationMode?: CreatorCreationMode
+  decomposeBackend?: CreatorDecomposeBackend
 }
 
 export interface CreatorSingleActionContract {
@@ -2387,6 +2449,7 @@ export interface CreatorWorkflowProgressViewState {
   failureReason: string
   canResumeRunningLeftPackage?: boolean
   qualityFirst?: CreatorQualityFirstProgressViewState | null
+  rigQa?: CreatorRigQaViewState | null
 }
 
 export interface CreatorWorkflowDiagnosticsViewState {

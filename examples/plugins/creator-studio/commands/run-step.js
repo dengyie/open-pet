@@ -12,7 +12,8 @@ runCommand(async (context) => {
   })
   const output = await runGenerationStep({
     dataDir: process.env.OPENPET_DATA_DIR,
-    runId
+    runId,
+    ...(context.payload?.workerConfig ? { workerConfig: context.payload.workerConfig } : {})
   })
   return { message: `Generated pet output for ${runId}`, run: output.run, outputDir: output.outputDir }
 })

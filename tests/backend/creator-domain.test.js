@@ -502,3 +502,65 @@ test("Backend Creator retries force a fresh Hatch budget window", async (t) => {
 
 	assert.deepEqual(renewals, [{ runId, reason: "retry-action", force: true }])
 })
+
+test("Backend Creator validates and forwards creationMode & decomposeBackend for fixture rig runs", async (t) => {
+	const ctx = await fixture()
+	t.after(() => ctx.db.close())
+	assert.throws(
+		() => ctx.creator.enqueueCharacter({ characterName: "Cat", creationMode: "bogus-mode" }),
+		/creationMode is invalid/i,
+	)
+	assert.throws(
+		() => ctx.creator.enqueueCharacter({ characterName: "Cat", creationMode: "live2d-rig", decomposeBackend: "bogus-backend" }),
+		/decomposeBackend is invalid/i,
+	)
+	const queued = ctx.creator.enqueueCharacter({
+		characterName: "RigCat",
+		creationMode: "live2d-rig",
+		decomposeBackend: "fixture",
+	})
+	assert.equal(ctx.queued[0].input.creationMode, "live2d-rig")
+	assert.equal(ctx.queued[0].input.decomposeBackend, "fixture")
+	assert.ok(queued.jobId)
+
+	const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "openpet-creator-rig-fixture-"))
+	t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+	const pluginCalls = []
+	const backendCreator = (await import("../../services/backend/domains/creator/index.js")).createCreatorDomain({
+		db: ctx.db,
+		creatorDataDir: () => dataDir,
+		runPluginCommand: async (command, payload) => {
+			pluginCalls.push({ command, payload })
+			if (command === "create-run") {
+				return { run: { runId: "rig-run-1", status: "confirmed", creationMode: payload.creationMode, decomposeBackend: payload.decomposeBackend } }
+			}
+			if (command === "run-step") {
+				return {
+					message: "rig ready",
+					run: {
+						runId: "rig-run-1",
+						status: "ready_for_review",
+						creationMode: payload.creationMode,
+						decomposeBackend: payload.decomposeBackend,
+					},
+				}
+			}
+			throw new Error(`unexpected command: ${command}`)
+		},
+	})
+	const result = await backendCreator.runCharacter({
+		backend: "backend",
+		characterName: "RigCat",
+		creationMode: "live2d-rig",
+		decomposeBackend: "fixture",
+	})
+	assert.equal(pluginCalls[0].command, "create-run")
+	assert.equal(pluginCalls[0].payload.creationMode, "live2d-rig")
+	assert.equal(pluginCalls[0].payload.decomposeBackend, "fixture")
+	assert.equal(pluginCalls[0].payload.generationTask.creationMode, "live2d-rig")
+	assert.equal(pluginCalls[0].payload.generationTask.decomposeBackend, "fixture")
+	assert.equal(pluginCalls[1].command, "run-step")
+	assert.equal(pluginCalls[1].payload.creationMode, "live2d-rig")
+	assert.equal(pluginCalls[1].payload.decomposeBackend, "fixture")
+	assert.equal(result.run.status, "ready_for_review")
+})

@@ -156,3 +156,147 @@ test('evaluateRigQa software rasterizes and passes all 7 automated QA gates with
   assert.equal(qa.gates.length, 7)
   assert.ok(Buffer.isBuffer(qa.contactSheetPng) && qa.contactSheetPng.length > 500)
 })
+
+test('rig-schema v2 optional fields validate blendMode, clippingMask, warpGrid, multi-segment physics, and animation fades', () => {
+  const base = buildLive2DOpenRig({
+    layers: [
+      { id: 'face', image: 'layers/face.png', x: 60, y: 40, width: 120, height: 120 },
+      { id: 'eye_l', image: 'layers/eye_l.png', x: 85, y: 80, width: 28, height: 20 },
+      { id: 'pupil_l', image: 'layers/pupil_l.png', x: 92, y: 83, width: 14, height: 14 },
+      { id: 'eye_r', image: 'layers/eye_r.png', x: 135, y: 80, width: 28, height: 20 },
+      { id: 'pupil_r', image: 'layers/pupil_r.png', x: 142, y: 83, width: 14, height: 14 },
+      { id: 'mouth', image: 'layers/mouth.png', x: 105, y: 125, width: 32, height: 18 },
+      { id: 'front_hair', image: 'layers/front_hair.png', x: 52, y: 30, width: 136, height: 64 },
+      { id: 'back_hair', image: 'layers/back_hair.png', x: 40, y: 24, width: 160, height: 170 },
+      { id: 'body', image: 'layers/body.png', x: 70, y: 150, width: 100, height: 96 },
+      { id: 'ear_l', image: 'layers/ear_l.png', x: 56, y: 18, width: 32, height: 42 },
+      { id: 'ear_r', image: 'layers/ear_r.png', x: 152, y: 18, width: 32, height: 42 },
+      { id: 'tail', image: 'layers/tail.png', x: 24, y: 170, width: 64, height: 64 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+
+  assert.equal(validateRigDocument(base).ok, true)
+  const pupilL = base.parts.find((p) => p.id === 'pupil_l')
+  const pupilR = base.parts.find((p) => p.id === 'pupil_r')
+  assert.deepEqual(pupilL.clippingMask, ['eye_l'])
+  assert.deepEqual(pupilR.clippingMask, ['eye_r'])
+  assert.equal(pupilL.blendMode, 'normal')
+
+  for (const roleId of ['face', 'front_hair', 'back_hair', 'body']) {
+    const part = base.parts.find((p) => p.id === roleId)
+    const angleXDef = part.deformers.find((d) => d.parameterId === 'ParamAngleX')
+    assert.ok(angleXDef.points.some((pt) => pt.warpGrid && pt.warpGrid.deltas.length === (pt.warpGrid.cols + 1) * (pt.warpGrid.rows + 1) * 2))
+  }
+  const mouthPart = base.parts.find((p) => p.id === 'mouth')
+  assert.equal(mouthPart.deformers.find((d) => d.parameterId === 'ParamMouthOpenY').points.length, 5)
+  assert.equal(mouthPart.deformers.find((d) => d.parameterId === 'ParamMouthForm').points.length, 5)
+
+  assert.ok(base.physics.some((c) => c.id === 'hair_front' && c.segments >= 2 && c.windScale > 0))
+  assert.ok(base.physics.some((c) => c.id === 'hair_back' && c.segments >= 2))
+  assert.ok(base.physics.some((c) => c.id === 'ear_l' && c.segments >= 2))
+  assert.ok(base.physics.some((c) => c.id === 'tail' && c.segments >= 2))
+  for (const clipId of ['idle', 'speaking', 'happy', 'concerned', 'thinking', 'working', 'waiting', 'waving', 'walking', 'running-right', 'running-left', 'jumping', 'failed', 'success']) {
+    assert.ok(base.animations[clipId], `missing animation clip ${clipId}`)
+    assert.ok(base.animations[clipId].fadeInMs > 0)
+    assert.ok(base.animations[clipId].fadeOutMs > 0)
+  }
+
+  const badBlend = structuredClone(base)
+  badBlend.parts[0].blendMode = 'overlay-invalid'
+  assert.equal(validateRigDocument(badBlend).ok, false)
+
+  const badWarp = structuredClone(base)
+  badWarp.parts[0].deformers[0].points[0].warpGrid.deltas = [0, 1]
+  assert.equal(validateRigDocument(badWarp).ok, false)
+
+  const badSegments = structuredClone(base)
+  badSegments.physics[0].segments = 0
+  assert.equal(validateRigDocument(badSegments).ok, false)
+
+  const badInterp = structuredClone(base)
+  badInterp.animations.idle.interpolation = 'cubic-invalid'
+  assert.equal(validateRigDocument(badInterp).ok, false)
+})
+
+test('importSpineToOpenRig unpacks weighted meshes, rotated atlas regions (90/270), and multiple skins', () => {
+  const atlasText = [
+    '',
+    'hero.png',
+    'size: 512, 512',
+    'format: RGBA8888',
+    'cape',
+    '  xy: 10, 20',
+    '  size: 100, 160',
+    '  orig: 100, 160',
+    '  rotate: 90',
+    'crest',
+    '  bounds: 200, 20, 60, 80',
+    '  rotate: 270'
+  ].join('\n')
+
+  const parsedAtlas = parseSpineAtlas(atlasText)
+  assert.equal(parsedAtlas.pages[0].regions[0].rotate, 90)
+  assert.equal(parsedAtlas.pages[0].regions[1].rotate, 270)
+
+  const skel = {
+    skeleton: { spine: '4.1.24', width: 512, height: 512 },
+    bones: [
+      { name: 'root' },
+      { name: 'torso', parent: 'root', y: 120, length: 80 },
+      { name: 'cape_tip', parent: 'torso', x: 80, length: 60 }
+    ],
+    slots: [
+      { name: 'cape_slot', bone: 'torso', attachment: 'cape', blend: 'multiply' },
+      { name: 'crest_slot', bone: 'torso', attachment: 'crest', blend: 'additive' }
+    ],
+    skins: [
+      {
+        name: 'default',
+        attachments: {
+          cape_slot: {
+            cape: {
+              type: 'mesh',
+              uvs: [0, 0, 1, 0, 1, 1, 0, 1],
+              triangles: [0, 1, 2, 0, 2, 3],
+              // 4 weighted vertices: [boneCount, boneIdx, x, y, weight, ...]
+              vertices: [
+                1, 1, -20, 40, 1,
+                1, 1, 20, 40, 1,
+                2, 1, 20, -40, 0.4, 2, -60, -40, 0.6,
+                2, 1, -20, -40, 0.5, 2, -60, 0, 0.5
+              ]
+            }
+          }
+        }
+      },
+      {
+        name: 'royal',
+        attachments: {
+          crest_slot: {
+            crest: { type: 'region', width: 60, height: 80 }
+          }
+        }
+      }
+    ],
+    animations: {
+      idle: { bones: { torso: { rotate: [{ time: 0, value: 0 }, { time: 1, value: 6 }] } } }
+    }
+  }
+
+  const { rig, interopReport } = importSpineToOpenRig({ skeletonJson: skel, atlasText })
+  assert.equal(validateRigDocument(rig).ok, true)
+  assert.equal(interopReport.importedWeightedMeshes, 1)
+  assert.equal(interopReport.rotatedRegions, 2)
+  assert.equal(interopReport.skinsCount, 2)
+
+  const capePart = rig.parts.find((p) => p.id === 'cape_slot')
+  const crestPart = rig.parts.find((p) => p.id === 'crest_slot')
+  assert.equal(capePart.blendMode, 'multiply')
+  assert.equal(crestPart.blendMode, 'add')
+  assert.equal(capePart.mesh.boneWeights.length, 4)
+  assert.equal(capePart.mesh.boneWeights[2].length, 2)
+  assert.ok(Math.abs((capePart.mesh.boneWeights[2][0].weight + capePart.mesh.boneWeights[2][1].weight) - 1) < 1e-6)
+  // Rotated UV (90 deg) swaps orientation compared to standard [u0,v0, u1,v0, u1,v1, u0,v1]
+  assert.notDeepEqual(capePart.mesh.uvs.slice(0, 4), [10 / 512, 20 / 512, 110 / 512, 20 / 512])
+})

@@ -8,7 +8,17 @@ const SETTINGS_ROUTES = Object.freeze([
 	["POST", "/settings/cursor/import"],
 	["POST", "/settings/preview-scale"],
 	["GET", "/settings/schema"],
+	["GET", "/settings/live2d-core"],
+	["POST", "/settings/live2d-core"],
+	["PUT", "/settings/rig-worker/token"],
+	["DELETE", "/settings/rig-worker/token"],
+	["POST", "/settings/rig-worker/test"],
 ])
+
+const RIG_WORKER_SECRET_ID = "rigWorker.seeThroughToken"
+const RIG_WORKER_BACKENDS = new Set(["hybrid-quality", "see-through-http", "api-multiscale", "psd-import", "fixture"])
+const DEFAULT_RIG_WORKER_TEST_TIMEOUT_MS = 10_000
+const MAX_RIG_WORKER_TEST_TIMEOUT_MS = 30_000
 
 export const SETTINGS_SCHEMA = Object.freeze({
 	version: 1,
@@ -23,6 +33,7 @@ function label(method, routePath) {
 }
 
 function sanitizeValues(value, key = "") {
+	if (key === "cubismCorePath") return undefined
 	if (/api.?key|password|secret|token/i.test(key) && !/ref$/i.test(key)) return undefined
 	if (Array.isArray(value)) return value.map((entry) => sanitizeValues(entry)).filter((entry) => entry !== undefined)
 	if (!value || typeof value !== "object") return value
@@ -30,6 +41,58 @@ function sanitizeValues(value, key = "") {
 		const sanitized = sanitizeValues(entryValue, entryKey)
 		return sanitized === undefined ? [] : [[entryKey, sanitized]]
 	}))
+}
+
+function normalizeSeeThroughUrl(rawUrl, { allowEmpty = true } = {}) {
+	if (typeof rawUrl !== "string") {
+		throw new ApiError("VALIDATION_FAILED", "rigWorker.seeThroughUrl 必须是字符串")
+	}
+	const trimmed = rawUrl.trim()
+	if (!trimmed) {
+		if (allowEmpty) return ""
+		throw new ApiError("VALIDATION_FAILED", "See-Through GPU Worker URL 未配置")
+	}
+	let parsed
+	try {
+		parsed = new URL(trimmed)
+	} catch {
+		throw new ApiError("VALIDATION_FAILED", "See-Through GPU Worker URL 格式无效")
+	}
+	if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+		throw new ApiError("VALIDATION_FAILED", "See-Through GPU Worker URL 只支持不含凭据的 http/https 地址")
+	}
+	return trimmed.replace(/\/+$/, "")
+}
+
+function validateRigWorkerPatchPath(path, value) {
+	if (path === "live2d.enabled" && typeof value !== "boolean") {
+		throw new ApiError("VALIDATION_FAILED", "live2d.enabled 必须是布尔值", { details: { path } })
+	}
+	if (path === "rigWorker.backend" && (typeof value !== "string" || !RIG_WORKER_BACKENDS.has(value))) {
+		throw new ApiError("VALIDATION_FAILED", "rigWorker.backend 无效", { details: { path } })
+	}
+	if (path === "rigWorker.seeThroughUrl") {
+		normalizeSeeThroughUrl(value, { allowEmpty: true })
+	}
+	if (path === "rigWorker.timeoutMs" && (typeof value !== "number" || !Number.isInteger(value) || value < 1000 || value > 600_000)) {
+		throw new ApiError("VALIDATION_FAILED", "rigWorker.timeoutMs 必须是 1000 到 600000 之间的整数", { details: { path } })
+	}
+}
+
+function sanitizeLive2dCoreResult(rawResult, { includeCanceled = false } = {}) {
+	if (!rawResult || typeof rawResult !== "object" || Array.isArray(rawResult)) {
+		throw new ApiError("INTERNAL", "Shell Live2D Core 状态结果无效")
+	}
+	const configured = Boolean(rawResult.configured)
+	const rawFileName = typeof rawResult.fileName === "string" ? rawResult.fileName : ""
+	if (rawFileName.includes("/") || rawFileName.includes("\\") || /^[a-zA-Z]:/.test(rawFileName)) {
+		throw new ApiError("INTERNAL", "Shell Live2D Core 文件名不能包含路径")
+	}
+	return {
+		...(includeCanceled && rawResult.canceled !== undefined ? { canceled: Boolean(rawResult.canceled) } : {}),
+		configured,
+		fileName: configured ? rawFileName : "",
+	}
 }
 
 export function parsePatch(body, { trusted = false } = {}) {
@@ -59,6 +122,7 @@ export function parsePatch(body, { trusted = false } = {}) {
 		if (SETTINGS_TRUSTED_PATHS.includes(path) && !trusted) {
 			throw new ApiError("PERMISSION_DENIED", "home anchor 只能由 Shell 进程持久化", { details: { path } })
 		}
+		validateRigWorkerPatchPath(path, parsed.data.patch[path])
 	}
 	return parsed.data
 }
@@ -143,7 +207,7 @@ export function createSettingsMutationAuthority({ store, coordinator } = {}) {
 	}
 }
 
-export function registerSettingsRoutes({ router, store, emit, awaitHostApply, mutationCoordinator, mutationAuthority, commands, handlers = {} } = {}) {
+export function registerSettingsRoutes({ router, store, emit, awaitHostApply, mutationCoordinator, mutationAuthority, commands, secrets, fetchImpl = globalThis.fetch, handlers = {} } = {}) {
 	if (!router || typeof router.register !== "function") throw new TypeError("registerSettingsRoutes 需要 router")
 	if (!store || typeof store.read !== "function" || typeof store.patch !== "function") {
 		throw new TypeError("registerSettingsRoutes 需要 settings store")
@@ -159,7 +223,15 @@ export function registerSettingsRoutes({ router, store, emit, awaitHostApply, mu
 	const routeHandlers = {
 		[label("GET", "/settings")]: (ctx) => coordinator.runRead(() => {
 			const snapshot = store.read()
-			sendSuccess(ctx, { version: snapshot.version, values: sanitizeValues(snapshot.values) })
+			const values = sanitizeValues(snapshot.values)
+			if (typeof secrets?.get === "function") {
+				const hasToken = Boolean(secrets.get(RIG_WORKER_SECRET_ID))
+				const hasRigWorker = values.rigWorker && typeof values.rigWorker === "object" && !Array.isArray(values.rigWorker)
+				if (hasRigWorker || hasToken) {
+					values.rigWorker = { ...(hasRigWorker ? values.rigWorker : {}), hasToken }
+				}
+			}
+			sendSuccess(ctx, { version: snapshot.version, values })
 		}),
 		[label("PATCH", "/settings")]: (ctx) => {
 			const run = coordinator.runHttp(async () => {
@@ -224,6 +296,114 @@ export function registerSettingsRoutes({ router, store, emit, awaitHostApply, mu
 			const parsed = settingsSchemaResponseSchema.safeParse(SETTINGS_SCHEMA)
 			if (!parsed.success) throw new ApiError("INTERNAL", "Settings schema is invalid")
 			sendSuccess(ctx, parsed.data)
+		},
+		[label("GET", "/settings/live2d-core")]: async (ctx) => {
+			if (typeof commands?.getLive2dCore !== "function") {
+				throw new ApiError("BACKEND_UNAVAILABLE", "Live2D Cubism Core 状态服务不可用")
+			}
+			const result = sanitizeLive2dCoreResult(await commands.getLive2dCore())
+			sendSuccess(ctx, result)
+		},
+		[label("POST", "/settings/live2d-core")]: async (ctx) => {
+			const body = ctx.body
+			if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => key !== "operation")) {
+				throw new ApiError("VALIDATION_FAILED", "Live2D Cubism Core 操作参数无效")
+			}
+			if (body.operation === "pick") {
+				if (typeof commands?.pickCubismCore !== "function") {
+					throw new ApiError("BACKEND_UNAVAILABLE", "Live2D Cubism Core 选择器不可用")
+				}
+				const result = sanitizeLive2dCoreResult(await commands.pickCubismCore(), { includeCanceled: true })
+				sendSuccess(ctx, result)
+				return
+			}
+			if (body.operation === "clear") {
+				if (typeof commands?.clearCubismCore !== "function") {
+					throw new ApiError("BACKEND_UNAVAILABLE", "Live2D Cubism Core 清除不可用")
+				}
+				const result = sanitizeLive2dCoreResult(await commands.clearCubismCore())
+				sendSuccess(ctx, result)
+				return
+			}
+			throw new ApiError("VALIDATION_FAILED", "Live2D Cubism Core operation 仅支持 pick 或 clear")
+		},
+		[label("PUT", "/settings/rig-worker/token")]: async (ctx) => {
+			const body = ctx.body
+			if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => key !== "token")) {
+				throw new ApiError("VALIDATION_FAILED", "GPU Worker token 参数无效")
+			}
+			const token = typeof body.token === "string" ? body.token.trim() : ""
+			if (!token) throw new ApiError("VALIDATION_FAILED", "GPU Worker token 不能为空")
+			if (typeof secrets?.set !== "function") {
+				throw new ApiError("BACKEND_UNAVAILABLE", "密钥存储服务不可用")
+			}
+			const status = await secrets.set(RIG_WORKER_SECRET_ID, token)
+			sendSuccess(ctx, { configured: Boolean(status?.configured), maskedTail: typeof status?.maskedTail === "string" ? status.maskedTail : "" })
+		},
+		[label("DELETE", "/settings/rig-worker/token")]: async (ctx) => {
+			if (ctx.body !== undefined && ctx.body !== null && (typeof ctx.body !== "object" || Array.isArray(ctx.body) || Object.keys(ctx.body).length > 0)) {
+				throw new ApiError("VALIDATION_FAILED", "清除 GPU Worker token 不接受请求体字段")
+			}
+			if (typeof secrets?.clear !== "function") {
+				throw new ApiError("BACKEND_UNAVAILABLE", "密钥存储服务不可用")
+			}
+			const status = await secrets.clear(RIG_WORKER_SECRET_ID)
+			sendSuccess(ctx, { configured: Boolean(status?.configured), maskedTail: typeof status?.maskedTail === "string" ? status.maskedTail : "" })
+		},
+		[label("POST", "/settings/rig-worker/test")]: async (ctx) => {
+			const body = ctx.body ?? {}
+			if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => !["seeThroughUrl", "timeoutMs"].includes(key))) {
+				throw new ApiError("VALIDATION_FAILED", "GPU Worker 测试参数无效")
+			}
+			const values = store.read()?.values || {}
+			const rawUrl = body.seeThroughUrl !== undefined ? body.seeThroughUrl : (values?.rigWorker?.seeThroughUrl ?? "")
+			const baseUrl = normalizeSeeThroughUrl(rawUrl, { allowEmpty: false })
+			const requestedTimeout = body.timeoutMs !== undefined ? body.timeoutMs : DEFAULT_RIG_WORKER_TEST_TIMEOUT_MS
+			const probeTimeoutMs = Number.isFinite(Number(requestedTimeout))
+				? Math.min(Math.max(Math.round(Number(requestedTimeout)), 1000), MAX_RIG_WORKER_TEST_TIMEOUT_MS)
+				: DEFAULT_RIG_WORKER_TEST_TIMEOUT_MS
+			const token = typeof secrets?.get === "function" ? secrets.get(RIG_WORKER_SECRET_ID) : ""
+			const hasToken = Boolean(token)
+			const startedAt = Date.now()
+			try {
+				const response = await fetchImpl(`${baseUrl}/health`, {
+					method: "GET",
+					headers: token ? { authorization: `Bearer ${token}` } : undefined,
+					signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(probeTimeoutMs) : undefined,
+				})
+				const elapsedMs = Date.now() - startedAt
+				let payload = null
+				try {
+					payload = await response.json()
+				} catch {
+					payload = null
+				}
+				sendSuccess(ctx, {
+					ok: Boolean(response.ok && payload?.ok !== false),
+					configured: true,
+					hasToken,
+					statusCode: response.status,
+					elapsedMs,
+					...(typeof payload?.engine === "string" ? { engine: payload.engine } : {}),
+					...(typeof payload?.device === "string" ? { device: payload.device } : {}),
+					...(typeof payload?.vramMb === "number" ? { vramMb: payload.vramMb } : {}),
+					...(typeof payload?.mode === "string" ? { mode: payload.mode } : {}),
+					message: response.ok ? "See-Through GPU Worker 连接正常" : `See-Through GPU Worker 返回状态 ${response.status}`,
+				})
+			} catch (error) {
+				const rawMessage = error?.message || "See-Through GPU Worker 连接失败"
+				const safeMessage = typeof secrets?.sanitizeLogValue === "function"
+					? secrets.sanitizeLogValue(rawMessage)
+					: rawMessage
+				sendSuccess(ctx, {
+					ok: false,
+					configured: true,
+					hasToken,
+					statusCode: 0,
+					elapsedMs: Date.now() - startedAt,
+					message: token ? String(safeMessage).split(token).join("[REDACTED]") : String(safeMessage),
+				})
+			}
 		},
 		...handlers,
 	}

@@ -1,7 +1,7 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
-const { normalizeGenerationTask } = require('./generation-task')
+const { normalizeCreationMode, normalizeDecomposeBackend, normalizeGenerationTask } = require('./generation-task')
 const { FIXTURE_BACKEND, normalizeCreatorBackend } = require('./backend-mode')
 const { isPathInsideRoot, renameWithWindowsRetrySync } = require('./fs-utils')
 const {
@@ -178,6 +178,23 @@ const createUniqueRunDirectory = ({ dataDir, baseRunId }) => {
   throw new Error('Creator Studio could not allocate a unique runId')
 }
 
+const sanitizeWorkerConfigForPersistence = (workerConfig) => {
+  if (!workerConfig || typeof workerConfig !== 'object' || Array.isArray(workerConfig)) return undefined
+  const safe = {}
+  if (typeof workerConfig.endpointUrl === 'string' && workerConfig.endpointUrl.trim()) {
+    safe.endpointUrl = workerConfig.endpointUrl.trim()
+  }
+  const maxLayers = Number(workerConfig.maxLayers)
+  if (Number.isInteger(maxLayers) && maxLayers >= 1 && maxLayers <= 64) {
+    safe.maxLayers = maxLayers
+  }
+  const timeoutMs = Number(workerConfig.timeoutMs)
+  if (Number.isInteger(timeoutMs) && timeoutMs >= 1000 && timeoutMs <= 600000) {
+    safe.timeoutMs = timeoutMs
+  }
+  return Object.keys(safe).length > 0 ? safe : undefined
+}
+
 const createRun = ({ dataDir, input = {}, now = () => new Date().toISOString() }) => {
   if (!dataDir) throw new Error('Creator Studio dataDir is required')
   const timestamp = now()
@@ -185,6 +202,9 @@ const createRun = ({ dataDir, input = {}, now = () => new Date().toISOString() }
   const petId = input.petId ? slugify(input.petId) : createPetId()
   const originalPrompt = input.originalPrompt == null ? '' : String(input.originalPrompt).trim()
   const generationTask = input.generationTask ? normalizeGenerationTask(input.generationTask) : null
+  const creationMode = normalizeCreationMode(input.creationMode ?? generationTask?.creationMode)
+  const decomposeBackend = normalizeDecomposeBackend(input.decomposeBackend ?? generationTask?.decomposeBackend)
+  const safeWorkerConfig = sanitizeWorkerConfigForPersistence(input.workerConfig)
   const backend = normalizeCreatorBackend(input.backend, FIXTURE_BACKEND)
   const baseRunId = `${timestamp.slice(0, 10)}-${petId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
   const { runId, runDir } = createUniqueRunDirectory({ dataDir, baseRunId })
@@ -203,6 +223,8 @@ const createRun = ({ dataDir, input = {}, now = () => new Date().toISOString() }
       ? (generationTask.questions.length > 0 ? 'needs_input' : 'ready_for_confirmation')
       : 'not_started',
     backend,
+    ...(creationMode ? { creationMode } : {}),
+    ...(decomposeBackend ? { decomposeBackend } : {}),
     ...(input.creatorExecution ? { creatorExecution: String(input.creatorExecution) } : {}),
     modelProvider: input.modelProvider || backend,
     createdAt: timestamp,
@@ -212,6 +234,12 @@ const createRun = ({ dataDir, input = {}, now = () => new Date().toISOString() }
       petName,
       prompt: String(input.prompt || ''),
       backend,
+      ...(creationMode ? { creationMode } : {}),
+      ...(decomposeBackend ? { decomposeBackend } : {}),
+      ...(typeof input.sourceImagePath === 'string' && input.sourceImagePath.trim() ? { sourceImagePath: input.sourceImagePath.trim() } : {}),
+      ...(typeof input.psdPath === 'string' && input.psdPath.trim() ? { psdPath: input.psdPath.trim() } : {}),
+      ...(typeof input.layersDir === 'string' && input.layersDir.trim() ? { layersDir: input.layersDir.trim() } : {}),
+      ...(safeWorkerConfig ? { workerConfig: safeWorkerConfig } : {}),
       ...(input.referenceImage && typeof input.referenceImage === 'object' && !Array.isArray(input.referenceImage)
         ? {
             referenceImage: {

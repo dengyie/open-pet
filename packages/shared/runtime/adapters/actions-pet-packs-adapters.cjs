@@ -15,6 +15,8 @@
  * @typedef {import('../../../../apps/desktop/src/shared/openpet-contracts.ts').PetPackMutationResult} PetPackMutationResult
  * @typedef {import('../../../../apps/desktop/src/shared/openpet-contracts.ts').PetPackPreviewAction} PetPackPreviewAction
  * @typedef {import('../../../../apps/desktop/src/shared/openpet-contracts.ts').PetPackProvenance} PetPackProvenance
+ * @typedef {import('../../../../apps/desktop/src/shared/openpet-contracts.ts').PetPackRenderMode} PetPackRenderMode
+ * @typedef {import('../../../../apps/desktop/src/shared/openpet-contracts.ts').PetPackRigSummary} PetPackRigSummary
  * @typedef {import('../../../../apps/desktop/src/shared/openpet-contracts.ts').PetPackSummary} PetPackSummary
  * @typedef {import('../../../../apps/desktop/src/shared/openpet-contracts.ts').PetPackVersionConflict} PetPackVersionConflict
  * @typedef {import('../../../../apps/desktop/src/shared/openpet-contracts.ts').PetPacksViewState} PetPacksViewState
@@ -200,12 +202,48 @@ const createPetPackVersionConflictView = (conflict) => {
   }
 }
 
+const PET_PACK_RENDER_MODES = new Set(['sprite-atlas', 'live2d-open', 'skeleton-spine', 'live2d-cubism'])
+
+/**
+ * @param {unknown} value
+ * @returns {PetPackRenderMode | undefined}
+ */
+const toPetPackRenderMode = (value) => (
+  typeof value === 'string' && PET_PACK_RENDER_MODES.has(value)
+    ? /** @type {PetPackRenderMode} */ (value)
+    : undefined
+)
+
+/**
+ * @param {unknown} rigSummary
+ * @returns {PetPackRigSummary | null | undefined}
+ */
+const createPetPackRigSummaryView = (rigSummary) => {
+  if (rigSummary === null) return null
+  if (!rigSummary || typeof rigSummary !== 'object' || Array.isArray(rigSummary)) return undefined
+  const input = toRecord(rigSummary)
+  const rawInterop = input.interopReport && typeof input.interopReport === 'object' && !Array.isArray(input.interopReport)
+    ? toRecord(input.interopReport)
+    : null
+  return {
+    partCount: toNonNegativeInteger(input.partCount),
+    boneCount: toNonNegativeInteger(input.boneCount),
+    ikCount: toNonNegativeInteger(input.ikCount),
+    animationCount: toNonNegativeInteger(input.animationCount),
+    requiresCubismCore: Boolean(input.requiresCubismCore),
+    ...(input.coreAvailable !== undefined ? { coreAvailable: Boolean(input.coreAvailable) } : {}),
+    ...(rawInterop ? { interopReport: rawInterop } : {})
+  }
+}
+
 /**
  * @param {unknown} pack
  * @returns {PetPackSummary}
  */
 const createPetPackSummaryView = (pack = {}) => {
   const input = toRecord(pack)
+  const renderMode = toPetPackRenderMode(input.renderMode)
+  const rigSummary = createPetPackRigSummaryView(input.rigSummary)
   const previewAction = createPetPackPreviewActionView(input.previewAction)
   const provenance = createPetPackProvenanceView(input.provenance)
   const blockStatus = createPetPackBlockStatusView(input.blockStatus)
@@ -216,6 +254,9 @@ const createPetPackSummaryView = (pack = {}) => {
     version: typeof input.version === 'string' ? input.version : '',
     source: typeof input.source === 'string' ? input.source : '',
     rootPath: typeof input.rootPath === 'string' ? input.rootPath : '',
+    ...(input.schemaVersion !== undefined ? { schemaVersion: toNonNegativeInteger(input.schemaVersion) } : {}),
+    ...(renderMode ? { renderMode } : {}),
+    ...(rigSummary !== undefined ? { rigSummary } : {}),
     ...(input.active !== undefined ? { active: Boolean(input.active) } : {}),
     ...(typeof input.installedAt === 'string' ? { installedAt: input.installedAt } : {}),
     ...(typeof input.updatedAt === 'string' ? { updatedAt: input.updatedAt } : {}),

@@ -48,13 +48,13 @@
     "New and migrated remote SSH settings are unconfigured until the operator enters a validated live alias; the retired gz-cvm value is migrated to empty and is retained only in historical evidence."
   ],
   "apiSnapshot": {
-    "asOf": "2026-12-08",
+    "asOf": "2026-12-15",
     "source": "npm run build:contracts && npm run check:api-contract",
     "ipcConstants": 59,
     "ipcRetainedRows": 52,
     "ipcMigratedRows": 7,
-    "registeredRestRoutes": 139,
-    "documentedRouteRows": 154,
+    "registeredRestRoutes": 144,
+    "documentedRouteRows": 159,
     "events": 21,
     "topics": 8,
     "jobKinds": 17,

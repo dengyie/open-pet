@@ -96,6 +96,7 @@ import {
   createDemoPetPackInspectionPack,
   createDemoPetPackInspectionResult,
   createDemoPetPacks,
+  createDemoRigQaReport,
   createDemoTriggerProposalInboxItem,
   createDemoTriggerProposalPreview,
   createDemoTriggerRuleFromProposal,
@@ -2197,9 +2198,21 @@ export const demoControlCenterAPI: DemoControlCenterApi = {
   getCreatorState: async () => createDemoCreatorState(),
   pickCreatorReferenceImage: async (): Promise<CreatorReferencePickerResult> => approveDemoCreatorReference(demoState.creatorReferencePickerPath || defaultDemoCreatorReferencePickerPath),
   bindCreatorReference: async ({ targetType, targetId, referenceToken }) => bindDemoCreatorReference({ targetType, targetId, referenceToken }),
-  generateCreatorNewCharacter: async (payload: CreatorGenerateNewCharacterRequest): Promise<CreatorWorkflowResult> => {
+  generateCreatorNewCharacter: async (
+    payload: CreatorGenerateNewCharacterRequest & {
+      creationMode?: 'live2d-rig' | 'skeleton-spine' | 'video-sprite' | 'image-sprite'
+      decomposeBackend?: 'hybrid-quality' | 'see-through-http' | 'api-multiscale' | 'psd-import' | 'fixture'
+    }
+  ): Promise<CreatorWorkflowResult> => {
+    const creationMode = payload.creationMode || 'video-sprite'
+    const decomposeBackend = payload.decomposeBackend || 'hybrid-quality'
+    const isRigMode = creationMode === 'live2d-rig' || creationMode === 'skeleton-spine'
+    const isOfflineRigBackend = isRigMode && ['fixture', 'psd-import', 'see-through-http'].includes(decomposeBackend)
+    const isFixtureRigBackend = isRigMode && decomposeBackend === 'fixture'
     const normalizedReferenceToken = String(payload.referenceImageToken || '').trim()
-    const pendingSourcePath = demoCreatorReferenceSelections.get(normalizedReferenceToken) || ''
+    const pendingSourcePath = normalizedReferenceToken
+      ? (demoCreatorReferenceSelections.get(normalizedReferenceToken) || '')
+      : (isFixtureRigBackend ? defaultDemoCreatorReferencePickerPath : '')
     if (!pendingSourcePath) throw new Error('Demo creator reference token is invalid or already used')
     const targetId = `demo-pack:${String(payload.characterName || 'new-character').trim() || 'new-character'}`
     const reference = createDemoCreatorReferenceFromSourcePath({
@@ -2216,7 +2229,7 @@ export const demoControlCenterAPI: DemoControlCenterApi = {
       demoState.hatchPetAgentHasDedicatedApiKey,
       demoState.aiConfig
     )
-    if (!hatchPetAgent.ok) {
+    if (!isOfflineRigBackend && !hatchPetAgent.ok) {
       return {
         ok: true,
         state: 'hatch-pet-not-ready',
@@ -2226,11 +2239,13 @@ export const demoControlCenterAPI: DemoControlCenterApi = {
         hatchPetAgent
       }
     }
-    const sourcePath = consumeDemoCreatorReferenceSourcePath(payload.referenceImageToken)
-    if (sourcePath !== pendingSourcePath) throw new Error('Demo creator reference changed before generation')
+    if (normalizedReferenceToken) {
+      const sourcePath = consumeDemoCreatorReferenceSourcePath(payload.referenceImageToken)
+      if (sourcePath !== pendingSourcePath) throw new Error('Demo creator reference changed before generation')
+    }
     demoCreatorReferences.set(getDemoCreatorReferenceKey('pet-pack', targetId), reference)
     const run = completeDemoCreatorRun({
-      state: 'completed',
+      state: isRigMode ? 'review-required' : 'completed',
       mode: 'new-character',
       runId: `demo-new-character-${Date.now()}`,
       commandId: 'generate-new-character',
@@ -2238,12 +2253,30 @@ export const demoControlCenterAPI: DemoControlCenterApi = {
       importedPackId: targetId,
       activatedPackId: targetId
     })
+    const rigProgress = isRigMode
+      ? {
+          phase: 'ready_for_review',
+          phaseLabel: 'Rig QA 审查就绪',
+          summary: `已完成 ${creationMode}（${decomposeBackend}）分层与自动绑定`,
+          stages: [],
+          actions: [],
+          runStatus: 'ready_for_review',
+          currentStep: 'rig_qa',
+          failureReason: '',
+          rigQa: createDemoRigQaReport(creationMode, decomposeBackend)
+        }
+      : undefined
     return {
       ok: true,
-      state: 'completed',
-      code: 'completed',
-      message: `Imported demo character ${payload.characterName}`,
-      run,
+      state: isRigMode ? 'review-required' : 'completed',
+      code: isRigMode ? 'rig_qa_review_required' : 'completed',
+      message: isRigMode
+        ? `Generated demo ${creationMode} rig for ${payload.characterName}`
+        : `Imported demo character ${payload.characterName}`,
+      run: {
+        ...run,
+        ...(isRigMode ? { mode: 'full-pet' } : {})
+      },
       reference,
       activePet: getDemoActivePetSummary(),
       clickActionChange: null,
@@ -2255,8 +2288,9 @@ export const demoControlCenterAPI: DemoControlCenterApi = {
           demoState.aiConfig,
           run.runId,
           'generate-identity'
-        )
-      )
+        ),
+        rigProgress
+      ) as CreatorWorkflowResult['diagnostics']
     }
   },
   generateCreatorExistingAction: async (payload: CreatorGenerateExistingActionRequest): Promise<CreatorWorkflowResult> => {

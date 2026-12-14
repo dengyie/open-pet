@@ -15,6 +15,7 @@
     cubismStageFactory = (opts) => ((typeof window !== 'undefined' && window.OpenPetLive2DCubismStage) || require('./live2d-cubism-stage.js')).createLive2DCubismStage(opts),
     onViewport = () => {},
     onActionComplete = () => {},
+    onHitArea = () => {},
     onDiagnostic = () => {}
   } = {}) => {
     let activeMode = 'sprite-atlas'
@@ -84,18 +85,29 @@
         return { mode: 'sprite-atlas' }
       }
 
+      let loadConfig = config
       if (nextMode === 'live2d-cubism') {
-        activeAdapter = cubismStageFactory({ canvas, onDiagnostic })
+        const forwardedCoreUrl = config?.model?.cubismCoreUrl || config?.cubismCoreUrl || ''
+        if (forwardedCoreUrl && config?.model && !config.model.cubismCoreUrl) {
+          loadConfig = { ...config, model: { ...config.model, cubismCoreUrl: forwardedCoreUrl } }
+        }
+        activeAdapter = cubismStageFactory({
+          canvas,
+          onActionComplete: () => onActionComplete(config.defaultAction),
+          onHitArea,
+          onDiagnostic
+        })
       } else {
         activeAdapter = openRigStageFactory({
           canvas,
           onActionComplete: () => onActionComplete(config.defaultAction),
+          onHitArea,
           onDiagnostic
         })
       }
 
-      applyStageLayout(config, scale)
-      await activeAdapter.load(config)
+      applyStageLayout(loadConfig, scale)
+      await activeAdapter.load(loadConfig)
       return { mode: nextMode, state: activeAdapter.getState?.() || null }
     }
 
@@ -122,15 +134,15 @@
       setLookAt(nx, ny) {
         if (activeMode !== 'sprite-atlas') activeAdapter?.setLookAt?.(nx, ny)
       },
-      setLipSync(level, durationMs) {
-        if (activeMode !== 'sprite-atlas') activeAdapter?.setLipSync?.(level, durationMs)
+      setLipSync(level, durationMs, vowel) {
+        if (activeMode !== 'sprite-atlas') activeAdapter?.setLipSync?.(level, durationMs, vowel)
       },
       setPhysicsImpulse(vx, vy) {
         if (activeMode !== 'sprite-atlas') activeAdapter?.setPhysicsImpulse?.(vx, vy)
       },
-      hitTest(clientX, clientY) {
+      hitTest(clientX, clientY, opts) {
         if (activeMode === 'sprite-atlas') return null
-        return activeAdapter?.hitTest?.(clientX, clientY) || { hit: true, areaId: '', partId: '' }
+        return activeAdapter?.hitTest?.(clientX, clientY, opts) || { hit: true, areaId: '', partId: '' }
       },
       dispose() {
         disposeActiveAdapter()

@@ -22,8 +22,8 @@ const buildManifestActionsForRig = (rig, creationMode) => {
   const isSpine = creationMode === 'skeleton-spine'
   const animIds = Object.keys(rig.animations || {})
   const preferredOrder = isSpine
-    ? ['idle', 'walking', 'running-right', 'running-left', 'jumping', 'waving', 'thinking', 'working', 'waiting', 'failed', 'success']
-    : ['idle', 'thinking', 'working', 'waiting', 'waving', 'happy', 'concerned', 'failed']
+    ? ['idle', 'walking', 'running-right', 'running-left', 'jumping', 'waving', 'speaking', 'happy', 'concerned', 'thinking', 'working', 'waiting', 'failed', 'success']
+    : ['idle', 'speaking', 'thinking', 'working', 'waiting', 'waving', 'happy', 'concerned', 'walking', 'running-right', 'running-left', 'jumping', 'failed', 'success']
   const orderedIds = [
     ...preferredOrder.filter((id) => animIds.includes(id)),
     ...animIds.filter((id) => !preferredOrder.includes(id))

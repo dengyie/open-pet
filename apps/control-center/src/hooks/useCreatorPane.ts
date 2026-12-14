@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { controlCenterAPI as api } from '../api/control-center-api'
-import { creatorApi, creatorProgressRun, resolveCreatorJob, type CreatorJobResolution } from '../features/creator/api.ts'
+import { creatorApi, creatorProgressRun, resolveCreatorJob, type CreatorCreationMode, type CreatorDecomposeBackend, type CreatorGenerateNewCharacterMultiModeRequest, type CreatorJobResolution } from '../features/creator/api.ts'
 import { pluginServiceApi } from '../features/plugins/api.ts'
 import { cloneCreatorState, defaultCreatorState } from '../lib/defaults'
 import { ensureCreatorStudioServiceReady } from '../lib/creator-studio-dashboard'
@@ -22,6 +22,8 @@ interface SelectedReferenceDraft {
 interface NewCharacterDraft extends SelectedReferenceDraft {
   characterName: string
   stylePrompt: string
+  creationMode: CreatorCreationMode
+  decomposeBackend: CreatorDecomposeBackend
 }
 
 interface ExistingActionDraft extends SelectedReferenceDraft {
@@ -34,7 +36,9 @@ const createEmptyNewCharacterDraft = (): NewCharacterDraft => ({
   characterName: '',
   stylePrompt: '',
   referenceImageToken: '',
-  referenceFileName: ''
+  referenceFileName: '',
+  creationMode: 'video-sprite',
+  decomposeBackend: 'hybrid-quality'
 })
 
 const createEmptyExistingActionDraft = (): ExistingActionDraft => ({
@@ -298,11 +302,18 @@ export function useCreatorPane(active: boolean) {
     setStatus('')
     setResult(createInFlightResult('new-character'))
     try {
-      const nextResult = await creatorApi.generateNewCharacter({
+      const requestPayload: CreatorGenerateNewCharacterMultiModeRequest = {
         characterName: newCharacterDraft.characterName,
         stylePrompt: newCharacterDraft.stylePrompt,
-        referenceImageToken: newCharacterDraft.referenceImageToken
-      })
+        referenceImageToken: newCharacterDraft.referenceImageToken,
+        ...(newCharacterDraft.creationMode !== 'video-sprite'
+          ? { creationMode: newCharacterDraft.creationMode }
+          : {}),
+        ...(newCharacterDraft.creationMode === 'live2d-rig' || newCharacterDraft.creationMode === 'skeleton-spine'
+          ? { decomposeBackend: newCharacterDraft.decomposeBackend }
+          : {})
+      }
+      const nextResult = await creatorApi.generateNewCharacter(requestPayload)
       await submitCreatorJob(nextResult, 'workflow')
     } catch (error) {
       setResult(null)
@@ -586,12 +597,20 @@ export function useCreatorPane(active: boolean) {
   const hatchPetBlocker = creatorState.hatchPetAgent.message
     ? `${creatorState.hatchPetAgent.message}（请到 AI -> Hatch Pet Agent 检查并保存配置）`
     : 'Hatch Pet Agent 未就绪（请到 AI -> Hatch Pet Agent 检查并保存配置）'
+  const isRigCreationMode =
+    newCharacterDraft.creationMode === 'live2d-rig' ||
+    newCharacterDraft.creationMode === 'skeleton-spine'
+  const isOfflineRigBackend =
+    isRigCreationMode &&
+    ['fixture', 'psd-import', 'see-through-http'].includes(newCharacterDraft.decomposeBackend)
+  const isFixtureRigBackend =
+    isRigCreationMode && newCharacterDraft.decomposeBackend === 'fixture'
   const newCharacterBlockers = [
-    ...(!creatorState.provider.ready ? [providerBlocker] : []),
-    ...(!creatorState.hatchPetAgent.ok ? [hatchPetBlocker] : []),
+    ...(!isOfflineRigBackend && !creatorState.provider.ready ? [providerBlocker] : []),
+    ...(!isOfflineRigBackend && !creatorState.hatchPetAgent.ok ? [hatchPetBlocker] : []),
     ...(!creatorStudioPluginReady ? ['Creator Studio 插件未就绪'] : []),
     ...(newCharacterDraft.characterName.trim().length === 0 ? ['填写角色名称'] : []),
-    ...(newCharacterDraft.referenceImageToken.trim().length === 0 ? ['选择参考图'] : []),
+    ...(!isFixtureRigBackend && newCharacterDraft.referenceImageToken.trim().length === 0 ? ['选择参考图'] : []),
     ...(running ? ['当前已有生成任务进行中'] : [])
   ]
   const existingActionBlockers = [

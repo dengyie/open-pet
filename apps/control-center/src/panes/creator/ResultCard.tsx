@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react'
 import type { CreatorWorkflowResult } from '@openpet/shared/src/openpet-contracts.ts'
+import type { CreatorRigQaGateViewState, CreatorRigQaViewState } from '../../features/creator/api.ts'
 import { ActionMatrix, AssetReviewBench } from './AssetReviewBench.tsx'
 import {
   ActionCandidateReview,
@@ -53,6 +55,158 @@ const formatAttemptStatus = (value: string) => {
   return 'unavailable'
 }
 
+const RIG_QA_CANONICAL_GATES = [
+  'schema-valid',
+  'mesh-integrity',
+  'alpha-coverage',
+  'motion-distinctness',
+  'physics-stability',
+  'ik-validity',
+  'hit-areas-valid'
+] as const
+
+const normalizeRigQaGates = (gates: CreatorRigQaGateViewState[] = []) => {
+  const byId = new Map<string, CreatorRigQaGateViewState>()
+  for (const gate of gates) {
+    if (gate && gate.id) byId.set(gate.id, gate)
+  }
+  const ordered: CreatorRigQaGateViewState[] = []
+  for (const id of RIG_QA_CANONICAL_GATES) {
+    ordered.push(byId.get(id) || { id, ok: undefined, detail: '' })
+    byId.delete(id)
+  }
+  for (const extra of byId.values()) ordered.push(extra)
+  return ordered
+}
+
+const RigQaReviewPanel = ({
+  rigQa,
+  runId = '',
+  onLoadAssetPreview
+}: {
+  rigQa: CreatorRigQaViewState
+  runId?: string
+  onLoadAssetPreview?: (relativePath: string) => Promise<string>
+}) => {
+  const fallbackSheetPath = runId ? `runs/${runId}/qa/contact-sheet.png` : 'qa/contact-sheet.png'
+  const contactSheetPath = String(rigQa.contactSheetRelativePath || rigQa.contactSheetPath || fallbackSheetPath).trim()
+  const [contactSheetUrl, setContactSheetUrl] = useState('')
+  const [loadingPreview, setLoadingPreview] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const gates = normalizeRigQaGates(Array.isArray(rigQa.gates) ? rigQa.gates : [])
+  const passedCount = gates.filter((gate) => (gate.ok ?? gate.passed) === true).length
+  const overallOk = typeof rigQa.ok === 'boolean'
+    ? rigQa.ok
+    : gates.every((gate) => (gate.ok ?? gate.passed) === true)
+
+  const loadContactSheet = async () => {
+    if (!contactSheetPath || !onLoadAssetPreview || loadingPreview) return
+    setLoadingPreview(true)
+    setPreviewError('')
+    try {
+      const next = await onLoadAssetPreview(contactSheetPath)
+      if (next) setContactSheetUrl(next)
+      else setPreviewError('Contact sheet 暂不可预览')
+    } catch {
+      setPreviewError('Contact sheet 加载失败')
+    } finally {
+      setLoadingPreview(false)
+    }
+  }
+
+  useEffect(() => {
+    let canceled = false
+    setContactSheetUrl('')
+    setPreviewError('')
+    if (!contactSheetPath || !onLoadAssetPreview) return undefined
+    setLoadingPreview(true)
+    void onLoadAssetPreview(contactSheetPath).then((next) => {
+      if (canceled) return
+      if (next) setContactSheetUrl(next)
+      else setPreviewError('Contact sheet 暂不可预览')
+    }).catch(() => {
+      if (!canceled) setPreviewError('Contact sheet 加载失败')
+    }).finally(() => {
+      if (!canceled) setLoadingPreview(false)
+    })
+    return () => { canceled = true }
+  }, [contactSheetPath, onLoadAssetPreview])
+
+  return (
+    <div className={`creator-rig-qa-panel ${overallOk ? 'ok' : 'error'}`} data-testid="creator-rig-qa-panel">
+      <div className="creator-rig-qa-header">
+        <div>
+          <strong>Rig QA 质量门审查</strong>
+          <span>{passedCount}/{gates.length} 项自动门禁通过</span>
+        </div>
+        <span className={`badge ${overallOk ? 'badge-success' : 'badge-danger'}`} data-testid="creator-rig-qa-overall">
+          {overallOk ? 'QA 通过' : 'QA 未通过'}
+        </span>
+      </div>
+      <div className="creator-result-grid">
+        <span><strong>renderMode</strong> {rigQa.renderMode || '-'}</span>
+        <span><strong>rigType</strong> {rigQa.rigType || '-'}</span>
+        {rigQa.metrics && typeof rigQa.metrics.partsCount === 'number' ? (
+          <span><strong>parts</strong> {rigQa.metrics.partsCount}</span>
+        ) : null}
+        {rigQa.metrics && typeof rigQa.metrics.bonesCount === 'number' ? (
+          <span><strong>bones</strong> {rigQa.metrics.bonesCount}</span>
+        ) : null}
+      </div>
+      <div className="creator-rig-qa-gates" data-testid="creator-rig-qa-gates">
+        {gates.map((gate) => {
+          const gatePassed = gate.ok ?? gate.passed
+          const badgeClass = gatePassed === true
+            ? 'badge-success'
+            : gatePassed === false
+              ? 'badge-danger'
+              : 'badge-neutral'
+          const statusLabel = gatePassed === true ? '通过' : gatePassed === false ? '失败' : '待检'
+          return (
+            <div
+              key={gate.id}
+              className={`creator-rig-qa-gate ${gatePassed === true ? 'ok' : gatePassed === false ? 'error' : ''}`.trim()}
+              data-testid={`creator-rig-qa-gate-${gate.id}`}
+            >
+              <div className="creator-rig-qa-gate-head">
+                <code>{gate.id}</code>
+                <span className={`badge ${badgeClass}`}>{statusLabel}</span>
+              </div>
+              {gate.detail ? <small>{gate.detail}</small> : null}
+            </div>
+          )
+        })}
+      </div>
+      {contactSheetPath ? (
+        <div className="creator-rig-qa-sheet">
+          <div className="creator-rig-qa-sheet-head">
+            <strong>3×2 QA Contact Sheet</strong>
+            <code>{contactSheetPath}</code>
+          </div>
+          {contactSheetUrl ? (
+            <img
+              className="creator-rig-qa-sheet-img"
+              data-testid="creator-rig-qa-contact-sheet"
+              src={contactSheetUrl}
+              alt="3x2 Rig QA Contact Sheet"
+            />
+          ) : (
+            <button
+              type="button"
+              className="ghost"
+              disabled={loadingPreview || !onLoadAssetPreview}
+              data-testid="creator-load-preview-rig-qa-sheet"
+              onClick={() => { void loadContactSheet() }}
+            >
+              {loadingPreview ? '加载 3×2 Contact Sheet 中…' : (previewError || '加载 3×2 QA Contact Sheet')}
+            </button>
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export const ResultCard = ({
   result,
   running,
@@ -98,6 +252,7 @@ export const ResultCard = ({
       ? ''
       : 'error'
   const progress = result.diagnostics?.progress || null
+  const rigQa = (progress as { rigQa?: CreatorRigQaViewState } | null)?.rigQa || null
   const showAdvanced = dashboardAvailable && Boolean(result.run?.runId)
   const diagnostics = result.diagnostics || null
   const hatchPetAgent = diagnostics?.hatchPetAgent || null
@@ -151,6 +306,7 @@ export const ResultCard = ({
         <span data-testid="creator-result-phase">阶段：{progress.phaseLabel}</span>
       ) : null}
       {progress ? <WorkflowProgressPanel progress={progress} /> : null}
+      {rigQa ? <RigQaReviewPanel rigQa={rigQa} runId={result.run?.runId || ''} onLoadAssetPreview={onLoadAssetPreview} /> : null}
       {result.run?.mode === 'full-pet' && progress?.runStatus === 'failed' && !progress.qualityFirst ? (
         <div className="creator-recovery-panel error" data-testid="creator-planning-failed">
           <strong>主形象规划未完成</strong>

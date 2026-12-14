@@ -12,6 +12,7 @@ const { writeJsonAtomic } = require('./json-file-utils')
 const { createDefaultCursorSettings } = require('../native/cursor-asset-service')
 const { SYSTEM_CURSOR_ID, normalizeCursorSettingsState } = require('../shared/cursor-library')
 const { DEFAULT_COMPANION_SETTINGS, normalizeCompanionSettings } = require('./companion-settings')
+const { validateCubismCoreFile, redactLive2dCoreStatus } = require('./live2d-core-settings')
 
 // 设置保存在 Electron 用户数据目录，卸载重装后仍然保留。
 const settingsPath = path.join(app.getPath('userData'), 'settings.json')
@@ -152,6 +153,15 @@ const defaultSettings = {
     backendMode: 'local',
     sshAlias: '',
     backendPort: 48330
+  },
+  live2d: {
+    enabled: true,
+    cubismCorePath: ''
+  },
+  rigWorker: {
+    backend: 'hybrid-quality',
+    seeThroughUrl: '',
+    timeoutMs: 180000
   }
 }
 
@@ -257,6 +267,25 @@ const mergeSettings = (settings = {}) => ({
     backendMode: settings.localHttp?.backendMode === 'remote' ? 'remote' : 'local',
     sshAlias: normalizeRemoteSshAlias(settings.localHttp?.sshAlias, defaultSettings.localHttp.sshAlias),
     backendPort: Number.isInteger(Number(settings.localHttp?.backendPort)) && Number(settings.localHttp.backendPort) >= 1 && Number(settings.localHttp.backendPort) <= 65535 ? Number(settings.localHttp.backendPort) : defaultSettings.localHttp.backendPort
+  },
+  live2d: {
+    ...defaultSettings.live2d,
+    ...(isPlainObject(settings.live2d) ? settings.live2d : {}),
+    enabled: settings.live2d?.enabled !== false,
+    cubismCorePath: typeof settings.live2d?.cubismCorePath === 'string' ? settings.live2d.cubismCorePath.trim() : ''
+  },
+  rigWorker: {
+    ...defaultSettings.rigWorker,
+    ...(isPlainObject(settings.rigWorker) ? settings.rigWorker : {}),
+    backend: typeof settings.rigWorker?.backend === 'string' && settings.rigWorker.backend.trim()
+      ? settings.rigWorker.backend.trim()
+      : defaultSettings.rigWorker.backend,
+    seeThroughUrl: typeof settings.rigWorker?.seeThroughUrl === 'string'
+      ? settings.rigWorker.seeThroughUrl.trim()
+      : defaultSettings.rigWorker.seeThroughUrl,
+    timeoutMs: Number.isFinite(Number(settings.rigWorker?.timeoutMs)) && Number(settings.rigWorker.timeoutMs) >= 1000
+      ? Math.min(Math.round(Number(settings.rigWorker.timeoutMs)), 600000)
+      : defaultSettings.rigWorker.timeoutMs
   }
 })
 
@@ -329,4 +358,4 @@ const saveSettings = (settings) => {
   writeJsonAtomic(settingsPath, settings)
 }
 
-module.exports = { settingsPath, settingsBackupPath, defaultSettings, mergeSettings, loadSettings, saveSettings, syncLoginItemSettings }
+module.exports = { settingsPath, settingsBackupPath, defaultSettings, mergeSettings, loadSettings, saveSettings, syncLoginItemSettings, validateCubismCoreFile, redactLive2dCoreStatus }

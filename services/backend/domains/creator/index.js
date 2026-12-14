@@ -200,10 +200,31 @@ function publicArtifact(row) {
 	}
 }
 
+const CREATION_MODE_SET = new Set(["live2d-rig", "skeleton-spine", "video-sprite", "image-sprite"])
+const DECOMPOSE_BACKEND_SET = new Set(["hybrid-quality", "see-through-http", "api-multiscale", "psd-import", "fixture"])
+
+function normalizeCreationMode(value) {
+	if (value === undefined || value === null || value === "") return undefined
+	const normalized = typeof value === "string" ? value.trim() : ""
+	if (!CREATION_MODE_SET.has(normalized)) {
+		throw new ApiError("VALIDATION_FAILED", "Creator creationMode is invalid", { details: { field: "creationMode" } })
+	}
+	return normalized
+}
+
+function normalizeDecomposeBackend(value) {
+	if (value === undefined || value === null || value === "") return undefined
+	const normalized = typeof value === "string" ? value.trim() : ""
+	if (!DECOMPOSE_BACKEND_SET.has(normalized)) {
+		throw new ApiError("VALIDATION_FAILED", "Creator decomposeBackend is invalid", { details: { field: "decomposeBackend" } })
+	}
+	return normalized
+}
+
 function normalizeJobInput(kind, input) {
 	const source = object(input, "job input")
 	const base = { operation: source.operation || kind, flowId: source.flowId || "" }
-	for (const key of ["backend", "characterName", "stylePrompt", "actionName", "motionPrompt", "runId", "actionId", "candidateId", "retainedCandidateId", "sha256", "qualityOverride", "acknowledgedWarningCodes", "activate", "relativePath"]) {
+	for (const key of ["backend", "creationMode", "decomposeBackend", "characterName", "stylePrompt", "actionName", "motionPrompt", "runId", "actionId", "candidateId", "retainedCandidateId", "sha256", "qualityOverride", "acknowledgedWarningCodes", "activate", "relativePath"]) {
 		if (source[key] !== undefined) base[key] = redact(source[key], key)
 	}
 	return redact(base)
@@ -533,7 +554,9 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 		const phase = String(progress?.phaseLabel || progress?.phase || diagnostics?.currentStep || "generating").slice(0, 120)
 		const completedActions = Object.values(qualityFirst?.actionResults || {}).filter((action) => action?.ok === true).length
 		let percent = Math.max(10, Number(progress?.runStatus === "awaiting_identity_review" ? 30 : 0))
-		if (["generating-idle", "generating-actions", "repairing-final-package", "ready_for_review", "recovery-required"].includes(String(qualityFirst?.phase || ""))) {
+		if (progress?.rigQa && progress?.runStatus === "ready_for_review") {
+			percent = 98
+		} else if (["generating-idle", "generating-actions", "repairing-final-package", "ready_for_review", "recovery-required"].includes(String(qualityFirst?.phase || ""))) {
 			percent = qualityFirst.phase === "ready_for_review" || qualityFirst.phase === "recovery-required"
 				? 98
 				: Math.min(90, 30 + Math.round(completedActions / 8 * 60))
@@ -618,7 +641,12 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 	const runBackendCreatorWorkflow = async (input, ctx = {}) => {
 		const characterName = text(input.characterName || "OpenPet", "characterName", { max: MAX_NAME })
 		const stylePrompt = text(input.stylePrompt || input.prompt || "Preserve the reference as a full-body animated OpenPet character.", "stylePrompt", { max: MAX_PROMPT })
-		const runReference = materializeBackendReference(input)
+		const creationMode = normalizeCreationMode(input.creationMode)
+		const decomposeBackend = normalizeDecomposeBackend(input.decomposeBackend)
+		const isFixtureRig = (creationMode === "live2d-rig" || creationMode === "skeleton-spine") && decomposeBackend === "fixture"
+		const runReference = (input.referenceImage || input.generatedImage || !isFixtureRig)
+			? materializeBackendReference(input)
+			: null
 		ctx.report?.({ phase: "drafting", percent: 5 })
 		let created
 		try {
@@ -628,18 +656,22 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 				originalPrompt: stylePrompt,
 				backend: "provider",
 				creatorExecution: "backend",
-				referenceImage: runReference,
-				generationTask: createFullPetTask({ characterName, stylePrompt })
+				...(creationMode ? { creationMode } : {}),
+				...(decomposeBackend ? { decomposeBackend } : {}),
+				...(runReference ? { referenceImage: runReference } : {}),
+				generationTask: createFullPetTask({ characterName, stylePrompt, creationMode, decomposeBackend })
 			}, ctx)
 		} catch (error) {
-			try {
-				const dataRoot = path.resolve(creatorDataDir("openpet.creator-studio"))
-				const incomingPath = path.resolve(dataRoot, runReference.relativePath)
-				const incomingRelative = path.relative(dataRoot, incomingPath).replace(/\\/g, "/")
-				if (incomingRelative.startsWith("incoming/web-") && !incomingRelative.split("/").includes("..")) {
-					fs.rmSync(incomingPath, { force: true })
-				}
-			} catch {}
+			if (runReference) {
+				try {
+					const dataRoot = path.resolve(creatorDataDir("openpet.creator-studio"))
+					const incomingPath = path.resolve(dataRoot, runReference.relativePath)
+					const incomingRelative = path.relative(dataRoot, incomingPath).replace(/\\/g, "/")
+					if (incomingRelative.startsWith("incoming/web-") && !incomingRelative.split("/").includes("..")) {
+						fs.rmSync(incomingPath, { force: true })
+					}
+				} catch {}
+			}
 			throw error
 		}
 		const runId = safeId(created.run.runId, "runId")
@@ -647,11 +679,15 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 			...created.run,
 			input: {
 				...(created.run.input && typeof created.run.input === "object" && !Array.isArray(created.run.input) ? created.run.input : {}),
-				referenceImage: runReference,
+				...(runReference ? { referenceImage: runReference } : {}),
 			},
 		}, input.flowId || null)
 		ctx.report?.({ phase: "generating-identity", percent: 10 })
-		const generated = await runBackendCreatorCommandWithProgress("run-step", { runId }, ctx)
+		const generated = await runBackendCreatorCommandWithProgress("run-step", {
+			runId,
+			...(creationMode ? { creationMode } : {}),
+			...(decomposeBackend ? { decomposeBackend } : {}),
+		}, ctx)
 		const finish = () => {
 			saveRun(generated.run, input.flowId || null)
 			const run = creatorPublicRun(runById(runId))
@@ -817,7 +853,12 @@ export function createCreatorDomain({ db, shell, ai, enqueueJob, runPluginComman
 		listFlows, createFlow, updateFlow, deleteFlow, uploadReference, referencedImageContentHashes,
 		listReferences, bindReference, deleteReference,
 		getState, getLastRun, getAssetPreview, artifacts, recordArtifacts,
-		enqueueCharacter: (input) => enqueue("creator.character", input, "creator:character"),
+		enqueueCharacter: (input) => {
+			object(input, "job input")
+			normalizeCreationMode(input.creationMode)
+			normalizeDecomposeBackend(input.decomposeBackend)
+			return enqueue("creator.character", input, "creator:character")
+		},
 		enqueueAction: (input) => enqueue("sprite.generate", input, "creator:workflow"),
 		enqueueSpriteEvaluation: (input) => enqueue("sprite.evaluate", input, "creator:workflow"),
 		enqueueWorkflow: (input) => enqueue("creator.workflow", input, "creator:workflow"),

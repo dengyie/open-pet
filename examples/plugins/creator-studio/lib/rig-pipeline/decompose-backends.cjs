@@ -116,12 +116,20 @@ const runSeeThroughHttpDecompose = async ({ sourcePngBuffer, workerConfig = {}, 
   const fetchImpl = workerConfig.fetchImpl || globalThis.fetch
   if (typeof fetchImpl !== 'function') throw new Error('fetch implementation is required for see-through-http')
 
+  const timeoutMs = Number(workerConfig.timeoutMs)
+  const timeoutSignal = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? AbortSignal.timeout(Math.min(600000, Math.max(1000, Math.round(timeoutMs))))
+    : null
+  const requestSignal = signal && timeoutSignal
+    ? AbortSignal.any([signal, timeoutSignal])
+    : (signal || timeoutSignal || undefined)
+
   const headers = { 'content-type': 'application/json' }
   if (workerConfig.bearerToken) headers.authorization = `Bearer ${workerConfig.bearerToken}`
   const response = await fetchImpl(endpoint, {
     method: 'POST',
     headers,
-    signal,
+    signal: requestSignal,
     body: JSON.stringify({
       imageBase64: sourcePngBuffer.toString('base64'),
       maxLayers: Number(workerConfig.maxLayers || 23)

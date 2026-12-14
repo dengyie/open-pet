@@ -1,5 +1,7 @@
 const { getLegacyPetAnimations, loadLegacyPetPack } = require('../pet/pet-pack/loader')
 const { resolvePresentation } = require('../pet/pet-pack/schema')
+const { validateCubismCoreFile } = require('./live2d-core-settings')
+const fs = require('fs')
 const path = require('path')
 const { pathToFileURL } = require('url')
 
@@ -420,7 +422,7 @@ const normalizeTriggerProposalInboxItem = (item = {}) => {
   }
 }
 
-const createActionService = ({ petPackService, loadPetPack, loadLegacyAnimations = getLegacyPetAnimations, saveLegacyAnimations, projectRoot = path.join(__dirname, '..', '..', '..', '..'), now = () => new Date().toISOString() }) => {
+const createActionService = ({ petPackService, settingsService, getCubismCorePath, loadPetPack, loadLegacyAnimations = getLegacyPetAnimations, saveLegacyAnimations, projectRoot = path.join(__dirname, '..', '..', '..', '..'), now = () => new Date().toISOString() }) => {
   let cachedPetPack = null
   let legacyConfigOverride = null
 
@@ -454,11 +456,72 @@ const createActionService = ({ petPackService, loadPetPack, loadLegacyAnimations
     relPath ? pathToFileURL(path.join(rootPath, relPath)).toString() : ''
   )
 
+  const resolveCubismModelDetails = (spriteRoot, model) => {
+    if (!model?.modelJson) return {}
+    const modelBaseDir = path.dirname(model.modelJson)
+    const joinModelRel = (rel) => {
+      const normalized = String(rel || '').replace(/\\/g, '/').trim()
+      if (!normalized) return ''
+      return modelBaseDir && modelBaseDir !== '.'
+        ? path.posix.join(modelBaseDir.replace(/\\/g, '/'), normalized)
+        : normalized
+    }
+    try {
+      const model3 = JSON.parse(fs.readFileSync(path.join(spriteRoot, model.modelJson), 'utf-8'))
+      const refs = model3?.FileReferences && typeof model3.FileReferences === 'object' ? model3.FileReferences : {}
+      const mocRel = typeof refs.Moc === 'string' ? joinModelRel(refs.Moc) : ''
+      const physicsRel = typeof refs.Physics === 'string' ? joinModelRel(refs.Physics) : ''
+      const poseRel = typeof refs.Pose === 'string' ? joinModelRel(refs.Pose) : ''
+      const textureUrls = Array.isArray(refs.Textures)
+        ? refs.Textures.map((tex) => resolvePackFileUrl(spriteRoot, joinModelRel(tex))).filter(Boolean)
+        : []
+      const expressionUrls = Array.isArray(refs.Expressions)
+        ? refs.Expressions
+          .map((item) => (item?.File ? { name: item.Name || '', fileUrl: resolvePackFileUrl(spriteRoot, joinModelRel(item.File)) } : null))
+          .filter(Boolean)
+        : []
+      const motionUrls = {}
+      if (refs.Motions && typeof refs.Motions === 'object') {
+        for (const [group, items] of Object.entries(refs.Motions)) {
+          if (!Array.isArray(items)) continue
+          motionUrls[group] = items
+            .map((item) => (item?.File ? resolvePackFileUrl(spriteRoot, joinModelRel(item.File)) : ''))
+            .filter(Boolean)
+        }
+      }
+      return {
+        ...(mocRel ? { moc3Url: resolvePackFileUrl(spriteRoot, mocRel) } : {}),
+        ...(physicsRel ? { physicsUrl: resolvePackFileUrl(spriteRoot, physicsRel) } : {}),
+        ...(poseRel ? { poseUrl: resolvePackFileUrl(spriteRoot, poseRel) } : {}),
+        ...(textureUrls.length > 0 ? { textureUrls } : {}),
+        ...(expressionUrls.length > 0 ? { expressionUrls } : {}),
+        ...(Object.keys(motionUrls).length > 0 ? { motionUrls } : {})
+      }
+    } catch {
+      return {}
+    }
+  }
+
+  const resolveConfiguredCubismCoreUrl = () => {
+    const rawPath = typeof getCubismCorePath === 'function'
+      ? getCubismCorePath()
+      : settingsService?.get?.()?.live2d?.cubismCorePath || ''
+    if (!rawPath) return ''
+    const check = validateCubismCoreFile(rawPath)
+    return check.ok ? pathToFileURL(check.filePath).toString() : ''
+  }
+
   const getConfig = () => {
     const petPack = getPetPack()
     const config = petPack.manifest || emptyConfig
     const spriteRoot = petPack.rootPath || projectRoot
     const renderMode = config.renderMode || 'sprite-atlas'
+    const cubismDetails = renderMode === 'live2d-cubism' && config.model
+      ? resolveCubismModelDetails(spriteRoot, config.model)
+      : {}
+    const cubismCoreUrl = renderMode === 'live2d-cubism'
+      ? resolveConfiguredCubismCoreUrl()
+      : ''
     const resolvedModel = renderMode !== 'sprite-atlas' && config.model
       ? {
           ...config.model,
@@ -466,12 +529,15 @@ const createActionService = ({ petPackService, loadPetPack, loadLegacyAnimations
           ...(config.model.entry ? { entryUrl: resolvePackFileUrl(spriteRoot, config.model.entry) } : {}),
           ...(config.model.atlas ? { atlasUrl: resolvePackFileUrl(spriteRoot, config.model.atlas) } : {}),
           ...(config.model.modelJson ? { modelJsonUrl: resolvePackFileUrl(spriteRoot, config.model.modelJson) } : {}),
-          ...(config.model.preview ? { previewUrl: resolvePackFileUrl(spriteRoot, config.model.preview) } : {})
+          ...(config.model.preview ? { previewUrl: resolvePackFileUrl(spriteRoot, config.model.preview) } : {}),
+          ...cubismDetails,
+          ...(cubismCoreUrl ? { cubismCoreUrl } : {})
         }
       : null
     return {
       ...(renderMode !== 'sprite-atlas' ? { renderMode } : {}),
       ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(cubismCoreUrl ? { cubismCoreUrl } : {}),
       defaultAction: config.defaultAction || '',
       clickAction: config.clickAction || '',
       ...(config.presentation ? { presentation: structuredClone(config.presentation) } : {}),

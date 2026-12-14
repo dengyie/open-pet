@@ -98,7 +98,8 @@ const state = {
   // ── 气泡 ──
   bubbleTimer: 0,        // setTimeout id，到期后隐藏气泡
   bubbleDuration: 6000,  // 气泡显示时长 ms（由设置同步）
-  clickActionTimer: 0    // 延迟执行单击动作，双击时可取消
+  clickActionTimer: 0,   // 延迟执行单击动作，双击时可取消
+  expressionResetTimer: 0
 }
 
 const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
@@ -196,6 +197,62 @@ const clearPendingClickAction = () => {
   state.clickActionTimer = 0
 }
 
+const forwardCompanionLipSync = (payload = {}) => {
+  if (!petStage || petStage.isSpriteMode()) return
+  const rawLevel = payload.rms ?? payload.level ?? payload.audioLevel
+  const hasExplicitLevel = rawLevel !== undefined && rawLevel !== null && Number.isFinite(Number(rawLevel))
+  const level = hasExplicitLevel
+    ? Math.max(0, Math.min(1, Number(rawLevel)))
+    : (payload.text ? 0.8 : 0)
+  if (level <= 0 && !hasExplicitLevel) return
+  const durationMs = Number.isFinite(Number(payload.durationMs))
+    ? Math.max(80, Number(payload.durationMs))
+    : Math.min(4000, Math.max(800, String(payload.text || '').length * 90))
+  const vowel = typeof payload.vowel === 'string' && payload.vowel ? payload.vowel : 'neutral'
+  petStage.setLipSync(level, durationMs, vowel)
+}
+
+const scheduleTemporaryExpression = (expression, durationMs = 1800) => {
+  if (!petStage || petStage.isSpriteMode() || !expression) return
+  window.clearTimeout(state.expressionResetTimer)
+  petStage.setExpression(expression)
+  state.expressionResetTimer = window.setTimeout(() => {
+    state.expressionResetTimer = 0
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setExpression('normal')
+    }
+  }, durationMs)
+}
+
+const handleStageHitAreaClick = (event) => {
+  const hitResult = event && Number.isFinite(Number(event.clientX)) && Number.isFinite(Number(event.clientY))
+    ? petStage.hitTest(event.clientX, event.clientY, { notify: true })
+    : null
+  const areaLower = String(hitResult?.areaId || '').toLowerCase()
+  const partLower = String(hitResult?.partId || '').toLowerCase()
+  const reaction = hitResult?.reaction || null
+  if (reaction?.actionId) {
+    setAction(reaction.actionId, { expression: reaction.expression })
+  } else if (areaLower.includes('head') || areaLower.includes('face') || partLower.includes('head') || partLower.includes('face')) {
+    scheduleTemporaryExpression('happy', 1800)
+    if (state.animations.happy) {
+      setAction('happy', { expression: 'happy' })
+    } else if (state.clickAction) {
+      setAction(state.clickAction, { expression: 'happy' })
+    }
+  } else if (state.animations.surprised) {
+    setAction('surprised', { expression: 'surprised' })
+  } else {
+    scheduleTemporaryExpression('surprised', 1400)
+    if (state.clickAction) setAction(state.clickAction)
+  }
+  logPetEvent('pet.hitarea.clicked', {
+    areaId: hitResult?.areaId || '',
+    partId: hitResult?.partId || '',
+    hit: Boolean(hitResult?.hit)
+  }, { level: 'info', actor: 'user', message: 'Pet HitArea clicked' })
+}
+
 /**
  * 汇总轻量文本到独立气泡聊天框，避免宠物窗口里再出现第二个聊天框。
  * @param {string} text 显示的文本
@@ -206,6 +263,11 @@ const say = (text, duration = state.bubbleDuration) => {
   const displayDuration = Math.max(MIN_INLINE_BUBBLE_DURATION, Number(duration) || state.bubbleDuration)
   hideLegacyBubble()
   if (!normalizedText) return
+  forwardCompanionLipSync({
+    text: normalizedText,
+    durationMs: Math.min(3500, Math.max(600, normalizedText.length * 80)),
+    vowel: 'a'
+  })
   try {
     const request = window.petAPI.showBubbleChatMessage?.({
       text: normalizedText,
@@ -229,16 +291,20 @@ const openBubbleChat = () => {
   }
 }
 
-const scheduleClickAction = () => {
+const scheduleClickAction = (event) => {
   clearPendingClickAction()
   state.clickActionTimer = window.setTimeout(() => {
     state.clickActionTimer = 0
+    if (petStage && !petStage.isSpriteMode()) {
+      handleStageHitAreaClick(event)
+      return
+    }
     setAction(state.clickAction)
   }, SINGLE_CLICK_ACTION_DELAY_MS)
 }
 
-const handlePetClick = () => {
-  scheduleClickAction()
+const handlePetClick = (event) => {
+  scheduleClickAction(event)
 }
 
 const onPetDoubleClick = (event) => {
@@ -397,7 +463,7 @@ const setMousePassthrough = (passthrough) => {
 const isPointInsideCurrentFrame = (clientX, clientY) => {
   if (state.drag || state.walking) return true
   if (petStage && !petStage.isSpriteMode()) {
-    const hit = petStage.hitTest(clientX, clientY)
+    const hit = petStage.hitTest(clientX, clientY, { notify: false })
     return hit ? Boolean(hit.hit) : true
   }
   const animation = state.currentAnimation
@@ -1043,10 +1109,8 @@ window.petAPI.onSettingsChanged((s) => {
 })
 
 window.petAPI.onPetSay((payload) => {
+  forwardCompanionLipSync(payload)
   if (!payload?.text) return
-  if (petStage && !petStage.isSpriteMode()) {
-    petStage.setLipSync(0.8, Math.min(4000, Math.max(800, String(payload.text).length * 90)))
-  }
   hideLegacyBubble()
   logPetEvent('pet.say.legacy-ignored', {
     source: payload.source || '',
@@ -1054,7 +1118,14 @@ window.petAPI.onPetSay((payload) => {
   }, { message: 'Legacy inline pet speech ignored by renderer' })
 })
 
+window.petAPI.onPetSpeech?.(forwardCompanionLipSync)
+window.petAPI.onCompanionSpeech?.(forwardCompanionLipSync)
+window.petAPI.onSpeechRms?.(forwardCompanionLipSync)
+
 window.petAPI.onPetAction((payload) => {
+  if (payload?.rms != null || payload?.level != null || payload?.audioLevel != null) {
+    forwardCompanionLipSync(payload)
+  }
   if (payload?.actionId) {
     stopWalk()
     setAction(payload.actionId, { announce: false, expression: payload.expression })

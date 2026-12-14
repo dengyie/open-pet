@@ -2,6 +2,7 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const { normalizeSingleActionContract } = require('./single-action-contract')
+const { RIG_CREATION_MODES } = require('./generation-task')
 
 const assertExistingPathInsideDataDir = ({ dataDir, targetPath, label }) => {
   if (!targetPath) throw new Error(`${label} must stay inside the Creator Studio data directory`)
@@ -105,6 +106,8 @@ const assertActionFrameQaPassed = ({ dataDir, actionFrames, actionContract, oper
 }
 
 const assertRunActionFrameQaPassed = ({ dataDir, run, operation = 'approval/import' }) => {
+  const creationMode = String(run?.creationMode || run?.input?.creationMode || run?.generationTask?.creationMode || '').trim()
+  if (RIG_CREATION_MODES.has(creationMode)) return null
   const actionFrames = run?.artifacts?.actionFrames
   if (!actionFrames) return null
   const action = run.generationTask?.actions?.[0]

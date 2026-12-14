@@ -1,6 +1,7 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
+const { RIG_CREATION_MODES } = require('./generation-task')
 const {
   getMissingRequiredRealActionIds
 } = require('./full-pet-basic-actions')
@@ -189,7 +190,68 @@ const assertFullPetQaPassed = ({ dataDir, artifacts, operation = 'approval/impor
   return { atlasQa, sourceQa }
 }
 
+const isRigCreatorRun = (run) => {
+  const creationMode = String(run?.creationMode || run?.input?.creationMode || run?.generationTask?.creationMode || '').trim()
+  if (RIG_CREATION_MODES.has(creationMode)) return true
+  return Boolean(run?.artifacts?.rigJson || run?.artifacts?.qaReport)
+}
+
+const assertRigQaPassed = ({ dataDir, artifacts, operation = 'approval/import' }) => {
+  if (!artifacts?.qaReport) {
+    throw new Error(`Rig QA report must pass before ${operation}`)
+  }
+  if (!artifacts?.outputDir || !artifacts?.petJson || !artifacts?.rigJson) {
+    throw new Error(`Rig output must be complete before ${operation}`)
+  }
+
+  const qaReportPath = assertExistingPathInsideDataDir({
+    dataDir,
+    targetPath: artifacts.qaReport,
+    label: 'Rig QA report'
+  })
+  assertExistingPathInsideDataDir({
+    dataDir,
+    targetPath: artifacts.outputDir,
+    label: 'Rig output directory'
+  })
+  const petJsonPath = assertExistingPathInsideDataDir({
+    dataDir,
+    targetPath: artifacts.petJson,
+    label: 'Rig pet manifest'
+  })
+  assertExistingPathInsideDataDir({
+    dataDir,
+    targetPath: artifacts.rigJson,
+    label: 'Rig document'
+  })
+  if (artifacts.qaContactSheet) {
+    assertExistingPathInsideDataDir({
+      dataDir,
+      targetPath: artifacts.qaContactSheet,
+      label: 'Rig QA contact sheet'
+    })
+  }
+
+  const report = readQaJson(qaReportPath, operation)
+  if (report.ok !== true) {
+    throw new Error(`Rig QA must pass before ${operation}`)
+  }
+  if (!Array.isArray(report.gates) || report.gates.length === 0 || report.gates.some((gate) => !gate || gate.ok !== true)) {
+    throw new Error(`All Rig QA gates must pass before ${operation}`)
+  }
+
+  const petManifest = readQaJson(petJsonPath, operation)
+  if (!['live2d-open', 'skeleton-spine'].includes(petManifest?.renderMode)) {
+    throw new Error(`Rig pet manifest renderMode must be live2d-open or skeleton-spine before ${operation}`)
+  }
+
+  return { rigQa: report }
+}
+
 const assertRunFullPetQaPassed = ({ dataDir, run, operation = 'approval/import' }) => {
+  if (isRigCreatorRun(run)) {
+    return assertRigQaPassed({ dataDir, artifacts: run?.artifacts, operation })
+  }
   if (run?.generationTask?.mode !== 'full-pet') return null
   const qa = assertFullPetQaPassed({ dataDir, artifacts: run?.artifacts, operation })
   const generatedImagePath = normalizeQaRelativePath(run?.artifacts?.generatedImage?.outputs?.[0]?.dataRelativePath)
@@ -205,6 +267,8 @@ const assertRunFullPetQaPassed = ({ dataDir, run, operation = 'approval/import' 
 module.exports = {
   getMissingRequiredOfficialActionIds,
   isFullPetOfficialActionReady,
+  isRigCreatorRun,
   assertFullPetQaPassed,
+  assertRigQaPassed,
   assertRunFullPetQaPassed
 }
