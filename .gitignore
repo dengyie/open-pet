@@ -15,3 +15,5 @@ examples/plugins/.openpet/
 .codex-memory/
 .DS_Store
 npm-debug.log*
+__pycache__/
+*.py[cod]
