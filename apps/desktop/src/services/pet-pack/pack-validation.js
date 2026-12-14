@@ -9,7 +9,7 @@ const { normalizePetPackManifest } = require('../../pet/pet-pack/schema')
 const { assertCompleteSprite, inspectSprite } = require('../../pet/pet-pack/sprite-image')
 const { detectCommunityPetPack } = require('../../../../../packages/shared/runtime/rig/pet-pack-importers.cjs')
 const { validateRigDocument } = require('../../../../../packages/shared/runtime/rig/rig-schema.cjs')
-const { parseSpineAtlas } = require('../../../../../packages/shared/runtime/rig/spine-importer.cjs')
+const { importSpineToOpenRig, parseSpineAtlas } = require('../../../../../packages/shared/runtime/rig/spine-importer.cjs')
 
 const BUILT_IN_PACK_ID = 'legacy-cat'
 // zip 安全策略（限制、超时、软链接/加密拒绝）与插件包共用 zip-archive-utils。
@@ -329,19 +329,117 @@ const pickPreviewAction = (actions = []) => {
     || actions[0]
 }
 
-const createPackSummary = (pack, { active = false, installedAt = '', updatedAt = '' } = {}) => {
+const buildRigSummary = (pack, { coreAvailable } = {}) => {
+  const renderMode = pack?.manifest?.renderMode || 'sprite-atlas'
+  if (renderMode === 'sprite-atlas') return null
+  const model = pack?.manifest?.model || {}
+  const rootPath = pack?.rootPath || ''
+
+  const tryReadJson = (relPath) => {
+    if (!rootPath || !relPath) return null
+    try {
+      const target = resolveSafePackFile(rootPath, relPath, 'model.asset')
+      return readJsonFile(target)
+    } catch {
+      return null
+    }
+  }
+
+  if (renderMode === 'live2d-open' || (renderMode === 'skeleton-spine' && (model.format || 'openpet-rig-v1') === 'openpet-rig-v1')) {
+    const rig = tryReadJson(model.entry)
+    return {
+      partCount: Array.isArray(rig?.parts) ? rig.parts.length : 0,
+      boneCount: Array.isArray(rig?.bones) ? rig.bones.length : 0,
+      ikCount: Array.isArray(rig?.ikConstraints) ? rig.ikConstraints.length : 0,
+      animationCount: rig?.animations && typeof rig.animations === 'object'
+        ? Object.keys(rig.animations).length
+        : (Array.isArray(pack?.manifest?.actions) ? pack.manifest.actions.length : 0),
+      requiresCubismCore: false
+    }
+  }
+
+  if (renderMode === 'skeleton-spine' && model.format === 'spine-json') {
+    const skel = tryReadJson(model.entry)
+    let atlasText = ''
+    if (rootPath && model.atlas) {
+      try {
+        atlasText = fs.readFileSync(resolveSafePackFile(rootPath, model.atlas, 'model.atlas'), 'utf-8')
+      } catch {
+        atlasText = ''
+      }
+    }
+    if (skel && atlasText) {
+      try {
+        const atlasDir = path.posix.dirname(String(model.atlas || '').replace(/\\/g, '/'))
+        const imported = importSpineToOpenRig({
+          skeletonJson: skel,
+          atlasText,
+          atlasDirRelative: atlasDir === '.' ? '' : atlasDir
+        })
+        return {
+          partCount: imported.rig.parts.length,
+          boneCount: imported.rig.bones.length,
+          ikCount: imported.rig.ikConstraints.length,
+          animationCount: Object.keys(imported.rig.animations || {}).length,
+          requiresCubismCore: false,
+          interopReport: imported.interopReport
+        }
+      } catch {
+        // Fallback to raw skeleton counts below when Spine conversion encounters malformed input
+      }
+    }
+    return {
+      partCount: Array.isArray(skel?.slots) ? skel.slots.length : 0,
+      boneCount: Array.isArray(skel?.bones) ? skel.bones.length : 0,
+      ikCount: Array.isArray(skel?.ik) ? skel.ik.length : 0,
+      animationCount: skel?.animations && typeof skel.animations === 'object'
+        ? Object.keys(skel.animations).length
+        : (Array.isArray(pack?.manifest?.actions) ? pack.manifest.actions.length : 0),
+      requiresCubismCore: false
+    }
+  }
+
+  if (renderMode === 'live2d-cubism') {
+    const model3 = tryReadJson(model.modelJson)
+    const refs = model3?.FileReferences && typeof model3.FileReferences === 'object' ? model3.FileReferences : {}
+    const motionsObj = refs.Motions && typeof refs.Motions === 'object' ? refs.Motions : {}
+    const motionCount = Object.values(motionsObj).reduce((sum, items) => (
+      sum + (Array.isArray(items) ? items.length : (items ? 1 : 0))
+    ), 0)
+    return {
+      partCount: Array.isArray(refs.Textures) ? refs.Textures.length : 0,
+      boneCount: 0,
+      ikCount: 0,
+      animationCount: motionCount || (Array.isArray(pack?.manifest?.actions) ? pack.manifest.actions.length : 0),
+      requiresCubismCore: true,
+      ...(coreAvailable !== undefined ? { coreAvailable: Boolean(coreAvailable) } : {})
+    }
+  }
+
+  return {
+    partCount: 0,
+    boneCount: 0,
+    ikCount: 0,
+    animationCount: Array.isArray(pack?.manifest?.actions) ? pack.manifest.actions.length : 0,
+    requiresCubismCore: false
+  }
+}
+
+const createPackSummary = (pack, { active = false, installedAt = '', updatedAt = '', coreAvailable } = {}) => {
   const previewAction = pickPreviewAction(pack.manifest.actions)
   const previewRelPath = previewAction?.sprite || pack.manifest.model?.preview || ''
   const provenance = {
     ...(pack.manifest.provenance || {}),
     ...(pack.metadata?.provenance || {})
   }
+  const rigSummary = buildRigSummary(pack, { coreAvailable })
   return {
     id: pack.manifest.id,
     displayName: pack.manifest.displayName,
     version: pack.manifest.version,
     schemaVersion: pack.manifest.schemaVersion || 1,
     renderMode: pack.manifest.renderMode || 'sprite-atlas',
+    ...(rigSummary ? { rigSummary } : {}),
     source: pack.source?.type || 'directory',
     rootPath: pack.rootPath,
     active,
@@ -505,7 +603,7 @@ const buildCreatorManifestUpdatePayload = (rawManifest, validatedManifest) => {
   return nextManifest
 }
 
-const buildInspectedPackSummary = ({ pack, packageHash, sourcePackageHash = '', originalFormat, blockStatus, installedMetadata }) => ({
+const buildInspectedPackSummary = ({ pack, packageHash, sourcePackageHash = '', originalFormat, blockStatus, installedMetadata, coreAvailable }) => ({
   ...createPackSummary({
     ...pack,
     metadata: {
@@ -513,7 +611,7 @@ const buildInspectedPackSummary = ({ pack, packageHash, sourcePackageHash = '', 
       ...(sourcePackageHash ? { sourcePackageHash } : {}),
       provenance: { originalFormat }
     }
-  }),
+  }, { coreAvailable }),
   packageHash,
   ...(sourcePackageHash ? { sourcePackageHash } : {}),
   blockStatus,
@@ -569,6 +667,7 @@ module.exports = {
   validatePackModelAssets,
   validatePackSprites,
   pickPreviewAction,
+  buildRigSummary,
   createPackSummary,
   removeImportDirectory,
   makeStagedPackWritable,

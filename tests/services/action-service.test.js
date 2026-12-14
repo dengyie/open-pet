@@ -1340,3 +1340,58 @@ test('action service rejects unsafe trigger proposals before mutation', () => {
     /Unsupported click trigger binding/
   )
 })
+
+test('action service resolves live2d-cubism model URLs and verified cubismCoreUrl without leaking invalid core files', () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const packRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-cubism-action-'))
+  fs.mkdirSync(path.join(packRoot, 'model'), { recursive: true })
+  fs.writeFileSync(path.join(packRoot, 'model', 'hero.moc3'), 'moc3')
+  fs.writeFileSync(path.join(packRoot, 'model', 'physics.physics3.json'), '{}')
+  fs.writeFileSync(path.join(packRoot, 'model', 'tex0.png'), 'png')
+  fs.writeFileSync(path.join(packRoot, 'model', 'hero.model3.json'), JSON.stringify({
+    FileReferences: {
+      Moc: 'hero.moc3',
+      Physics: 'physics.physics3.json',
+      Textures: ['tex0.png']
+    }
+  }))
+
+  const validCore = path.join(packRoot, 'live2dcubismcore.min.js')
+  fs.writeFileSync(validCore, 'var Live2DCubismCore = {};')
+  const invalidCore = path.join(packRoot, 'bogus.js')
+  fs.writeFileSync(invalidCore, 'var somethingElse = {};')
+
+  let configuredCorePath = validCore
+  const service = createActionService({
+    projectRoot: packRoot,
+    getCubismCorePath: () => configuredCorePath,
+    loadPetPack: () => ({
+      rootPath: packRoot,
+      manifest: {
+        schemaVersion: 2,
+        id: 'cubism-cat',
+        displayName: 'Cubism Cat',
+        renderMode: 'live2d-cubism',
+        defaultAction: 'idle',
+        clickAction: 'idle',
+        model: { format: 'cubism3', modelJson: 'model/hero.model3.json', preview: 'model/tex0.png' },
+        actions: [{ id: 'idle', sprite: 'model/tex0.png' }]
+      }
+    })
+  })
+
+  const configWithCore = service.getConfig()
+  assert.equal(configWithCore.renderMode, 'live2d-cubism')
+  assert.equal(configWithCore.cubismCoreUrl, pathToFileURL(validCore).href)
+  assert.equal(configWithCore.model.cubismCoreUrl, pathToFileURL(validCore).href)
+  assert.equal(configWithCore.model.moc3Url, pathToFileURL(path.join(packRoot, 'model', 'hero.moc3')).href)
+  assert.equal(configWithCore.model.physicsUrl, pathToFileURL(path.join(packRoot, 'model', 'physics.physics3.json')).href)
+  assert.deepEqual(configWithCore.model.textureUrls, [pathToFileURL(path.join(packRoot, 'model', 'tex0.png')).href])
+
+  configuredCorePath = invalidCore
+  const configWithInvalidCore = service.getConfig()
+  assert.equal(configWithInvalidCore.cubismCoreUrl, undefined)
+  assert.equal(configWithInvalidCore.model.cubismCoreUrl, undefined)
+  fs.rmSync(packRoot, { recursive: true, force: true })
+})

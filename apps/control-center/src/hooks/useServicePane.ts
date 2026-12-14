@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { serviceHttpApi as api } from '../features/service/api.ts'
+import {
+  serviceHttpApi as api,
+  type Live2dCoreStatus,
+  type RigWorkerSettingsViewState,
+  type RigWorkerTestResult
+} from '../features/service/api.ts'
 import { cloneServiceLogs, cloneServiceStatus, defaultServiceStatus } from '../lib/defaults.ts'
 import { downloadTextFile } from '../lib/download.ts'
 import { messageFromError } from '../lib/errors.ts'
@@ -29,8 +34,19 @@ export function useServicePane() {
   const [status, setStatus] = useState('')
   const [remoteSessionSecretDraft, setRemoteSessionSecretDraft] = useState('')
   const [clearRemoteSessionSecret, setClearRemoteSessionSecret] = useState(false)
+  const [live2dCoreStatus, setLive2dCoreStatus] = useState<Live2dCoreStatus>({ configured: false, fileName: '' })
+  const [rigWorkerSettings, setRigWorkerSettings] = useState<RigWorkerSettingsViewState>({
+    version: 0,
+    seeThroughUrl: '',
+    timeoutMs: 180000,
+    hasToken: false
+  })
+  const [rigWorkerTokenDraft, setRigWorkerTokenDraft] = useState('')
+  const [rigWorkerTestResult, setRigWorkerTestResult] = useState<RigWorkerTestResult | null>(null)
+  const [rigWorkerBusy, setRigWorkerBusy] = useState(false)
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
+  const rigWorkerBusyRef = useRef(false)
   const logsLoadingRef = useRef(false)
   const exportingLogsRef = useRef(false)
   const clearingLogsRef = useRef(false)
@@ -97,6 +113,18 @@ export function useServicePane() {
       setStatus(messageFromError(error, '本地服务状态加载失败'))
       setLoading(false)
     })
+    Promise.resolve((api as Partial<typeof api>).getLive2dCoreStatus?.())
+      .then((coreStatus) => {
+        if (!mounted || !mountedRef.current || !coreStatus) return
+        setLive2dCoreStatus(coreStatus)
+      })
+      .catch(() => {})
+    Promise.resolve((api as Partial<typeof api>).getRigWorkerSettings?.())
+      .then((workerSettings) => {
+        if (!mounted || !mountedRef.current || !workerSettings) return
+        setRigWorkerSettings(workerSettings)
+      })
+      .catch(() => {})
     return () => { mounted = false }
   }, [])
 
@@ -255,6 +283,139 @@ export function useServicePane() {
     }
   }
 
+  const onPickLive2dCore = async () => {
+    if (rigWorkerBusyRef.current) return
+    rigWorkerBusyRef.current = true
+    if (mountedRef.current) {
+      setRigWorkerBusy(true)
+      setStatus('')
+    }
+    try {
+      const next = await (api as Partial<typeof api>).updateLive2dCore?.('pick')
+      if (!mountedRef.current || !next) return
+      if (next.canceled) {
+        setStatus('已取消选择 Live2D Cubism Core')
+      } else {
+        setLive2dCoreStatus(next)
+        setStatus(next.configured ? `已配置 Live2D Cubism Core: ${next.fileName}` : '未配置 Live2D Cubism Core')
+      }
+    } catch (error) {
+      if (!mountedRef.current) return
+      setStatus(messageFromError(error, 'Live2D Cubism Core 选择失败'))
+    } finally {
+      rigWorkerBusyRef.current = false
+      if (mountedRef.current) setRigWorkerBusy(false)
+    }
+  }
+
+  const onClearLive2dCore = async () => {
+    if (rigWorkerBusyRef.current) return
+    rigWorkerBusyRef.current = true
+    if (mountedRef.current) {
+      setRigWorkerBusy(true)
+      setStatus('')
+    }
+    try {
+      const next = await (api as Partial<typeof api>).updateLive2dCore?.('clear')
+      if (!mountedRef.current || !next) return
+      setLive2dCoreStatus(next)
+      setStatus('已清除 Live2D Cubism Core 配置')
+    } catch (error) {
+      if (!mountedRef.current) return
+      setStatus(messageFromError(error, 'Live2D Cubism Core 清除失败'))
+    } finally {
+      rigWorkerBusyRef.current = false
+      if (mountedRef.current) setRigWorkerBusy(false)
+    }
+  }
+
+  const onSaveRigWorker = async () => {
+    if (rigWorkerBusyRef.current) return
+    rigWorkerBusyRef.current = true
+    if (mountedRef.current) {
+      setRigWorkerBusy(true)
+      setStatus('')
+    }
+    try {
+      const saved = await (api as Partial<typeof api>).saveRigWorkerSettings?.({
+        version: rigWorkerSettings.version,
+        seeThroughUrl: rigWorkerSettings.seeThroughUrl,
+        timeoutMs: rigWorkerSettings.timeoutMs
+      })
+      let nextHasToken = rigWorkerSettings.hasToken
+      if (rigWorkerTokenDraft.trim()) {
+        const tokenRes = await (api as Partial<typeof api>).saveRigWorkerToken?.(rigWorkerTokenDraft.trim())
+        if (tokenRes) nextHasToken = tokenRes.hasToken
+      }
+      if (!mountedRef.current) return
+      if (saved) {
+        setRigWorkerSettings({
+          ...saved,
+          hasToken: nextHasToken
+        })
+      }
+      if (rigWorkerTokenDraft.trim()) setRigWorkerTokenDraft('')
+      setStatus('Rig Worker 配置已保存')
+    } catch (error) {
+      if (!mountedRef.current) return
+      setStatus(messageFromError(error, 'Rig Worker 配置保存失败'))
+    } finally {
+      rigWorkerBusyRef.current = false
+      if (mountedRef.current) setRigWorkerBusy(false)
+    }
+  }
+
+  const onClearRigWorkerToken = async () => {
+    if (rigWorkerBusyRef.current) return
+    rigWorkerBusyRef.current = true
+    if (mountedRef.current) {
+      setRigWorkerBusy(true)
+      setStatus('')
+    }
+    try {
+      const tokenRes = await (api as Partial<typeof api>).clearRigWorkerToken?.()
+      if (!mountedRef.current) return
+      setRigWorkerTokenDraft('')
+      setRigWorkerSettings((prev) => ({ ...prev, hasToken: Boolean(tokenRes?.hasToken) }))
+      setStatus('Rig Worker Token 已清除')
+    } catch (error) {
+      if (!mountedRef.current) return
+      setStatus(messageFromError(error, 'Rig Worker Token 清除失败'))
+    } finally {
+      rigWorkerBusyRef.current = false
+      if (mountedRef.current) setRigWorkerBusy(false)
+    }
+  }
+
+  const onTestRigWorker = async () => {
+    if (rigWorkerBusyRef.current) return
+    rigWorkerBusyRef.current = true
+    if (mountedRef.current) {
+      setRigWorkerBusy(true)
+      setRigWorkerTestResult(null)
+      setStatus('')
+    }
+    try {
+      const result = await (api as Partial<typeof api>).testRigWorkerConnection?.({
+        seeThroughUrl: rigWorkerSettings.seeThroughUrl,
+        timeoutMs: rigWorkerSettings.timeoutMs
+      })
+      if (!mountedRef.current || !result) return
+      setRigWorkerTestResult(result)
+      setStatus(result.ok
+        ? (result.message || 'See-through Worker 连接成功')
+        : (result.message || 'See-through Worker 连接失败'))
+    } catch (error) {
+      if (!mountedRef.current) return
+      const msg = messageFromError(error, 'See-through Worker 连接测试失败')
+      setRigWorkerTestResult({ ok: false, message: msg })
+      setStatus(msg)
+    } finally {
+      rigWorkerBusyRef.current = false
+      if (mountedRef.current) setRigWorkerBusy(false)
+    }
+  }
+
   const paneProps = {
     serviceStatus,
     logs,
@@ -285,7 +446,22 @@ export function useServicePane() {
     onClearRemoteSessionSecret: () => {
       setRemoteSessionSecretDraft('')
       setClearRemoteSessionSecret(true)
-    }
+    },
+    live2dCoreStatus,
+    rigWorkerSettings,
+    rigWorkerTokenDraft,
+    rigWorkerTestResult,
+    rigWorkerBusy,
+    onPickLive2dCore,
+    onClearLive2dCore,
+    onChangeRigWorkerSettings: (partial: Partial<RigWorkerSettingsViewState>) => {
+      if (!mountedRef.current) return
+      setRigWorkerSettings((prev) => ({ ...prev, ...partial }))
+    },
+    onChangeRigWorkerTokenDraft: setRigWorkerTokenDraft,
+    onSaveRigWorker,
+    onClearRigWorkerToken,
+    onTestRigWorker
   } satisfies ServicePaneProps
 
   return { loading, paneProps }

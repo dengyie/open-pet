@@ -47,7 +47,15 @@
     m[1] * x + m[3] * y + m[5]
   ]
 
-  const sampleScalarTrack = (keyframes, timeMs, field, fallback) => {
+  const applyInterpolation = (t, mode = 'linear') => {
+    if (mode === 'step') return t >= 1 ? 1 : 0
+    if (mode === 'ease-in-out') {
+      return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+    }
+    return t
+  }
+
+  const sampleScalarTrack = (keyframes, timeMs, field, fallback, defaultInterpolation = 'linear') => {
     if (!Array.isArray(keyframes) || keyframes.length === 0) return fallback
     if (timeMs <= keyframes[0].timeMs) return Number(keyframes[0][field] ?? fallback)
     const last = keyframes[keyframes.length - 1]
@@ -57,14 +65,15 @@
       const k1 = keyframes[i + 1]
       if (timeMs >= k0.timeMs && timeMs <= k1.timeMs) {
         const span = Math.max(1, k1.timeMs - k0.timeMs)
-        const t = (timeMs - k0.timeMs) / span
+        const rawT = clamp((timeMs - k0.timeMs) / span, 0, 1)
+        const t = applyInterpolation(rawT, k0.interpolation || defaultInterpolation)
         return lerp(Number(k0[field] ?? fallback), Number(k1[field] ?? fallback), t)
       }
     }
     return fallback
   }
 
-  const sampleTranslateTrack = (keyframes, timeMs) => {
+  const sampleTranslateTrack = (keyframes, timeMs, defaultInterpolation = 'linear') => {
     if (!Array.isArray(keyframes) || keyframes.length === 0) return [0, 0]
     if (timeMs <= keyframes[0].timeMs) return [Number(keyframes[0].x || 0), Number(keyframes[0].y || 0)]
     const last = keyframes[keyframes.length - 1]
@@ -74,7 +83,8 @@
       const k1 = keyframes[i + 1]
       if (timeMs >= k0.timeMs && timeMs <= k1.timeMs) {
         const span = Math.max(1, k1.timeMs - k0.timeMs)
-        const t = (timeMs - k0.timeMs) / span
+        const rawT = clamp((timeMs - k0.timeMs) / span, 0, 1)
+        const t = applyInterpolation(rawT, k0.interpolation || defaultInterpolation)
         return [
           lerp(Number(k0.x || 0), Number(k1.x || 0), t),
           lerp(Number(k0.y || 0), Number(k1.y || 0), t)
@@ -108,8 +118,74 @@
     }
   }
 
+  const VOWEL_MOUTH_PRESETS = {
+    a: { openScale: 1.0, form: 0.15 },
+    i: { openScale: 0.55, form: 0.85 },
+    u: { openScale: 0.65, form: -0.65 },
+    e: { openScale: 0.78, form: 0.45 },
+    o: { openScale: 0.9, form: -0.35 }
+  }
+
+  const interpolateWarpGrid = (g0, g1, t) => {
+    if (!g0 && !g1) return null
+    const ref = g1 || g0
+    const cols = Math.max(1, Math.floor(Number(ref.cols) || 1))
+    const rows = Math.max(1, Math.floor(Number(ref.rows) || 1))
+    const expectedLen = (cols + 1) * (rows + 1) * 2
+    const d0 = Array.isArray(g0?.deltas) ? g0.deltas : null
+    const d1 = Array.isArray(g1?.deltas) ? g1.deltas : null
+    const deltas = new Array(expectedLen)
+    for (let i = 0; i < expectedLen; i += 1) {
+      deltas[i] = lerp(Number(d0?.[i] || 0), Number(d1?.[i] || 0), t)
+    }
+    const b0 = g0?.bounds || ref.bounds
+    const b1 = g1?.bounds || ref.bounds
+    const bounds = b0 && b1
+      ? {
+          x: lerp(Number(b0.x) || 0, Number(b1.x) || 0, t),
+          y: lerp(Number(b0.y) || 0, Number(b1.y) || 0, t),
+          width: Math.max(1e-6, lerp(Number(b0.width) || 1, Number(b1.width) || 1, t)),
+          height: Math.max(1e-6, lerp(Number(b0.height) || 1, Number(b1.height) || 1, t))
+        }
+      : null
+    return { cols, rows, bounds, deltas }
+  }
+
+  const evaluateWarpGrid = (grid, vx, vy, part) => {
+    if (!grid || !Array.isArray(grid.deltas) || grid.deltas.length < 8) return [0, 0]
+    const cols = Math.max(1, Math.floor(Number(grid.cols) || 1))
+    const rows = Math.max(1, Math.floor(Number(grid.rows) || 1))
+    const bounds = grid.bounds || {
+      x: part.x - part.pivotX * part.width,
+      y: part.y - part.pivotY * part.height,
+      width: part.width,
+      height: part.height
+    }
+    const bx = Number(bounds.x) || 0
+    const by = Number(bounds.y) || 0
+    const bw = Math.max(1e-6, Number(bounds.width) || part.width || 1)
+    const bh = Math.max(1e-6, Number(bounds.height) || part.height || 1)
+    const gx = clamp((vx - bx) / bw, 0, 1) * cols
+    const gy = clamp((vy - by) / bh, 0, 1) * rows
+    const cx0 = Math.min(cols - 1, Math.max(0, Math.floor(gx)))
+    const cy0 = Math.min(rows - 1, Math.max(0, Math.floor(gy)))
+    const cx1 = cx0 + 1
+    const cy1 = cy0 + 1
+    const fx = gx - cx0
+    const fy = gy - cy0
+    const stride = cols + 1
+    const deltas = grid.deltas
+    const i00 = (cy0 * stride + cx0) * 2
+    const i10 = (cy0 * stride + cx1) * 2
+    const i01 = (cy1 * stride + cx0) * 2
+    const i11 = (cy1 * stride + cx1) * 2
+    const dx = lerp(lerp(Number(deltas[i00] || 0), Number(deltas[i10] || 0), fx), lerp(Number(deltas[i01] || 0), Number(deltas[i11] || 0), fx), fy)
+    const dy = lerp(lerp(Number(deltas[i00 + 1] || 0), Number(deltas[i10 + 1] || 0), fx), lerp(Number(deltas[i01 + 1] || 0), Number(deltas[i11 + 1] || 0), fx), fy)
+    return [dx, dy]
+  }
+
   const interpolateDeformerPoint = (points, paramVal) => {
-    if (!points.length) return { offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, rotation: 0, vertexDeltas: null }
+    if (!points.length) return { offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, rotation: 0, vertexDeltas: null, warpGrid: null }
     if (paramVal <= points[0].value) return points[0]
     const last = points[points.length - 1]
     if (paramVal >= last.value) return last
@@ -123,13 +199,17 @@
         if (Array.isArray(p0.vertexDeltas) && Array.isArray(p1.vertexDeltas)) {
           vertexDeltas = p0.vertexDeltas.map((v0, idx) => lerp(v0, p1.vertexDeltas[idx] ?? 0, t))
         }
+        const warpGrid = (p0.warpGrid || p1.warpGrid)
+          ? interpolateWarpGrid(p0.warpGrid || null, p1.warpGrid || null, t)
+          : null
         return {
           offsetX: lerp(p0.offsetX || 0, p1.offsetX || 0, t),
           offsetY: lerp(p0.offsetY || 0, p1.offsetY || 0, t),
           scaleX: lerp(p0.scaleX ?? 1, p1.scaleX ?? 1, t),
           scaleY: lerp(p0.scaleY ?? 1, p1.scaleY ?? 1, t),
           rotation: lerp(p0.rotation || 0, p1.rotation || 0, t),
-          vertexDeltas
+          vertexDeltas,
+          warpGrid
         }
       }
     }
@@ -200,9 +280,15 @@
       mesh: part.mesh || createQuadMeshForPart(part)
     }))
 
+    const createPhysicsChainState = (chain) => {
+      const segCount = Math.max(1, Math.min(8, Math.floor(Number(chain.segments) || (Array.isArray(chain.boneIds) ? chain.boneIds.length : 1))))
+      const segments = Array.from({ length: segCount }, () => ({ angle: 0, velocity: 0, swayX: 0 }))
+      return { angle: 0, velocity: 0, swayX: 0, segments }
+    }
+
     const physicsState = new Map((rig.physics || []).map((chain) => [
       chain.id,
-      { angle: 0, velocity: 0, swayX: 0 }
+      createPhysicsChainState(chain)
     ]))
 
     const reset = () => {
@@ -210,6 +296,11 @@
         state.angle = 0
         state.velocity = 0
         state.swayX = 0
+        for (const seg of state.segments) {
+          seg.angle = 0
+          seg.velocity = 0
+          seg.swayX = 0
+        }
       }
     }
 
@@ -220,16 +311,26 @@
       return Math.abs(Math.cos(t * Math.PI))
     }
 
+    const resolveClipTime = (anim, tMs) => {
+      if (!anim) return 0
+      const dur = Math.max(1, Number(anim.durationMs) || 1)
+      return anim.loop ? ((tMs % dur) + dur) % dur : clamp(tMs, 0, dur)
+    }
+
     let lastEval = null
 
     const step = ({
       timeMs = 0,
       dtMs = 16.67,
       actionId = '',
+      previousActionId = '',
+      previousTimeMs = 0,
+      crossfadeAlpha = 1,
       expression = '',
       lookAtX = 0,
       lookAtY = 0,
       lipSync = 0,
+      vowel = 'neutral',
       impulseX = 0,
       impulseY = 0,
       parameterOverrides = {}
@@ -247,7 +348,7 @@
       if (Object.hasOwn(params, 'ParamEyeLOpen')) params.ParamEyeLOpen = blink
       if (Object.hasOwn(params, 'ParamEyeROpen')) params.ParamEyeROpen = blink
 
-      // Gaze & mouth lip-sync
+      // Gaze & mouth lip-sync (with optional vowel hint)
       const lx = clamp(Number(lookAtX) || 0, -1, 1)
       const ly = clamp(Number(lookAtY) || 0, -1, 1)
       if (Object.hasOwn(params, 'ParamAngleX')) params.ParamAngleX += lx * 24
@@ -255,17 +356,42 @@
       if (Object.hasOwn(params, 'ParamEyeBallX')) params.ParamEyeBallX = lx
       if (Object.hasOwn(params, 'ParamEyeBallY')) params.ParamEyeBallY = ly
       const mouth = clamp(Number(lipSync) || 0, 0, 1)
-      if (Object.hasOwn(params, 'ParamMouthOpenY')) params.ParamMouthOpenY = mouth
+      const vowelKey = typeof vowel === 'string' ? vowel.toLowerCase() : 'neutral'
+      const vowelPreset = VOWEL_MOUTH_PRESETS[vowelKey] || null
+      if (Object.hasOwn(params, 'ParamMouthOpenY')) {
+        params.ParamMouthOpenY = vowelPreset ? clamp(mouth * vowelPreset.openScale, 0, 1) : mouth
+      }
+      if (vowelPreset && mouth > 0 && Object.hasOwn(params, 'ParamMouthForm')) {
+        params.ParamMouthForm = lerp(params.ParamMouthForm, vowelPreset.form, mouth)
+      }
 
-      // Active animation clip
+      // Active animation clip (+ optional smooth crossfade from previous clip)
       const anim = rig.animations?.[actionId] || null
-      const clipTime = anim
-        ? (anim.loop ? ((safeTimeMs % Math.max(1, anim.durationMs)) + anim.durationMs) % anim.durationMs : clamp(safeTimeMs, 0, anim.durationMs))
-        : 0
-      if (anim?.parameters) {
-        for (const [paramId, track] of Object.entries(anim.parameters)) {
-          if (Object.hasOwn(params, paramId)) {
-            params[paramId] = sampleScalarTrack(track, clipTime, 'value', params[paramId])
+      const clipTime = resolveClipTime(anim, safeTimeMs)
+      const fadeAlpha = clamp(Number(crossfadeAlpha) ?? 1, 0, 1)
+      const prevAnim = (fadeAlpha < 1 && previousActionId && rig.animations?.[previousActionId]) || null
+      const prevClipTime = resolveClipTime(prevAnim, Number.isFinite(previousTimeMs) ? previousTimeMs : 0)
+      const animInterp = anim?.interpolation || 'linear'
+      const prevAnimInterp = prevAnim?.interpolation || 'linear'
+
+      if (prevAnim?.parameters || anim?.parameters) {
+        const animatedParamIds = new Set([
+          ...Object.keys(prevAnim?.parameters || {}),
+          ...Object.keys(anim?.parameters || {})
+        ])
+        for (const paramId of animatedParamIds) {
+          if (!Object.hasOwn(params, paramId)) continue
+          const baseVal = params[paramId]
+          const nextVal = anim?.parameters?.[paramId]
+            ? sampleScalarTrack(anim.parameters[paramId], clipTime, 'value', baseVal, animInterp)
+            : baseVal
+          if (prevAnim && fadeAlpha < 1) {
+            const prevVal = prevAnim.parameters?.[paramId]
+              ? sampleScalarTrack(prevAnim.parameters[paramId], prevClipTime, 'value', baseVal, prevAnimInterp)
+              : baseVal
+            params[paramId] = lerp(prevVal, nextVal, fadeAlpha)
+          } else {
+            params[paramId] = nextVal
           }
         }
       }
@@ -283,23 +409,58 @@
         if (Number.isFinite(Number(val))) params[paramId] = Number(val)
       }
 
-      // Spring-damper physics chains
+      // Multi-segment spring-damper physics chains
       const resolvedPhysics = {}
       const boneExtraRotation = new Map()
       for (const chain of rig.physics || []) {
         const st = physicsState.get(chain.id)
-        let targetInput = 0
+        const maxDeg = Math.max(1, Number(chain.maxAngleDeg) || 25)
+        const stiffness = Math.max(1, Number(chain.stiffness) || 22)
+        const damping = clamp(Number(chain.damping) || 0.35, 0.05, 1)
+        const gravity = Number.isFinite(Number(chain.gravity)) ? Number(chain.gravity) : 1
+        const windScale = Number.isFinite(Number(chain.windScale)) ? Number(chain.windScale) : 0
+        let rootTargetInput = 0
         for (const inp of chain.inputParams || []) {
-          targetInput += (Number(params[inp.id]) || 0) * (Number(inp.weight) || 0)
+          rootTargetInput += (Number(params[inp.id]) || 0) * (Number(inp.weight) || 0)
         }
-        targetInput += clamp(Number(impulseX) || 0, -30, 30) * 0.45
-        const accel = -chain.stiffness * (st.angle - targetInput) - chain.damping * 14 * st.velocity + (Number(impulseY) || 0) * 0.1
-        st.velocity = clamp(st.velocity + accel * safeDt, -720, 720)
-        st.angle = clamp(st.angle + st.velocity * safeDt, -chain.maxAngleDeg, chain.maxAngleDeg)
-        if (!Number.isFinite(st.angle)) { st.angle = 0; st.velocity = 0 }
+        rootTargetInput += clamp(Number(impulseX) || 0, -30, 30) * 0.45
+        if (windScale !== 0) {
+          rootTargetInput += windScale * Math.sin(safeTimeMs * 0.0023) * 4
+        }
+
+        let angleSum = 0
+        for (let sIdx = 0; sIdx < st.segments.length; sIdx += 1) {
+          const seg = st.segments[sIdx]
+          const segTarget = sIdx === 0
+            ? rootTargetInput
+            : st.segments[sIdx - 1].angle * 0.85 + st.segments[sIdx - 1].velocity * 0.02
+          const segStiffness = stiffness * (1 + sIdx * 0.15) * Math.max(0.25, Math.abs(gravity))
+          const accel = -segStiffness * (seg.angle - segTarget) - damping * 14 * seg.velocity + (Number(impulseY) || 0) * 0.1
+          seg.velocity = clamp(seg.velocity + accel * safeDt, -720, 720)
+          seg.angle = clamp(seg.angle + seg.velocity * safeDt, -maxDeg, maxDeg)
+          if (!Number.isFinite(seg.angle) || !Number.isFinite(seg.velocity)) {
+            seg.angle = 0
+            seg.velocity = 0
+          }
+          seg.swayX = Math.sin(seg.angle * DEG_TO_RAD) * 28
+          angleSum += seg.angle
+          if (Array.isArray(chain.boneIds) && chain.boneIds[sIdx]) {
+            const bid = chain.boneIds[sIdx]
+            boneExtraRotation.set(bid, (boneExtraRotation.get(bid) || 0) + seg.angle)
+          }
+        }
+
+        st.angle = clamp(angleSum / st.segments.length, -maxDeg, maxDeg)
+        st.velocity = st.segments[0].velocity
         st.swayX = Math.sin(st.angle * DEG_TO_RAD) * 28
-        resolvedPhysics[chain.id] = { angle: st.angle, swayX: st.swayX }
-        if (chain.boneId) {
+        resolvedPhysics[chain.id] = {
+          angle: st.angle,
+          swayX: st.swayX,
+          ...(st.segments.length > 1
+            ? { segments: st.segments.map((seg) => ({ angle: seg.angle, swayX: seg.swayX })) }
+            : {})
+        }
+        if (chain.boneId && (!Array.isArray(chain.boneIds) || !chain.boneIds.includes(chain.boneId))) {
           boneExtraRotation.set(chain.boneId, (boneExtraRotation.get(chain.boneId) || 0) + st.angle)
         }
       }
@@ -308,15 +469,35 @@
       const boneLocalPose = new Map()
       for (const bone of boneOrder) {
         const track = anim?.bones?.[bone.id]
-        const rotOffset = (track?.rotate ? sampleScalarTrack(track.rotate, clipTime, 'angle', 0) : 0) + (boneExtraRotation.get(bone.id) || 0)
-        const [txOffset, tyOffset] = track?.translate ? sampleTranslateTrack(track.translate, clipTime) : [0, 0]
-        const [sxMul, syMul] = track?.scale ? sampleTranslateTrack(track.scale, clipTime) : [1, 1]
+        const nextRot = track?.rotate ? sampleScalarTrack(track.rotate, clipTime, 'angle', 0, animInterp) : 0
+        const [nextTx, nextTy] = track?.translate ? sampleTranslateTrack(track.translate, clipTime, animInterp) : [0, 0]
+        const [nextSx, nextSy] = track?.scale ? sampleTranslateTrack(track.scale, clipTime, animInterp) : [1, 1]
+
+        let rotTrack = nextRot
+        let txOffset = nextTx
+        let tyOffset = nextTy
+        let sxMul = nextSx
+        let syMul = nextSy
+
+        if (prevAnim && fadeAlpha < 1) {
+          const prevTrack = prevAnim.bones?.[bone.id]
+          const prevRot = prevTrack?.rotate ? sampleScalarTrack(prevTrack.rotate, prevClipTime, 'angle', 0, prevAnimInterp) : 0
+          const [prevTx, prevTy] = prevTrack?.translate ? sampleTranslateTrack(prevTrack.translate, prevClipTime, prevAnimInterp) : [0, 0]
+          const [prevSx, prevSy] = prevTrack?.scale ? sampleTranslateTrack(prevTrack.scale, prevClipTime, prevAnimInterp) : [1, 1]
+          rotTrack = lerp(prevRot, nextRot, fadeAlpha)
+          txOffset = lerp(prevTx, nextTx, fadeAlpha)
+          tyOffset = lerp(prevTy, nextTy, fadeAlpha)
+          sxMul = lerp(prevSx, nextSx, fadeAlpha)
+          syMul = lerp(prevSy, nextSy, fadeAlpha)
+        }
+
+        const rotOffset = rotTrack + (boneExtraRotation.get(bone.id) || 0)
         boneLocalPose.set(bone.id, {
           x: bone.x + txOffset,
           y: bone.y + tyOffset,
           rotation: bone.rotation + rotOffset,
-          scaleX: bone.scaleX * (track?.scale ? sxMul : 1),
-          scaleY: bone.scaleY * (track?.scale ? syMul : 1)
+          scaleX: bone.scaleX * sxMul,
+          scaleY: bone.scaleY * syMul
         })
       }
 
@@ -402,14 +583,36 @@
               accumDeltas[k] += sampled.vertexDeltas[k] || 0
             }
           }
+          if (sampled.warpGrid) {
+            for (let vi = 0; vi < vertCount; vi += 1) {
+              const [gdx, gdy] = evaluateWarpGrid(sampled.warpGrid, mesh.vertices[vi * 2], mesh.vertices[vi * 2 + 1], part)
+              accumDeltas[vi * 2] += gdx
+              accumDeltas[vi * 2 + 1] += gdy
+            }
+          }
         }
 
         // Physics sway tied directly to partId when no bone handles it
+        const partTop = part.y - part.pivotY * part.height
+        const partH = Math.max(1, Number(part.height) || 1)
         for (const chain of rig.physics || []) {
           if (chain.partId === part.id) {
             const pState = resolvedPhysics[chain.id]
-            dOffX += pState.swayX
-            dRot += pState.angle * 0.45
+            if (Array.isArray(pState.segments) && pState.segments.length > 1) {
+              const segs = pState.segments
+              dRot += pState.angle * 0.25
+              for (let vi = 0; vi < vertCount; vi += 1) {
+                const ratio = clamp((mesh.vertices[vi * 2 + 1] - partTop) / partH, 0, 1)
+                const sf = ratio * (segs.length - 1)
+                const s0 = Math.min(segs.length - 1, Math.floor(sf))
+                const s1 = Math.min(segs.length - 1, s0 + 1)
+                const segSway = lerp(segs[s0].swayX, segs[s1].swayX, sf - s0)
+                accumDeltas[vi * 2] += segSway * ratio
+              }
+            } else {
+              dOffX += pState.swayX
+              dRot += pState.angle * 0.45
+            }
           }
         }
 
@@ -461,6 +664,8 @@
           image: part.image,
           zIndex: part.zIndex,
           opacity,
+          blendMode: part.blendMode || 'normal',
+          clippingMask: Array.isArray(part.clippingMask) ? [...part.clippingMask] : [],
           vertices: outVertices,
           uvs: mesh.uvs,
           triangles: mesh.triangles
@@ -504,8 +709,16 @@
           const i1 = tris[t + 1] * 2
           const i2 = tris[t + 2] * 2
           if (pointInTriangle(x, y, verts[i0], verts[i0 + 1], verts[i1], verts[i1 + 1], verts[i2], verts[i2 + 1])) {
-            const matchedArea = lastEval.hitAreasWorld.find((a) => x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height)
-            return { hit: true, areaId: matchedArea?.id || '', partId: item.id }
+            const matchedArea = lastEval.hitAreasWorld.find((a) => (
+              (!Array.isArray(a.partIds) || a.partIds.length === 0 || a.partIds.includes(item.id)) &&
+              x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height
+            )) || lastEval.hitAreasWorld.find((a) => x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height)
+            return {
+              hit: true,
+              areaId: matchedArea?.id || '',
+              partId: item.id,
+              ...(matchedArea?.reaction ? { reaction: matchedArea.reaction } : {})
+            }
           }
         }
       }

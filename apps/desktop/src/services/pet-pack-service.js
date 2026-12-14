@@ -4,6 +4,7 @@ const os = require('os')
 const { isDeepStrictEqual } = require('util')
 const zipArchiveUtils = require('./zip-archive-utils')
 const { renameWithWindowsRetrySync } = require('./json-file-utils')
+const { redactLive2dCoreStatus } = require('./live2d-core-settings')
 const { getLegacyPetAnimations, loadPetPackFromDirectory } = require('../pet/pet-pack/loader')
 const {
   BUILT_IN_PACK_ID,
@@ -48,6 +49,7 @@ const createPetPackService = ({
   now = () => new Date(),
   nowMs = () => Date.now(),
   getPetPackBlockStatus = () => ({ blocked: false, reasons: [] }),
+  hasCubismCore,
   zipLimits = {},
   inspectArchive = zipArchiveUtils.inspectZipArchive,
   extractArchive = zipArchiveUtils.extractZipArchive
@@ -57,6 +59,12 @@ const createPetPackService = ({
 
   let pendingSelection = null
   const limits = { ...zipArchiveUtils.DEFAULT_ZIP_LIMITS, ...zipLimits }
+
+  const isCubismCoreAvailable = () => (
+    typeof hasCubismCore === 'function'
+      ? Boolean(hasCubismCore())
+      : redactLive2dCoreStatus(settingsService.get()).configured
+  )
 
   const getSettings = () => normalizePetPackSettings(settingsService.get().petPacks)
   const getActivePackId = () => getSettings().activePackId
@@ -156,15 +164,16 @@ const createPetPackService = ({
         petPackSettings = resetActivePackToBuiltIn()
       }
     }
+    const coreAvailable = isCubismCoreAvailable()
     const builtInPack = getBuiltInPack()
     const packs = [{
-      ...createPackSummary(builtInPack, { active: petPackSettings.activePackId === BUILT_IN_PACK_ID }),
+      ...createPackSummary(builtInPack, { active: petPackSettings.activePackId === BUILT_IN_PACK_ID, coreAvailable }),
       blockStatus: getPolicyStatus({ id: BUILT_IN_PACK_ID })
     }]
 
     for (const bundledPack of listBundledPacks()) {
       packs.push({
-        ...createPackSummary(bundledPack, { active: petPackSettings.activePackId === bundledPack.manifest.id }),
+        ...createPackSummary(bundledPack, { active: petPackSettings.activePackId === bundledPack.manifest.id, coreAvailable }),
         blockStatus: getPolicyStatus({ id: bundledPack.manifest.id, packageHash: getDirectoryPackageHash(bundledPack.rootPath) })
       })
     }
@@ -178,7 +187,8 @@ const createPetPackService = ({
           ...createPackSummary(pack, {
             active: petPackSettings.activePackId === packId,
             installedAt: metadata.installedAt,
-            updatedAt: metadata.updatedAt
+            updatedAt: metadata.updatedAt,
+            coreAvailable
           }),
           blockStatus: getPolicyStatus({ id: packId, packageHash: metadata.packageHash, sourceSha256: metadata.sourcePackageHash })
         })
@@ -212,6 +222,16 @@ const createPetPackService = ({
     if (cleanupPath) removeImportDirectory(cleanupPath)
   }
 
+  const appendInspectionMetadata = (result, packSummary) => {
+    result.schemaVersion = packSummary.schemaVersion || 1
+    result.renderMode = packSummary.renderMode || 'sprite-atlas'
+    result.rigSummary = packSummary.rigSummary || null
+    if (!Array.isArray(result.warnings)) result.warnings = []
+    if (packSummary.rigSummary?.requiresCubismCore && !packSummary.rigSummary.coreAvailable) {
+      result.warnings.push('Live2D Cubism Core is not configured; install live2dcubismcore.min.js in Settings before running Cubism models.')
+    }
+  }
+
   const inspectPackDirectory = async (sourceDir) => {
     const selectionId = createSelectionId()
     const result = {
@@ -219,6 +239,7 @@ const createPetPackService = ({
       folderName: path.basename(sourceDir || ''),
       valid: false,
       errors: [],
+      warnings: [],
       pack: null
     }
 
@@ -239,8 +260,10 @@ const createPetPackService = ({
         packageHash,
         originalFormat: pack.source?.type || 'directory',
         blockStatus,
-        installedMetadata: getSettings().installed[pack.manifest.id]
+        installedMetadata: getSettings().installed[pack.manifest.id],
+        coreAvailable: isCubismCoreAvailable()
       })
+      appendInspectionMetadata(result, result.pack)
       pendingSelection = {
         id: selectionId,
         sourceDir: pack.rootPath || sourceDir,
@@ -264,6 +287,7 @@ const createPetPackService = ({
       folderName: path.basename(sourcePath || ''),
       valid: false,
       errors: [],
+      warnings: [],
       pack: null
     }
     let cleanupPath = ''
@@ -298,8 +322,10 @@ const createPetPackService = ({
         sourcePackageHash,
         originalFormat: sourceType === 'zip' ? 'openpet-pet-zip' : pack.source?.type || 'directory',
         blockStatus,
-        installedMetadata: getSettings().installed[pack.manifest.id]
+        installedMetadata: getSettings().installed[pack.manifest.id],
+        coreAvailable: isCubismCoreAvailable()
       })
+      appendInspectionMetadata(result, result.pack)
       cleanupPendingSelection()
       pendingSelection = {
         id: selectionId,
@@ -398,7 +424,7 @@ const createPetPackService = ({
         rootPath: installPath,
         source: { type: 'user-installed', path: installPath },
         metadata: { packageHash: contentPackageHash, sourcePackageHash: downloadedPackageHash, provenance }
-      })
+      }, { coreAvailable: isCubismCoreAvailable() })
       if (installedDirectory) {
         renameWithWindowsRetrySync(targetDir, backupDir, { maxRetries: 6 })
         backedUp = true
@@ -548,7 +574,7 @@ const createPetPackService = ({
     }
     const current = getSettings()
     const nextSettings = savePetPackSettings({ ...current, activePackId: packId })
-    return { activePackId: nextSettings.activePackId, pack: createPackSummary(getActivePetPack(), { active: true }) }
+    return { activePackId: nextSettings.activePackId, pack: createPackSummary(getActivePetPack(), { active: true, coreAvailable: isCubismCoreAvailable() }) }
   }
 
   const removePack = (packId) => {

@@ -9,10 +9,37 @@ const HOST_RULE_TRIGGER_TYPES = new Set(['random', 'state', 'event'])
 const VALID_ANIMATION_TYPES = new Set(['stationary_loop', 'locomotion_loop', 'vertical_bounce', 'pose_transition', 'reaction', 'emote'])
 const VALID_SYNTHESIS_MODES = new Set(['canonical-frame'])
 const VALID_PIPELINES = new Set(['legacy-keyframe-v1', 'quality-first-v1'])
+const VALID_CREATION_MODES = new Set(['live2d-rig', 'skeleton-spine', 'video-sprite', 'image-sprite'])
+const RIG_CREATION_MODES = new Set(['live2d-rig', 'skeleton-spine'])
+const VALID_DECOMPOSE_BACKENDS = new Set(['hybrid-quality', 'see-through-http', 'api-multiscale', 'psd-import', 'fixture'])
 const SAFE_ACTION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/
 const MAX_ACTION_FRAME_COUNT = 32
 const MAX_TRIGGER_SPEC_TEXT_LENGTH = 240
 const MAX_ACTION_SPEC_TEXT_LENGTH = 240
+
+const normalizeCreationMode = (value, { allowEmpty = true } = {}) => {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    if (allowEmpty) return ''
+    throw new Error('Creator Studio creationMode is required')
+  }
+  const normalized = String(value).trim()
+  if (!VALID_CREATION_MODES.has(normalized)) {
+    throw new Error(`Creator Studio creationMode is invalid: ${normalized}`)
+  }
+  return normalized
+}
+
+const normalizeDecomposeBackend = (value, { allowEmpty = true } = {}) => {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    if (allowEmpty) return ''
+    throw new Error('Creator Studio decomposeBackend is required')
+  }
+  const normalized = String(value).trim()
+  if (!VALID_DECOMPOSE_BACKENDS.has(normalized)) {
+    throw new Error(`Creator Studio decomposeBackend is invalid: ${normalized}`)
+  }
+  return normalized
+}
 
 const hashActionId = (value) => `action-${crypto.createHash('sha1').update(String(value || 'action')).digest('hex').slice(0, 8)}`
 
@@ -162,9 +189,13 @@ const normalizeGenerationTask = (task = {}) => {
   if (actions.length === 0) throw new Error('Creator Studio generation task requires at least one action')
   const pipeline = String(task.pipeline || 'legacy-keyframe-v1')
   if (!VALID_PIPELINES.has(pipeline)) throw new Error(`Creator Studio generation pipeline is invalid: ${pipeline}`)
+  const creationMode = normalizeCreationMode(task.creationMode)
+  const decomposeBackend = normalizeDecomposeBackend(task.decomposeBackend)
   return {
     mode,
     pipeline,
+    ...(creationMode ? { creationMode } : {}),
+    ...(decomposeBackend ? { decomposeBackend } : {}),
     targetPet,
     styleSource,
     characterBrief: String(task.characterBrief || (styleSource === 'currentPet' ? 'Keep the current pet style, proportions, palette, and line work consistent.' : '')).trim(),
@@ -174,7 +205,12 @@ const normalizeGenerationTask = (task = {}) => {
 }
 
 module.exports = {
+  RIG_CREATION_MODES,
+  VALID_CREATION_MODES,
+  VALID_DECOMPOSE_BACKENDS,
   createTriggerRuleSpec,
   hashActionId,
+  normalizeCreationMode,
+  normalizeDecomposeBackend,
   normalizeGenerationTask
 }

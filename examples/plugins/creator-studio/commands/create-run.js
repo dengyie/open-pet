@@ -1,19 +1,23 @@
 const { runCommand } = require('../lib/command-io')
 const { createRun, materializeBackendReferenceForRun } = require('../lib/run-store')
 const { draftGenerationTask, shouldDraftGenerationTask } = require('../lib/conversation-wizard')
+const { RIG_CREATION_MODES } = require('../lib/generation-task')
 
 runCommand(async (context) => {
   const payload = context.payload || {}
   const prompt = payload.originalPrompt || payload.prompt || ''
-  const draft = shouldDraftGenerationTask({
-    prompt,
-    mode: payload.mode,
-    generationTask: payload.generationTask
-  })
-    ? (payload.generationTask
-        ? { originalPrompt: prompt, generationTask: payload.generationTask }
-        : draftGenerationTask({ prompt, context: payload.context || {} }))
-    : {}
+  const isRigCreation = RIG_CREATION_MODES.has(String(payload.creationMode || '').trim())
+  const draft = (isRigCreation && !payload.generationTask)
+    ? {}
+    : shouldDraftGenerationTask({
+        prompt,
+        mode: payload.mode,
+        generationTask: payload.generationTask
+      })
+      ? (payload.generationTask
+          ? { originalPrompt: prompt, generationTask: payload.generationTask }
+          : draftGenerationTask({ prompt, context: payload.context || {} }))
+      : {}
   let run = createRun({
     dataDir: process.env.OPENPET_DATA_DIR,
     input: {

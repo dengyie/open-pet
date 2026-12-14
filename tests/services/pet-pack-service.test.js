@@ -1268,3 +1268,88 @@ test('pet pack service aborts timed-out zip extraction and removes staging', asy
   assert.match(inspection.errors[0], /timed out/i)
   assert.equal(fs.existsSync(extractionPath), false)
 })
+
+test('pet pack service exposes schemaVersion, renderMode, and rigSummary for live2d-open, spine-json, and live2d-cubism packs', async () => {
+  const userPacksDir = createTempDir('pet-packs-v2')
+  const openRigSource = createTempDir('open-rig-source')
+  fs.mkdirSync(path.join(openRigSource, 'parts'), { recursive: true })
+  fs.writeFileSync(path.join(openRigSource, 'parts', 'head.png'), await createSpritePng(32, 32))
+  fs.writeFileSync(path.join(openRigSource, 'rig.json'), JSON.stringify({
+    schemaVersion: 1,
+    format: 'openpet-rig-v1',
+    rigType: 'live2d-open',
+    canvas: { width: 128, height: 128 },
+    bones: [{ id: 'root', parentId: null, x: 64, y: 64 }, { id: 'head', parentId: 'root', x: 64, y: 32 }],
+    ikConstraints: [],
+    parts: [{ id: 'head', image: 'parts/head.png', zIndex: 0, parentBoneId: 'head', x: 48, y: 16, width: 32, height: 32 }],
+    animations: { idle: { durationMs: 1000, loop: true, bones: {} } }
+  }))
+  fs.writeFileSync(path.join(openRigSource, 'pet.json'), JSON.stringify({
+    schemaVersion: 2,
+    id: 'open-rig-cat',
+    displayName: 'Open Rig Cat',
+    version: '1.0.0',
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    model: { format: 'openpet-rig-v1', entry: 'rig.json', preview: 'parts/head.png' },
+    actions: [{ id: 'idle', label: 'Idle', kind: 'idle', loop: true, frameCount: 1, frameMs: 100, frameWidth: 32, frameHeight: 32, sprite: 'parts/head.png' }]
+  }))
+
+  const cubismSource = createTempDir('cubism-source')
+  fs.mkdirSync(path.join(cubismSource, 'model'), { recursive: true })
+  fs.writeFileSync(path.join(cubismSource, 'model', 'hero.moc3'), 'moc3-bytes')
+  fs.writeFileSync(path.join(cubismSource, 'model', 'tex0.png'), await createSpritePng(32, 32))
+  fs.writeFileSync(path.join(cubismSource, 'model', 'hero.model3.json'), JSON.stringify({
+    Version: 3,
+    FileReferences: {
+      Moc: 'hero.moc3',
+      Textures: ['tex0.png'],
+      Motions: { Idle: [{ File: 'idle.motion3.json' }] }
+    }
+  }))
+  fs.writeFileSync(path.join(cubismSource, 'pet.json'), JSON.stringify({
+    schemaVersion: 2,
+    id: 'cubism-cat',
+    displayName: 'Cubism Cat',
+    version: '1.0.0',
+    renderMode: 'live2d-cubism',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    model: { format: 'cubism3', modelJson: 'model/hero.model3.json', preview: 'model/tex0.png' },
+    actions: [{ id: 'idle', label: 'Idle', kind: 'idle', loop: true, frameCount: 1, frameMs: 100, frameWidth: 32, frameHeight: 32, sprite: 'model/tex0.png' }]
+  }))
+
+  let coreAvailable = false
+  const service = createPetPackService({
+    settingsService: createSettingsService(),
+    userPacksDir,
+    hasCubismCore: () => coreAvailable
+  })
+
+  const openInspection = await service.inspectPackDirectory(openRigSource)
+  assert.equal(openInspection.valid, true)
+  assert.equal(openInspection.schemaVersion, 2)
+  assert.equal(openInspection.renderMode, 'live2d-open')
+  assert.deepEqual(openInspection.rigSummary, {
+    partCount: 1,
+    boneCount: 2,
+    ikCount: 0,
+    animationCount: 1,
+    requiresCubismCore: false
+  })
+
+  const cubismNoCore = await service.inspectPackDirectory(cubismSource)
+  assert.equal(cubismNoCore.valid, true)
+  assert.equal(cubismNoCore.renderMode, 'live2d-cubism')
+  assert.equal(cubismNoCore.rigSummary.requiresCubismCore, true)
+  assert.equal(cubismNoCore.rigSummary.coreAvailable, false)
+  assert.equal(cubismNoCore.rigSummary.partCount, 1)
+  assert.equal(cubismNoCore.rigSummary.animationCount, 1)
+  assert.ok(cubismNoCore.warnings.some((warning) => /Cubism Core/i.test(warning)))
+
+  coreAvailable = true
+  const cubismWithCore = await service.inspectPackDirectory(cubismSource)
+  assert.equal(cubismWithCore.rigSummary.coreAvailable, true)
+  assert.deepEqual(cubismWithCore.warnings, [])
+})

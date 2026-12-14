@@ -391,6 +391,8 @@ export const SETTINGS_CANONICAL_PATHS = [
     "companion.quietHours.enabled", "companion.quietHours.start", "companion.quietHours.end",
     "companion.voice.enabled", "companion.voice.language", "companion.voice.volume",
     "companion.idleMotion.enabled", "companion.idleMotion.intensity",
+    "live2d.enabled",
+    "rigWorker.backend", "rigWorker.seeThroughUrl", "rigWorker.timeoutMs",
 ] as const;
 /** Settings paths that may only be persisted across the private Shell↔Backend process bridge. */
 export const SETTINGS_TRUSTED_PATHS = ["petBehavior.home.anchor"] as const;

@@ -1,0 +1,436 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+
+const {
+  createLive2DCubismStage,
+  resetCoreScriptCache
+} = require('../../apps/desktop/src/stage/live2d-cubism-stage.js')
+
+const createCanvas2DMock = () => {
+  const ops = []
+  const ctx = {
+    clearRect: (...a) => ops.push(['clearRect', ...a]),
+    save: () => ops.push(['save']),
+    restore: () => ops.push(['restore']),
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    closePath: () => {},
+    clip: () => ops.push(['clip']),
+    transform: () => {},
+    drawImage: () => ops.push(['drawImage']),
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over'
+  }
+  return {
+    ops,
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === '2d' ? ctx : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+}
+
+const createWebGl2MockCanvas = () => {
+  const glCalls = []
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    STENCIL_TEST: 0x0b90,
+    ALWAYS: 0x0207,
+    EQUAL: 0x0202,
+    NOTEQUAL: 0x0205,
+    KEEP: 0x1e00,
+    REPLACE: 0x1e01,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    DST_COLOR: 0x0306,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => glCalls.push(['deleteProgram']),
+    getAttribLocation: () => 0,
+    getUniformLocation: () => ({}),
+    createBuffer: () => ({}),
+    deleteBuffer: () => glCalls.push(['deleteBuffer']),
+    createTexture: () => ({}),
+    deleteTexture: () => glCalls.push(['deleteTexture']),
+    bindTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: (mask) => glCalls.push(['clear', mask]),
+    enable: (cap) => glCalls.push(['enable', cap]),
+    disable: (cap) => glCalls.push(['disable', cap]),
+    colorMask: (...a) => glCalls.push(['colorMask', ...a]),
+    stencilFunc: (...a) => glCalls.push(['stencilFunc', ...a]),
+    stencilOp: (...a) => glCalls.push(['stencilOp', ...a]),
+    blendFuncSeparate: (...a) => glCalls.push(['blendFuncSeparate', ...a]),
+    useProgram: () => {},
+    uniform1f: () => {},
+    uniform4f: () => {},
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: (mode, count) => glCalls.push(['drawElements', count])
+  }
+  return {
+    glCalls,
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? gl : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+}
+
+const createMockCubismCoreStub = () => {
+  const lifecycle = {
+    mocBuffers: [],
+    mocReleased: 0,
+    modelReleased: 0,
+    updates: 0
+  }
+
+  const paramIds = [
+    'ParamAngleX',
+    'ParamAngleY',
+    'ParamAngleZ',
+    'ParamEyeLOpen',
+    'ParamEyeROpen',
+    'ParamEyeBallX',
+    'ParamEyeBallY',
+    'ParamMouthOpenY',
+    'ParamMouthForm',
+    'ParamBreath',
+    'ParamHairFront'
+  ]
+
+  return {
+    lifecycle,
+    core: {
+      Version: { csmGetVersion: () => 5 },
+      Moc: {
+        fromArrayBuffer(buf) {
+          lifecycle.mocBuffers.push(buf)
+          return {
+            release() {
+              lifecycle.mocReleased += 1
+            }
+          }
+        }
+      },
+      Model: {
+        fromMoc(_moc) {
+          const defaultValues = new Float32Array(paramIds.length)
+          defaultValues[3] = 1 // ParamEyeLOpen
+          defaultValues[4] = 1 // ParamEyeROpen
+          const values = new Float32Array(defaultValues)
+          const minimumValues = new Float32Array(paramIds.map((id) => (id.includes('EyeLOpen') || id.includes('EyeROpen') || id.includes('MouthOpen') || id === 'ParamBreath' ? 0 : -30)))
+          const maximumValues = new Float32Array(paramIds.map((id) => (id.includes('EyeLOpen') || id.includes('EyeROpen') || id.includes('MouthOpen') || id === 'ParamBreath' ? 1 : 30)))
+
+          const model = {
+            canvasinfo: {
+              CanvasWidth: 256,
+              CanvasHeight: 256,
+              CentralPosX: 128,
+              CentralPosY: 128,
+              PixelsPerUnit: 128
+            },
+            parameters: {
+              count: paramIds.length,
+              ids: paramIds,
+              values,
+              defaultValues,
+              minimumValues,
+              maximumValues
+            },
+            parts: {
+              count: 2,
+              ids: ['PartHead', 'PartBody'],
+              opacities: new Float32Array([1, 1])
+            },
+            drawables: {
+              count: 3,
+              ids: ['HitAreaBody', 'HitAreaHead', 'PupilMasked'],
+              constantFlags: new Uint8Array([0, 0, 1]),
+              dynamicFlags: new Uint8Array([1, 1, 1]),
+              textureIndices: new Int32Array([0, 0, 0]),
+              drawOrders: new Int32Array([0, 1, 2]),
+              renderOrders: new Int32Array([10, 20, 30]),
+              opacities: new Float32Array([1, 1, 0.9]),
+              maskCounts: new Int32Array([0, 0, 1]),
+              masks: [new Int32Array([]), new Int32Array([]), new Int32Array([1])],
+              vertexCounts: new Int32Array([4, 4, 4]),
+              vertexPositions: [
+                // Body lower region: model y in [-0.9, -0.05], x in [-0.5, 0.5]
+                new Float32Array([-0.5, -0.05, 0.5, -0.05, 0.5, -0.9, -0.5, -0.9]),
+                // Head upper region: model y in [0.05, 0.85], x in [-0.45, 0.45]
+                new Float32Array([-0.45, 0.85, 0.45, 0.85, 0.45, 0.05, -0.45, 0.05]),
+                // Masked pupil inside head
+                new Float32Array([-0.15, 0.5, 0.15, 0.5, 0.15, 0.3, -0.15, 0.3])
+              ],
+              vertexUvs: [
+                new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+                new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+                new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])
+              ],
+              indexCounts: new Int32Array([6, 6, 6]),
+              indices: [
+                new Uint16Array([0, 1, 2, 0, 2, 3]),
+                new Uint16Array([0, 1, 2, 0, 2, 3]),
+                new Uint16Array([0, 1, 2, 0, 2, 3])
+              ]
+            },
+            update() {
+              lifecycle.updates += 1
+            },
+            release() {
+              lifecycle.modelReleased += 1
+            }
+          }
+          lifecycle.lastModel = model
+          return model
+        }
+      }
+    }
+  }
+}
+
+test('Live2DCubismStage dynamically loads cubismCoreUrl via script injection with single-load cache and falls back cleanly on missing/failed Core', async () => {
+  resetCoreScriptCache()
+  const prevDocument = global.document
+  const prevWindow = global.window
+
+  const appendedScripts = []
+  global.document = {
+    head: {
+      appendChild(el) {
+        appendedScripts.push(el)
+        if (el.src.includes('good-core.js')) {
+          global.window.Live2DCubismCore = { Version: 5 }
+          queueMicrotask(() => el.onload?.())
+        } else {
+          queueMicrotask(() => el.onerror?.())
+        }
+      }
+    },
+    createElement(tag) {
+      return { tag, src: '', async: false, onload: null, onerror: null }
+    }
+  }
+  global.window = {}
+
+  try {
+    const diagnostics = []
+    const canvas = createCanvas2DMock()
+
+    // Failing URL -> non-fatal preview fallback with diagnostic
+    const failingStage = createLive2DCubismStage({
+      canvas,
+      loadImage: async () => ({ width: 128, height: 128 }),
+      onDiagnostic: (d) => diagnostics.push(d)
+    })
+    const failRes = await failingStage.load({
+      defaultAction: 'idle',
+      model: {
+        cubismCoreUrl: 'file:///missing/bad-core.js',
+        modelJsonUrl: 'file:///m/model3.json',
+        previewUrl: 'file:///m/preview.png'
+      }
+    })
+    assert.equal(failRes.mode, 'preview-fallback')
+    assert.equal(failRes.coreAvailable, false)
+    assert.ok(diagnostics.some((d) => d.event === 'live2d.cubism.core-load-failed'))
+    assert.ok(diagnostics.some((d) => d.event === 'live2d.cubism.core-missing'))
+
+    // Concurrent loads sharing single-load promise cache for good-core.js
+    const stageA = createLive2DCubismStage({ canvas: createCanvas2DMock(), loadImage: async () => ({ width: 64, height: 64 }) })
+    const stageB = createLive2DCubismStage({ canvas: createCanvas2DMock(), loadImage: async () => ({ width: 64, height: 64 }) })
+    const [resA, resB] = await Promise.all([
+      stageA.load({ model: { cubismCoreUrl: 'file:///sdk/good-core.js' } }),
+      stageB.load({ model: { cubismCoreUrl: 'file:///sdk/good-core.js' } })
+    ])
+    assert.equal(resA.coreAvailable, true)
+    assert.equal(resB.coreAvailable, true)
+    const goodInjections = appendedScripts.filter((s) => s.src === 'file:///sdk/good-core.js')
+    assert.equal(goodInjections.length, 1, 'concurrent loads must share cached script load promise')
+  } finally {
+    resetCoreScriptCache()
+    global.document = prevDocument
+    global.window = prevWindow
+  }
+})
+
+test('Live2DCubismStage loads .model3.json + .moc3, drives motions/expressions/physics/lookAt/lipSync, renders WebGL2 stencils, hitTests HitAreas, and disposes cleanly', async () => {
+  const canvas = createWebGl2MockCanvas()
+  const { core, lifecycle } = createMockCubismCoreStub()
+  const diagnostics = []
+  const hitNotifications = []
+  const canceledFrames = []
+
+  const jsonFixtures = {
+    'file:///hiyori/Hiyori.model3.json': {
+      Version: 3,
+      FileReferences: {
+        Moc: 'Hiyori.moc3',
+        Textures: ['textures/tex00.png'],
+        Physics: 'Hiyori.physics3.json',
+        Expressions: [{ Name: 'happy', File: 'expressions/happy.exp3.json' }],
+        Motions: {
+          Idle: [{ File: 'motions/idle.motion3.json' }],
+          Wave: [{ File: 'motions/wave.motion3.json' }]
+        }
+      },
+      HitAreas: [
+        { Id: 'HitAreaHead', Name: 'Head' },
+        { Id: 'HitAreaBody', Name: 'Body' }
+      ]
+    },
+    'file:///hiyori/expressions/happy.exp3.json': {
+      Type: 'Live2D Expression',
+      Parameters: [
+        { Id: 'ParamMouthForm', Value: 0.9, Blend: 'Overwrite' }
+      ]
+    },
+    'file:///hiyori/motions/idle.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 2.0, Loop: true },
+      Curves: [
+        { Target: 'Parameter', Id: 'ParamAngleZ', Segments: [0, -5, 0, 2.0, 5] }
+      ]
+    },
+    'file:///hiyori/motions/wave.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: false },
+      Curves: [
+        { Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 1, 0.3, 10, 0.7, 15, 1.0, 12] }
+      ]
+    },
+    'file:///hiyori/Hiyori.physics3.json': {
+      Version: 3,
+      PhysicsSettings: [
+        {
+          Id: 'HairFront',
+          Input: [{ Source: { Target: 'Parameter', Id: 'ParamAngleX' }, Weight: 100, Type: 'X', Reflect: false }],
+          Output: [{ Destination: { Target: 'Parameter', Id: 'ParamHairFront' }, VertexIndex: 1, Scale: 5, Weight: 100, Type: 'Angle', Reflect: false }],
+          Vertices: [
+            { Position: { X: 0, Y: 0 }, Mobility: 1, Delay: 1, Acceleration: 1 },
+            { Position: { X: 0, Y: -10 }, Mobility: 1, Delay: 1, Acceleration: 1 }
+          ]
+        }
+      ]
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => {
+      if (!jsonFixtures[url]) throw new Error(`Missing mock JSON: ${url}`)
+      return jsonFixtures[url]
+    },
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 512, height: 512 }),
+    scheduleFrame: () => 99,
+    cancelScheduledFrame: (id) => canceledFrames.push(id),
+    onHitArea: (hit) => hitNotifications.push(hit),
+    onDiagnostic: (d) => diagnostics.push(d)
+  })
+
+  const loadRes = await stage.load({
+    defaultAction: 'idle',
+    model: {
+      modelJsonUrl: 'file:///hiyori/Hiyori.model3.json',
+      baseUrl: 'file:///hiyori/',
+      expressionUrls: [
+        { name: 'happy', fileUrl: 'file:///hiyori/expressions/happy.exp3.json' }
+      ]
+    }
+  })
+
+  assert.equal(loadRes.ok, true)
+  assert.equal(loadRes.mode, 'cubism-core')
+  assert.equal(loadRes.coreAvailable, true)
+  assert.equal(loadRes.drawableCount, 3)
+  assert.equal(loadRes.renderer, 'webgl2')
+  assert.equal(lifecycle.mocBuffers.length, 1)
+  assert.ok(lifecycle.updates >= 1)
+  assert.ok(diagnostics.some((d) => d.event === 'live2d.cubism.core-ready'))
+  // WebGL2 stencil mask pass should have been invoked for PupilMasked (masks=[1])
+  assert.ok(canvas.glCalls.some((c) => c[0] === 'enable' && c[1] === 0x0b90))
+  assert.ok(canvas.glCalls.some((c) => c[0] === 'drawElements'))
+
+  // Exercise lookAt, lipSync with vowel, expression, and physics impulse
+  stage.setLookAt(0.5, -0.25)
+  stage.setLipSync(0.9, 1500, 'i')
+  stage.setExpression('happy')
+  stage.setPhysicsImpulse(18, 0)
+  stage.setAction('Wave')
+  stage.renderNow(Date.now() + 250)
+
+  const model = lifecycle.lastModel
+  const idx = (id) => model.parameters.ids.indexOf(id)
+  assert.ok(model.parameters.values[idx('ParamAngleX')] > 10, 'lookAt + Wave motion should raise ParamAngleX')
+  assert.equal(model.parameters.values[idx('ParamEyeBallX')], 0.5)
+  assert.ok(Math.abs(model.parameters.values[idx('ParamMouthForm')] - 0.9) < 1e-5, 'happy expression Overwrite sets ParamMouthForm')
+  assert.ok(Number.isFinite(model.parameters.values[idx('ParamHairFront')]))
+
+  // HitArea testing: head (upper canvas: ny=0.3 -> my=+0.4), body (lower canvas: ny=0.75 -> my=-0.5), outside corner (nx=0.05 -> mx=-0.9)
+  const headHit = stage.hitTest(128, 76)
+  assert.equal(headHit.hit, true)
+  assert.equal(headHit.areaId, 'Head')
+  assert.equal(headHit.partId, 'HitAreaHead')
+
+  const bodyHit = stage.hitTest(128, 192)
+  assert.equal(bodyHit.hit, true)
+  assert.equal(bodyHit.areaId, 'Body')
+  assert.equal(bodyHit.partId, 'HitAreaBody')
+
+  const missHit = stage.hitTest(10, 10)
+  assert.equal(missHit.hit, false)
+  assert.equal(hitNotifications.length, 2)
+
+  // Dispose releases RAF, WebGL resources, model, and moc
+  stage.dispose()
+  assert.deepEqual(canceledFrames, [99])
+  assert.equal(lifecycle.modelReleased, 1)
+  assert.equal(lifecycle.mocReleased, 1)
+  assert.ok(canvas.glCalls.some((c) => c[0] === 'deleteProgram'))
+  assert.equal(stage.getState().loaded, false)
+})

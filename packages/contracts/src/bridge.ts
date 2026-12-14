@@ -177,12 +177,21 @@ const petPackBackendRequestSchema = z.object({
 })
 type PetPackBackendRequest = { type: "pet-packs.request" } & PetPackBridgeRequest
 
-export const SETTINGS_COMMAND_OPERATIONS = ["preview-scale", "import-cursor"] as const
+export const SETTINGS_COMMAND_OPERATIONS = [
+  "preview-scale",
+  "import-cursor",
+  "get-live2d-core",
+  "pick-cubism-core",
+  "clear-cubism-core",
+] as const
 export type SettingsCommandOperation = (typeof SETTINGS_COMMAND_OPERATIONS)[number]
 
 export const settingsCommandRequestSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("preview-scale"), payload: z.object({ scale: z.number().finite().min(0.5).max(1.5) }).strict() }).strict(),
   z.object({ operation: z.literal("import-cursor"), payload: z.object({}).strict() }).strict(),
+  z.object({ operation: z.literal("get-live2d-core"), payload: z.object({}).strict() }).strict(),
+  z.object({ operation: z.literal("pick-cubism-core"), payload: z.object({}).strict() }).strict(),
+  z.object({ operation: z.literal("clear-cubism-core"), payload: z.object({}).strict() }).strict(),
 ])
 export type SettingsCommandRequest = z.infer<typeof settingsCommandRequestSchema>
 

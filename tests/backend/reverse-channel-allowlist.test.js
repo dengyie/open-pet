@@ -209,7 +209,11 @@ async function contractBackendToShellTypes() {
 		assert.deepEqual(replies[0].body, { type: "settings.command.result", operation: "preview-scale", ok: true, result: { scale: 1.2 } })
 		assert.equal(await handler.handle(envelope("settings.command.request", { operation: "preview-scale", payload: { scale: 2 } })), false)
 		assert.equal(await handler.handle(envelope("settings.command.request", { operation: "import-cursor", payload: { sourcePath: "/tmp/file.png" } })), false)
-		assert.equal(commands.length, 1)
+		assert.equal(await handler.handle(envelope("settings.command.request", { operation: "pick-cubism-core", payload: { sourcePath: "/tmp/core.js" } })), false)
+		assert.equal(await handler.handle(envelope("settings.command.request", { operation: "get-live2d-core", payload: {} })), true)
+		assert.equal(await handler.handle(envelope("settings.command.request", { operation: "pick-cubism-core", payload: {} })), true)
+		assert.equal(await handler.handle(envelope("settings.command.request", { operation: "clear-cubism-core", payload: {} })), true)
+		assert.equal(commands.length, 4)
 	})
 
 	it("persists provider-key writes in the Shell and replies without echoing plaintext", async () => {

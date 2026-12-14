@@ -101,5 +101,16 @@ input[type=file] { padding: 8px; color: #66726a; font-size: 12px; }
 .recovery-panel p, .import-panel p { margin: 5px 0 0; font-size: 12px; }
 .footer-note { margin: 21px 2px 0; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.mode-field { display: grid; gap: 8px; margin-top: 18px; }
+.field-caption { color: #4e5c51; font-size: 13px; font-weight: 650; }
+.segmented { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px; border: 1px solid #d2dbd2; border-radius: 10px; background: #f6f8f5; }
+.segmented button { min-height: 32px; padding: 0 11px; border-radius: 7px; background: transparent; color: #56655a; font-size: 12px; font-weight: 600; }
+.segmented button.active { background: #fff; color: #202723; box-shadow: 0 2px 6px rgba(30, 52, 36, .08); }
+.rig-qa-panel { margin-top: 18px; }
+.rig-qa-gate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 16px; }
+.rig-qa-gate-card { display: grid; gap: 6px; padding: 11px; border: 1px solid #dfe5de; border-radius: 10px; background: #fbfcfa; }
+.rig-qa-gate-card.ok { border-color: #c5dec8; background: #f4faf4; }
+.rig-qa-gate-card.error { border-color: #ecc8c1; background: #fff4f1; }
+.rig-qa-sheet-box { display: grid; gap: 10px; margin-top: 16px; }
 @media (max-width: 800px) { .app-shell { padding: 22px 15px 36px; } .topbar { align-items: flex-start; flex-direction: column; } .top-actions { width: 100%; } .workspace-grid { grid-template-columns: 1fr; } .architecture-note { flex-direction: column; gap: 4px; } }
 @media (max-width: 520px) { .login-card { padding: 25px; } .panel { padding: 17px; } .panel-heading { gap: 8px; } .recovery-panel, .import-panel { align-items: flex-start; flex-direction: column; } .candidate-grid, .reference-candidate-grid { grid-template-columns: 1fr; } .candidate-choice { grid-template-columns: 76px minmax(0, 1fr) 18px; } .candidate-preview { width: 76px; height: 86px; } }

@@ -194,12 +194,84 @@ const createActionProgressViews = ({ checkpoints = null, runStatus = '', current
   })
 }
 
+const sanitizeRunRelativeAssetPath = (rawPath) => {
+  const value = normalizeText(rawPath).replace(/\\/g, '/')
+  if (!value) return ''
+  if (
+    value.startsWith('/') ||
+    /^[a-zA-Z]:/.test(value) ||
+    value.includes('\0') ||
+    value.split('/').includes('..')
+  ) {
+    return ''
+  }
+  return value
+}
+
+const buildRigQaView = ({ run, pluginDataDir, runId }) => {
+  const safeRun = pluginDataDir && runId
+    ? getSafeCreatorRunDir({ pluginDataDir, runId, requireExisting: true })
+    : null
+  const runDir = safeRun?.runDir || ''
+  const rawRigQa = isPlainObject(run?.rigQa)
+    ? run.rigQa
+    : isPlainObject(run?.qa)
+      ? run.qa
+      : runDir
+        ? (readJsonIfExists(path.join(runDir, 'qa', 'report.json'), null) || readJsonIfExists(path.join(runDir, 'output', 'qa', 'report.json'), null))
+        : null
+  if (!isPlainObject(rawRigQa)) return null
+
+  const rawGates = Array.isArray(rawRigQa.gates) ? rawRigQa.gates : []
+  const gates = rawGates
+    .filter((gate) => isPlainObject(gate))
+    .map((gate) => ({
+      id: normalizeText(gate.id),
+      ok: Boolean(gate.ok),
+      detail: sanitizeProgressReason(gate.detail || '') || ''
+    }))
+    .filter((gate) => gate.id)
+
+  let contactSheetRelativePath = sanitizeRunRelativeAssetPath(rawRigQa.contactSheetRelativePath)
+  if (!contactSheetRelativePath && runDir && runId) {
+    for (const rel of ['qa/contact-sheet.png', 'output/qa/contact-sheet.png']) {
+      if (fs.existsSync(path.join(runDir, rel))) {
+        contactSheetRelativePath = `runs/${runId}/${rel}`
+        break
+      }
+    }
+  }
+
+  let previewRelativePath = sanitizeRunRelativeAssetPath(rawRigQa.previewRelativePath)
+  if (!previewRelativePath && runDir && runId) {
+    for (const rel of ['output/preview.png', 'qa/preview.png']) {
+      if (fs.existsSync(path.join(runDir, rel))) {
+        previewRelativePath = `runs/${runId}/${rel}`
+        break
+      }
+    }
+  }
+
+  return {
+    ok: rawRigQa.ok !== undefined ? Boolean(rawRigQa.ok) : gates.every((gate) => gate.ok),
+    creationMode: normalizeText(rawRigQa.creationMode || run?.creationMode || run?.generationTask?.creationMode),
+    decomposeBackend: normalizeText(rawRigQa.decomposeBackend || run?.decomposeBackend || run?.generationTask?.decomposeBackend),
+    renderMode: normalizeText(rawRigQa.renderMode || run?.renderMode),
+    rigType: normalizeText(rawRigQa.rigType || run?.rigType),
+    gates,
+    ...(isPlainObject(rawRigQa.metrics) ? { metrics: rawRigQa.metrics } : {}),
+    ...(contactSheetRelativePath ? { contactSheetRelativePath } : {}),
+    ...(previewRelativePath ? { previewRelativePath } : {})
+  }
+}
+
 const createWorkflowProgressView = ({
   run = null,
   checkpoints = null,
   pluginDataDir = ''
 } = {}) => {
   if (!isPlainObject(run)) return null
+  const runId = normalizeText(run.runId)
   const runStatus = normalizeText(run.status)
   const taskStatus = normalizeText(run.taskStatus)
   const currentStep = normalizeText(run.currentStep)
@@ -220,6 +292,7 @@ const createWorkflowProgressView = ({
     currentStep
   })
   const qualityFirst = createQualityFirstIdentityReviewView({ run, pluginDataDir })
+  const rigQa = buildRigQaView({ run, pluginDataDir, runId })
   const assetBundle = collectActionAssetsForRun({
     pluginDataDir,
     runId: normalizeText(run?.runId),
@@ -362,7 +435,8 @@ const createWorkflowProgressView = ({
     runStatus,
     currentStep,
     failureReason,
-    qualityFirst
+    qualityFirst,
+    ...(rigQa ? { rigQa } : {})
   }
 }
 

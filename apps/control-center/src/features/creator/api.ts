@@ -22,6 +22,31 @@ import type {
   CreatorWorkflowResult
 } from '@openpet/shared/src/openpet-contracts.ts'
 
+export type CreatorCreationMode = 'live2d-rig' | 'skeleton-spine' | 'video-sprite' | 'image-sprite'
+export type CreatorDecomposeBackend = 'hybrid-quality' | 'see-through-http' | 'api-multiscale' | 'psd-import' | 'fixture'
+
+export interface CreatorRigQaGateViewState {
+  id: string
+  ok?: boolean
+  passed?: boolean
+  detail?: string
+}
+
+export interface CreatorRigQaViewState {
+  ok?: boolean
+  renderMode?: string
+  rigType?: string
+  gates?: CreatorRigQaGateViewState[]
+  contactSheetRelativePath?: string
+  contactSheetPath?: string
+  metrics?: Record<string, unknown>
+}
+
+export interface CreatorGenerateNewCharacterMultiModeRequest extends CreatorGenerateNewCharacterRequest {
+  creationMode?: CreatorCreationMode
+  decomposeBackend?: CreatorDecomposeBackend
+}
+
 const object = (value: unknown): value is Record<string, unknown> => (
   value !== null && typeof value === 'object' && !Array.isArray(value)
 )
@@ -153,7 +178,7 @@ export function createCreatorHttpApi(client: ApiClient = backendClient) {
     },
     bindReference: (body: CreatorBindReferenceRequest) => request('POST', '/creator/references', bindSchema, body),
     deleteReference: (body: CreatorBindReferenceRequest) => request('DELETE', `/creator/references?targetType=${encodeURIComponent(body.targetType)}&targetId=${encodeURIComponent(body.targetId)}`, v.custom<{ deleted: boolean }>((value) => object(value) && value.deleted === true)),
-    generateNewCharacter: (body: CreatorGenerateNewCharacterRequest) => request('POST', '/creator/characters/generate', jobStartSchema, body, true),
+    generateNewCharacter: (body: CreatorGenerateNewCharacterMultiModeRequest) => request('POST', '/creator/characters/generate', jobStartSchema, body, true),
     generateExistingAction: (body: CreatorGenerateExistingActionRequest) => request('POST', '/creator/sprites/generate', jobStartSchema, body, true),
     retryAction: (body: CreatorRetryActionRequest) => request('POST', `/creator/runs/${encodeURIComponent(body.runId)}/retry-action`, jobStartSchema, body, true),
     retryIdentity: (body: CreatorRetryIdentityRequest) => request('POST', `/creator/runs/${encodeURIComponent(body.runId)}/retry-identity`, jobStartSchema, body, true),
@@ -174,7 +199,7 @@ export const creatorApi = {
   getState: () => useDemoApi() ? demoApi.getCreatorState() : httpApi.getState(),
   getLastRun: () => useDemoApi() ? demoApi.getCreatorLastRun() : httpApi.getLastRun(),
   bindReference: (body: CreatorBindReferenceRequest) => useDemoApi() ? demoApi.bindCreatorReference(body) : httpApi.bindReference(body),
-  generateNewCharacter: async (body: CreatorGenerateNewCharacterRequest): Promise<CreatorJobStart> => useDemoApi()
+  generateNewCharacter: async (body: CreatorGenerateNewCharacterMultiModeRequest): Promise<CreatorJobStart> => useDemoApi()
     ? { result: await demoApi.generateCreatorNewCharacter(body) } : httpApi.generateNewCharacter(body),
   generateExistingAction: async (body: CreatorGenerateExistingActionRequest): Promise<CreatorJobStart> => useDemoApi()
     ? { result: await demoApi.generateCreatorExistingAction(body) } : httpApi.generateExistingAction(body),

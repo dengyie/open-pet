@@ -102,6 +102,24 @@ const OFFICIAL_PROGRESS_ACTION_IDS = [
   'review'
 ]
 
+const CREATOR_CREATION_MODES = new Set([
+  'live2d-rig',
+  'skeleton-spine',
+  'video-sprite',
+  'image-sprite'
+])
+
+const CREATOR_DECOMPOSE_BACKENDS = new Set([
+  'hybrid-quality',
+  'see-through-http',
+  'api-multiscale',
+  'psd-import',
+  'fixture'
+])
+
+const RIG_CREATION_MODES = new Set(['live2d-rig', 'skeleton-spine'])
+const LOCAL_RIG_DECOMPOSE_BACKENDS = new Set(['fixture', 'psd-import', 'see-through-http'])
+
 module.exports = {
   DEFAULT_PROVIDER_HEALTH_TIMEOUT_MS,
   CREATOR_STUDIO_PLUGIN_ID,
@@ -126,6 +144,10 @@ module.exports = {
   CREATOR_STUDIO_ACCEPT_ACTION_CANDIDATE_COMMAND_ID,
   isPlainObject,
   OFFICIAL_PROGRESS_ACTION_IDS,
+  CREATOR_CREATION_MODES,
+  CREATOR_DECOMPOSE_BACKENDS,
+  RIG_CREATION_MODES,
+  LOCAL_RIG_DECOMPOSE_BACKENDS,
   CREATOR_STUDIO_DASHBOARD_ID,
   normalizeActionId
 }

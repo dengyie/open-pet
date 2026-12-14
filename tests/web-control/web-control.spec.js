@@ -603,3 +603,86 @@ test('6. explicit logout and pagehide keepalive logout revoke token with Bearer 
   })
   expect(mock.pageErrors).toEqual([])
 })
+
+test('7. multi-mode creation selector submits creationMode/decomposeBackend and renders Rig QA 7-gate panel', async ({ page }) => {
+  const generatePayloads = []
+  const previewCalls = []
+  const rigQaResult = {
+    ok: true,
+    renderMode: 'live2d-open',
+    rigType: 'live2d-open',
+    contactSheetRelativePath: 'qa/contact-sheet.png',
+    gates: [
+      { id: 'schema-valid', ok: true, detail: 'openpet-rig-v1 valid' },
+      { id: 'mesh-integrity', ok: true, detail: '16 parts loaded' },
+      { id: 'alpha-coverage', ok: true, detail: 'coverage=42.10%' },
+      { id: 'motion-distinctness', ok: true, detail: 'lookDiff=2.90%' },
+      { id: 'physics-stability', ok: true, detail: 'maxAngleDeg=12.40' },
+      { id: 'ik-validity', ok: true, detail: '9 bones finite' },
+      { id: 'hit-areas-valid', ok: true, detail: 'centerHit=true' }
+    ]
+  }
+
+  const mock = createMockWebControlServer(page, {
+    assetPreviewHandler: async (route, { runId, relativePath }) => {
+      previewCalls.push({ runId, relativePath })
+      return jsonReply(route, 200, { ok: true, data: { ok: true, previewDataUrl: TINY_PNG_DATA_URL } })
+    },
+    jobHandler: async (route, { jobId }) => jsonReply(route, 200, {
+      ok: true,
+      data: {
+        jobId,
+        kind: 'creator.workflow',
+        status: 'succeeded',
+        progress: { phase: 'done', percent: 100 },
+        result: {
+          message: 'Rig 生成完成',
+          run: {
+            runId: 'run-web-rig-1',
+            workflowState: 'ready_for_review',
+            diagnostics: { progress: { rigQa: rigQaResult } }
+          }
+        }
+      }
+    })
+  })
+  await mock.install()
+
+  await page.route('**/api/v1/creator/characters/generate', async (route) => {
+    const body = JSON.parse(route.request().postData() || '{}')
+    generatePayloads.push(body)
+    return jsonReply(route, 202, { ok: true, data: { jobId: 'creator.character:web-rig-1' } })
+  })
+
+  await loginToWorkspace(page)
+
+  await expect(page.getByTestId('web-creation-mode-selector')).toBeVisible()
+  await expect(page.getByTestId('web-decompose-backend-select')).toHaveCount(0)
+
+  await page.getByTestId('web-creation-mode-live2d-rig').click()
+  const backendSelect = page.getByTestId('web-decompose-backend-select')
+  await expect(backendSelect).toBeVisible()
+  await backendSelect.selectOption('fixture')
+
+  await page.getByLabel('宠物名称').fill('Mochi Rig')
+  await page.getByLabel('形象与风格描述').fill('软萌蓝猫 Live2D')
+  await page.getByRole('button', { name: '提交 Backend 全流程生成' }).click()
+
+  await expect.poll(() => generatePayloads.length).toBe(1)
+  expect(generatePayloads[0]).toMatchObject({
+    characterName: 'Mochi Rig',
+    stylePrompt: '软萌蓝猫 Live2D',
+    creationMode: 'live2d-rig',
+    decomposeBackend: 'fixture'
+  })
+
+  const qaPanel = page.getByTestId('web-rig-qa-panel')
+  await expect(qaPanel).toBeVisible()
+  await expect(qaPanel).toContainText('live2d-open')
+  for (const gate of rigQaResult.gates) {
+    await expect(page.getByTestId(`web-rig-qa-gate-${gate.id}`)).toContainText('通过')
+  }
+  await expect(page.getByTestId('web-rig-qa-contact-sheet')).toHaveAttribute('src', TINY_PNG_DATA_URL)
+  expect(previewCalls).toContainEqual({ runId: 'run-web-rig-1', relativePath: 'qa/contact-sheet.png' })
+  expect(mock.pageErrors).toEqual([])
+})

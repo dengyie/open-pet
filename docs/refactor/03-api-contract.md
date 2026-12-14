@@ -2,7 +2,7 @@
 
 > 🔌 本篇是前后端并行开发的唯一依据。契约未定稿前不得开始写业务代码。当前 56 个 IPC 通道的去向已在本篇逐域定义。
 
-截至 2026-12-08，当前运行时注册基线为 **139 条已注册路由、154 条契约路由行**；§4 的未注册行会明确标为目标或 blocked。以 `npm run build:contracts && npm run check:api-contract` 的新鲜输出为准。
+截至 2026-12-15，当前运行时注册基线为 **144 条已注册路由、159 条契约路由行**；§4 的未注册行会明确标为目标或 blocked。以 `npm run build:contracts && npm run check:api-contract` 的新鲜输出为准。
 
 ## 1. 协议基础
 
@@ -161,8 +161,13 @@
 | POST | `/settings/cursor/import` | `SETTINGS_IMPORT_CURSOR` | Backend 仅发起无路径 Shell 命令；原生选择器和文件导入由 Shell 持有，结果使用固定 DTO 校验 |
 | POST | `/settings/preview-scale` | `SETTINGS_PREVIEW_SCALE` | 验证 0.5–1.5 缩放值后经 Shell 预览，不写入持久设置 |
 | GET | `/settings/schema` | 新增 | 返回版本化可写路径、可信路径、缩放边界和光标导入约束 |
+| GET | `/settings/live2d-core` | 新增 | 返回 Live2D Cubism Core 脱敏配置状态（`{ configured, fileName }`，不暴露本机绝对路径） |
+| POST | `/settings/live2d-core` | 新增 | 通过 Shell 原生选择器导入或清除 BYO Cubism Core 文件（`operation: "pick" \| "clear"`） |
+| PUT | `/settings/rig-worker/token` | 新增 | 将 See-Through GPU Worker Bearer token 持久化至 Shell SecretService |
+| DELETE | `/settings/rig-worker/token` | 新增 | 从 Shell SecretService 清除 See-Through GPU Worker Bearer token |
+| POST | `/settings/rig-worker/test` | 新增 | 经 Backend 探测远端/本地 See-Through GPU Worker `/health` 连通性与 VRAM 状态（不回传明文 token） |
 
-> 五条 Settings 路由均已注册。持久写入使用 PATCH + 版本号乐观锁，冲突返回 409 CONFLICT；预览不持久化，导入不接受客户端路径。
+> 十条 Settings 路由均已注册。持久写入使用 PATCH + 版本号乐观锁，冲突返回 409 CONFLICT；预览不持久化，导入与 Live2D Core 选择不接受客户端路径，GPU Worker token 仅托管于 Shell SecretService。
 
 ### 4.3 宠物(仅读 + 反向驱动)
 

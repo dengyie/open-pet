@@ -12,7 +12,7 @@ export function createSettingsCommands({ shell } = {}) {
 		try {
 			envelope = await shell.request(
 				{ type: "settings.command.request", operation, payload },
-				{ expectedType: "settings.command.result", expectedOperation: operation, timeoutMs: operation === "import-cursor" ? 180_000 : undefined },
+				{ expectedType: "settings.command.result", expectedOperation: operation, timeoutMs: operation === "import-cursor" || operation === "pick-cubism-core" ? 180_000 : undefined },
 			)
 		} catch (cause) {
 			if (cause instanceof ApiError) throw cause
@@ -36,5 +36,8 @@ export function createSettingsCommands({ shell } = {}) {
 	return {
 		previewScale: (scale) => request("preview-scale", { scale }),
 		importCursor: () => request("import-cursor", {}),
+		getLive2dCore: () => request("get-live2d-core", {}),
+		pickCubismCore: () => request("pick-cubism-core", {}),
+		clearCubismCore: () => request("clear-cubism-core", {}),
 	}
 }

@@ -15,6 +15,34 @@ type Candidate = Json & {
 type ActionReview = Json & { ok: boolean; candidates?: Candidate[]; failureCode?: string; warningCodes?: string[] }
 type GeneratedReference = { relativePath: string; sha256: string; previewDataUrl: string }
 
+type CreationMode = 'live2d-rig' | 'skeleton-spine' | 'video-sprite' | 'image-sprite'
+type DecomposeBackend = 'hybrid-quality' | 'see-through-http' | 'api-multiscale' | 'psd-import' | 'fixture'
+
+const CREATION_MODE_OPTIONS: ReadonlyArray<{ value: CreationMode; label: string }> = [
+  { value: 'live2d-rig', label: 'Live2D 绑定' },
+  { value: 'skeleton-spine', label: '骨架 / Spine' },
+  { value: 'video-sprite', label: '视频 / 精灵' },
+  { value: 'image-sprite', label: '纯图像精灵' }
+]
+
+const DECOMPOSE_BACKEND_OPTIONS: ReadonlyArray<{ value: DecomposeBackend; label: string }> = [
+  { value: 'hybrid-quality', label: 'hybrid-quality（See-through + 云端精修）' },
+  { value: 'see-through-http', label: 'see-through-http（本地 / Colab GPU Worker）' },
+  { value: 'api-multiscale', label: 'api-multiscale（云端 VLM 多尺度）' },
+  { value: 'psd-import', label: 'psd-import（PSD / 分层图导入）' },
+  { value: 'fixture', label: 'fixture（离线测试模板）' }
+]
+
+const RIG_QA_CANONICAL_GATES = [
+  'schema-valid',
+  'mesh-integrity',
+  'alpha-coverage',
+  'motion-distinctness',
+  'physics-stability',
+  'ik-validity',
+  'hit-areas-valid'
+] as const
+
 const api = createWebApi()
 
 function isUnauthorizedError(reason: unknown): boolean {
@@ -267,6 +295,85 @@ function CreatorPackagePreview({
   </section>
 }
 
+function WebRigQaPanel({
+  runId,
+  rigQa,
+  onUnauthorized
+}: {
+  runId: string
+  rigQa: Json
+  onUnauthorized?: (reason: unknown) => void
+}) {
+  const [contactSheetUrl, setContactSheetUrl] = useState('')
+  const [previewError, setPreviewError] = useState('')
+  const contactSheetPath = String(rigQa.contactSheetRelativePath || rigQa.contactSheetPath || 'qa/contact-sheet.png').trim()
+
+  useEffect(() => {
+    let canceled = false
+    setContactSheetUrl('')
+    setPreviewError('')
+    if (!runId || !contactSheetPath) return undefined
+    void api.assetPreview(runId, contactSheetPath).then((res) => {
+      if (canceled) return
+      if (res?.ok !== false && typeof res?.previewDataUrl === 'string') setContactSheetUrl(res.previewDataUrl)
+      else setPreviewError(res?.message || '3×2 QA Contact Sheet 暂不可预览')
+    }).catch((reason) => {
+      if (canceled) return
+      if (isUnauthorizedError(reason)) {
+        onUnauthorized?.(reason)
+        return
+      }
+      setPreviewError(reason instanceof Error ? reason.message : '3×2 QA Contact Sheet 加载失败')
+    })
+    return () => { canceled = true }
+  }, [runId, contactSheetPath])
+
+  const rawGates = Array.isArray(rigQa.gates) ? rigQa.gates as Json[] : []
+  const byId = new Map<string, Json>()
+  for (const gate of rawGates) {
+    if (gate && typeof gate.id === 'string' && gate.id) byId.set(gate.id, gate)
+  }
+  const gates: Json[] = []
+  for (const id of RIG_QA_CANONICAL_GATES) {
+    gates.push(byId.get(id) || { id, ok: undefined, detail: '' })
+    byId.delete(id)
+  }
+  for (const extra of byId.values()) gates.push(extra)
+  const passedCount = gates.filter((gate) => (gate.ok ?? gate.passed) === true).length
+  const overallOk = typeof rigQa.ok === 'boolean'
+    ? rigQa.ok
+    : gates.every((gate) => (gate.ok ?? gate.passed) === true)
+
+  return <section className="panel rig-qa-panel" data-testid="web-rig-qa-panel">
+    <div className="panel-heading">
+      <div>
+        <span className="step-number">QA</span>
+        <h2>Rig QA 质量门审查</h2>
+        <p>{passedCount}/{gates.length} 项自动门禁通过 · renderMode: {rigQa.renderMode || '-'} · rigType: {rigQa.rigType || '-'}</p>
+      </div>
+      <span className={`tag ${overallOk ? '' : 'tag-error'}`}>{overallOk ? 'QA 通过' : 'QA 未通过'}</span>
+    </div>
+    <div className="rig-qa-gate-grid">
+      {gates.map((gate) => {
+        const passed = gate.ok ?? gate.passed
+        const label = passed === true ? '通过' : passed === false ? '失败' : '待检'
+        return <article className={`rig-qa-gate-card ${passed === true ? 'ok' : passed === false ? 'error' : ''}`.trim()} key={gate.id} data-testid={`web-rig-qa-gate-${gate.id}`}>
+          <div className="run-heading">
+            <code>{gate.id}</code>
+            <span className={`tag ${passed === true ? '' : passed === false ? 'tag-error' : 'tag-warning'}`}>{label}</span>
+          </div>
+          {gate.detail ? <span className="muted">{gate.detail}</span> : null}
+        </article>
+      })}
+    </div>
+    {contactSheetPath ? <div className="rig-qa-sheet-box">
+      <div className="run-heading"><strong>3×2 QA Contact Sheet</strong><code>{contactSheetPath}</code></div>
+      {contactSheetUrl ? <img className="generated-preview" data-testid="web-rig-qa-contact-sheet" src={contactSheetUrl} alt="3x2 Rig QA Contact Sheet" />
+        : <div className="package-preview-placeholder">{previewError || '正在加载 3×2 QA Contact Sheet…'}</div>}
+    </div> : null}
+  </section>
+}
+
 function App() {
   const [loggedIn, setLoggedIn] = useState(api.hasToken())
   const [loginNotice, setLoginNotice] = useState('')
@@ -276,6 +383,8 @@ function App() {
   const [refreshError, setRefreshError] = useState('')
   const [name, setName] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [creationMode, setCreationMode] = useState<CreationMode>('video-sprite')
+  const [decomposeBackend, setDecomposeBackend] = useState<DecomposeBackend>('hybrid-quality')
   const [file, setFile] = useState<File | null>(null)
   const [candidateCount, setCandidateCount] = useState(3)
   const [job, setJob] = useState<Job | null>(null)
@@ -303,6 +412,8 @@ function App() {
     if (clearForm) {
       setName('')
       setPrompt('')
+      setCreationMode('video-sprite')
+      setDecomposeBackend('hybrid-quality')
       setFile(null)
     }
     setJob(null)
@@ -492,6 +603,9 @@ function App() {
   const diagnostics = currentRun?.diagnostics || diagnosticsFallback
   const qualityFirst = currentRun?.qualityFirst || diagnostics?.progress?.qualityFirst || null
   const backendOwnedRun = currentRun?.creatorExecution === 'backend'
+  const rigQa = currentRun?.rigQa || diagnostics?.progress?.rigQa || currentRun?.progress?.rigQa || null
+  const isRigCreationMode = creationMode === 'live2d-rig' || creationMode === 'skeleton-spine'
+  const isFixtureRigMode = isRigCreationMode && decomposeBackend === 'fixture'
   const identityReview = qualityFirst?.identityReview || null
   const candidates = (identityReview?.candidates || []) as Candidate[]
   const progress = useMemo(() => Math.max(0, Math.min(100, Number(job?.progress?.percent || 0))), [job?.progress?.percent])
@@ -576,22 +690,24 @@ function App() {
       setMessage('Backend 当前离线，请确认连接后点击“刷新状态”。')
       return
     }
-    if (!name.trim() || !prompt.trim() || (!file && !imageReference)) {
+    if (!name.trim() || !prompt.trim() || (!file && !imageReference && !isFixtureRigMode)) {
       setMessage('完整生成需要宠物名称、形象描述和参考图，或先生成 Backend 图片预览。')
       return
     }
-    if (!imageReference && (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 1_100_000)) {
+    if (!imageReference && file && (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 1_100_000)) {
       throw new Error('参考图必须是 PNG、JPEG 或 WebP，且不能超过 1.1 MB。')
     }
-    const referenceImage = imageReference
+    const referenceImage = imageReference || !file
       ? undefined
-      : { fileName: file!.name, mimeType: file!.type, dataBase64: await readFileBase64(file!) }
+      : { fileName: file.name, mimeType: file.type, dataBase64: await readFileBase64(file) }
     schedule(api.generate({
       backend: 'web',
       runId: `web-${Date.now()}`,
       characterName: name.trim(),
       stylePrompt: prompt.trim(),
-      ...(imageReference ? { generatedImage: imageReference } : { referenceImage })
+      ...(creationMode !== 'video-sprite' ? { creationMode } : {}),
+      ...(isRigCreationMode ? { decomposeBackend } : {}),
+      ...(imageReference ? { generatedImage: imageReference } : referenceImage ? { referenceImage } : {})
     }), 'Backend 全流程生成任务已提交。')
   }
 
@@ -644,6 +760,26 @@ function App() {
     <section className="workspace-grid">
       <article className="panel create-panel">
         <div className="panel-heading"><div><span className="step-number">01</span><h2>定义新形象</h2><p>上传已有图片，或先生成候选参考图。</p></div><span className="tag">quality-first</span></div>
+        <div className="mode-field">
+          <span className="field-caption">生成模式</span>
+          <div className="segmented" role="group" aria-label="生成模式" data-testid="web-creation-mode-selector">
+            {CREATION_MODE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className={creationMode === option.value ? 'active' : ''}
+                aria-pressed={creationMode === option.value}
+                data-testid={`web-creation-mode-${option.value}`}
+                onClick={() => setCreationMode(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {isRigCreationMode ? <label>层分解后端<select data-testid="web-decompose-backend-select" value={decomposeBackend} onChange={(event) => setDecomposeBackend(event.target.value as DecomposeBackend)}>
+          {DECOMPOSE_BACKEND_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select></label> : null}
         <label>宠物名称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 Mango Fox" maxLength={100} /></label>
         <label>形象与风格描述<textarea value={prompt} onChange={(event) => { imageRequestVersion.current += 1; clearImageCandidateSession(); setPrompt(event.target.value); setImageCandidates([]); setSelectedImageCandidate('') }} placeholder="橘金色的小狐狸，明亮像素风，正面站立，透明背景" rows={4} maxLength={8000} /></label>
         <label>已有参考图（可选）<input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { imageRequestVersion.current += 1; clearImageCandidateSession(); setFile(event.target.files?.[0] || null); setImageCandidates([]); setSelectedImageCandidate('') }} /></label>
@@ -653,7 +789,7 @@ function App() {
         <label>候选数量<select value={candidateCount} onChange={(event) => setCandidateCount(Number(event.target.value))}><option value={1}>1 张</option><option value={2}>2 张</option><option value={3}>3 张</option></select></label>
         {!backendOnline ? <p className="warning-text package-note" role="status">{refreshing ? '正在检查 Backend 连接状态…' : 'Backend 当前离线，已禁用生成与提交操作。请确认连接后点击“刷新状态”或“重试”。'}</p> : null}
         <button className="secondary wide" disabled={!backendOnline || busy || Boolean(imageJob && ['queued', 'running'].includes(imageJob.status)) || !prompt.trim()} onClick={() => void generateImagePreview().catch((reason) => reportError(reason, '候选参考图生成失败'))}>生成候选参考图（Backend）</button>
-        <button className="primary wide" disabled={!backendOnline || busy || active || !name.trim() || !prompt.trim() || (!file && !imageReference)} onClick={() => void generate().catch((reason) => reportError(reason, '生成任务提交失败'))}>提交 Backend 全流程生成</button>
+        <button className="primary wide" disabled={!backendOnline || busy || active || !name.trim() || !prompt.trim() || (!file && !imageReference && !isFixtureRigMode)} onClick={() => void generate().catch((reason) => reportError(reason, '生成任务提交失败'))}>提交 Backend 全流程生成</button>
         <p className="footnote">身份候选确认、动作生成与 QA、最终 package 都由 Backend 执行；活动 Provider session 由桌面端维持，Shell 负责本机导入和激活。</p>
       </article>
 
@@ -689,6 +825,12 @@ function App() {
         </div> : null}
       </article>
     </section>
+
+    {currentRun?.runId && rigQa ? <WebRigQaPanel
+      runId={currentRun.runId}
+      rigQa={rigQa}
+      onUnauthorized={handleUnauthorizedError}
+    /> : null}
 
     {currentRun?.runId && (qualityFirst?.package || qualityFirst?.packageReview || (qualityFirst?.omittedActionIds || []).length) ? <CreatorPackagePreview
       run={currentRun}

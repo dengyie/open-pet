@@ -224,6 +224,7 @@ registerSettingsRoutes({
 	router,
 	store: runtimeSettingsStore,
 	commands: createSettingsCommands({ shell }),
+	secrets: runtime.secrets,
 	mutationCoordinator: settingsMutationCoordinator,
 	mutationAuthority: settingsMutationAuthority,
 	awaitHostApply: async ({ paths, version }) => {

@@ -3986,3 +3986,121 @@ test('creator workflow rejects unsafe run ids before reading outside the creator
   assert.deepEqual(assets.actions, [])
   assert.deepEqual(assets.actionAssets, [])
 })
+
+test('creator workflow supports offline live2d-rig fixture generation without cloud hatch/image gates and projects rigQa', async (t) => {
+  const pluginDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-rig-workflow-'))
+  t.after(() => fs.rmSync(pluginDataDir, { recursive: true, force: true }))
+  const commandCalls = []
+  const runId = 'rig-fixture-run-1'
+  const runDir = path.join(pluginDataDir, 'runs', runId)
+  const outputDir = path.join(runDir, 'output')
+  const qaDir = path.join(runDir, 'qa')
+  fs.mkdirSync(outputDir, { recursive: true })
+  fs.mkdirSync(qaDir, { recursive: true })
+  fs.writeFileSync(path.join(outputDir, 'pet.json'), JSON.stringify({ schemaVersion: 2, id: 'rig-cat', renderMode: 'live2d-open' }))
+  fs.writeFileSync(path.join(outputDir, 'rig.json'), JSON.stringify({ format: 'openpet-rig-v1', rigType: 'live2d-open' }))
+  fs.writeFileSync(path.join(qaDir, 'contact-sheet.png'), 'png')
+  fs.writeFileSync(path.join(outputDir, 'preview.png'), 'png')
+  const rigQaReport = {
+    ok: true,
+    creationMode: 'live2d-rig',
+    decomposeBackend: 'fixture',
+    renderMode: 'live2d-open',
+    rigType: 'live2d-open',
+    gates: [{ id: 'parts-present', ok: true, detail: '4 parts ok' }],
+    metrics: { partCount: 4 }
+  }
+  fs.writeFileSync(path.join(qaDir, 'report.json'), JSON.stringify(rigQaReport))
+  const runRecord = {
+    runId,
+    status: 'ready_for_review',
+    taskStatus: 'confirmed',
+    currentStep: 'review',
+    creationMode: 'live2d-rig',
+    decomposeBackend: 'fixture',
+    renderMode: 'live2d-open',
+    rigType: 'live2d-open',
+    artifacts: { outputDir }
+  }
+  fs.writeFileSync(path.join(runDir, 'run.json'), JSON.stringify(runRecord))
+
+  const service = createCreatorWorkflowService({
+    pluginService: {
+      listPlugins: () => ([{ id: 'openpet.creator-studio', enabled: true, runnable: true, commands: [{ id: 'draft-task' }] }]),
+      getPluginCreatorDataDir: () => pluginDataDir,
+      runCommand: async (_pluginId, commandId, payload) => {
+        commandCalls.push({ commandId, payload })
+        if (commandId === 'draft-task') {
+          assert.equal(payload.creationMode, 'live2d-rig')
+          assert.equal(payload.decomposeBackend, 'fixture')
+          assert.equal(payload.generationTask.creationMode, 'live2d-rig')
+          assert.equal(payload.generationTask.decomposeBackend, 'fixture')
+          return { ok: true, result: { run: { runId, status: 'draft', taskStatus: 'ready_for_confirmation' } } }
+        }
+        if (commandId === 'confirm-task') {
+          return { ok: true, result: { run: { runId, status: 'confirmed', taskStatus: 'confirmed' } } }
+        }
+        if (commandId === 'run-step') {
+          return { ok: true, result: { run: runRecord } }
+        }
+        if (commandId === 'approve-run') {
+          return { ok: true, result: { run: { ...runRecord, status: 'approved' } } }
+        }
+        if (commandId === 'import-approved-pet') {
+          return {
+            ok: true,
+            result: {
+              run: { ...runRecord, status: 'imported', importedPackId: 'rig-cat' },
+              imported: { pack: { id: 'rig-cat', renderMode: 'live2d-open' } },
+              activated: { activePackId: 'rig-cat' }
+            }
+          }
+        }
+        throw new Error(`unexpected command: ${commandId}`)
+      }
+    },
+    imageGenerationModelService: {
+      checkHealth: async () => { throw new Error('cloud image provider must not block fixture rig workflow') },
+      getConfig: () => ({ provider: 'openai-compatible', model: 'gpt-image-2' })
+    },
+    hatchPetAgentService: {
+      getStatus: () => ({ ready: false, code: 'hatch_pet_offline', message: 'offline' }),
+      checkCapability: async () => ({ ok: false, code: 'hatch_pet_offline', message: 'offline' })
+    },
+    petPackService: {
+      inspectPackSource: async () => ({ valid: true }),
+      importPack: async () => ({ pack: { id: 'rig-cat' } })
+    },
+    actionService: {
+      getConfig: () => ({ defaultAction: 'idle', clickAction: 'idle', actions: [] }),
+      acceptTriggerProposalItem: () => ({})
+    },
+    creatorReferenceService: {
+      getReference: () => null,
+      bindReference: async () => ({ replaced: false, reference: null }),
+      copyReferenceIntoRun: () => { throw new Error('must not copy reference when none bound') }
+    }
+  })
+
+  const generated = await service.generateNewCharacter({
+    characterName: 'Rig Cat',
+    creationMode: 'live2d-rig',
+    decomposeBackend: 'fixture'
+  })
+  assert.equal(generated.state, 'review-required')
+  assert.equal(generated.code, 'human_review_required')
+  assert.deepEqual(commandCalls.map((entry) => entry.commandId), ['draft-task', 'confirm-task', 'run-step'])
+
+  const progress = __testInternals.createWorkflowProgressView({ run: runRecord, pluginDataDir })
+  assert.equal(progress.rigQa.ok, true)
+  assert.equal(progress.rigQa.creationMode, 'live2d-rig')
+  assert.equal(progress.rigQa.renderMode, 'live2d-open')
+  assert.equal(progress.rigQa.contactSheetRelativePath, `runs/${runId}/qa/contact-sheet.png`)
+  assert.equal(progress.rigQa.previewRelativePath, `runs/${runId}/output/preview.png`)
+  assert.equal(JSON.stringify(progress).includes(pluginDataDir), false)
+
+  const imported = await service.importAvailableActions({ runId, activate: true })
+  assert.equal(imported.state, 'completed')
+  assert.equal(imported.run.importedPackId, 'rig-cat')
+  assert.equal(imported.run.activatedPackId, 'rig-cat')
+})

@@ -12,6 +12,8 @@ const STANDARD_LIVE2D_PARAMETERS = [
   { id: 'ParamBrowRY', label: 'Right Brow Y', min: -1, default: 0, max: 1 },
   { id: 'ParamMouthOpenY', label: 'Mouth Open', min: 0, default: 0, max: 1 },
   { id: 'ParamMouthForm', label: 'Mouth Smile', min: -1, default: 0, max: 1 },
+  { id: 'ParamHairFront', label: 'Front Hair Sway', min: -1, default: 0, max: 1 },
+  { id: 'ParamHairBack', label: 'Back Hair Sway', min: -1, default: 0, max: 1 },
   { id: 'ParamBodyAngleX', label: 'Body Turn', min: -10, default: 0, max: 10 },
   { id: 'ParamBreath', label: 'Breath', min: 0, default: 0, max: 1 }
 ]
@@ -107,26 +109,190 @@ const resolveDefaultLandmarks = (canvasWidth, canvasHeight, landmarks = {}) => (
   pelvis: landmarks.pelvis || { x: canvasWidth * 0.5, y: canvasHeight * 0.72 }
 })
 
-const buildDeformersForRole = (role) => {
+const WARP_GRID_ROLES = new Set(['face', 'front_hair', 'back_hair', 'body'])
+
+const createWarpGrid = ({ cols = 3, rows = 3, bounds, dxFn = () => 0, dyFn = () => 0 }) => {
+  const deltas = []
+  for (let r = 0; r <= rows; r += 1) {
+    const v = r / rows
+    for (let c = 0; c <= cols; c += 1) {
+      const u = c / cols
+      deltas.push(Number(dxFn(u, v).toFixed(3)), Number(dyFn(u, v).toFixed(3)))
+    }
+  }
+  return {
+    cols,
+    rows,
+    bounds: {
+      x: Number(bounds.x),
+      y: Number(bounds.y),
+      width: Math.max(1, Number(bounds.width)),
+      height: Math.max(1, Number(bounds.height))
+    },
+    deltas
+  }
+}
+
+const buildWarpGridForRoleParam = (role, paramId, sign, bounds) => {
+  if (!bounds || !WARP_GRID_ROLES.has(role)) return undefined
+  if (sign === 0) {
+    return createWarpGrid({ cols: 3, rows: 3, bounds })
+  }
+  if (role === 'face') {
+    if (paramId === 'ParamAngleX') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (u, v) => sign * ((u - 0.5) * -4 + Math.sin(v * Math.PI) * 3.5),
+        dyFn: (u) => sign * (u - 0.5) * 2.5
+      })
+    }
+    if (paramId === 'ParamAngleY') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (u, v) => sign * (u - 0.5) * (v - 0.5) * 3,
+        dyFn: (_u, v) => sign * (-4 + (1 - v) * 2.5)
+      })
+    }
+  }
+  if (role === 'front_hair') {
+    if (paramId === 'ParamAngleX') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (_u, v) => sign * (2 + v * 5),
+        dyFn: (u) => sign * (u - 0.5) * 2
+      })
+    }
+    if (paramId === 'ParamAngleY') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (u, v) => sign * (u - 0.5) * v * 2.5,
+        dyFn: (_u, v) => sign * (-3 - v * 2)
+      })
+    }
+    if (paramId === 'ParamHairFront') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (_u, v) => sign * v * v * 11,
+        dyFn: (_u, v) => -Math.abs(sign) * v * 1.5
+      })
+    }
+  }
+  if (role === 'back_hair') {
+    if (paramId === 'ParamAngleX') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (_u, v) => sign * (-1.5 - v * 4.5),
+        dyFn: (u, v) => sign * (u - 0.5) * v * 2
+      })
+    }
+    if (paramId === 'ParamAngleY') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (u, v) => sign * (u - 0.5) * v * -3,
+        dyFn: (_u, v) => sign * (2 + v * 4)
+      })
+    }
+    if (paramId === 'ParamHairBack') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (_u, v) => sign * v * v * 14,
+        dyFn: (_u, v) => -Math.abs(sign) * v * 2
+      })
+    }
+  }
+  if (role === 'body') {
+    if (paramId === 'ParamAngleX') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (_u, v) => sign * (1 - v) * 4.5,
+        dyFn: (u, v) => sign * (u - 0.5) * (1 - v) * 1.5
+      })
+    }
+    if (paramId === 'ParamAngleY') {
+      return createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (u, v) => sign * (u - 0.5) * (1 - v) * 2,
+        dyFn: (_u, v) => sign * (1 - v) * -3.5
+      })
+    }
+  }
+  return undefined
+}
+
+const buildDeformersForRole = (role, bounds = null) => {
   const parallax = DEPTH_PARALLAX_BY_ROLE[role] ?? 0.5
+  const angleXWarpNeg = buildWarpGridForRoleParam(role, 'ParamAngleX', -1, bounds)
+  const angleXWarpZero = buildWarpGridForRoleParam(role, 'ParamAngleX', 0, bounds)
+  const angleXWarpPos = buildWarpGridForRoleParam(role, 'ParamAngleX', 1, bounds)
+  const angleYWarpNeg = buildWarpGridForRoleParam(role, 'ParamAngleY', -1, bounds)
+  const angleYWarpZero = buildWarpGridForRoleParam(role, 'ParamAngleY', 0, bounds)
+  const angleYWarpPos = buildWarpGridForRoleParam(role, 'ParamAngleY', 1, bounds)
+
   const deformers = [
     {
       parameterId: 'ParamAngleX',
       points: [
-        { value: -30, offsetX: -14 * parallax, rotation: -3 * parallax },
-        { value: 0, offsetX: 0, rotation: 0 },
-        { value: 30, offsetX: 14 * parallax, rotation: 3 * parallax }
+        { value: -30, offsetX: -14 * parallax, rotation: -3 * parallax, ...(angleXWarpNeg ? { warpGrid: angleXWarpNeg } : {}) },
+        { value: 0, offsetX: 0, rotation: 0, ...(angleXWarpZero ? { warpGrid: angleXWarpZero } : {}) },
+        { value: 30, offsetX: 14 * parallax, rotation: 3 * parallax, ...(angleXWarpPos ? { warpGrid: angleXWarpPos } : {}) }
       ]
     },
     {
       parameterId: 'ParamAngleY',
       points: [
-        { value: -25, offsetY: 10 * parallax },
-        { value: 0, offsetY: 0 },
-        { value: 25, offsetY: -10 * parallax }
+        { value: -25, offsetY: 10 * parallax, ...(angleYWarpNeg ? { warpGrid: angleYWarpNeg } : {}) },
+        { value: 0, offsetY: 0, ...(angleYWarpZero ? { warpGrid: angleYWarpZero } : {}) },
+        { value: 25, offsetY: -10 * parallax, ...(angleYWarpPos ? { warpGrid: angleYWarpPos } : {}) }
       ]
     }
   ]
+
+  if (role === 'front_hair') {
+    const hairFrontNeg = buildWarpGridForRoleParam(role, 'ParamHairFront', -1, bounds)
+    const hairFrontZero = buildWarpGridForRoleParam(role, 'ParamHairFront', 0, bounds)
+    const hairFrontPos = buildWarpGridForRoleParam(role, 'ParamHairFront', 1, bounds)
+    deformers.push({
+      parameterId: 'ParamHairFront',
+      points: [
+        { value: -1, offsetX: -4, rotation: -3, ...(hairFrontNeg ? { warpGrid: hairFrontNeg } : {}) },
+        { value: 0, offsetX: 0, rotation: 0, ...(hairFrontZero ? { warpGrid: hairFrontZero } : {}) },
+        { value: 1, offsetX: 4, rotation: 3, ...(hairFrontPos ? { warpGrid: hairFrontPos } : {}) }
+      ]
+    })
+  }
+  if (role === 'back_hair') {
+    const hairBackNeg = buildWarpGridForRoleParam(role, 'ParamHairBack', -1, bounds)
+    const hairBackZero = buildWarpGridForRoleParam(role, 'ParamHairBack', 0, bounds)
+    const hairBackPos = buildWarpGridForRoleParam(role, 'ParamHairBack', 1, bounds)
+    deformers.push({
+      parameterId: 'ParamHairBack',
+      points: [
+        { value: -1, offsetX: -6, rotation: -4, ...(hairBackNeg ? { warpGrid: hairBackNeg } : {}) },
+        { value: 0, offsetX: 0, rotation: 0, ...(hairBackZero ? { warpGrid: hairBackZero } : {}) },
+        { value: 1, offsetX: 6, rotation: 4, ...(hairBackPos ? { warpGrid: hairBackPos } : {}) }
+      ]
+    })
+  }
 
   if (['head', 'face', 'front_hair', 'back_hair', 'ear_l', 'ear_r', 'eye_l', 'eye_r', 'pupil_l', 'pupil_r', 'brow_l', 'brow_r', 'mouth'].includes(role)) {
     deformers.push({
@@ -177,20 +343,26 @@ const buildDeformersForRole = (role) => {
     )
   }
   if (role === 'mouth') {
+    // 5-vowel morph points (closed / I / U / E / O / A shapes) across ParamMouthOpenY & ParamMouthForm
     deformers.push(
       {
         parameterId: 'ParamMouthOpenY',
         points: [
-          { value: 0, scaleY: 0.72 },
-          { value: 1, scaleY: 1.85, offsetY: 3 }
+          { value: 0, scaleX: 1, scaleY: 0.55, offsetY: 0 },
+          { value: 0.25, scaleX: 0.96, scaleY: 0.88, offsetY: 0.5 },
+          { value: 0.5, scaleX: 0.92, scaleY: 1.22, offsetY: 1.2 },
+          { value: 0.75, scaleX: 1.04, scaleY: 1.56, offsetY: 2.1 },
+          { value: 1, scaleX: 1.08, scaleY: 1.9, offsetY: 3 }
         ]
       },
       {
         parameterId: 'ParamMouthForm',
         points: [
-          { value: -1, scaleX: 0.85, offsetY: 2 },
-          { value: 0, scaleX: 1, offsetY: 0 },
-          { value: 1, scaleX: 1.15, offsetY: -2 }
+          { value: -1, scaleX: 0.72, scaleY: 1.15, offsetY: 2 },
+          { value: -0.5, scaleX: 0.86, scaleY: 1.06, offsetY: 1 },
+          { value: 0, scaleX: 1, scaleY: 1, offsetY: 0 },
+          { value: 0.5, scaleX: 1.12, scaleY: 0.96, offsetY: -1 },
+          { value: 1, scaleX: 1.24, scaleY: 0.9, offsetY: -2 }
         ]
       }
     )
@@ -207,6 +379,56 @@ const buildDeformersForRole = (role) => {
   return deformers
 }
 
+const resolveEyeMaskByRole = (layers = []) => {
+  const masks = {}
+  layers.forEach((layer, index) => {
+    const id = layer.id || `layer_${index}`
+    const role = layer.role || classifyLayerRole(layer.id || layer.name)
+    if (role === 'eye_l' && !masks.eye_l) masks.eye_l = id
+    if (role === 'eye_r' && !masks.eye_r) masks.eye_r = id
+  })
+  return masks
+}
+
+const resolveClippingMaskForRole = (role, eyeMasks) => {
+  if (role === 'pupil_l' && eyeMasks.eye_l) return [eyeMasks.eye_l]
+  if (role === 'pupil_r' && eyeMasks.eye_r) return [eyeMasks.eye_r]
+  return undefined
+}
+
+const PHYSICS_CHAIN_CONFIG_BY_ROLE = {
+  front_hair: { id: 'hair_front', segments: 3, stiffness: 28, damping: 0.32, maxAngleDeg: 22, gravity: 1, windScale: 0.65, inputParams: [{ id: 'ParamAngleX', weight: 0.4 }, { id: 'ParamAngleZ', weight: 0.7 }, { id: 'ParamHairFront', weight: 0.8 }] },
+  back_hair: { id: 'hair_back', segments: 4, stiffness: 18, damping: 0.3, maxAngleDeg: 24, gravity: 1.1, windScale: 0.85, inputParams: [{ id: 'ParamAngleX', weight: 0.55 }, { id: 'ParamAngleZ', weight: 0.7 }, { id: 'ParamHairBack', weight: 0.8 }] },
+  ear_l: { id: 'ear_l', segments: 2, stiffness: 26, damping: 0.35, maxAngleDeg: 18, gravity: 0.8, windScale: 0.35, inputParams: [{ id: 'ParamAngleX', weight: 0.35 }, { id: 'ParamAngleZ', weight: 0.65 }] },
+  ear_r: { id: 'ear_r', segments: 2, stiffness: 26, damping: 0.35, maxAngleDeg: 18, gravity: 0.8, windScale: 0.35, inputParams: [{ id: 'ParamAngleX', weight: 0.35 }, { id: 'ParamAngleZ', weight: 0.65 }] },
+  tail: { id: 'tail', segments: 3, stiffness: 20, damping: 0.3, maxAngleDeg: 28, gravity: 1, windScale: 0.7, inputParams: [{ id: 'ParamAngleX', weight: 0.4 }, { id: 'ParamBodyAngleX', weight: 0.6 }] }
+}
+
+const buildPhysicsChainsForParts = (parts, roleById = new Map(), { skipRoles = new Set() } = {}) => {
+  const physics = []
+  const seenChainIds = new Set()
+  for (const part of parts) {
+    const role = roleById.get(part.id) || classifyLayerRole(part.id)
+    if (skipRoles.has(role)) continue
+    const cfg = PHYSICS_CHAIN_CONFIG_BY_ROLE[role]
+    if (!cfg) continue
+    const chainId = seenChainIds.has(cfg.id) ? `${cfg.id}_${part.id}` : cfg.id
+    seenChainIds.add(chainId)
+    physics.push({
+      id: chainId,
+      partId: part.id,
+      inputParams: cfg.inputParams,
+      segments: cfg.segments,
+      windScale: cfg.windScale,
+      stiffness: cfg.stiffness,
+      damping: cfg.damping,
+      maxAngleDeg: cfg.maxAngleDeg,
+      gravity: cfg.gravity
+    })
+  }
+  return physics
+}
+
 const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512, height: 512 } } = {}) => {
   if (!Array.isArray(layers) || !layers.length) {
     throw new Error('buildLive2DOpenRig requires at least one semantic layer')
@@ -221,8 +443,12 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     { id: 'head', parentId: 'torso', x: lm.headCenter.x - lm.torsoCenter.x, y: lm.headCenter.y - lm.torsoCenter.y, rotation: 0, scaleX: 1, scaleY: 1, length: 60 }
   ]
 
+  const eyeMasks = resolveEyeMaskByRole(layers)
+  const roleById = new Map()
   const parts = layers.map((layer, index) => {
+    const id = layer.id || `layer_${index}`
     const role = layer.role || classifyLayerRole(layer.id || layer.name)
+    roleById.set(id, role)
     const lx = Number(layer.x ?? 0)
     const ly = Number(layer.y ?? 0)
     const lw = Math.max(4, Number(layer.width ?? width))
@@ -232,14 +458,16 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     const parentBoneId = ['back_hair', 'front_hair', 'head', 'face', 'ear_l', 'ear_r', 'eye_l', 'eye_r', 'pupil_l', 'pupil_r', 'brow_l', 'brow_r', 'mouth'].includes(role)
       ? 'head'
       : 'torso'
+    const clippingMask = resolveClippingMaskForRole(role, eyeMasks)
 
     return {
-      id: layer.id || `layer_${index}`,
-      slot: layer.id || `layer_${index}`,
+      id,
+      slot: id,
       image: layer.image,
       zIndex: Number(layer.zIndex ?? index),
       opacity: layer.opacity ?? 1,
       visible: layer.visible !== false,
+      ...(clippingMask ? { clippingMask } : {}),
       parentBoneId,
       x: lx + lw / 2,
       y: ly + lh / 2,
@@ -256,28 +484,11 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
         rows,
         boneWeightsFn: () => [{ boneId: parentBoneId, weight: 1 }]
       }),
-      deformers: buildDeformersForRole(role)
+      deformers: buildDeformersForRole(role, { x: lx, y: ly, width: lw, height: lh })
     }
   })
 
-  const physics = []
-  for (const part of parts) {
-    const role = classifyLayerRole(part.id)
-    if (['front_hair', 'back_hair', 'ear_l', 'ear_r', 'tail'].includes(role)) {
-      physics.push({
-        id: `physics_${part.id}`,
-        partId: part.id,
-        inputParams: [
-          { id: 'ParamAngleX', weight: role === 'back_hair' ? 0.55 : 0.4 },
-          { id: 'ParamAngleZ', weight: 0.7 }
-        ],
-        stiffness: role === 'front_hair' ? 28 : 20,
-        damping: 0.32,
-        maxAngleDeg: 22,
-        gravity: 1
-      })
-    }
-  }
+  const physics = buildPhysicsChainsForParts(parts, roleById)
 
   const expressions = {
     normal: { parameters: { ParamMouthForm: 0.15, ParamBrowLY: 0, ParamBrowRY: 0 } },
@@ -292,13 +503,31 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     idle: {
       durationMs: 3200,
       loop: true,
+      fadeInMs: 220,
+      fadeOutMs: 220,
+      interpolation: 'ease-in-out',
       parameters: {
         ParamBodyAngleX: [{ timeMs: 0, value: -2 }, { timeMs: 1600, value: 2 }, { timeMs: 3200, value: -2 }]
+      }
+    },
+    speaking: {
+      durationMs: 1200,
+      loop: true,
+      fadeInMs: 120,
+      fadeOutMs: 160,
+      interpolation: 'ease-in-out',
+      parameters: {
+        ParamMouthOpenY: [{ timeMs: 0, value: 0.15 }, { timeMs: 300, value: 0.85 }, { timeMs: 600, value: 0.35 }, { timeMs: 900, value: 0.95 }, { timeMs: 1200, value: 0.15 }],
+        ParamMouthForm: [{ timeMs: 0, value: 0.1 }, { timeMs: 400, value: 0.5 }, { timeMs: 800, value: -0.4 }, { timeMs: 1200, value: 0.1 }],
+        ParamAngleY: [{ timeMs: 0, value: 0 }, { timeMs: 600, value: 4 }, { timeMs: 1200, value: 0 }]
       }
     },
     thinking: {
       durationMs: 2200,
       loop: true,
+      fadeInMs: 200,
+      fadeOutMs: 200,
+      interpolation: 'ease-in-out',
       parameters: {
         ParamAngleZ: [{ timeMs: 0, value: 8 }, { timeMs: 1100, value: 12 }, { timeMs: 2200, value: 8 }],
         ParamEyeBallY: [{ timeMs: 0, value: 0.6 }, { timeMs: 2200, value: 0.6 }]
@@ -307,6 +536,9 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     working: {
       durationMs: 1400,
       loop: true,
+      fadeInMs: 180,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
       parameters: {
         ParamAngleY: [{ timeMs: 0, value: -6 }, { timeMs: 700, value: 2 }, { timeMs: 1400, value: -6 }]
       }
@@ -314,6 +546,9 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     waiting: {
       durationMs: 2600,
       loop: true,
+      fadeInMs: 220,
+      fadeOutMs: 220,
+      interpolation: 'ease-in-out',
       parameters: {
         ParamAngleX: [{ timeMs: 0, value: -10 }, { timeMs: 1300, value: 10 }, { timeMs: 2600, value: -10 }]
       }
@@ -321,14 +556,70 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     waving: {
       durationMs: 1200,
       loop: false,
+      fadeInMs: 140,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
       parameters: {
         ParamAngleZ: [{ timeMs: 0, value: 0 }, { timeMs: 300, value: -10 }, { timeMs: 700, value: 10 }, { timeMs: 1200, value: 0 }],
         ParamMouthForm: [{ timeMs: 0, value: 0.8 }, { timeMs: 1200, value: 0.8 }]
       }
     },
+    walking: {
+      durationMs: 900,
+      loop: true,
+      fadeInMs: 160,
+      fadeOutMs: 160,
+      interpolation: 'ease-in-out',
+      parameters: {
+        ParamBodyAngleX: [{ timeMs: 0, value: -4 }, { timeMs: 450, value: 4 }, { timeMs: 900, value: -4 }],
+        ParamAngleY: [{ timeMs: 0, value: 0 }, { timeMs: 225, value: 5 }, { timeMs: 450, value: 0 }, { timeMs: 675, value: 5 }, { timeMs: 900, value: 0 }],
+        ParamHairFront: [{ timeMs: 0, value: -0.35 }, { timeMs: 450, value: 0.35 }, { timeMs: 900, value: -0.35 }]
+      }
+    },
+    'running-right': {
+      durationMs: 640,
+      loop: true,
+      fadeInMs: 120,
+      fadeOutMs: 120,
+      interpolation: 'ease-in-out',
+      parameters: {
+        ParamBodyAngleX: [{ timeMs: 0, value: 8 }, { timeMs: 320, value: 10 }, { timeMs: 640, value: 8 }],
+        ParamAngleX: [{ timeMs: 0, value: 12 }, { timeMs: 320, value: 16 }, { timeMs: 640, value: 12 }],
+        ParamHairFront: [{ timeMs: 0, value: -0.6 }, { timeMs: 320, value: -0.8 }, { timeMs: 640, value: -0.6 }],
+        ParamHairBack: [{ timeMs: 0, value: -0.8 }, { timeMs: 320, value: -1 }, { timeMs: 640, value: -0.8 }]
+      }
+    },
+    'running-left': {
+      durationMs: 640,
+      loop: true,
+      fadeInMs: 120,
+      fadeOutMs: 120,
+      interpolation: 'ease-in-out',
+      parameters: {
+        ParamBodyAngleX: [{ timeMs: 0, value: -8 }, { timeMs: 320, value: -10 }, { timeMs: 640, value: -8 }],
+        ParamAngleX: [{ timeMs: 0, value: -12 }, { timeMs: 320, value: -16 }, { timeMs: 640, value: -12 }],
+        ParamHairFront: [{ timeMs: 0, value: 0.6 }, { timeMs: 320, value: 0.8 }, { timeMs: 640, value: 0.6 }],
+        ParamHairBack: [{ timeMs: 0, value: 0.8 }, { timeMs: 320, value: 1 }, { timeMs: 640, value: 0.8 }]
+      }
+    },
+    jumping: {
+      durationMs: 950,
+      loop: false,
+      fadeInMs: 100,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
+      parameters: {
+        ParamAngleY: [{ timeMs: 0, value: -8 }, { timeMs: 450, value: 16 }, { timeMs: 950, value: 0 }],
+        ParamMouthForm: [{ timeMs: 0, value: 0.5 }, { timeMs: 450, value: 1 }, { timeMs: 950, value: 0.2 }],
+        ParamHairBack: [{ timeMs: 0, value: 0 }, { timeMs: 450, value: 0.7 }, { timeMs: 950, value: 0 }]
+      }
+    },
     happy: {
       durationMs: 1200,
       loop: false,
+      fadeInMs: 160,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
       parameters: {
         ParamMouthForm: [{ timeMs: 0, value: 1 }, { timeMs: 1200, value: 0.9 }],
         ParamAngleY: [{ timeMs: 0, value: 8 }, { timeMs: 600, value: 14 }, { timeMs: 1200, value: 0 }]
@@ -337,6 +628,9 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     concerned: {
       durationMs: 1400,
       loop: false,
+      fadeInMs: 180,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
       parameters: {
         ParamAngleY: [{ timeMs: 0, value: -8 }, { timeMs: 1400, value: -8 }],
         ParamMouthForm: [{ timeMs: 0, value: -0.7 }, { timeMs: 1400, value: -0.7 }]
@@ -345,9 +639,24 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     failed: {
       durationMs: 1500,
       loop: false,
+      fadeInMs: 140,
+      fadeOutMs: 200,
+      interpolation: 'ease-in-out',
       parameters: {
         ParamAngleX: [{ timeMs: 0, value: -18 }, { timeMs: 500, value: 18 }, { timeMs: 1000, value: -12 }, { timeMs: 1500, value: 0 }],
         ParamMouthForm: [{ timeMs: 0, value: -0.9 }, { timeMs: 1500, value: -0.9 }]
+      }
+    },
+    success: {
+      durationMs: 1100,
+      loop: false,
+      fadeInMs: 140,
+      fadeOutMs: 200,
+      interpolation: 'ease-in-out',
+      parameters: {
+        ParamAngleY: [{ timeMs: 0, value: 0 }, { timeMs: 450, value: 14 }, { timeMs: 1100, value: 0 }],
+        ParamMouthForm: [{ timeMs: 0, value: 0.8 }, { timeMs: 550, value: 1 }, { timeMs: 1100, value: 0.8 }],
+        ParamMouthOpenY: [{ timeMs: 0, value: 0 }, { timeMs: 450, value: 0.5 }, { timeMs: 1100, value: 0 }]
       }
     }
   }
@@ -427,8 +736,13 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     tail_1: { x: lm.pelvis.x - 54, y: lm.pelvis.y - 24 }
   }
 
+  const eyeMasks = resolveEyeMaskByRole(layers)
+  const spineRoleById = new Map()
+  const deformerRoles = new Set(['eye_l', 'pupil_l', 'eye_r', 'pupil_r', 'mouth', 'face', 'front_hair', 'back_hair', 'body'])
   const parts = layers.map((layer, index) => {
+    const id = layer.id || `layer_${index}`
     const role = layer.role || classifyLayerRole(layer.id || layer.name)
+    spineRoleById.set(id, role)
     const lx = Number(layer.x ?? 0)
     const ly = Number(layer.y ?? 0)
     const lw = Math.max(4, Number(layer.width ?? width))
@@ -439,13 +753,15 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
 
     const cols = ['body', 'face', 'head', 'arm_l', 'arm_r', 'leg_l', 'leg_r', 'tail'].includes(role) ? 4 : 2
     const rows = cols
+    const clippingMask = resolveClippingMaskForRole(role, eyeMasks)
     return {
-      id: layer.id || `layer_${index}`,
-      slot: layer.id || `layer_${index}`,
+      id,
+      slot: id,
       image: layer.image,
       zIndex: Number(layer.zIndex ?? index),
       opacity: layer.opacity ?? 1,
       visible: layer.visible !== false,
+      ...(clippingMask ? { clippingMask } : {}),
       parentBoneId: bA,
       x: lx + lw / 2,
       y: ly + lh / 2,
@@ -467,8 +783,8 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
           return [{ boneId: bA, weight: wA / sum }, { boneId: bB, weight: wB / sum }]
         }
       }),
-      deformers: role === 'eye_l' || role === 'pupil_l' || role === 'eye_r' || role === 'pupil_r' || role === 'mouth'
-        ? buildDeformersForRole(role)
+      deformers: deformerRoles.has(role)
+        ? buildDeformersForRole(role, { x: lx, y: ly, width: lw, height: lh })
         : []
     }
   })
@@ -479,22 +795,43 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
   ]
 
   const physics = [
-    { id: 'tail_spring', boneId: 'tail_0', inputParams: [{ id: 'ParamAngleX', weight: 0.35 }], stiffness: 20, damping: 0.3, maxAngleDeg: 28, gravity: 1 }
+    { id: 'tail_spring', boneId: 'tail_0', inputParams: [{ id: 'ParamAngleX', weight: 0.35 }], segments: 3, windScale: 0.7, stiffness: 20, damping: 0.3, maxAngleDeg: 28, gravity: 1 },
+    ...buildPhysicsChainsForParts(parts, spineRoleById, { skipRoles: new Set(['tail']) })
   ]
 
   const animations = {
     idle: {
       durationMs: 2400,
       loop: true,
+      fadeInMs: 220,
+      fadeOutMs: 220,
+      interpolation: 'ease-in-out',
       bones: {
         pelvis: { translate: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 1200, x: 0, y: -4 }, { timeMs: 2400, x: 0, y: 0 }] },
         torso: { rotate: [{ timeMs: 0, angle: -2 }, { timeMs: 1200, angle: 2 }, { timeMs: 2400, angle: -2 }] },
         head: { rotate: [{ timeMs: 0, angle: 3 }, { timeMs: 1200, angle: -3 }, { timeMs: 2400, angle: 3 }] }
       }
     },
+    speaking: {
+      durationMs: 1200,
+      loop: true,
+      fadeInMs: 120,
+      fadeOutMs: 160,
+      interpolation: 'ease-in-out',
+      parameters: {
+        ParamMouthOpenY: [{ timeMs: 0, value: 0.15 }, { timeMs: 300, value: 0.85 }, { timeMs: 600, value: 0.35 }, { timeMs: 900, value: 0.95 }, { timeMs: 1200, value: 0.15 }],
+        ParamMouthForm: [{ timeMs: 0, value: 0.1 }, { timeMs: 400, value: 0.5 }, { timeMs: 800, value: -0.4 }, { timeMs: 1200, value: 0.1 }]
+      },
+      bones: {
+        head: { rotate: [{ timeMs: 0, angle: -2 }, { timeMs: 600, angle: 3 }, { timeMs: 1200, angle: -2 }] }
+      }
+    },
     walking: {
       durationMs: 900,
       loop: true,
+      fadeInMs: 160,
+      fadeOutMs: 160,
+      interpolation: 'ease-in-out',
       bones: {
         pelvis: { translate: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 225, x: 0, y: -7 }, { timeMs: 450, x: 0, y: 0 }, { timeMs: 675, x: 0, y: -7 }, { timeMs: 900, x: 0, y: 0 }] },
         thigh_l: { rotate: [{ timeMs: 0, angle: 24 }, { timeMs: 450, angle: -24 }, { timeMs: 900, angle: 24 }] },
@@ -506,6 +843,9 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     'running-right': {
       durationMs: 640,
       loop: true,
+      fadeInMs: 120,
+      fadeOutMs: 120,
+      interpolation: 'ease-in-out',
       bones: {
         torso: { rotate: [{ timeMs: 0, angle: 10 }, { timeMs: 320, angle: 14 }, { timeMs: 640, angle: 10 }] },
         thigh_l: { rotate: [{ timeMs: 0, angle: 38 }, { timeMs: 320, angle: -38 }, { timeMs: 640, angle: 38 }] },
@@ -515,6 +855,9 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     'running-left': {
       durationMs: 640,
       loop: true,
+      fadeInMs: 120,
+      fadeOutMs: 120,
+      interpolation: 'ease-in-out',
       bones: {
         torso: { rotate: [{ timeMs: 0, angle: -10 }, { timeMs: 320, angle: -14 }, { timeMs: 640, angle: -10 }] },
         thigh_l: { rotate: [{ timeMs: 0, angle: -38 }, { timeMs: 320, angle: 38 }, { timeMs: 640, angle: -38 }] },
@@ -524,6 +867,9 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     jumping: {
       durationMs: 950,
       loop: false,
+      fadeInMs: 100,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
       bones: {
         pelvis: { translate: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 180, x: 0, y: 14 }, { timeMs: 520, x: 0, y: -48 }, { timeMs: 950, x: 0, y: 0 }] },
         arm_l: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 520, angle: -55 }, { timeMs: 950, angle: 0 }] },
@@ -533,14 +879,48 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     waving: {
       durationMs: 1100,
       loop: false,
+      fadeInMs: 140,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
       bones: {
         arm_r: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 250, angle: -95 }, { timeMs: 550, angle: -70 }, { timeMs: 850, angle: -95 }, { timeMs: 1100, angle: 0 }] },
         head: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 550, angle: 8 }, { timeMs: 1100, angle: 0 }] }
       }
     },
+    happy: {
+      durationMs: 1100,
+      loop: false,
+      fadeInMs: 160,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
+      parameters: {
+        ParamMouthForm: [{ timeMs: 0, value: 0.9 }, { timeMs: 1100, value: 0.9 }],
+        ParamMouthOpenY: [{ timeMs: 0, value: 0.3 }, { timeMs: 550, value: 0.5 }, { timeMs: 1100, value: 0.2 }]
+      },
+      bones: {
+        pelvis: { translate: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 360, x: 0, y: -12 }, { timeMs: 1100, x: 0, y: 0 }] },
+        head: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 550, angle: 6 }, { timeMs: 1100, angle: 0 }] }
+      }
+    },
+    concerned: {
+      durationMs: 1300,
+      loop: false,
+      fadeInMs: 180,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
+      parameters: {
+        ParamMouthForm: [{ timeMs: 0, value: -0.7 }, { timeMs: 1300, value: -0.7 }]
+      },
+      bones: {
+        head: { rotate: [{ timeMs: 0, angle: -6 }, { timeMs: 650, angle: -10 }, { timeMs: 1300, angle: -6 }] }
+      }
+    },
     thinking: {
       durationMs: 1800,
       loop: true,
+      fadeInMs: 200,
+      fadeOutMs: 200,
+      interpolation: 'ease-in-out',
       bones: {
         head: { rotate: [{ timeMs: 0, angle: 10 }, { timeMs: 900, angle: 14 }, { timeMs: 1800, angle: 10 }] },
         arm_r: { rotate: [{ timeMs: 0, angle: -42 }, { timeMs: 1800, angle: -42 }] }
@@ -549,6 +929,9 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     working: {
       durationMs: 900,
       loop: true,
+      fadeInMs: 180,
+      fadeOutMs: 180,
+      interpolation: 'ease-in-out',
       bones: {
         torso: { rotate: [{ timeMs: 0, angle: 6 }, { timeMs: 450, angle: 10 }, { timeMs: 900, angle: 6 }] },
         forearm_l: { rotate: [{ timeMs: 0, angle: -18 }, { timeMs: 450, angle: 12 }, { timeMs: 900, angle: -18 }] },
@@ -558,6 +941,9 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     waiting: {
       durationMs: 2200,
       loop: true,
+      fadeInMs: 220,
+      fadeOutMs: 220,
+      interpolation: 'ease-in-out',
       bones: {
         head: { rotate: [{ timeMs: 0, angle: -8 }, { timeMs: 1100, angle: 8 }, { timeMs: 2200, angle: -8 }] }
       }
@@ -565,6 +951,9 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     failed: {
       durationMs: 1200,
       loop: false,
+      fadeInMs: 140,
+      fadeOutMs: 200,
+      interpolation: 'ease-in-out',
       bones: {
         torso: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 600, angle: -12 }, { timeMs: 1200, angle: 0 }] },
         head: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 400, angle: -15 }, { timeMs: 800, angle: 15 }, { timeMs: 1200, angle: 0 }] }
@@ -573,6 +962,9 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     success: {
       durationMs: 1000,
       loop: false,
+      fadeInMs: 140,
+      fadeOutMs: 200,
+      interpolation: 'ease-in-out',
       bones: {
         pelvis: { translate: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 400, x: 0, y: -18 }, { timeMs: 1000, x: 0, y: 0 }] },
         arm_l: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 500, angle: -80 }, { timeMs: 1000, angle: 0 }] },

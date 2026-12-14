@@ -125,6 +125,7 @@ const createCoreServices = ({
   })
   const actionService = createActionService({
     petPackService,
+    settingsService,
     saveLegacyAnimations: (config) => {
       if (forceOverlayRoot) {
         ensureMutableLegacyCatDir()

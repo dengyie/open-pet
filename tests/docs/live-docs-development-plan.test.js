@@ -74,11 +74,11 @@ test('migration docs distinguish registered routes from target and blocked rows'
   const repoState = read('docs/refactor/09-repo-state.md')
   const plan = read('docs/superpowers/plans/2026-10-04-openpet-development-plan.md')
 
-  assert.match(api, /139 条已注册路由.*154 条契约路由行/)
+  assert.match(api, /144 条已注册路由.*159 条契约路由行/)
   assert.match(api, /settings\/cursor\/import.*原生选择器和文件导入由 Shell 持有/)
   assert.match(api, /settings\/preview-scale.*验证 0.5–1.5 缩放值/)
   assert.match(api, /settings\/schema.*返回版本化可写路径/)
-  assert.match(api, /五条 Settings 路由均已注册/)
+  assert.match(api, /十条 Settings 路由均已注册/)
   assert.match(api, /Creator routes are registered in the runtime registry/)
   assert.match(repoState, /136 条已注册路由、149 条文档路由行/)
   assert.match(plan, /90 current IPC channels \(41 keep, 37 cutover, 12 blocked\), 136 registered REST routes, 149 documented route rows/)

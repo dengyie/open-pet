@@ -82,7 +82,19 @@ const createImportAvailableActions = dependencies => {
         omittedActionIds,
         importNotes: '缺少真实 idle，尚未导入；已生成素材保留供审查和恢复。'
       })
-      if (!availableActionIds.includes('idle')) return idleRequiredResult()
+      const outputDirExisting = normalizeText(run?.artifacts?.outputDir)
+      const creationMode = normalizeText(run?.creationMode || run?.generationTask?.creationMode)
+      const isRigRun = creationMode === 'live2d-rig' || creationMode === 'skeleton-spine'
+      const hasExistingRigOutput = Boolean(
+        isRigRun &&
+        outputDirExisting &&
+        isPathInsideDirectory({ rootPath: runDir, targetPath: outputDirExisting, requireExisting: true }) &&
+        fs.existsSync(outputDirExisting) &&
+        fs.existsSync(path.join(outputDirExisting, 'pet.json')) &&
+        fs.existsSync(path.join(outputDirExisting, 'rig.json')) &&
+        ['ready_for_review', 'approved', 'imported'].includes(normalizeText(run?.status))
+      )
+      if (!hasExistingRigOutput && !availableActionIds.includes('idle')) return idleRequiredResult()
 
       const defaultActionNote = ''
       let importedPackId = ''
@@ -92,8 +104,7 @@ const createImportAvailableActions = dependencies => {
       let importMessage = ''
       let usedPartialComposer = false
 
-      const outputDirExisting = normalizeText(run?.artifacts?.outputDir)
-      const hasExistingImportableOutput = Boolean(
+      const hasExistingImportableOutput = hasExistingRigOutput || Boolean(
         outputDirExisting &&
         isPathInsideDirectory({ rootPath: runDir, targetPath: outputDirExisting, requireExisting: true }) &&
         fs.existsSync(outputDirExisting) &&

@@ -15,6 +15,11 @@ export const IMPLEMENTED_API_ROUTES = Object.freeze([
 	"POST /settings/cursor/import",
 	"POST /settings/preview-scale",
 	"GET /settings/schema",
+	"GET /settings/live2d-core",
+	"POST /settings/live2d-core",
+	"PUT /settings/rig-worker/token",
+	"DELETE /settings/rig-worker/token",
+	"POST /settings/rig-worker/test",
 	...AI_SECRET_ROUTES,
 	...AI_ROUTES,
 	"GET /about",
@@ -79,7 +84,13 @@ export const IMPLEMENTED_API_ROUTES = Object.freeze([
 ])
 
 const noop = () => ({})
-const settingsCommandNoop = { previewScale: async (scale) => ({ scale }), importCursor: async () => ({ canceled: true }) }
+const settingsCommandNoop = {
+	previewScale: async (scale) => ({ scale }),
+	importCursor: async () => ({ canceled: true }),
+	getLive2dCore: async () => ({ configured: false, fileName: "" }),
+	pickCubismCore: async () => ({ canceled: true, configured: false, fileName: "" }),
+	clearCubismCore: async () => ({ configured: false, fileName: "" }),
+}
 const service = new Proxy({}, { get: () => noop })
 const actions = new Proxy({}, { get: () => noop })
 const packs = new Proxy({}, { get: () => noop })
@@ -95,7 +106,7 @@ export function registeredImplementedRoutes() {
 	registerAiRoutes(router, { jobs: { insert: noop } })
 	registerAiRuntimeRoutes(router, { getDomain: () => service })
 	registerAboutRoutes(router, { about: { info: noop }, jobs: { insert: noop } })
-	registerSettingsRoutes({ router, store: { read: noop, patch: () => ({ version: 0, changedPaths: [] }) }, commands: settingsCommandNoop })
+	registerSettingsRoutes({ router, store: { read: noop, patch: () => ({ version: 0, changedPaths: [] }) }, commands: settingsCommandNoop, secrets: service })
 	registerActionRoutes(router, { actions })
 	registerPetPackRoutes(router, { packs })
 	registerCatalogRoutes(router, { catalog, jobs: { insert: noop } })

@@ -21,11 +21,18 @@ describe("Settings Shell command domain", () => {
 		} })
 		assert.deepEqual(await commands.previewScale(1.2), { scale: 1.2 })
 		assert.deepEqual(await commands.importCursor(), { canceled: true })
+		assert.deepEqual(await commands.getLive2dCore(), { canceled: true })
+		assert.deepEqual(await commands.pickCubismCore(), { canceled: true })
+		assert.deepEqual(await commands.clearCubismCore(), { canceled: true })
 		assert.deepEqual(calls.map(({ request }) => request), [
 			{ type: "settings.command.request", operation: "preview-scale", payload: { scale: 1.2 } },
 			{ type: "settings.command.request", operation: "import-cursor", payload: {} },
+			{ type: "settings.command.request", operation: "get-live2d-core", payload: {} },
+			{ type: "settings.command.request", operation: "pick-cubism-core", payload: {} },
+			{ type: "settings.command.request", operation: "clear-cubism-core", payload: {} },
 		])
 		assert.equal(calls[1].options.timeoutMs, 180_000)
+		assert.equal(calls[3].options.timeoutMs, 180_000)
 	})
 
 	it("maps Shell failures and outages without exposing arbitrary response fields", async () => {

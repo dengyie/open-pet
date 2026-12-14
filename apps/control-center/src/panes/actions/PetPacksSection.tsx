@@ -2,22 +2,69 @@ import type {
   ActionEntry,
   PetPackInspectionResult,
   PetPackPreviewAction,
+  PetPackSummary,
   PetPacksViewState
 } from '@openpet/shared/src/openpet-contracts.ts'
+
+interface PetPackRigInteropReport {
+  sourceVersion?: string
+  importedBones?: number
+  importedParts?: number
+  importedIk?: number
+  importedWeightedMeshes?: number
+  importedAnimations?: number
+  warnings?: string[]
+  unsupportedFeatures?: string[]
+}
+
+interface PetPackRigSummary {
+  partCount?: number
+  boneCount?: number
+  ikCount?: number
+  animationCount?: number
+  requiresCubismCore?: boolean
+  coreAvailable?: boolean
+  interopReport?: PetPackRigInteropReport | null
+}
+
+interface PetPackV2Meta {
+  schemaVersion?: number
+  renderMode?: 'live2d-open' | 'skeleton-spine' | 'live2d-cubism' | 'sprite-atlas' | string
+  rigSummary?: PetPackRigSummary | null
+}
+
+type PetPackWithV2 = Omit<PetPackSummary, 'rootPath'> & PetPackV2Meta
+
+const resolveRenderModeBadge = (renderMode?: string): { label: 'Live2D' | 'Spine' | 'Cubism' | 'Sprite'; tone: string } => {
+  switch (renderMode) {
+    case 'live2d-open':
+      return { label: 'Live2D', tone: 'badge-accent' }
+    case 'skeleton-spine':
+      return { label: 'Spine', tone: 'badge-accent' }
+    case 'live2d-cubism':
+      return { label: 'Cubism', tone: 'badge-warning' }
+    default:
+      return { label: 'Sprite', tone: 'badge-neutral' }
+  }
+}
 
 function SpriteFrame({
   sprite,
   action,
+  alt = '',
   className = 'sprite-frame'
 }: {
   sprite?: string
   action?: ActionEntry | PetPackPreviewAction | null
+  alt?: string
   className?: string
 }) {
-  if (!sprite || !action) return <div className="pet-pack-thumb" />
-  const frameWidth = Number(action.frameWidth || 0)
-  const frameHeight = Number(action.frameHeight || 0)
-  if (!frameWidth || !frameHeight) return <div className="pet-pack-thumb" />
+  if (!sprite) return <div className="pet-pack-thumb" />
+  const frameWidth = Number(action?.frameWidth || 0)
+  const frameHeight = Number(action?.frameHeight || 0)
+  if (!action || !frameWidth || !frameHeight) {
+    return <img className="pet-pack-thumb" src={sprite} alt={alt} />
+  }
 
   const frameColumn = Number(action.frameColumn || 0)
   const frameRow = Number(action.frameRow || 0)
@@ -37,22 +84,75 @@ function SpriteFrame({
   )
 }
 
+function PetPackRigSummaryBlock({ pack }: { pack: PetPackWithV2 }) {
+  const rigSummary = pack.rigSummary
+  const isCubism = pack.renderMode === 'live2d-cubism' || Boolean(rigSummary?.requiresCubismCore)
+  const showByoCubismNote = isCubism && rigSummary?.coreAvailable !== true
+  const interopWarnings = Array.isArray(rigSummary?.interopReport?.warnings)
+    ? rigSummary.interopReport.warnings.filter((warning) => typeof warning === 'string' && warning.trim().length > 0)
+    : []
+  const hasStats = Boolean(
+    rigSummary && (
+      typeof rigSummary.boneCount === 'number' ||
+      typeof rigSummary.partCount === 'number' ||
+      typeof rigSummary.ikCount === 'number' ||
+      typeof rigSummary.animationCount === 'number'
+    )
+  )
+
+  if (!hasStats && !interopWarnings.length && !showByoCubismNote) return null
+
+  return (
+    <div className="pet-pack-rig-summary" data-testid="pet-pack-rig-summary">
+      {hasStats ? (
+        <div className="pet-pack-rig-stats">
+          {typeof rigSummary?.boneCount === 'number' ? <span>bones {rigSummary.boneCount}</span> : null}
+          {typeof rigSummary?.partCount === 'number' ? <span>parts {rigSummary.partCount}</span> : null}
+          {typeof rigSummary?.ikCount === 'number' && rigSummary.ikCount > 0 ? <span>IK {rigSummary.ikCount}</span> : null}
+          {typeof rigSummary?.animationCount === 'number' ? <span>animations {rigSummary.animationCount}</span> : null}
+        </div>
+      ) : null}
+      {interopWarnings.length ? (
+        <div className="pet-pack-rig-warnings" data-testid="pet-pack-spine-warnings">
+          <strong>Spine Interop 提示</strong>
+          {interopWarnings.map((warning) => <span key={warning}>{warning}</span>)}
+        </div>
+      ) : null}
+      {showByoCubismNote ? (
+        <div className="pet-pack-byo-cubism-note" data-testid="pet-pack-byo-cubism-note">
+          <strong>BYO Cubism Core</strong>
+          <span>尚未配置专有 live2dcubismcore.min.js。导入不受阻塞，桌宠会先以静态预览图运行；可在 Service -&gt; Live2D &amp; Rig Worker 配置本地 Core JS。</span>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function PetPackInspectionReport({ report }: { report: PetPackInspectionResult | null }) {
   if (!report) return null
   const errors = Array.isArray(report.errors) ? report.errors : []
-  const pack = report.pack
+  const warnings = Array.isArray(report.warnings) ? report.warnings : []
+  const pack = (report.pack || null) as PetPackWithV2 | null
   const provenance = pack?.provenance || {}
   const conflict = pack?.conflict
+  const renderBadge = pack ? resolveRenderModeBadge(pack.renderMode) : null
 
   return (
     <div className={report.valid ? 'inspection-report' : 'inspection-report invalid'}>
       <div className="inspection-summary">
-        <strong>{report.folderName || 'Pet pack'}</strong>
+        <div className="pet-pack-title-row">
+          <strong>{report.folderName || 'Pet pack'}</strong>
+          {renderBadge ? (
+            <span className={`badge ${renderBadge.tone}`} data-testid="pet-pack-inspection-render-mode">
+              {renderBadge.label}
+            </span>
+          ) : null}
+        </div>
         <span>{pack ? `${pack.actionCount} 动作 · ${pack.version}` : '未读取到 manifest'}</span>
       </div>
-      {pack?.previewSprite ? (
+      {pack ? (
         <div className="pet-pack-preview">
-          <SpriteFrame sprite={pack.previewSprite} action={pack.previewAction} />
+          <SpriteFrame sprite={pack.previewSprite} action={pack.previewAction} alt={pack.displayName} />
           <div>
             <strong>{pack.displayName}</strong>
             <span>{pack.id}</span>
@@ -63,6 +163,13 @@ function PetPackInspectionReport({ report }: { report: PetPackInspectionResult |
             {provenance.originalFormat ? <span>格式 {provenance.originalFormat}</span> : null}
             {conflict?.decision ? <span>冲突 {conflict.decision} · {conflict.installedVersion || 'none'} {'->'} {conflict.incomingVersion || 'none'}</span> : null}
           </div>
+        </div>
+      ) : null}
+      {pack ? <PetPackRigSummaryBlock pack={pack} /> : null}
+      {warnings.length ? (
+        <div className="inspection-block warning" data-testid="pet-pack-inspection-warnings">
+          <strong>提示</strong>
+          {warnings.map((warning) => <span key={warning}>{warning}</span>)}
         </div>
       ) : null}
       {errors.length ? (
@@ -130,30 +237,39 @@ export function PetPacksSection({
       <div className="pet-pack-list">
         {petPacks.packs.length === 0 ? (
           <div className="empty-chat">暂无 Pet pack</div>
-        ) : petPacks.packs.map((pack) => (
-          <div className={pack.active ? 'pet-pack-row active' : 'pet-pack-row'} key={`${pack.source}:${pack.id}`}>
-            <div className="pet-pack-identity">
-              <SpriteFrame sprite={pack.previewSprite} action={pack.previewAction} />
-              <div>
-                <strong>{pack.displayName}</strong>
-                <span>{pack.id} · {pack.version}</span>
-                <span>{pack.source} · {pack.actionCount || 0} 动作</span>
-                {pack.error ? <span className="danger-text">{pack.error}</span> : null}
+        ) : petPacks.packs.map((rawPack) => {
+          const pack = rawPack as PetPackSummary & PetPackV2Meta
+          const renderBadge = resolveRenderModeBadge(pack.renderMode)
+          return (
+            <div className={pack.active ? 'pet-pack-row active' : 'pet-pack-row'} key={`${pack.source}:${pack.id}`}>
+              <div className="pet-pack-identity">
+                <SpriteFrame sprite={pack.previewSprite} action={pack.previewAction} alt={pack.displayName} />
+                <div>
+                  <div className="pet-pack-title-row">
+                    <strong>{pack.displayName}</strong>
+                    <span className={`badge ${renderBadge.tone}`} data-testid={`pet-pack-render-mode-${pack.id}`}>
+                      {renderBadge.label}
+                    </span>
+                  </div>
+                  <span>{pack.id} · {pack.version}</span>
+                  <span>{pack.source} · {pack.actionCount || 0} 动作</span>
+                  {pack.error ? <span className="danger-text">{pack.error}</span> : null}
+                </div>
+              </div>
+              <div className="pet-pack-actions">
+                <button type="button" className="ghost" disabled={working || pack.source === 'built-in' || pack.valid === false} onClick={() => onExportPetPack(pack.id)}>
+                  导出
+                </button>
+                <button type="button" className="ghost" disabled={working || pack.active || pack.valid === false} onClick={() => onSetActivePetPack(pack.id)}>
+                  {pack.active ? '使用中' : '启用'}
+                </button>
+                <button type="button" className="danger-text" disabled={working || pack.active || pack.source === 'built-in'} onClick={() => onRemovePetPack(pack.id)}>
+                  删除
+                </button>
               </div>
             </div>
-            <div className="pet-pack-actions">
-              <button type="button" className="ghost" disabled={working || pack.source === 'built-in' || pack.valid === false} onClick={() => onExportPetPack(pack.id)}>
-                导出
-              </button>
-              <button type="button" className="ghost" disabled={working || pack.active || pack.valid === false} onClick={() => onSetActivePetPack(pack.id)}>
-                {pack.active ? '使用中' : '启用'}
-              </button>
-              <button type="button" className="danger-text" disabled={working || pack.active || pack.source === 'built-in'} onClick={() => onRemovePetPack(pack.id)}>
-                删除
-              </button>
-            </div>
-          </div>
-        ))}
+          )
+        })}
       </div>
     </div>
   )
