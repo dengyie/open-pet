@@ -1,0 +1,52 @@
+{
+  "Version": 3,
+  "PhysicsSettings": [
+    {
+      "Id": "HairFront",
+      "Input": [
+        {
+          "Source": {
+            "Target": "Parameter",
+            "Id": "ParamAngleX"
+          },
+          "Weight": 100,
+          "Type": "X",
+          "Reflect": false
+        }
+      ],
+      "Output": [
+        {
+          "Destination": {
+            "Target": "Parameter",
+            "Id": "ParamHairFront"
+          },
+          "VertexIndex": 1,
+          "Scale": 5,
+          "Weight": 100,
+          "Type": "Angle",
+          "Reflect": false
+        }
+      ],
+      "Vertices": [
+        {
+          "Position": {
+            "X": 0,
+            "Y": 0
+          },
+          "Mobility": 1,
+          "Delay": 1,
+          "Acceleration": 1
+        },
+        {
+          "Position": {
+            "X": 0,
+            "Y": -10
+          },
+          "Mobility": 1,
+          "Delay": 1,
+          "Acceleration": 1
+        }
+      ]
+    }
+  ]
+}

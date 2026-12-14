@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 2,
+  "renderMode": "skeleton-spine",
+  "id": "skeleton-spine-runner",
+  "displayName": "Skeleton Spine Runner",
+  "version": "1.0.0",
+  "provenance": {
+    "originalFormat": "skeleton-spine:fixture"
+  },
+  "model": {
+    "format": "openpet-rig-v1",
+    "entry": "rig.json",
+    "preview": "preview.png",
+    "canvasWidth": 256,
+    "canvasHeight": 256
+  },
+  "defaultAction": "idle",
+  "clickAction": "waving",
+  "actions": [
+    {
+      "id": "idle",
+      "label": "Idle",
+      "kind": "idle",
+      "loop": true,
+      "clipId": "idle"
+    },
+    {
+      "id": "walking",
+      "label": "Walking",
+      "kind": "working",
+      "loop": true,
+      "clipId": "walking"
+    },
+    {
+      "id": "jumping",
+      "label": "Jumping",
+      "kind": "custom",
+      "loop": false,
+      "clipId": "jumping"
+    },
+    {
+      "id": "waving",
+      "label": "Waving",
+      "kind": "greeting",
+      "loop": false,
+      "clipId": "waving"
+    }
+  ]
+}
