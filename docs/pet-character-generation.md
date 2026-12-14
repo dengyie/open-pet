@@ -421,3 +421,24 @@ Until those checks pass on the final integrated commit, the correct status is **
 Archived host-path evidence remains available at `docs/release-evidence/creator-workflow-host-smoke/2026-07-04T21-38-29-834Z-dev8-acceptance/` and `docs/release-evidence/creator-workflow-host-smoke/2026-07-04T21-56-30-104Z-main-acceptance/`. It proves the historical host request path, not production art quality or the newly changed canonical-selection behavior.
 
 The [Doro quadruped acceptance test](release-evidence/creator-workflow-host-smoke/2026-11-14-doro.md) records real image/evaluator calls, the enclosed-matte regression and a failed full-pet verdict. Its three accepted actions do not establish nine-action or final-package acceptance.
+
+## 13. OpenPet 2.0 multi-mode Creator flow & rig pipeline
+
+Alongside the existing video-sprite (`video-sprite` / `sprite-atlas`) and image-sheet (`image-sprite`) pipelines documented in Sections 1–12, OpenPet 2.0 (Waves 13–16) adds dual-track parametric rig creation and community rig import under Pet Pack Schema v2 (`packages/shared/runtime/rig/` and `apps/desktop/src/stage/`):
+
+- **Multi-mode Creator & import paths**:
+  - **Video Sprites (`video-sprites` / `video-sprite` -> `sprite-atlas`)**: existing Muse/Grok Video-to-Sprite 120-frame native playback path (retained unchanged as documented above).
+  - **Live2D Open (`live2d-rig` -> `live2d-open`)**: MIT `openpet-rig-v1` parametric head/eye/mouth/physics rig generated from a single portrait with `warpGrid` FFD, `clippingMask`, `blendMode`, 5-vowel lip-sync, and HitArea reactions.
+  - **2D Skeleton/Spine (`skeleton-spine`)**: MIT `openpet-rig-v1` anatomical 2D bone tree with inverse-distance LBS weights and 2-bone analytic IK constraints for full-body locomotion.
+  - **Rig Import (`rig-import` -> `skeleton-spine` or BYO `live2d-cubism`)**: community Spine 3.8–4.2 `.json` + `.atlas` packs imported into `openpet-rig-v1` via `packages/shared/runtime/rig/spine-importer.cjs`, or Track 2 `.model3.json`/`.moc3` packs rendered via dynamic user-supplied BYO `live2dcubismcore.min.js` (`apps/desktop/src/stage/live2d-cubism-stage.js`; proprietary Core is never bundled in OpenPet).
+- **Single-image layer decomposition backends (`decomposeBackend`)**:
+  - `hybrid-quality`: See-Through base semantic layers paired with API refinement for expression/open-mouth/eye states.
+  - `see-through-http`: calls a configured `tools/see-through-worker/` HTTP FastAPI worker (local RTX 3070 8 GB `low-vram-rtx-8gb` or Colab Pro+ A100/L4 `full` zero-tunnel relay), with bearer credentials stored in Shell `SecretService`.
+  - `api-multiscale`: cloud VLM landmark + single-hop multi-scale part generation and cutout.
+  - `psd-import`: binary 8-bit RGBA raw/RLE PSD layer reader or PNG layer folder + `layers.json`.
+  - `fixture`: offline deterministic mascot layers for CI and headless verification.
+- **7-Gate Rig QA & 3×2 contact sheet review**:
+  - `packages/shared/runtime/rig/rig-qa.cjs` runs seven automated gates (`schema-valid`, `mesh-integrity`, `alpha-coverage`, `motion-distinctness`, `physics-stability`, `ik-validity`, `hit-areas-valid`) and renders a 3×2 multi-pose contact sheet (`qa/contact-sheet.png` surfaced in `rigQa`).
+  - Live WebGL2/Canvas2D stage rendering, hit-testing, and mode hot-switching are verified against `tests/fixtures/rig-packs/` via `scripts/smoke-rig-stage.js` and `tests/main/rig-stage-e2e.test.js`. Passing technical 7-gate Rig QA does not by itself claim `production-art-ready`; human visual inspection of the 3×2 contact sheet remains required before art-quality approval.
+- **Optional external `psd2live` export bridge (`psd2live-exporter`)**:
+  - Added on Wave 16 branch `wave16/psd2live-export-plugin-and-release` under `examples/plugins/psd2live-exporter/` as a process-isolated optional GPL-3.0 export plugin bridging an external `psd2live` CLI for `.moc3`/`.cmo3` export. It executes strictly out-of-process and is never linked into OpenPet's MIT core.

@@ -69,19 +69,19 @@ User Portrait / Prompt
 
 For exact schemas, licensing boundaries, API DTOs, GPU worker protocols, and non-overlapping subagent file ownership, follow [`2026-12-15-openpet-2.0-live2d-skeleton-dev-spec.md`](../specs/2026-12-15-openpet-2.0-live2d-skeleton-dev-spec.md).
 
-- **Wave 13 (Phase 1 Vertical Foundation — This Branch)**:
+- [x] **Wave 13 (Phase 1 Vertical Foundation — Merged PR #189 -> `main@265d8da`)**:
   - Pet Pack Schema v2 (`renderMode`, `model`, `rig` action validation) + community Live2D/Spine importer (`packages/shared/runtime/rig/pet-pack-importers.cjs`) + `ActionService` `file://` URL projection.
-  - `openpet-rig-v1` schema, `rig-evaluator.js` (FK, 2-bone analytic IK, spring-damper physics, LBS + parameter deformers), Spine `.atlas`/`.json` importer, `live2d-open` & `skeleton-spine` auto-riggers, software textured-triangle rasterizer & 7-gate QA.
-  - Single-image multi-backend decomposition (`psd-layer-reader.cjs` binary PSD parser/writer, `decompose-backends.cjs`, `rig-creator-orchestrator.cjs`).
-  - Desktop `PetStageCanvas` + `OpenRigStage` + `Live2DCubismStage` + `PetStageController` integration + full Wave 13 local & 3-OS CI gates.
-- **Wave 14 (Full-Stack Integration & Real Quality Upgrades — 4 Parallel Subagents)**:
-  - **14A (Rig & Plugin)**: Upgrade `openpet-rig-v1` (`warpGrid` FFD lattice, `clippingMask`, `blendMode`, 5-vowel mouth morphs, multi-segment physics), Spine weighted mesh/rotated atlas/skin import, and Creator Studio `create-run`/`run-step`/`approve-run`/`import-approved-pet` integration for rig modes.
-  - **14B (Contracts & Backend)**: Thread `creationMode` + `decomposeBackend` through `@openpet/contracts`, Backend `creator` domain, `PetPacksViewState` `renderMode`/`rigSummary` badges, and Shell-owned BYO Cubism Core & `rigWorker` settings (token in `SecretService`).
-  - **14C (Desktop Stage & Audio)**: Track 2 dynamic BYO `live2dcubismcore.min.js` WebGL2 `.moc3` playback (`physics3`/`motion3`/`exp3`/`HitAreas`), `OpenRigStage` clipping masks + `fadeInMs` crossfade + RMS audio lip-sync & HitArea reactions.
-  - **14D (Control Center & Web UI)**: 4-way Creation Mode selector, Decomposition Backend selector, Rig QA 7-gate/contact-sheet review, Pet Pack v2 badges, BYO Cubism Core & GPU Worker configuration panel.
-- **Wave 15 (`See-through` GPU Worker Kit & Live Stage E2E — 2 Parallel Subagents)**:
-  - **15A (`tools/see-through-worker/`)**: SIGGRAPH 2026 `See-through` FastAPI server, RTX 3070 8GB low-VRAM mode, Colab Pro+ A100/L4 outbound worker kit, and mock HTTP end-to-end tests.
-  - **15B (`scripts/smoke-rig-stage.js`)**: Real Chromium WebGL2/Canvas2D multi-mode stage pixel/motion/hot-switch smoke and fixture verification.
-- **Wave 16 (Optional External `psd2live` Export Plugin, Final Docs Sync & Rollout — 2 Parallel Subagents)**:
+  - `openpet-rig-v1` schema, `rig-evaluator.js` (FK, 2-bone analytic IK, spring-damper physics, LBS + parameter deformers), Spine 3.8–4.2 `.atlas`/`.json` importer, `live2d-open` & `skeleton-spine` auto-riggers, software textured-triangle rasterizer & 7-gate QA.
+  - Single-image multi-backend decomposition (`psd-import`, `see-through-http`, `api-multiscale`, `fixture`).
+  - Desktop `PetStageController`, `OpenRigStage`, and `Live2DCubismStage` integration. Verified: 4,759 passed / 0 failed / 34 skipped, Control Center 96/96, Web Control 6/6; 3-OS CI passed.
+- [x] **Wave 14 (Full-Stack Integration & Track 2 Cubism Runtime — Merged PR #190 -> `main@6a3ddbd`)**:
+  - **14A (Rig & Plugin)**: Upgraded `openpet-rig-v1` (`warpGrid` FFD lattice, `clippingMask`, `blendMode`, 5-vowel mouth morphs, multi-segment physics), Spine weighted mesh/rotated atlas/skin import, and Creator Studio integration for rig modes.
+  - **14B (Contracts & Backend)**: Threaded `creationMode` + `decomposeBackend` + `rigQa` across `@openpet/contracts`, Backend `creator` domain, `PetPacksViewState`, and Shell-owned BYO Cubism Core & `rigWorker` settings (token in `SecretService`).
+  - **14C (Desktop Stage & Audio)**: Full Track 2 dynamic BYO `live2dcubismcore.min.js` WebGL2 `.moc3` playback (`physics3`/`motion3`/`exp3`/`HitAreas`), `OpenRigStage` clipping masks + `fadeInMs` crossfade + RMS audio lip-sync & HitArea reactions.
+  - **14D (Control Center & Web UI)**: Multi-mode selector, Decomposition Backend selector, Rig QA 7-gate/contact-sheet review, Pet Pack v2 badges, BYO Cubism Core & GPU Worker configuration panel. Verified: 4,808 tests (4,774 passed / 0 failed / 34 skipped), Control Center 99/99, Web Control 7/7; 3-OS CI passed.
+- [x] **Wave 15 (`See-through` GPU Worker Kit & Live Stage E2E — Merged PR #191 -> `main@99e348005a5b27f1c13a5f5c4bde16cdde75494a`)**:
+  - **15A (`tools/see-through-worker/`)**: SIGGRAPH 2026 `See-through` FastAPI server, RTX 3070 8GB low-VRAM mode, Colab Pro+ A100/L4 outbound zero-tunnel worker kit, and mock HTTP end-to-end tests.
+  - **15B (`scripts/smoke-rig-stage.js` & `tests/main/rig-stage-e2e.test.js`)**: Real headless Chromium WebGL2/Canvas2D multi-mode stage rendering, hit-testing, and fixture verification (`tests/fixtures/rig-packs/`) with zero page/console errors. Verified: 4,814 tests (4,780 passed / 0 failed / 34 skipped), Control Center 99/99, Web Control 7/7; 3-OS CI passed.
+- [x] **Wave 16 (Optional External `psd2live` Export Plugin & Docs Sync — Active branch `wave16/psd2live-export-plugin-and-release`)**:
   - **16A (`examples/plugins/psd2live-exporter/`)**: Process-isolated external GPL-3.0 `psd2live` CLI bridge for `.moc3`/`.cmo3` export.
-  - **16B (Docs & Production Cutover)**: Sync `HANDOFF.md`, `TODO.md`, `jishuwendang.md`, `pet-character-generation.md`, `project-context.json`, pass 3-OS CI, and roll out to `home-win`, `tencent-lh`, and Obsidian canonical runbooks.
+  - **16B (Canonical Docs Sync)**: Synced `TODO.md`, `HANDOFF.md`, `jishuwendang.md`, `pet-character-generation.md`, `project-context.json`, and this architecture plan (PR/merge, 3-OS CI, and `home-win` / `tencent-lh` rollout pending on branch completion).

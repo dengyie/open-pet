@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "project": "OpenPet",
   "version": "1.0.1",
-  "updated": "2026-12-12",
+  "updated": "2026-12-15",
   "reviewedSource": {
     "branch": "main",
     "commit": "e14defcb",
@@ -23,7 +23,10 @@
     "webControl": "apps/web-control/",
     "backendEntry": "services/backend/index.js",
     "contracts": "packages/contracts/",
-    "sharedRuntime": "packages/shared/runtime/"
+    "sharedRuntime": "packages/shared/runtime/",
+    "rigRuntime": "packages/shared/runtime/rig/",
+    "stageRuntime": "apps/desktop/src/stage/",
+    "seeThroughWorker": "tools/see-through-worker/"
   },
   "ownership": [
     "PetService is the single source of truth for pet state, actions, speech, and events.",
@@ -45,7 +48,9 @@
     "Packaged runtime smoke startup diagnostics distinguish spawn errors, early child exits, and timeouts; bounded child transcripts are redacted, drained before write, and do not count as runtime evidence.",
     "Packaged Desktop to resident Backend acceptance uses a separate nine-check report and runbook; generated or partial packets remain pending, and readiness requires explicit credential non-disclosure confirmation without recording the credential.",
     "Creator dashboard retry requests and Shell retry-action, retry-identity, and accept-identity propagate client cancellation through the HTTP/service bridge, runExclusively, the Creator command bridge, and the plugin command runner; focused regressions verify process termination and no post-cancel success mutation.",
-    "New and migrated remote SSH settings are unconfigured until the operator enters a validated live alias; the retired gz-cvm value is migrated to empty and is retained only in historical evidence."
+    "New and migrated remote SSH settings are unconfigured until the operator enters a validated live alias; the retired gz-cvm value is migrated to empty and is retained only in historical evidence.",
+    "OpenPet 2.0 Waves 13-15 (PR #189 -> main@265d8da, PR #190 -> main@6a3ddbd, PR #191 -> main@99e348005a5b27f1c13a5f5c4bde16cdde75494a) delivered Pet Pack Schema v2 (sprite-atlas, live2d-open, skeleton-spine, live2d-cubism), MIT openpet-rig-v1 under packages/shared/runtime/rig/, Spine 3.8-4.2 interop, single-image multi-backend layer decomposition, 7-gate Rig QA, multi-mode desktop PetStageController under apps/desktop/src/stage/, dynamic BYO live2dcubismcore.min.js WebGL2 playback, tools/see-through-worker/, and headless Chromium WebGL2 stage verification (scripts/smoke-rig-stage.js, tests/main/rig-stage-e2e.test.js).",
+    "Wave 16 (branch wave16/psd2live-export-plugin-and-release, pending PR/merge) adds an optional process-isolated GPL-3.0 psd2live export bridge plugin under examples/plugins/psd2live-exporter/ alongside canonical documentation alignment without linking GPL or proprietary Cubism/Spine SDKs into OpenPet core."
   ],
   "apiSnapshot": {
     "asOf": "2026-12-15",
