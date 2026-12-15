@@ -71,6 +71,10 @@ test('all 4 multi-mode rig fixture packs pass loadPetPackFromDirectory, validate
   assert.equal(communitySpineConfig.renderMode, 'skeleton-spine')
   assertFileUrlExists(communitySpineConfig.model.entryUrl, 'community-spine entryUrl')
   assertFileUrlExists(communitySpineConfig.model.atlasUrl, 'community-spine atlasUrl')
+  assert.equal(communitySpineConfig.model.rigData?.format, 'openpet-rig-v1')
+  assert.ok(communitySpineConfig.model.rigData?.canvas?.width > 0)
+  assert.ok(Array.isArray(communitySpineConfig.model.rigData?.parts) && communitySpineConfig.model.rigData.parts.length >= 4)
+  assert.ok(communitySpineConfig.model.rigData?.animations?.idle)
 
   const cubismDir = path.join(FIXTURE_ROOT, 'community-live2d-cubism')
   assert.equal(fs.existsSync(path.join(cubismDir, 'pet.json')), false)

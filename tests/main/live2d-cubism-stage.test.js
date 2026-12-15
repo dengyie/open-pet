@@ -434,3 +434,26 @@ test('Live2DCubismStage loads .model3.json + .moc3, drives motions/expressions/p
   assert.ok(canvas.glCalls.some((c) => c[0] === 'deleteProgram'))
   assert.equal(stage.getState().loaded, false)
 })
+
+test('Live2DCubismStage renders missing-core preview fallback on WebGL2 when 2d context is locked out', async () => {
+  const webglOnlyCanvas = createWebGl2MockCanvas()
+  const diagnostics = []
+  const stage = createLive2DCubismStage({
+    canvas: webglOnlyCanvas,
+    getCubismCore: () => null,
+    loadImage: async () => ({ width: 128, height: 256 }),
+    onDiagnostic: (d) => diagnostics.push(d)
+  })
+  const res = await stage.load({
+    defaultAction: 'idle',
+    model: {
+      modelJsonUrl: 'file:///m/Mascot.model3.json',
+      previewUrl: 'file:///m/preview.png'
+    }
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.mode, 'preview-fallback')
+  assert.ok(diagnostics.some((d) => d.event === 'live2d.cubism.core-missing'))
+  assert.ok(webglOnlyCanvas.glCalls.some((c) => c[0] === 'drawElements'), 'preview fallback must draw textured quad via WebGL2')
+  stage.dispose()
+})

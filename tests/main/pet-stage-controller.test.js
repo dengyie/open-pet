@@ -349,6 +349,7 @@ test('OpenRigStage renders clippingMask and blendMode in Canvas2D and WebGL2, cr
       LINEAR: 12,
       RGBA: 13,
       UNSIGNED_BYTE: 14,
+      UNPACK_FLIP_Y_WEBGL: 0x9240,
       ARRAY_BUFFER: 15,
       ELEMENT_ARRAY_BUFFER: 16,
       DYNAMIC_DRAW: 17,
@@ -386,6 +387,7 @@ test('OpenRigStage renders clippingMask and blendMode in Canvas2D and WebGL2, cr
       createTexture: () => ({}),
       deleteTexture: () => {},
       bindTexture: () => {},
+      pixelStorei: (...a) => glCalls.push(['pixelStorei', ...a]),
       texParameteri: () => {},
       texImage2D: () => {},
       viewport: () => {},
@@ -555,4 +557,130 @@ test('PetStageController forwards cubismCoreUrl and vowel lip-sync, and renderer
   assert.equal(lastLip.level, 0.64)
   assert.equal(lastLip.durationMs, 420)
   assert.equal(lastLip.vowel, 'e')
+})
+
+test('OpenRigStage loads inline model.rigData without fetchJson, rejects malformed non-rig JSON, and resets UNPACK_FLIP_Y_WEBGL', async () => {
+  const rig = buildLive2DOpenRig({
+    layers: [{ id: 'body', image: 'layers/body.png', x: 40, y: 40, width: 120, height: 120 }],
+    canvas: { width: 256, height: 256 }
+  })
+  const glCalls = []
+  const glCanvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? {
+      VERTEX_SHADER: 1,
+      FRAGMENT_SHADER: 2,
+      COMPILE_STATUS: 3,
+      LINK_STATUS: 4,
+      TEXTURE_2D: 5,
+      TEXTURE0: 6,
+      TEXTURE_WRAP_S: 7,
+      TEXTURE_WRAP_T: 8,
+      TEXTURE_MIN_FILTER: 9,
+      TEXTURE_MAG_FILTER: 10,
+      CLAMP_TO_EDGE: 11,
+      LINEAR: 12,
+      RGBA: 13,
+      UNSIGNED_BYTE: 14,
+      UNPACK_FLIP_Y_WEBGL: 0x9240,
+      ARRAY_BUFFER: 15,
+      ELEMENT_ARRAY_BUFFER: 16,
+      DYNAMIC_DRAW: 17,
+      FLOAT: 18,
+      UNSIGNED_SHORT: 19,
+      TRIANGLES: 20,
+      COLOR_BUFFER_BIT: 21,
+      STENCIL_BUFFER_BIT: 22,
+      BLEND: 23,
+      STENCIL_TEST: 24,
+      ALWAYS: 25,
+      EQUAL: 26,
+      KEEP: 27,
+      REPLACE: 28,
+      FUNC_ADD: 29,
+      SRC_ALPHA: 30,
+      ONE_MINUS_SRC_ALPHA: 31,
+      ONE: 32,
+      DST_COLOR: 33,
+      ONE_MINUS_SRC_COLOR: 34,
+      createShader: () => ({}),
+      shaderSource: () => {},
+      compileShader: () => {},
+      getShaderParameter: () => true,
+      deleteShader: () => {},
+      createProgram: () => ({}),
+      attachShader: () => {},
+      linkProgram: () => {},
+      getProgramParameter: () => true,
+      deleteProgram: () => {},
+      getAttribLocation: () => 0,
+      getUniformLocation: () => ({}),
+      createBuffer: () => ({}),
+      deleteBuffer: () => {},
+      createTexture: () => ({}),
+      deleteTexture: () => {},
+      bindTexture: () => {},
+      pixelStorei: (...a) => glCalls.push(['pixelStorei', ...a]),
+      texParameteri: () => {},
+      texImage2D: () => {},
+      viewport: () => {},
+      clearColor: () => {},
+      clearStencil: () => {},
+      clear: () => {},
+      enable: () => {},
+      disable: () => {},
+      colorMask: () => {},
+      stencilFunc: () => {},
+      stencilOp: () => {},
+      blendEquation: () => {},
+      blendFuncSeparate: () => {},
+      useProgram: () => {},
+      uniform1f: () => {},
+      uniform2f: () => {},
+      activeTexture: () => {},
+      bindBuffer: () => {},
+      bufferData: () => {},
+      enableVertexAttribArray: () => {},
+      vertexAttribPointer: () => {},
+      drawElements: () => glCalls.push(['drawElements'])
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+
+  let fetchCalls = 0
+  const stage = createOpenRigStage({
+    canvas: glCanvas,
+    fetchJson: async () => {
+      fetchCalls += 1
+      return { skeleton: { spine: '4.2.10' } }
+    },
+    loadImage: async () => ({ width: 120, height: 120 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  const res = await stage.load({
+    defaultAction: 'idle',
+    model: { baseUrl: 'file:///spine-pack/', rigData: rig }
+  })
+  assert.equal(res.ok, true)
+  assert.equal(fetchCalls, 0)
+  assert.ok(glCalls.some((c) => c[0] === 'pixelStorei' && c[1] === 0x9240 && c[2] === false))
+  assert.ok(glCalls.some((c) => c[0] === 'drawElements'))
+  stage.dispose()
+
+  const badStage = createOpenRigStage({
+    canvas: glCanvas,
+    fetchJson: async () => ({ skeleton: { spine: '4.2.10' } }),
+    loadImage: async () => ({ width: 64, height: 64 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await assert.rejects(
+    () => badStage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///bad/chibi.json', baseUrl: 'file:///bad/' } }),
+    /Invalid openpet-rig-v1 document/
+  )
+  badStage.dispose()
 })
