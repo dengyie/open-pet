@@ -81,6 +81,9 @@
       if (textures.has(key)) return textures.get(key)
       const tex = gl.createTexture()
       gl.bindTexture(gl.TEXTURE_2D, tex)
+      if (typeof gl.pixelStorei === 'function' && gl.UNPACK_FLIP_Y_WEBGL !== undefined) {
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+      }
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
@@ -391,9 +394,23 @@
     const load = async (config) => {
       const seq = ++loadSeq
       const model = config?.model || {}
-      if (!model.entryUrl) throw new Error('OpenRigStage requires config.model.entryUrl')
-      const loadedRig = await fetchJson(model.entryUrl)
+      let loadedRig = null
+      if (model.rigData && typeof model.rigData === 'object') {
+        loadedRig = model.rigData
+      } else {
+        if (!model.entryUrl) throw new Error('OpenRigStage requires config.model.entryUrl or config.model.rigData')
+        loadedRig = await fetchJson(model.entryUrl)
+      }
       if (seq !== loadSeq || disposed) return
+      if (
+        !loadedRig ||
+        !loadedRig.canvas ||
+        !(Number(loadedRig.canvas.width) > 0) ||
+        !(Number(loadedRig.canvas.height) > 0) ||
+        !Array.isArray(loadedRig.parts)
+      ) {
+        throw new Error('Invalid openpet-rig-v1 document: missing canvas dimensions or parts')
+      }
       const loadedImages = {}
       const uniqueImages = [...new Set((loadedRig.parts || []).map((p) => p.image))]
       await Promise.all(uniqueImages.map(async (relPath) => {

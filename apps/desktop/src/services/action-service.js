@@ -1,6 +1,7 @@
 const { getLegacyPetAnimations, loadLegacyPetPack } = require('../pet/pet-pack/loader')
 const { resolvePresentation } = require('../pet/pet-pack/schema')
 const { validateCubismCoreFile } = require('./live2d-core-settings')
+const { importSpineToOpenRig } = require('../../../../packages/shared/runtime/rig/spine-importer.cjs')
 const fs = require('fs')
 const path = require('path')
 const { pathToFileURL } = require('url')
@@ -502,6 +503,38 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
     }
   }
 
+  const resolveSpineModelDetails = (spriteRoot, model, actions = []) => {
+    if (!model || model.format !== 'spine-json' || !model.entry || !model.atlas) {
+      return {}
+    }
+    try {
+      const skelPath = path.join(spriteRoot, model.entry)
+      const atlasPath = path.join(spriteRoot, model.atlas)
+      const skeletonJson = JSON.parse(fs.readFileSync(skelPath, 'utf-8'))
+      const atlasText = fs.readFileSync(atlasPath, 'utf-8')
+      const atlasDirRaw = path.dirname(model.atlas).replace(/\\/g, '/')
+      const atlasDirRelative = !atlasDirRaw || atlasDirRaw === '.' ? '' : atlasDirRaw
+      const converted = importSpineToOpenRig({
+        skeletonJson,
+        atlasText,
+        atlasDirRelative
+      })
+      if (converted?.rig?.animations && Array.isArray(actions)) {
+        for (const action of actions) {
+          if (action?.id && action?.clipId && converted.rig.animations[action.clipId] && !converted.rig.animations[action.id]) {
+            converted.rig.animations[action.id] = converted.rig.animations[action.clipId]
+          }
+        }
+      }
+      return {
+        rigData: converted.rig,
+        interopReport: converted.interopReport
+      }
+    } catch {
+      return {}
+    }
+  }
+
   const resolveConfiguredCubismCoreUrl = () => {
     const rawPath = typeof getCubismCorePath === 'function'
       ? getCubismCorePath()
@@ -519,6 +552,9 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
     const cubismDetails = renderMode === 'live2d-cubism' && config.model
       ? resolveCubismModelDetails(spriteRoot, config.model)
       : {}
+    const spineDetails = renderMode === 'skeleton-spine' && config.model?.format === 'spine-json'
+      ? resolveSpineModelDetails(spriteRoot, config.model, config.actions)
+      : {}
     const cubismCoreUrl = renderMode === 'live2d-cubism'
       ? resolveConfiguredCubismCoreUrl()
       : ''
@@ -531,6 +567,7 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
           ...(config.model.modelJson ? { modelJsonUrl: resolvePackFileUrl(spriteRoot, config.model.modelJson) } : {}),
           ...(config.model.preview ? { previewUrl: resolvePackFileUrl(spriteRoot, config.model.preview) } : {}),
           ...cubismDetails,
+          ...spineDetails,
           ...(cubismCoreUrl ? { cubismCoreUrl } : {})
         }
       : null

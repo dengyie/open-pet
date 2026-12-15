@@ -272,11 +272,14 @@
     const uvBuf = gl.createBuffer()
     const idxBuf = gl.createBuffer()
     const glTextures = []
+    let glTextureSources = []
 
     const ensureTextures = (images) => {
-      if (glTextures.length === images.length) return
+      const sameSources = glTextures.length === images.length && images.every((img, idx) => glTextureSources[idx] === img)
+      if (sameSources) return
       for (const tex of glTextures) gl.deleteTexture(tex)
       glTextures.length = 0
+      glTextureSources = images.slice()
       for (const img of images) {
         const tex = gl.createTexture()
         gl.bindTexture(gl.TEXTURE_2D, tex)
@@ -399,16 +402,55 @@
       }
     }
 
+    const renderPreview = (img) => {
+      if (!img) return
+      const cw = Math.max(1, Number(canvas.width) || 256)
+      const ch = Math.max(1, Number(canvas.height) || 256)
+      const iw = Math.max(1, Number(img.width) || cw)
+      const ih = Math.max(1, Number(img.height) || ch)
+      const scale = Math.min(cw / iw, ch / ih)
+      const w = iw * scale
+      const h = ih * scale
+      const left = (cw - w) / 2
+      const right = left + w
+      const top = ch - h
+      const bottom = ch
+
+      render({
+        canvasinfo: {
+          CanvasWidth: cw,
+          CanvasHeight: ch,
+          CentralPosX: 0,
+          CentralPosY: 0,
+          PixelsPerUnit: 1
+        },
+        drawables: {
+          count: 1,
+          textureIndices: new Int32Array([0]),
+          renderOrders: new Int32Array([0]),
+          dynamicFlags: new Uint8Array([1]),
+          constantFlags: new Uint8Array([0]),
+          opacities: new Float32Array([1]),
+          maskCounts: new Int32Array([0]),
+          masks: [new Int32Array([])],
+          vertexPositions: [new Float32Array([left, -top, right, -top, right, -bottom, left, -bottom])],
+          vertexUvs: [new Float32Array([0, 1, 1, 1, 1, 0, 0, 0])],
+          indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+        }
+      }, [img])
+    }
+
     const dispose = () => {
       for (const tex of glTextures) gl.deleteTexture(tex)
       glTextures.length = 0
+      glTextureSources = []
       gl.deleteBuffer(posBuf)
       gl.deleteBuffer(uvBuf)
       gl.deleteBuffer(idxBuf)
       gl.deleteProgram(program)
     }
 
-    return { kind: 'webgl2', render, dispose }
+    return { kind: 'webgl2', render, renderPreview, dispose }
   }
 
   const createCubismCanvas2DRenderer = (canvas) => {
@@ -616,6 +658,11 @@
 
     const drawPreviewFallback = () => {
       if (!canvas || !previewImg) return
+      const activeRenderer = ensureRenderer()
+      if (activeRenderer?.renderPreview) {
+        activeRenderer.renderPreview(previewImg)
+        return
+      }
       const ctx = canvas.getContext?.('2d')
       if (!ctx) return
       ctx.clearRect(0, 0, canvas.width, canvas.height)
