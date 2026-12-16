@@ -409,4 +409,183 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     await expect(page.getByTestId('rig-action-preview-byo-cubism-note')).toContainText('BYO Cubism Core')
     expect(pageErrors).toEqual([])
   })
+
+  test('renders Wave 18 Live2D Studio Workbench capability chips, expression chips, motion groups, and interactive gaze crosshair pad', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript((previewUrl) => {
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 1, expression: 'happy', durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'hiyori-studio',
+          packs: [
+            {
+              id: 'hiyori-studio',
+              displayName: 'Hiyori Studio',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/hiyori-studio',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 3,
+                requiresCubismCore: true,
+                coreAvailable: true,
+                cubismVersion: 4,
+                expressionCount: 3,
+                expressions: ['normal', 'happy', 'surprised'],
+                motionGroups: ['Idle', 'Wave', 'TapBody'],
+                parameterCount: 18,
+                hitAreaCount: 2,
+                hasPhysics: true,
+                hasPose: true,
+                hasDisplayInfo: true
+              }
+            }
+          ]
+        }
+      }))
+    }, DEMO_PNG_DATA_URL)
+
+    await page.goto('/')
+    await page.evaluate(async (previewUrl) => {
+      const { demoControlCenterAPI } = await import('/src/api/demo-control-center-api.ts')
+      window.controlCenterAPI = {
+        ...demoControlCenterAPI,
+        inspectPetPackDirectory: async () => ({
+          canceled: false,
+          selectionId: 'sel-studio-inspect',
+          folderName: 'haru-studio',
+          valid: true,
+          errors: [],
+          warnings: [],
+          pack: {
+            id: 'haru-studio',
+            displayName: 'Haru Studio',
+            version: '1.0.0',
+            source: 'local',
+            renderMode: 'live2d-cubism',
+            actionCount: 2,
+            defaultAction: 'idle',
+            clickAction: 'wave',
+            previewSprite: previewUrl,
+            previewAction: null,
+            rigSummary: {
+              partCount: 2,
+              boneCount: 0,
+              ikCount: 0,
+              animationCount: 4,
+              requiresCubismCore: true,
+              coreAvailable: true,
+              cubismVersion: 4,
+              expressionCount: 2,
+              expressions: ['normal', 'smile'],
+              motionGroups: ['Idle', 'TapBody'],
+              parameterCount: 12,
+              hitAreaCount: 2,
+              hasPhysics: true,
+              hasPose: true,
+              hasDisplayInfo: true
+            }
+          }
+        })
+      }
+    }, DEMO_PNG_DATA_URL)
+
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+
+    // Enriched capability chips on installed pack row and Live2dRigPreviewCard
+    const rowSummary = page.getByTestId('pet-pack-row-hiyori-studio-rig-summary')
+    for (const expectedChip of ['Cubism v4', 'expressions 3', 'params 18', 'hitAreas 2', 'Physics', 'Pose', 'CDI']) {
+      await expect(rowSummary).toContainText(expectedChip)
+      await expect(page.getByTestId('rig-action-preview-capabilities')).toContainText(expectedChip)
+    }
+
+    // Expression Chip Selector defaults to expressions[0] when action has no expression, updates on click & action switch
+    const exprChips = page.getByTestId('rig-expression-chips')
+    await expect(exprChips).toBeVisible()
+    await expect(page.getByTestId('rig-selected-expression')).toHaveText('normal')
+    await exprChips.getByRole('button', { name: 'surprised' }).click()
+    await expect(page.getByTestId('rig-selected-expression')).toHaveText('surprised')
+    await expect(exprChips.getByRole('button', { name: 'surprised' })).toHaveAttribute('aria-pressed', 'true')
+
+    await page.locator('.action-row', { hasText: 'Wave' }).click()
+    await expect(page.getByTestId('rig-selected-expression')).toHaveText('happy')
+
+    // Motion Groups pills highlight current action's motionGroup
+    const motionGroups = page.getByTestId('rig-motion-groups')
+    await expect(motionGroups).toBeVisible()
+    await expect(motionGroups).toContainText('Idle')
+    await expect(motionGroups).toContainText('Wave')
+    await expect(motionGroups).toContainText('TapBody')
+    await expect(motionGroups.locator('.rig-motion-pill.active')).toHaveText('Wave')
+
+    // Interactive Gaze / Look-At Crosshair Preview Pad (pointer click/drag, keyboard Arrow/Enter, and reset)
+    const gazePad = page.getByTestId('rig-gaze-pad')
+    const gazeReadout = page.getByTestId('rig-gaze-readout')
+    await expect(gazePad).toBeVisible()
+    await expect(gazeReadout).toContainText('nx 0.00')
+    await expect(gazeReadout).toContainText('ParamAngleX 0.0°')
+    await expect(gazeReadout).toContainText('ParamAngleY 0.0°')
+    await expect(gazeReadout).toContainText('ParamBodyAngleX 0.0°')
+
+    const padBox = await gazePad.boundingBox()
+    expect(padBox).toBeTruthy()
+    await page.mouse.click(padBox.x + padBox.width * 0.85, padBox.y + padBox.height * 0.2)
+    await expect(gazeReadout).not.toContainText('nx 0.00')
+    await expect(gazeReadout).not.toContainText('ParamAngleX 0.0°')
+    await expect(gazeReadout).not.toContainText('ParamAngleY 0.0°')
+    await expect(gazeReadout).not.toContainText('ParamBodyAngleX 0.0°')
+
+    await page.getByTestId('rig-gaze-reset').click()
+    await expect(gazeReadout).toContainText('nx 0.00')
+    await expect(gazeReadout).toContainText('ny 0.00')
+    await expect(gazeReadout).toContainText('ParamAngleX 0.0°')
+    await expect(gazeReadout).toContainText('ParamAngleY 0.0°')
+    await expect(gazeReadout).toContainText('ParamBodyAngleX 0.0°')
+
+    // Keyboard Arrow + Enter support on Gaze Pad
+    await gazePad.focus()
+    await gazePad.press('ArrowRight')
+    await expect(gazeReadout).toContainText('nx 0.20')
+    await expect(gazeReadout).toContainText('ParamAngleX 6.0°')
+    await expect(gazeReadout).toContainText('ParamBodyAngleX 1.5°')
+    await gazePad.press('ArrowUp')
+    await expect(gazeReadout).toContainText('ny 0.20')
+    await expect(gazeReadout).toContainText('ParamAngleY 4.4°')
+    await gazePad.press('Enter')
+    await expect(gazeReadout).toContainText('nx 0.00')
+    await expect(gazeReadout).toContainText('ny 0.00')
+    await gazePad.press('Enter')
+    await expect(gazeReadout).toContainText('nx 0.40')
+    await page.getByTestId('rig-gaze-reset').click()
+    await expect(gazeReadout).toContainText('nx 0.00')
+
+    // Pre-import inspection report displays enriched Wave 18 capability chips
+    await page.locator('.pet-pack-panel').getByRole('button', { name: '选择并检查' }).click()
+    const inspectionSummary = page.getByTestId('pet-pack-rig-summary')
+    for (const expectedChip of ['Cubism v4', 'expressions 2', 'params 12', 'hitAreas 2', 'Physics', 'Pose', 'CDI']) {
+      await expect(inspectionSummary).toContainText(expectedChip)
+    }
+
+    expect(pageErrors).toEqual([])
+  })
 })

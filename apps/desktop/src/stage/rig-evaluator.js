@@ -126,6 +126,56 @@
     o: { openScale: 0.9, form: -0.35 }
   }
 
+  const MICRO_EXPRESSION_PRESETS = {
+    happy: { ParamEyeLSmile: 0.85, ParamEyeRSmile: 0.85, ParamCheek: 0.6 },
+    shy: { ParamEyeLSmile: 0.45, ParamEyeRSmile: 0.45, ParamCheek: 0.95 },
+    love: { ParamEyeLSmile: 0.95, ParamEyeRSmile: 0.95, ParamCheek: 1.0 }
+  }
+
+  // Deterministic multi-phase blink schedule (~2.95s-5.05s intervals + occasional gentle double-blink)
+  const BLINK_SCHEDULE_PHASES = [
+    { durationMs: 3200, doubleBlink: false },
+    { durationMs: 4400, doubleBlink: false },
+    { durationMs: 3650, doubleBlink: true },
+    { durationMs: 5050, doubleBlink: false },
+    { durationMs: 2950, doubleBlink: false },
+    { durationMs: 4150, doubleBlink: true },
+    { durationMs: 4750, doubleBlink: false }
+  ]
+  const BLINK_SCHEDULE_TOTAL_MS = BLINK_SCHEDULE_PHASES.reduce((sum, p) => sum + p.durationMs, 0)
+
+  const smoothstep01 = (t) => {
+    const c = clamp(t, 0, 1)
+    return c * c * (3 - 2 * c)
+  }
+
+  const evalBlinkPulse = (offsetMs, startMs, pulseDurationMs, minOpen = 0) => {
+    if (offsetMs < startMs || offsetMs > startMs + pulseDurationMs) return 1
+    const u = (offsetMs - startMs) / Math.max(1, pulseDurationMs)
+    if (u <= 0.36) return lerp(1, minOpen, smoothstep01(u / 0.36))
+    if (u <= 0.46) return minOpen
+    return lerp(minOpen, 1, smoothstep01((u - 0.46) / 0.54))
+  }
+
+  const computeAutoBlink = (timeMs) => {
+    const wrapped = ((timeMs % BLINK_SCHEDULE_TOTAL_MS) + BLINK_SCHEDULE_TOTAL_MS) % BLINK_SCHEDULE_TOTAL_MS
+    let cursor = 0
+    for (let i = 0; i < BLINK_SCHEDULE_PHASES.length; i += 1) {
+      const phase = BLINK_SCHEDULE_PHASES[i]
+      if (wrapped < cursor + phase.durationMs || i === BLINK_SCHEDULE_PHASES.length - 1) {
+        const offset = wrapped - cursor
+        if (!phase.doubleBlink) {
+          return evalBlinkPulse(offset, phase.durationMs - 260, 260, 0)
+        }
+        const firstPulse = evalBlinkPulse(offset, phase.durationMs - 560, 240, 0)
+        const secondPulse = evalBlinkPulse(offset, phase.durationMs - 230, 230, 0.08)
+        return Math.min(firstPulse, secondPulse)
+      }
+      cursor += phase.durationMs
+    }
+    return 1
+  }
+
   const interpolateWarpGrid = (g0, g1, t) => {
     if (!g0 && !g1) return null
     const ref = g1 || g0
@@ -275,6 +325,11 @@
       bindInvWorld.set(bone.id, invertMat2D(world))
     }
 
+    const paramById = new Map((rig.parameters || []).map((p) => [p.id, p]))
+    const partCheekDeformer = new Map((rig.parts || []).map((part) => [
+      part.id,
+      Boolean(part.deformers?.some((def) => def.parameterId === 'ParamCheek'))
+    ]))
     const partMeshes = (rig.parts || []).map((part) => ({
       part,
       mesh: part.mesh || createQuadMeshForPart(part)
@@ -304,17 +359,21 @@
       }
     }
 
-    const computeAutoBlink = (timeMs) => {
-      const cycle = ((timeMs % 4200) + 4200) % 4200
-      if (cycle < 3950) return 1
-      const t = (cycle - 3950) / 250
-      return Math.abs(Math.cos(t * Math.PI))
-    }
-
     const resolveClipTime = (anim, tMs) => {
       if (!anim) return 0
       const dur = Math.max(1, Number(anim.durationMs) || 1)
       return anim.loop ? ((tMs % dur) + dur) % dur : clamp(tMs, 0, dur)
+    }
+
+    const resolveMicroExprParam = (exprName, exprDef, paramId, baseVal) => {
+      if (exprDef?.parameters && Object.hasOwn(exprDef.parameters, paramId)) {
+        return Number(exprDef.parameters[paramId])
+      }
+      const preset = MICRO_EXPRESSION_PRESETS[String(exprName || '').toLowerCase()]
+      if (preset && Object.hasOwn(preset, paramId)) {
+        return preset[paramId]
+      }
+      return baseVal
     }
 
     let lastEval = null
@@ -335,6 +394,10 @@
       vowel = 'neutral',
       impulseX = 0,
       impulseY = 0,
+      autoBlink = true,
+      physicsEnabled = true,
+      lookAtEnabled = true,
+      lipSyncEnabled = true,
       parameterOverrides = {}
     } = {}) => {
       const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0
@@ -342,29 +405,31 @@
       const params = {}
       for (const p of rig.parameters || []) params[p.id] = p.default
 
-      // Ambient breath & auto blink
+      // Ambient breath
       if (Object.hasOwn(params, 'ParamBreath')) {
         params.ParamBreath = 0.5 + 0.5 * Math.sin((safeTimeMs / 1000) * 1.9)
       }
-      const blink = computeAutoBlink(safeTimeMs)
-      if (Object.hasOwn(params, 'ParamEyeLOpen')) params.ParamEyeLOpen = blink
-      if (Object.hasOwn(params, 'ParamEyeROpen')) params.ParamEyeROpen = blink
 
       // Gaze & mouth lip-sync (with optional vowel hint)
-      const lx = clamp(Number(lookAtX) || 0, -1, 1)
-      const ly = clamp(Number(lookAtY) || 0, -1, 1)
-      if (Object.hasOwn(params, 'ParamAngleX')) params.ParamAngleX += lx * 24
-      if (Object.hasOwn(params, 'ParamAngleY')) params.ParamAngleY += ly * 18
-      if (Object.hasOwn(params, 'ParamEyeBallX')) params.ParamEyeBallX = lx
-      if (Object.hasOwn(params, 'ParamEyeBallY')) params.ParamEyeBallY = ly
-      const mouth = clamp(Number(lipSync) || 0, 0, 1)
-      const vowelKey = typeof vowel === 'string' ? vowel.toLowerCase() : 'neutral'
-      const vowelPreset = VOWEL_MOUTH_PRESETS[vowelKey] || null
-      if (Object.hasOwn(params, 'ParamMouthOpenY')) {
-        params.ParamMouthOpenY = vowelPreset ? clamp(mouth * vowelPreset.openScale, 0, 1) : mouth
+      if (lookAtEnabled !== false) {
+        const lx = clamp(Number(lookAtX) || 0, -1, 1)
+        const ly = clamp(Number(lookAtY) || 0, -1, 1)
+        if (Object.hasOwn(params, 'ParamAngleX')) params.ParamAngleX += lx * 24
+        if (Object.hasOwn(params, 'ParamAngleY')) params.ParamAngleY += ly * 18
+        if (Object.hasOwn(params, 'ParamEyeBallX')) params.ParamEyeBallX = lx
+        if (Object.hasOwn(params, 'ParamEyeBallY')) params.ParamEyeBallY = ly
       }
-      if (vowelPreset && mouth > 0 && Object.hasOwn(params, 'ParamMouthForm')) {
-        params.ParamMouthForm = lerp(params.ParamMouthForm, vowelPreset.form, mouth)
+
+      const activeLipLevel = lipSyncEnabled !== false ? clamp(Number(lipSync) || 0, 0, 1) : 0
+      if (lipSyncEnabled !== false) {
+        const vowelKey = typeof vowel === 'string' ? vowel.toLowerCase() : 'neutral'
+        const vowelPreset = VOWEL_MOUTH_PRESETS[vowelKey] || null
+        if (Object.hasOwn(params, 'ParamMouthOpenY')) {
+          params.ParamMouthOpenY = vowelPreset ? clamp(activeLipLevel * vowelPreset.openScale, 0, 1) : activeLipLevel
+        }
+        if (vowelPreset && activeLipLevel > 0 && Object.hasOwn(params, 'ParamMouthForm')) {
+          params.ParamMouthForm = lerp(params.ParamMouthForm, vowelPreset.form, activeLipLevel)
+        }
       }
 
       // Active animation clip (+ optional smooth crossfade from previous clip)
@@ -375,6 +440,7 @@
       const prevClipTime = resolveClipTime(prevAnim, Number.isFinite(previousTimeMs) ? previousTimeMs : 0)
       const animInterp = anim?.interpolation || 'linear'
       const prevAnimInterp = prevAnim?.interpolation || 'linear'
+      const clipDrivenParams = new Set()
 
       if (prevAnim?.parameters || anim?.parameters) {
         const animatedParamIds = new Set([
@@ -383,6 +449,7 @@
         ])
         for (const paramId of animatedParamIds) {
           if (!Object.hasOwn(params, paramId)) continue
+          clipDrivenParams.add(paramId)
           const baseVal = params[paramId]
           const nextVal = anim?.parameters?.[paramId]
             ? sampleScalarTrack(anim.parameters[paramId], clipTime, 'value', baseVal, animInterp)
@@ -405,86 +472,217 @@
         : clamp(Number(expressionBlendAlpha), 0, 1)
       const isExprCrossfade = Boolean(previousExpression) && previousExpression !== expression && exprAlpha < 1
       const prevExprDef = isExprCrossfade ? rig.expressions?.[previousExpression] : null
+      const exprDrivenParams = new Set()
+      const microKeys = ['ParamEyeLSmile', 'ParamEyeRSmile', 'ParamCheek']
 
       if (isExprCrossfade) {
         const exprParamIds = new Set([
           ...Object.keys(prevExprDef?.parameters || {}),
-          ...Object.keys(exprDef?.parameters || {})
+          ...Object.keys(exprDef?.parameters || {}),
+          ...microKeys.filter((k) => Object.hasOwn(params, k))
         ])
         for (const paramId of exprParamIds) {
+          const isExplicit = Boolean(
+            (prevExprDef?.parameters && Object.hasOwn(prevExprDef.parameters, paramId)) ||
+            (exprDef?.parameters && Object.hasOwn(exprDef.parameters, paramId))
+          )
+          if (isExplicit) exprDrivenParams.add(paramId)
           const baseVal = Number(params[paramId] ?? 0)
-          const prevVal = prevExprDef?.parameters && Object.hasOwn(prevExprDef.parameters, paramId)
-            ? Number(prevExprDef.parameters[paramId])
-            : baseVal
-          const nextVal = exprDef?.parameters && Object.hasOwn(exprDef.parameters, paramId)
-            ? Number(exprDef.parameters[paramId])
-            : baseVal
+          const prevVal = resolveMicroExprParam(previousExpression, prevExprDef, paramId, baseVal)
+          const nextVal = resolveMicroExprParam(expression, exprDef, paramId, baseVal)
           params[paramId] = lerp(prevVal, nextVal, exprAlpha)
         }
-      } else if (exprDef?.parameters) {
-        for (const [paramId, val] of Object.entries(exprDef.parameters)) {
-          params[paramId] = Number(val)
+      } else {
+        if (exprDef?.parameters) {
+          for (const [paramId, val] of Object.entries(exprDef.parameters)) {
+            exprDrivenParams.add(paramId)
+            params[paramId] = Number(val)
+          }
+        }
+        const microPreset = MICRO_EXPRESSION_PRESETS[String(expression || '').toLowerCase()]
+        if (microPreset) {
+          for (const paramId of microKeys) {
+            if (Object.hasOwn(params, paramId) && !exprDrivenParams.has(paramId)) {
+              params[paramId] = microPreset[paramId]
+            }
+          }
+        }
+      }
+
+      // Naturalized auto-blink (suppressed when autoBlink === false or expression closes eyes <= 0.2)
+      const exprClosesLeft = Boolean(
+        exprDef?.parameters &&
+        Object.hasOwn(exprDef.parameters, 'ParamEyeLOpen') &&
+        Number(exprDef.parameters.ParamEyeLOpen) <= 0.2
+      ) || (Object.hasOwn(params, 'ParamEyeLOpen') && Number(params.ParamEyeLOpen) <= 0.2)
+      const exprClosesRight = Boolean(
+        exprDef?.parameters &&
+        Object.hasOwn(exprDef.parameters, 'ParamEyeROpen') &&
+        Number(exprDef.parameters.ParamEyeROpen) <= 0.2
+      ) || (Object.hasOwn(params, 'ParamEyeROpen') && Number(params.ParamEyeROpen) <= 0.2)
+
+      if (autoBlink !== false) {
+        const blink = computeAutoBlink(safeTimeMs)
+        if (!exprClosesLeft && Object.hasOwn(params, 'ParamEyeLOpen')) {
+          params.ParamEyeLOpen = clamp(Number(params.ParamEyeLOpen) * blink, 0, 1)
+        }
+        if (!exprClosesRight && Object.hasOwn(params, 'ParamEyeROpen')) {
+          params.ParamEyeROpen = clamp(Number(params.ParamEyeROpen) * blink, 0, 1)
         }
       }
 
       // Explicit overrides
+      const overrideKeys = new Set()
       for (const [paramId, val] of Object.entries(parameterOverrides || {})) {
-        if (Number.isFinite(Number(val))) params[paramId] = Number(val)
+        if (Number.isFinite(Number(val))) {
+          params[paramId] = Number(val)
+          overrideKeys.add(paramId)
+        }
+      }
+
+      // 2.5D head-to-body follow-through when not explicitly driven by clip/expression/override
+      if (
+        Object.hasOwn(params, 'ParamBodyAngleX') &&
+        !clipDrivenParams.has('ParamBodyAngleX') &&
+        !exprDrivenParams.has('ParamBodyAngleX') &&
+        !overrideKeys.has('ParamBodyAngleX')
+      ) {
+        const bodyXDef = paramById.get('ParamBodyAngleX')
+        const minX = bodyXDef ? bodyXDef.min : -10
+        const maxX = bodyXDef ? bodyXDef.max : 10
+        params.ParamBodyAngleX = clamp((Number(params.ParamAngleX) || 0) * 0.25, minX, maxX)
+      }
+      if (
+        Object.hasOwn(params, 'ParamBodyAngleZ') &&
+        !clipDrivenParams.has('ParamBodyAngleZ') &&
+        !exprDrivenParams.has('ParamBodyAngleZ') &&
+        !overrideKeys.has('ParamBodyAngleZ')
+      ) {
+        const bodyZDef = paramById.get('ParamBodyAngleZ')
+        const minZ = bodyZDef ? bodyZDef.min : -10
+        const maxZ = bodyZDef ? bodyZDef.max : 10
+        params.ParamBodyAngleZ = clamp((Number(params.ParamAngleZ) || 0) * 0.35, minZ, maxZ)
+      }
+
+      // Micro-expression coupling (eye smile squint & gentle mouth warmth)
+      if (
+        Object.hasOwn(params, 'ParamEyeLOpen') &&
+        (Number(params.ParamEyeLSmile) || 0) > 0 &&
+        !overrideKeys.has('ParamEyeLOpen') &&
+        !(exprDef?.parameters && Object.hasOwn(exprDef.parameters, 'ParamEyeLOpen'))
+      ) {
+        const smileL = clamp(Number(params.ParamEyeLSmile) || 0, 0, 1)
+        params.ParamEyeLOpen = clamp(Math.min(Number(params.ParamEyeLOpen), 1 - smileL * 0.28), 0, 1)
+      }
+      if (
+        Object.hasOwn(params, 'ParamEyeROpen') &&
+        (Number(params.ParamEyeRSmile) || 0) > 0 &&
+        !overrideKeys.has('ParamEyeROpen') &&
+        !(exprDef?.parameters && Object.hasOwn(exprDef.parameters, 'ParamEyeROpen'))
+      ) {
+        const smileR = clamp(Number(params.ParamEyeRSmile) || 0, 0, 1)
+        params.ParamEyeROpen = clamp(Math.min(Number(params.ParamEyeROpen), 1 - smileR * 0.28), 0, 1)
+      }
+      if (
+        Object.hasOwn(params, 'ParamMouthForm') &&
+        !clipDrivenParams.has('ParamMouthForm') &&
+        !exprDrivenParams.has('ParamMouthForm') &&
+        !overrideKeys.has('ParamMouthForm') &&
+        activeLipLevel === 0
+      ) {
+        const avgSmile = (
+          clamp(Number(params.ParamEyeLSmile) || 0, 0, 1) +
+          clamp(Number(params.ParamEyeRSmile) || 0, 0, 1)
+        ) * 0.5
+        if (avgSmile > 0) {
+          params.ParamMouthForm = clamp((Number(params.ParamMouthForm) || 0) + avgSmile * 0.25, -1, 1)
+        }
+      }
+
+      // Gentle chest breath coupling
+      const breathOffset = Object.hasOwn(params, 'ParamBreath')
+        ? clamp(Number(params.ParamBreath) || 0, 0, 1) - 0.5
+        : 0
+      if (
+        breathOffset !== 0 &&
+        Object.hasOwn(params, 'ParamBodyAngleY') &&
+        !clipDrivenParams.has('ParamBodyAngleY') &&
+        !exprDrivenParams.has('ParamBodyAngleY') &&
+        !overrideKeys.has('ParamBodyAngleY')
+      ) {
+        const bodyYDef = paramById.get('ParamBodyAngleY')
+        const minY = bodyYDef ? bodyYDef.min : -10
+        const maxY = bodyYDef ? bodyYDef.max : 10
+        params.ParamBodyAngleY = clamp((Number(params.ParamBodyAngleY) || 0) + breathOffset * 1.5, minY, maxY)
       }
 
       // Multi-segment spring-damper physics chains
       const resolvedPhysics = {}
       const boneExtraRotation = new Map()
-      for (const chain of rig.physics || []) {
-        const st = physicsState.get(chain.id)
-        const maxDeg = Math.max(1, Number(chain.maxAngleDeg) || 25)
-        const stiffness = Math.max(1, Number(chain.stiffness) || 22)
-        const damping = clamp(Number(chain.damping) || 0.35, 0.05, 1)
-        const gravity = Number.isFinite(Number(chain.gravity)) ? Number(chain.gravity) : 1
-        const windScale = Number.isFinite(Number(chain.windScale)) ? Number(chain.windScale) : 0
-        let rootTargetInput = 0
-        for (const inp of chain.inputParams || []) {
-          rootTargetInput += (Number(params[inp.id]) || 0) * (Number(inp.weight) || 0)
-        }
-        rootTargetInput += clamp(Number(impulseX) || 0, -30, 30) * 0.45
-        if (windScale !== 0) {
-          rootTargetInput += windScale * Math.sin(safeTimeMs * 0.0023) * 4
-        }
-
-        let angleSum = 0
-        for (let sIdx = 0; sIdx < st.segments.length; sIdx += 1) {
-          const seg = st.segments[sIdx]
-          const segTarget = sIdx === 0
-            ? rootTargetInput
-            : st.segments[sIdx - 1].angle * 0.85 + st.segments[sIdx - 1].velocity * 0.02
-          const segStiffness = stiffness * (1 + sIdx * 0.15) * Math.max(0.25, Math.abs(gravity))
-          const accel = -segStiffness * (seg.angle - segTarget) - damping * 14 * seg.velocity + (Number(impulseY) || 0) * 0.1
-          seg.velocity = clamp(seg.velocity + accel * safeDt, -720, 720)
-          seg.angle = clamp(seg.angle + seg.velocity * safeDt, -maxDeg, maxDeg)
-          if (!Number.isFinite(seg.angle) || !Number.isFinite(seg.velocity)) {
-            seg.angle = 0
-            seg.velocity = 0
-          }
-          seg.swayX = Math.sin(seg.angle * DEG_TO_RAD) * 28
-          angleSum += seg.angle
-          if (Array.isArray(chain.boneIds) && chain.boneIds[sIdx]) {
-            const bid = chain.boneIds[sIdx]
-            boneExtraRotation.set(bid, (boneExtraRotation.get(bid) || 0) + seg.angle)
+      if (physicsEnabled === false) {
+        reset()
+        for (const chain of rig.physics || []) {
+          const st = physicsState.get(chain.id)
+          resolvedPhysics[chain.id] = {
+            angle: 0,
+            swayX: 0,
+            ...(st.segments.length > 1
+              ? { segments: st.segments.map(() => ({ angle: 0, swayX: 0 })) }
+              : {})
           }
         }
+      } else {
+        for (const chain of rig.physics || []) {
+          const st = physicsState.get(chain.id)
+          const maxDeg = Math.max(1, Number(chain.maxAngleDeg) || 25)
+          const stiffness = Math.max(1, Number(chain.stiffness) || 22)
+          const damping = clamp(Number(chain.damping) || 0.35, 0.05, 1)
+          const gravity = Number.isFinite(Number(chain.gravity)) ? Number(chain.gravity) : 1
+          const windScale = Number.isFinite(Number(chain.windScale)) ? Number(chain.windScale) : 0
+          let rootTargetInput = 0
+          for (const inp of chain.inputParams || []) {
+            rootTargetInput += (Number(params[inp.id]) || 0) * (Number(inp.weight) || 0)
+          }
+          rootTargetInput += clamp(Number(impulseX) || 0, -30, 30) * 0.45
+          if (windScale !== 0) {
+            rootTargetInput += windScale * Math.sin(safeTimeMs * 0.0023) * 4
+          }
 
-        st.angle = clamp(angleSum / st.segments.length, -maxDeg, maxDeg)
-        st.velocity = st.segments[0].velocity
-        st.swayX = Math.sin(st.angle * DEG_TO_RAD) * 28
-        resolvedPhysics[chain.id] = {
-          angle: st.angle,
-          swayX: st.swayX,
-          ...(st.segments.length > 1
-            ? { segments: st.segments.map((seg) => ({ angle: seg.angle, swayX: seg.swayX })) }
-            : {})
-        }
-        if (chain.boneId && (!Array.isArray(chain.boneIds) || !chain.boneIds.includes(chain.boneId))) {
-          boneExtraRotation.set(chain.boneId, (boneExtraRotation.get(chain.boneId) || 0) + st.angle)
+          let angleSum = 0
+          for (let sIdx = 0; sIdx < st.segments.length; sIdx += 1) {
+            const seg = st.segments[sIdx]
+            const segTarget = sIdx === 0
+              ? rootTargetInput
+              : st.segments[sIdx - 1].angle * 0.85 + st.segments[sIdx - 1].velocity * 0.02
+            const segStiffness = stiffness * (1 + sIdx * 0.15) * Math.max(0.25, Math.abs(gravity))
+            const accel = -segStiffness * (seg.angle - segTarget) - damping * 14 * seg.velocity + (Number(impulseY) || 0) * 0.1
+            seg.velocity = clamp(seg.velocity + accel * safeDt, -720, 720)
+            seg.angle = clamp(seg.angle + seg.velocity * safeDt, -maxDeg, maxDeg)
+            if (!Number.isFinite(seg.angle) || !Number.isFinite(seg.velocity)) {
+              seg.angle = 0
+              seg.velocity = 0
+            }
+            seg.swayX = Math.sin(seg.angle * DEG_TO_RAD) * 28
+            angleSum += seg.angle
+            if (Array.isArray(chain.boneIds) && chain.boneIds[sIdx]) {
+              const bid = chain.boneIds[sIdx]
+              boneExtraRotation.set(bid, (boneExtraRotation.get(bid) || 0) + seg.angle)
+            }
+          }
+
+          st.angle = clamp(angleSum / st.segments.length, -maxDeg, maxDeg)
+          st.velocity = st.segments[0].velocity
+          st.swayX = Math.sin(st.angle * DEG_TO_RAD) * 28
+          resolvedPhysics[chain.id] = {
+            angle: st.angle,
+            swayX: st.swayX,
+            ...(st.segments.length > 1
+              ? { segments: st.segments.map((seg) => ({ angle: seg.angle, swayX: seg.swayX })) }
+              : {})
+          }
+          if (chain.boneId && (!Array.isArray(chain.boneIds) || !chain.boneIds.includes(chain.boneId))) {
+            boneExtraRotation.set(chain.boneId, (boneExtraRotation.get(chain.boneId) || 0) + st.angle)
+          }
         }
       }
 
@@ -515,6 +713,17 @@
         }
 
         const rotOffset = rotTrack + (boneExtraRotation.get(bone.id) || 0)
+        if (
+          rig.rigType === 'live2d-open' &&
+          bone.id === 'torso' &&
+          breathOffset !== 0 &&
+          !track?.translate &&
+          !track?.scale &&
+          !(prevAnim && fadeAlpha < 1 && (prevAnim.bones?.[bone.id]?.translate || prevAnim.bones?.[bone.id]?.scale))
+        ) {
+          tyOffset -= breathOffset * 1.8
+          syMul *= 1 + breathOffset * 0.015
+        }
         boneLocalPose.set(bone.id, {
           x: bone.x + txOffset,
           y: bone.y + tyOffset,
@@ -592,6 +801,9 @@
             : part.opacity
           opacity = clamp(lerp(prevOpacity, nextOpacity, exprAlpha), 0, 1)
         }
+        if (partCheekDeformer.get(part.id) && (Number(params.ParamCheek) || 0) > 0) {
+          opacity = clamp(Math.max(opacity, clamp(Number(params.ParamCheek) || 0, 0, 1)), 0, 1)
+        }
         if (!part.visible || opacity <= 0) continue
 
         let dOffX = 0
@@ -627,23 +839,25 @@
         // Physics sway tied directly to partId when no bone handles it
         const partTop = part.y - part.pivotY * part.height
         const partH = Math.max(1, Number(part.height) || 1)
-        for (const chain of rig.physics || []) {
-          if (chain.partId === part.id) {
-            const pState = resolvedPhysics[chain.id]
-            if (Array.isArray(pState.segments) && pState.segments.length > 1) {
-              const segs = pState.segments
-              dRot += pState.angle * 0.25
-              for (let vi = 0; vi < vertCount; vi += 1) {
-                const ratio = clamp((mesh.vertices[vi * 2 + 1] - partTop) / partH, 0, 1)
-                const sf = ratio * (segs.length - 1)
-                const s0 = Math.min(segs.length - 1, Math.floor(sf))
-                const s1 = Math.min(segs.length - 1, s0 + 1)
-                const segSway = lerp(segs[s0].swayX, segs[s1].swayX, sf - s0)
-                accumDeltas[vi * 2] += segSway * ratio
+        if (physicsEnabled !== false) {
+          for (const chain of rig.physics || []) {
+            if (chain.partId === part.id) {
+              const pState = resolvedPhysics[chain.id]
+              if (Array.isArray(pState.segments) && pState.segments.length > 1) {
+                const segs = pState.segments
+                dRot += pState.angle * 0.25
+                for (let vi = 0; vi < vertCount; vi += 1) {
+                  const ratio = clamp((mesh.vertices[vi * 2 + 1] - partTop) / partH, 0, 1)
+                  const sf = ratio * (segs.length - 1)
+                  const s0 = Math.min(segs.length - 1, Math.floor(sf))
+                  const s1 = Math.min(segs.length - 1, s0 + 1)
+                  const segSway = lerp(segs[s0].swayX, segs[s1].swayX, sf - s0)
+                  accumDeltas[vi * 2] += segSway * ratio
+                }
+              } else {
+                dOffX += pState.swayX
+                dRot += pState.angle * 0.45
               }
-            } else {
-              dOffX += pState.swayX
-              dRot += pState.angle * 0.45
             }
           }
         }

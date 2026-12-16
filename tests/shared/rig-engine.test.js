@@ -1,12 +1,18 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 const sharp = require('sharp')
 
 const { validateRigDocument } = require('../../packages/shared/runtime/rig/rig-schema.cjs')
+const { normalizePetPackManifest } = require('../../packages/shared/runtime/pet-pack-schema.cjs')
+const { detectCommunityPetPack } = require('../../packages/shared/runtime/rig/pet-pack-importers.cjs')
 const { parseSpineAtlas, importSpineToOpenRig } = require('../../packages/shared/runtime/rig/spine-importer.cjs')
-const { buildLive2DOpenRig, buildSkeletonSpineRig, classifyLayerRole } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
+const { STANDARD_LIVE2D_PARAMETERS, buildLive2DOpenRig, buildSkeletonSpineRig, classifyLayerRole } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
 const { evaluateRigQa } = require('../../packages/shared/runtime/rig/rig-qa.cjs')
 const { createRigEvaluator, solveTwoBoneIk } = require('../../apps/desktop/src/stage/rig-evaluator.js')
+const { createOpenRigStage } = require('../../apps/desktop/src/stage/open-rig-stage.js')
 
 const createSolidPartPng = (w, h, color) =>
   sharp({ create: { width: w, height: h, channels: 4, background: color } }).png().toBuffer()
@@ -557,4 +563,512 @@ test('classifyLayerRole handles CJK/JP and English layer names and auto-rigger p
   assert.equal(validateRigDocument(spineRig).ok, true)
   assert.equal(spineRig.parts.find((p) => p.id === 'blush').blendMode, 'multiply')
   assert.deepEqual(spineRig.parts.find((p) => p.id === 'blush').clippingMask, ['face_cjk'])
+})
+
+test('auto-rigger supports expanded multilingual roles, 6x6 primary meshes, clipping masks, micro-expressions, and secondary physics', async () => {
+  const paramIds = STANDARD_LIVE2D_PARAMETERS.map((p) => p.id)
+  for (const id of ['ParamCheek', 'ParamEyeLSmile', 'ParamEyeRSmile', 'ParamBodyAngleZ']) {
+    assert.ok(paramIds.includes(id), `missing parameter ${id}`)
+  }
+
+  const expandedRoles = [
+    ['blush', 'blush'],
+    ['cheek', 'blush'],
+    ['shy', 'blush'],
+    ['腮红', 'blush'],
+    ['腮紅', 'blush'],
+    ['脸红', 'blush'],
+    ['臉紅', 'blush'],
+    ['红晕', 'blush'],
+    ['チーク', 'blush'],
+    ['頬', 'blush'],
+    ['eye_highlight_l', 'eye_highlight_l'],
+    ['highlight_r', 'eye_highlight_r'],
+    ['左眼高光', 'eye_highlight_l'],
+    ['右目ハイライト', 'eye_highlight_r'],
+    ['eyelash_l', 'eyelash_l'],
+    ['lash_r', 'eyelash_r'],
+    ['左睫毛', 'eyelash_l'],
+    ['右まつ毛', 'eyelash_r'],
+    ['eyelid_l', 'eyelid_l'],
+    ['eyelid_r', 'eyelid_r'],
+    ['左眼睑', 'eyelid_l'],
+    ['右眼皮', 'eyelid_r'],
+    ['左まぶた', 'eyelid_l'],
+    ['mouth_inside', 'mouth_inside'],
+    ['tongue', 'mouth_inside'],
+    ['teeth', 'mouth_inside'],
+    ['舌头', 'mouth_inside'],
+    ['牙齿', 'mouth_inside'],
+    ['口内', 'mouth_inside'],
+    ['口腔', 'mouth_inside'],
+    ['side_hair_l', 'hair_side_l'],
+    ['sidelock_r', 'hair_side_r'],
+    ['左鬓角', 'hair_side_l'],
+    ['侧发R', 'hair_side_r'],
+    ['側髪L', 'hair_side_l'],
+    ['左横髪', 'hair_side_l'],
+    ['もみあげR', 'hair_side_r'],
+    ['ribbon', 'ribbon'],
+    ['蝴蝶结', 'ribbon'],
+    ['リボン', 'ribbon'],
+    ['wing_l', 'wing'],
+    ['翅膀', 'wing'],
+    ['翼', 'wing'],
+    ['hat', 'hat'],
+    ['帽子', 'hat'],
+    ['ハット', 'hat'],
+    ['glasses', 'glasses'],
+    ['眼镜', 'glasses'],
+    ['メガネ', 'glasses'],
+    ['face_glow', 'face'],
+    ['右目_light', 'eye_r'],
+    ['cape', 'accessory'],
+    ['waving', 'accessory']
+  ]
+  for (const [name, expected] of expandedRoles) {
+    assert.equal(classifyLayerRole(name), expected, `expected "${name}" -> ${expected}`)
+  }
+
+  const layers = [
+    { id: 'wing', image: 'layers/wing.png', x: 24, y: 120, width: 64, height: 80 },
+    { id: 'back_hair', image: 'layers/back_hair.png', x: 40, y: 20, width: 176, height: 180 },
+    { id: 'body', image: 'layers/body.png', x: 72, y: 140, width: 112, height: 100 },
+    { id: 'ribbon', image: 'layers/ribbon.png', x: 106, y: 148, width: 44, height: 28 },
+    { id: 'face', image: 'layers/face.png', x: 68, y: 40, width: 120, height: 116 },
+    { id: 'blush', image: 'layers/blush.png', x: 82, y: 98, width: 92, height: 24 },
+    { id: 'mouth', image: 'layers/mouth.png', x: 110, y: 120, width: 36, height: 20 },
+    { id: 'mouth_inside', image: 'layers/mouth_inside.png', x: 114, y: 123, width: 28, height: 14 },
+    { id: 'eye_l', image: 'layers/eye_l.png', x: 88, y: 80, width: 28, height: 22 },
+    { id: 'eye_highlight_l', image: 'layers/hl_l.png', x: 96, y: 83, width: 10, height: 10 },
+    { id: 'eyelid_l', image: 'layers/lid_l.png', x: 86, y: 76, width: 32, height: 12 },
+    { id: 'eyelash_l', image: 'layers/lash_l.png', x: 86, y: 76, width: 32, height: 10 },
+    { id: 'eye_r', image: 'layers/eye_r.png', x: 140, y: 80, width: 28, height: 22 },
+    { id: 'eye_highlight_r', image: 'layers/hl_r.png', x: 148, y: 83, width: 10, height: 10 },
+    { id: 'eyelid_r', image: 'layers/lid_r.png', x: 138, y: 76, width: 32, height: 12 },
+    { id: 'eyelash_r', image: 'layers/lash_r.png', x: 138, y: 76, width: 32, height: 10 },
+    { id: 'hair_side_l', image: 'layers/side_l.png', x: 56, y: 60, width: 28, height: 96 },
+    { id: 'hair_side_r', image: 'layers/side_r.png', x: 172, y: 60, width: 28, height: 96 },
+    { id: 'front_hair', image: 'layers/front_hair.png', x: 58, y: 24, width: 140, height: 70 },
+    { id: 'glasses', image: 'layers/glasses.png', x: 80, y: 76, width: 96, height: 28 },
+    { id: 'hat', image: 'layers/hat.png', x: 64, y: 6, width: 128, height: 48 }
+  ]
+
+  const rig = buildLive2DOpenRig({ layers, canvas: { width: 256, height: 256 } })
+  assert.equal(validateRigDocument(rig).ok, true)
+
+  // Primary deformable layers get 6x6 mesh (49 verts, 72 tris); secondary/detail layers get 4x4 (25 verts, 32 tris)
+  for (const primaryId of ['face', 'front_hair', 'back_hair', 'hair_side_l', 'hair_side_r', 'body']) {
+    const part = rig.parts.find((p) => p.id === primaryId)
+    assert.equal(part.mesh.vertices.length, 49 * 2, `${primaryId} should have 6x6 (49) vertices`)
+    assert.equal(part.mesh.triangles.length, 72 * 3, `${primaryId} should have 6x6 (72) triangles`)
+  }
+  for (const detailId of ['eye_l', 'mouth', 'ribbon', 'glasses', 'hat']) {
+    const part = rig.parts.find((p) => p.id === detailId)
+    assert.equal(part.mesh.vertices.length, 25 * 2, `${detailId} should have 4x4 (25) vertices`)
+    assert.equal(part.mesh.triangles.length, 32 * 3, `${detailId} should have 4x4 (32) triangles`)
+  }
+
+  // Auto clipping masks for eye highlights & mouth interior
+  assert.deepEqual(rig.parts.find((p) => p.id === 'eye_highlight_l').clippingMask, ['eye_l'])
+  assert.deepEqual(rig.parts.find((p) => p.id === 'eye_highlight_r').clippingMask, ['eye_r'])
+  assert.deepEqual(rig.parts.find((p) => p.id === 'mouth_inside').clippingMask, ['mouth'])
+
+  // Deformer bindings & blush expression wiring
+  assert.ok(rig.parts.find((p) => p.id === 'eyelid_l').deformers.some((d) => d.parameterId === 'ParamEyeLOpen'))
+  assert.ok(rig.parts.find((p) => p.id === 'eyelash_l').deformers.some((d) => d.parameterId === 'ParamEyeLSmile'))
+  assert.ok(rig.parts.find((p) => p.id === 'blush').deformers.some((d) => d.parameterId === 'ParamCheek'))
+  assert.ok(rig.parts.find((p) => p.id === 'body').deformers.some((d) => d.parameterId === 'ParamBodyAngleZ'))
+  assert.equal(rig.parts.find((p) => p.id === 'blush').opacity, 0.25)
+  assert.ok(rig.expressions.happy.partOpacity.blush > 0.5)
+  assert.equal(rig.expressions.shy.partOpacity.blush, 1)
+  assert.equal(rig.expressions.love.partOpacity.blush, 1)
+
+  // Secondary multi-segment physics chains
+  for (const chainId of ['hair_side_l', 'hair_side_r', 'ribbon', 'wing']) {
+    const chain = rig.physics.find((c) => c.id === chainId)
+    assert.ok(chain, `missing physics chain ${chainId}`)
+    assert.ok(chain.segments >= 2)
+  }
+
+  // 7-gate QA passes on expanded role rig
+  const partBuffers = {}
+  for (const l of layers) {
+    partBuffers[l.image] = await createSolidPartPng(l.width, l.height, { r: 160, g: 130, b: 190, alpha: 1 })
+  }
+  const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
+  assert.equal(qa.ok, true, JSON.stringify(qa.gates))
+})
+
+test('rig evaluator implements multi-phase auto-blink with suppression, 2.5D head-to-body follow-through, and micro-expression coupling', () => {
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 70, y: 140, width: 110, height: 100 },
+      { id: 'face', image: 'layers/face.png', x: 70, y: 40, width: 116, height: 110 },
+      { id: 'blush', image: 'layers/blush.png', x: 84, y: 95, width: 88, height: 24 },
+      { id: 'eye_l', image: 'layers/eye_l.png', x: 88, y: 78, width: 26, height: 20 },
+      { id: 'eye_r', image: 'layers/eye_r.png', x: 142, y: 78, width: 26, height: 20 },
+      { id: 'hair_side_l', image: 'layers/side_l.png', x: 56, y: 60, width: 24, height: 80 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  rig.expressions.sleepy = {
+    parameters: { ParamEyeLOpen: 0.1, ParamEyeROpen: 0.1 }
+  }
+  const evaluator = createRigEvaluator(rig)
+
+  // Multi-phase blink schedule: open at t=0, smoothly fading around t=3010ms, closed at 3070ms, double-blink phase at 10790ms & 11115ms
+  assert.equal(evaluator.step({ timeMs: 0, actionId: 'speaking' }).parameters.ParamEyeLOpen, 1)
+  const midFade = evaluator.step({ timeMs: 3000, actionId: 'speaking' }).parameters.ParamEyeLOpen
+  assert.ok(midFade > 0.05 && midFade < 0.95, `expected smooth blink fade, got ${midFade}`)
+  assert.ok(evaluator.step({ timeMs: 3070, actionId: 'speaking' }).parameters.ParamEyeLOpen < 0.05)
+  // Old uniform 4200ms period would blink at 4100ms; new varied schedule is open there (cycle 1 runs 3200..7600)
+  assert.equal(evaluator.step({ timeMs: 4100, actionId: 'speaking' }).parameters.ParamEyeLOpen, 1)
+  // Double-blink cycle
+  assert.ok(evaluator.step({ timeMs: 10800, actionId: 'speaking' }).parameters.ParamEyeLOpen < 0.05)
+  assert.ok(evaluator.step({ timeMs: 10975, actionId: 'speaking' }).parameters.ParamEyeLOpen > 0.9)
+  assert.ok(evaluator.step({ timeMs: 11120, actionId: 'speaking' }).parameters.ParamEyeLOpen < 0.15)
+
+  // Suppression by autoBlink=false and eye-closing expressions (<= 0.2)
+  assert.equal(
+    evaluator.step({ timeMs: 3070, actionId: 'speaking', autoBlink: false }).parameters.ParamEyeLOpen,
+    1
+  )
+  assert.equal(
+    evaluator.step({ timeMs: 3070, actionId: 'speaking', expression: 'sleepy' }).parameters.ParamEyeLOpen,
+    0.1
+  )
+
+  // 2.5D head-to-body follow-through when not driven by active clip
+  const follow = evaluator.step({
+    timeMs: 0,
+    actionId: 'speaking',
+    lookAtX: 1,
+    parameterOverrides: { ParamAngleZ: 10 }
+  })
+  assert.ok(Math.abs(follow.parameters.ParamBodyAngleX - follow.parameters.ParamAngleX * 0.25) < 1e-5)
+  assert.ok(follow.parameters.ParamBodyAngleZ > 3)
+
+  // Active clip driving ParamBodyAngleX takes precedence over follow-through
+  const idleDriven = evaluator.step({ timeMs: 0, actionId: 'idle', lookAtX: 1 })
+  assert.equal(idleDriven.parameters.ParamBodyAngleX, -2)
+
+  // Micro-expression + blush + chest breath coupling
+  const shyStep = evaluator.step({ timeMs: 826, actionId: 'speaking', expression: 'shy' })
+  assert.equal(shyStep.parameters.ParamCheek, 0.95)
+  assert.equal(shyStep.drawList.find((d) => d.id === 'blush').opacity, 1)
+  assert.ok(shyStep.bonesWorld.torso.y < rig.bones[0].y - (rig.bones[0].y - (256 * 0.63)))
+
+  const cheekOverride = evaluator.step({
+    timeMs: 0,
+    actionId: 'speaking',
+    expression: 'normal',
+    parameterOverrides: { ParamCheek: 0.88, ParamEyeLSmile: 0.9 }
+  })
+  assert.ok(cheekOverride.drawList.find((d) => d.id === 'blush').opacity >= 0.88)
+  assert.ok(cheekOverride.parameters.ParamEyeLOpen < 0.8)
+})
+
+test('OpenRigStage exposes inspector controls and recovers WebGL2 context loss cleanly', async () => {
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 70, y: 130, width: 110, height: 100 },
+      { id: 'face', image: 'layers/face.png', x: 70, y: 40, width: 110, height: 100 },
+      { id: 'hair_side_l', image: 'layers/side_l.png', x: 56, y: 50, width: 24, height: 80 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+
+  const listeners = new Map()
+  const glMetrics = {
+    createProgram: 0,
+    createBuffer: 0,
+    texImage2D: 0,
+    drawElements: 0,
+    deleteProgram: 0,
+    disabledCaps: []
+  }
+  let lostState = false
+  const glCanvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: (name, fn) => {
+      if (listeners.get(name) === fn) listeners.delete(name)
+    },
+    getContext: (type) => (type === 'webgl2' ? {
+      VERTEX_SHADER: 1,
+      FRAGMENT_SHADER: 2,
+      COMPILE_STATUS: 3,
+      LINK_STATUS: 4,
+      TEXTURE_2D: 5,
+      TEXTURE0: 6,
+      TEXTURE_WRAP_S: 7,
+      TEXTURE_WRAP_T: 8,
+      TEXTURE_MIN_FILTER: 9,
+      TEXTURE_MAG_FILTER: 10,
+      CLAMP_TO_EDGE: 11,
+      LINEAR: 12,
+      RGBA: 13,
+      UNSIGNED_BYTE: 14,
+      UNPACK_FLIP_Y_WEBGL: 0x9240,
+      ARRAY_BUFFER: 15,
+      ELEMENT_ARRAY_BUFFER: 16,
+      DYNAMIC_DRAW: 17,
+      FLOAT: 18,
+      UNSIGNED_SHORT: 19,
+      TRIANGLES: 20,
+      COLOR_BUFFER_BIT: 21,
+      STENCIL_BUFFER_BIT: 22,
+      BLEND: 23,
+      STENCIL_TEST: 24,
+      CULL_FACE: 0x0B44,
+      ALWAYS: 25,
+      EQUAL: 26,
+      KEEP: 27,
+      REPLACE: 28,
+      FUNC_ADD: 29,
+      SRC_ALPHA: 30,
+      ONE_MINUS_SRC_ALPHA: 31,
+      ONE: 32,
+      DST_COLOR: 33,
+      ONE_MINUS_SRC_COLOR: 34,
+      isContextLost: () => lostState,
+      createShader: () => ({}),
+      shaderSource: () => {},
+      compileShader: () => {},
+      getShaderParameter: () => true,
+      deleteShader: () => {},
+      createProgram: () => { glMetrics.createProgram += 1; return {} },
+      attachShader: () => {},
+      linkProgram: () => {},
+      getProgramParameter: () => true,
+      deleteProgram: () => { glMetrics.deleteProgram += 1 },
+      getAttribLocation: () => 0,
+      getUniformLocation: () => ({}),
+      createBuffer: () => { glMetrics.createBuffer += 1; return {} },
+      deleteBuffer: () => {},
+      createTexture: () => ({}),
+      deleteTexture: () => {},
+      bindTexture: () => {},
+      pixelStorei: () => {},
+      texParameteri: () => {},
+      texImage2D: () => { glMetrics.texImage2D += 1 },
+      viewport: () => {},
+      clearColor: () => {},
+      clearStencil: () => {},
+      clear: () => {},
+      enable: () => {},
+      disable: (cap) => { glMetrics.disabledCaps.push(cap) },
+      colorMask: () => {},
+      stencilFunc: () => {},
+      stencilOp: () => {},
+      blendEquation: () => {},
+      blendFuncSeparate: () => {},
+      useProgram: () => {},
+      uniform1f: () => {},
+      uniform2f: () => {},
+      activeTexture: () => {},
+      bindBuffer: () => {},
+      bufferData: () => {},
+      enableVertexAttribArray: () => {},
+      vertexAttribPointer: () => {},
+      drawElements: () => { glMetrics.drawElements += 1 }
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+
+  const stage = createOpenRigStage({
+    canvas: glCanvas,
+    loadImage: async () => ({ width: 80, height: 80 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({ defaultAction: 'idle', model: { baseUrl: 'file:///pack/', rigData: rig } })
+  assert.equal(glMetrics.createProgram, 1)
+  assert.equal(glMetrics.texImage2D, 3)
+  assert.ok(glMetrics.disabledCaps.includes(0x0B44), 'WebGL2 renderer must disable gl.CULL_FACE during render()')
+
+  assert.equal(stage.setParameterOverride('ParamAngleX', 18), true)
+  assert.equal(stage.setParameterOverride('ParamCheek', 0.7), true)
+  stage.setRuntimeOptions({ autoBlink: false, physicsEnabled: false, lookAtEnabled: false, lipSyncEnabled: false })
+  stage.setLookAt(1, -1)
+  stage.setLipSync(0.9, 1000, 'a')
+  stage.setPhysicsImpulse(20, 0)
+
+  const inspector = stage.getInspectorState()
+  assert.equal(inspector.rigType, 'live2d-open')
+  assert.equal(inspector.currentAction, 'idle')
+  assert.equal(inspector.currentExpression, 'normal')
+  assert.deepEqual(inspector.parameterOverrides, { ParamAngleX: 18, ParamCheek: 0.7 })
+  assert.deepEqual(inspector.runtimeOptions, {
+    autoBlink: false,
+    physicsEnabled: false,
+    lookAtEnabled: false,
+    lipSyncEnabled: false
+  })
+  assert.ok(inspector.expressions.includes('shy'))
+  assert.ok(inspector.animations.includes('idle'))
+  assert.ok(inspector.parameterIds.includes('ParamCheek'))
+
+  const evalStep = stage.renderNow(Date.now() + 3070)
+  assert.equal(evalStep.parameters.ParamAngleX, 18)
+  assert.equal(evalStep.parameters.ParamEyeBallX, 0)
+  assert.equal(evalStep.parameters.ParamMouthOpenY, 0)
+  assert.equal(evalStep.parameters.ParamEyeLOpen, 1)
+  assert.equal(evalStep.physicsState.hair_side_l.angle, 0)
+
+  assert.equal(stage.clearParameterOverride('ParamAngleX'), true)
+  assert.deepEqual(stage.getInspectorState().parameterOverrides, { ParamCheek: 0.7 })
+  stage.clearParameterOverrides()
+  assert.deepEqual(stage.getInspectorState().parameterOverrides, {})
+
+  // Simulate WebGL2 context loss and restore
+  assert.equal(listeners.has('webglcontextlost'), true)
+  assert.equal(listeners.has('webglcontextrestored'), true)
+  let defaultPrevented = false
+  lostState = true
+  listeners.get('webglcontextlost')({ preventDefault: () => { defaultPrevented = true } })
+  assert.equal(defaultPrevented, true)
+
+  const drawsBeforeLostRender = glMetrics.drawElements
+  stage.renderNow(Date.now() + 3100)
+  assert.equal(glMetrics.drawElements, drawsBeforeLostRender, 'must not draw while GL context is lost')
+
+  lostState = false
+  listeners.get('webglcontextrestored')()
+  assert.equal(glMetrics.createProgram, 2, 'shader program must rebuild on context restore')
+  assert.equal(glMetrics.createBuffer, 6, 'GL buffers must rebuild on context restore')
+  assert.equal(glMetrics.texImage2D, 6, 'all textures must re-upload after context restore')
+  assert.ok(glMetrics.drawElements > drawsBeforeLostRender, 'stage must render cleanly after context restore')
+
+  stage.dispose()
+  assert.equal(listeners.size, 0, 'dispose must remove WebGL context listeners')
+})
+
+test('OpenRigStage normalizes DOMHighResTimeStamp rAF ticks to Date.now() epoch so animation elapsed advances', async () => {
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 70, y: 130, width: 110, height: 100 },
+      { id: 'face', image: 'layers/face.png', x: 70, y: 40, width: 110, height: 100 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+
+  const scheduledCallbacks = []
+  const stepCalls = []
+  const canvas2d = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === '2d' ? {
+      clearRect: () => {},
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      closePath: () => {},
+      clip: () => {},
+      transform: () => {},
+      drawImage: () => {}
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+
+  const stage = createOpenRigStage({
+    canvas: canvas2d,
+    evaluatorApi: {
+      createRigEvaluator: (loadedRig) => {
+        const inner = createRigEvaluator(loadedRig)
+        return {
+          ...inner,
+          step: (args) => {
+            stepCalls.push(args)
+            return inner.step(args)
+          }
+        }
+      }
+    },
+    loadImage: async () => ({ width: 100, height: 100 }),
+    scheduleFrame: (cb) => {
+      scheduledCallbacks.push(cb)
+      return scheduledCallbacks.length
+    },
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({ defaultAction: 'idle', model: { baseUrl: 'file:///pack/', rigData: rig } })
+  assert.equal(stepCalls.length, 1)
+  assert.equal(stepCalls[0].timeMs, 0)
+  assert.equal(scheduledCallbacks.length, 1)
+
+  await new Promise((resolve) => setTimeout(resolve, 35))
+  scheduledCallbacks[0](250)
+  assert.equal(stepCalls.length, 2)
+  assert.ok(stepCalls[1].timeMs > 0, `expected rAF tick(250) to advance elapsed time > 0, got ${stepCalls[1].timeMs}`)
+
+  stage.dispose()
+})
+
+test('detectLive2DCubismDirectory maps all motions, expressions, hitAreas and validates against Pet Pack schema', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-cubism-importer-'))
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'textures'), { recursive: true })
+    fs.writeFileSync(path.join(tmpDir, 'Haru.moc3'), Buffer.from('MOC3'))
+    fs.writeFileSync(path.join(tmpDir, 'textures/tex00.png'), Buffer.from('PNG'))
+    const motions = {
+      Idle: [{ File: 'motions/idle_00.motion3.json' }, { File: 'motions/idle_01.motion3.json' }],
+      TapBody: [{ File: 'motions/tap_body.motion3.json' }],
+      FlickHead: [{ File: 'motions/flick_head.motion3.json' }],
+      'Wave Hello!': [{ File: 'motions/wave.motion3.json' }],
+      '待机动作': [{ File: 'motions/cjk_1.motion3.json' }],
+      '开心动作': [{ File: 'motions/cjk_2.motion3.json' }]
+    }
+    fs.writeFileSync(path.join(tmpDir, 'Haru.model3.json'), JSON.stringify({
+      Version: 4,
+      FileReferences: {
+        Moc: 'Haru.moc3',
+        Textures: ['textures/tex00.png'],
+        Expressions: [
+          { Name: 'Happy', File: 'expressions/happy.exp3.json' },
+          { Name: 'Shy', File: 'expressions/shy.exp3.json' }
+        ],
+        Motions: motions
+      },
+      HitAreas: [
+        { Id: 'HitAreaHead', Name: 'Head' },
+        { Id: 'HitAreaBody', Name: 'Body' }
+      ]
+    }))
+
+    const detected = detectCommunityPetPack(tmpDir)
+    assert.equal(detected.detectedFormat, 'live2d-cubism-community')
+    const normalized = normalizePetPackManifest(detected.manifest)
+    assert.equal(normalized.renderMode, 'live2d-cubism')
+    assert.equal(normalized.defaultAction, 'idle')
+    assert.equal(normalized.clickAction, 'tapbody')
+    assert.equal(normalized.actions.length, 6)
+    assert.equal(new Set(normalized.actions.map((a) => a.id)).size, 6)
+    assert.equal(normalized.actions.find((a) => a.id === 'idle').motionGroup, 'Idle')
+    assert.equal(normalized.actions.find((a) => a.id === 'idle').loop, true)
+    assert.equal(normalized.actions.find((a) => a.id === 'tapbody').kind, 'click')
+    assert.equal(normalized.actions.find((a) => a.id === 'tapbody').motionIndex, 0)
+    assert.deepEqual(normalized.model.expressionMap, {
+      Happy: 'expressions/happy.exp3.json',
+      Shy: 'expressions/shy.exp3.json'
+    })
+    assert.deepEqual(normalized.model.motionMap.Idle, [
+      'motions/idle_00.motion3.json',
+      'motions/idle_01.motion3.json'
+    ])
+    assert.deepEqual(normalized.model.hitAreaMap, {
+      Head: 'HitAreaHead',
+      Body: 'HitAreaBody'
+    })
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

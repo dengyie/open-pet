@@ -42,7 +42,7 @@
     return 'source-over'
   }
 
-  const createWebGl2Renderer = (canvas) => {
+  const createWebGl2Renderer = (canvas, { onContextLost: notifyContextLost = null, onContextRestored: notifyContextRestored = null } = {}) => {
     const gl = canvas?.getContext?.('webgl2', { alpha: true, premultipliedAlpha: false, antialias: true, stencil: true })
     if (!gl) return null
 
@@ -57,25 +57,69 @@
       return sh
     }
 
-    const vs = compile(gl.VERTEX_SHADER, VS_SOURCE)
-    const fs = compile(gl.FRAGMENT_SHADER, FS_SOURCE)
-    if (!vs || !fs) return null
-    const program = gl.createProgram()
-    gl.attachShader(program, vs)
-    gl.attachShader(program, fs)
-    gl.linkProgram(program)
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null
-
-    const posLoc = gl.getAttribLocation(program, 'a_pos')
-    const uvLoc = gl.getAttribLocation(program, 'a_uv')
-    const resLoc = gl.getUniformLocation(program, 'u_res')
-    const opacityLoc = gl.getUniformLocation(program, 'u_opacity')
-    const alphaCutoffLoc = gl.getUniformLocation(program, 'u_alphaCutoff')
-    const premultiplyLoc = gl.getUniformLocation(program, 'u_premultiply')
-    const posBuf = gl.createBuffer()
-    const uvBuf = gl.createBuffer()
-    const idxBuf = gl.createBuffer()
+    let program = null
+    let posLoc = -1
+    let uvLoc = -1
+    let resLoc = null
+    let opacityLoc = null
+    let alphaCutoffLoc = null
+    let premultiplyLoc = null
+    let posBuf = null
+    let uvBuf = null
+    let idxBuf = null
+    let contextLost = Boolean(gl.isContextLost?.())
     const textures = new Map()
+
+    const initResources = () => {
+      const vs = compile(gl.VERTEX_SHADER, VS_SOURCE)
+      const fs = compile(gl.FRAGMENT_SHADER, FS_SOURCE)
+      if (!vs || !fs) return false
+      const nextProgram = gl.createProgram()
+      gl.attachShader(nextProgram, vs)
+      gl.attachShader(nextProgram, fs)
+      gl.linkProgram(nextProgram)
+      if (!gl.getProgramParameter(nextProgram, gl.LINK_STATUS)) {
+        gl.deleteProgram?.(nextProgram)
+        gl.deleteShader?.(vs)
+        gl.deleteShader?.(fs)
+        return false
+      }
+      program = nextProgram
+      posLoc = gl.getAttribLocation(program, 'a_pos')
+      uvLoc = gl.getAttribLocation(program, 'a_uv')
+      resLoc = gl.getUniformLocation(program, 'u_res')
+      opacityLoc = gl.getUniformLocation(program, 'u_opacity')
+      alphaCutoffLoc = gl.getUniformLocation(program, 'u_alphaCutoff')
+      premultiplyLoc = gl.getUniformLocation(program, 'u_premultiply')
+      posBuf = gl.createBuffer()
+      uvBuf = gl.createBuffer()
+      idxBuf = gl.createBuffer()
+      return true
+    }
+
+    if (!initResources()) return null
+
+    const handleContextLost = (event) => {
+      event?.preventDefault?.()
+      contextLost = true
+      textures.clear()
+      program = null
+      posBuf = null
+      uvBuf = null
+      idxBuf = null
+      notifyContextLost?.()
+    }
+
+    const handleContextRestored = () => {
+      contextLost = false
+      textures.clear()
+      if (initResources()) {
+        notifyContextRestored?.()
+      }
+    }
+
+    canvas?.addEventListener?.('webglcontextlost', handleContextLost)
+    canvas?.addEventListener?.('webglcontextrestored', handleContextRestored)
 
     const getTexture = (key, img) => {
       if (textures.has(key)) return textures.get(key)
@@ -132,12 +176,14 @@
     }
 
     const render = (evaluated, imagesByRelPath) => {
+      if (contextLost || gl.isContextLost?.() || !program) return
       gl.viewport(0, 0, canvas.width, canvas.height)
       gl.clearColor(0, 0, 0, 0)
       gl.clearStencil(0)
       gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT)
       gl.enable(gl.BLEND)
       gl.disable(gl.STENCIL_TEST)
+      if (gl.CULL_FACE !== undefined) gl.disable?.(gl.CULL_FACE)
       gl.useProgram(program)
       gl.uniform2f(resLoc, evaluated.canvas.width, evaluated.canvas.height)
 
@@ -176,12 +222,20 @@
     }
 
     const dispose = () => {
-      for (const tex of textures.values()) gl.deleteTexture(tex)
+      canvas?.removeEventListener?.('webglcontextlost', handleContextLost)
+      canvas?.removeEventListener?.('webglcontextrestored', handleContextRestored)
+      if (!contextLost && !gl.isContextLost?.()) {
+        for (const tex of textures.values()) gl.deleteTexture(tex)
+        if (posBuf) gl.deleteBuffer(posBuf)
+        if (uvBuf) gl.deleteBuffer(uvBuf)
+        if (idxBuf) gl.deleteBuffer(idxBuf)
+        if (program) gl.deleteProgram(program)
+      }
       textures.clear()
-      gl.deleteBuffer(posBuf)
-      gl.deleteBuffer(uvBuf)
-      gl.deleteBuffer(idxBuf)
-      gl.deleteProgram(program)
+      program = null
+      posBuf = null
+      uvBuf = null
+      idxBuf = null
     }
 
     return { kind: 'webgl2', render, dispose }
@@ -326,10 +380,25 @@
     let impulseY = 0
     let cssWidth = 256
     let cssHeight = 256
+    const parameterOverrides = new Map()
+    const runtimeOptions = {
+      autoBlink: true,
+      physicsEnabled: true,
+      lookAtEnabled: true,
+      lipSyncEnabled: true
+    }
 
     const ensureRenderer = () => {
       if (renderer || !canvas) return renderer
-      renderer = createWebGl2Renderer(canvas) || createCanvas2DRenderer(canvas)
+      renderer = createWebGl2Renderer(canvas, {
+        onContextLost: () => {
+          onDiagnostic({ event: 'rig.webgl.context-lost', level: 'warn' })
+        },
+        onContextRestored: () => {
+          onDiagnostic({ event: 'rig.webgl.context-restored', level: 'info' })
+          if (!disposed && evaluator && rig) renderNow(Date.now())
+        }
+      }) || createCanvas2DRenderer(canvas)
       return renderer
     }
 
@@ -402,6 +471,7 @@
       if (Math.abs(lookAtY - smoothLookAtY) < 0.005) smoothLookAtY = lookAtY
 
       const isUnsteered =
+        runtimeOptions.lookAtEnabled &&
         lookAtX === 0 &&
         lookAtY === 0 &&
         Math.abs(smoothLookAtX) < 0.01 &&
@@ -409,8 +479,8 @@
       const tSec = nowTs / 1000
       const saccadeX = isUnsteered ? (0.032 * Math.sin(tSec * 1.15) + 0.014 * Math.sin(tSec * 2.9)) : 0
       const saccadeY = isUnsteered ? (0.022 * Math.sin(tSec * 0.78) + 0.01 * Math.cos(tSec * 2.1)) : 0
-      const gazeX = Math.max(-1, Math.min(1, smoothLookAtX + saccadeX))
-      const gazeY = Math.max(-1, Math.min(1, smoothLookAtY + saccadeY))
+      const gazeX = runtimeOptions.lookAtEnabled ? Math.max(-1, Math.min(1, smoothLookAtX + saccadeX)) : 0
+      const gazeY = runtimeOptions.lookAtEnabled ? Math.max(-1, Math.min(1, smoothLookAtY + saccadeY)) : 0
 
       const evaluated = evaluator.step({
         timeMs: elapsed,
@@ -424,10 +494,15 @@
         expressionBlendAlpha,
         lookAtX: gazeX,
         lookAtY: gazeY,
-        lipSync: lipSync > 0 ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync : 0,
+        lipSync: runtimeOptions.lipSyncEnabled && lipSync > 0 ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync : 0,
         vowel: lipVowel,
-        impulseX,
-        impulseY
+        impulseX: runtimeOptions.physicsEnabled ? impulseX : 0,
+        impulseY: runtimeOptions.physicsEnabled ? impulseY : 0,
+        autoBlink: runtimeOptions.autoBlink,
+        physicsEnabled: runtimeOptions.physicsEnabled,
+        lookAtEnabled: runtimeOptions.lookAtEnabled,
+        lipSyncEnabled: runtimeOptions.lipSyncEnabled,
+        parameterOverrides: Object.fromEntries(parameterOverrides)
       })
       impulseX *= 0.72
       impulseY *= 0.72
@@ -440,7 +515,8 @@
 
     const loop = (nowTs) => {
       if (disposed || !evaluator) return
-      renderNow(typeof nowTs === 'number' ? nowTs : Date.now())
+      const frameTs = typeof nowTs === 'number' && nowTs > 1e12 ? nowTs : Date.now()
+      renderNow(frameTs)
       rafId = scheduleFrame(loop)
     }
 
@@ -486,6 +562,7 @@
       lookAtY = 0
       smoothLookAtX = 0
       smoothLookAtY = 0
+      parameterOverrides.clear()
       actionStartedTs = Date.now()
       lastTickTs = actionStartedTs
       if (rafId) cancelScheduledFrame(rafId)
@@ -561,6 +638,52 @@
       }
     }
 
+    const setParameterOverride = (id, value) => {
+      if (typeof id !== 'string' || !id.trim()) return false
+      const num = Number(value)
+      if (!Number.isFinite(num)) return false
+      parameterOverrides.set(id.trim(), num)
+      return true
+    }
+
+    const clearParameterOverride = (id) => {
+      if (typeof id !== 'string' || !id.trim()) return false
+      parameterOverrides.delete(id.trim())
+      return true
+    }
+
+    const clearParameterOverrides = () => {
+      parameterOverrides.clear()
+      return true
+    }
+
+    const setRuntimeOptions = (opts = {}) => {
+      if (opts && typeof opts === 'object') {
+        if (opts.autoBlink !== undefined) {
+          runtimeOptions.autoBlink = Boolean(opts.autoBlink)
+        } else if (opts.eyeBlink !== undefined) {
+          runtimeOptions.autoBlink = Boolean(opts.eyeBlink)
+        }
+        for (const key of ['physicsEnabled', 'lookAtEnabled', 'lipSyncEnabled']) {
+          if (opts[key] !== undefined) {
+            runtimeOptions[key] = Boolean(opts[key])
+          }
+        }
+      }
+      return { ...runtimeOptions }
+    }
+
+    const getInspectorState = () => ({
+      rigType: rig?.rigType || '',
+      currentAction,
+      currentExpression,
+      parameterOverrides: Object.fromEntries(parameterOverrides),
+      runtimeOptions: { ...runtimeOptions },
+      expressions: Object.keys(rig?.expressions || {}),
+      animations: Object.keys(rig?.animations || {}),
+      parameterIds: Array.isArray(rig?.parameters) ? rig.parameters.map((p) => p.id) : []
+    })
+
     const getState = () => ({
       loaded: Boolean(rig),
       rigType: rig?.rigType || '',
@@ -584,6 +707,7 @@
       evaluator = null
       rig = null
       images = {}
+      parameterOverrides.clear()
     }
 
     return {
@@ -594,6 +718,11 @@
       setLookAt,
       setLipSync,
       setPhysicsImpulse,
+      setParameterOverride,
+      clearParameterOverride,
+      clearParameterOverrides,
+      setRuntimeOptions,
+      getInspectorState,
       hitTest,
       resize,
       getState,

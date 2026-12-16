@@ -473,6 +473,7 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
       const mocRel = typeof refs.Moc === 'string' ? joinModelRel(refs.Moc) : ''
       const physicsRel = typeof refs.Physics === 'string' ? joinModelRel(refs.Physics) : ''
       const poseRel = typeof refs.Pose === 'string' ? joinModelRel(refs.Pose) : ''
+      const displayInfoRel = typeof refs.DisplayInfo === 'string' ? joinModelRel(refs.DisplayInfo) : ''
       const textureUrls = Array.isArray(refs.Textures)
         ? refs.Textures.map((tex) => resolvePackFileUrl(spriteRoot, joinModelRel(tex))).filter(Boolean)
         : []
@@ -480,6 +481,12 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
         ? refs.Expressions
           .map((item) => (item?.File ? { name: item.Name || '', fileUrl: resolvePackFileUrl(spriteRoot, joinModelRel(item.File)) } : null))
           .filter(Boolean)
+        : []
+      const expressions = Array.isArray(refs.Expressions)
+        ? refs.Expressions
+          .map((item) => (typeof item?.Name === 'string' ? item.Name.trim() : ''))
+          .filter(Boolean)
+          .slice(0, 32)
         : []
       const motionUrls = {}
       if (refs.Motions && typeof refs.Motions === 'object') {
@@ -494,10 +501,25 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
         ...(mocRel ? { moc3Url: resolvePackFileUrl(spriteRoot, mocRel) } : {}),
         ...(physicsRel ? { physicsUrl: resolvePackFileUrl(spriteRoot, physicsRel) } : {}),
         ...(poseRel ? { poseUrl: resolvePackFileUrl(spriteRoot, poseRel) } : {}),
+        ...(displayInfoRel ? { displayInfoUrl: resolvePackFileUrl(spriteRoot, displayInfoRel) } : {}),
         ...(textureUrls.length > 0 ? { textureUrls } : {}),
         ...(expressionUrls.length > 0 ? { expressionUrls } : {}),
+        ...(expressions.length > 0 ? { expressions } : {}),
         ...(Object.keys(motionUrls).length > 0 ? { motionUrls } : {})
       }
+    } catch {
+      return {}
+    }
+  }
+
+  const resolveOpenRigModelDetails = (spriteRoot, model) => {
+    if (!model?.entry) return {}
+    try {
+      const rig = JSON.parse(fs.readFileSync(path.join(spriteRoot, model.entry), 'utf-8'))
+      const expressions = rig?.expressions && typeof rig.expressions === 'object' && !Array.isArray(rig.expressions)
+        ? Object.keys(rig.expressions).map((key) => String(key || '').trim()).filter(Boolean).slice(0, 32)
+        : []
+      return expressions.length > 0 ? { expressions } : {}
     } catch {
       return {}
     }
@@ -552,6 +574,12 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
     const cubismDetails = renderMode === 'live2d-cubism' && config.model
       ? resolveCubismModelDetails(spriteRoot, config.model)
       : {}
+    const openRigDetails = (
+      renderMode === 'live2d-open'
+      || (renderMode === 'skeleton-spine' && (config.model?.format || 'openpet-rig-v1') === 'openpet-rig-v1')
+    ) && config.model
+      ? resolveOpenRigModelDetails(spriteRoot, config.model)
+      : {}
     const spineDetails = renderMode === 'skeleton-spine' && config.model?.format === 'spine-json'
       ? resolveSpineModelDetails(spriteRoot, config.model, config.actions)
       : {}
@@ -567,6 +595,7 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
           ...(config.model.modelJson ? { modelJsonUrl: resolvePackFileUrl(spriteRoot, config.model.modelJson) } : {}),
           ...(config.model.preview ? { previewUrl: resolvePackFileUrl(spriteRoot, config.model.preview) } : {}),
           ...cubismDetails,
+          ...openRigDetails,
           ...spineDetails,
           ...(cubismCoreUrl ? { cubismCoreUrl } : {})
         }

@@ -65,7 +65,7 @@ User Portrait / Prompt
 
 ---
 
-## 4. Multi-Wave Rollout Plan (Waves 13 → 17)
+## 4. Multi-Wave Rollout Plan (Waves 13 → 18)
 
 For exact schemas, licensing boundaries, API DTOs, GPU worker protocols, and non-overlapping subagent file ownership, follow [`2026-12-15-openpet-2.0-live2d-skeleton-dev-spec.md`](../specs/2026-12-15-openpet-2.0-live2d-skeleton-dev-spec.md).
 
@@ -86,6 +86,9 @@ For exact schemas, licensing boundaries, API DTOs, GPU worker protocols, and non
   - **16A (`examples/plugins/psd2live-exporter/`)**: Process-isolated external GPL-3.0 `psd2live` CLI bridge for `.moc3`/`.cmo3` export (merged PR #192 -> `main@859ef326`).
   - **16B (Canonical Docs Sync)**: Synced `TODO.md`, `HANDOFF.md`, `jishuwendang.md`, `pet-character-generation.md`, `project-context.json`, and this architecture plan (merged PR #192 -> `main@859ef326`).
   - **Hotfix PR #193 (`main@c2a995d6`)**: Added `ActionService` `resolveSpineModelDetails` inline `rigData` conversion for `spine-json` packs, WebGL2 `renderPreview` in `Live2DCubismStage` when `2d` context is locked out, and `UNPACK_FLIP_Y_WEBGL = false` texture-orientation reset + `rigData` structural validation in `OpenRigStage`, verified across 6 real Windows Electron 42.4.0 scenarios.
-- [ ] **Wave 17 (Live2D Visual Fidelity, Artist PSD Workflow & First-Class Electron E2E — Active branch `wave17/live2d-fidelity-artist-psd-and-electron-e2e`, pending PR/merge)**:
+- [x] **Wave 17 (Live2D Visual Fidelity, Artist PSD Workflow & First-Class Electron E2E — Merged PR #194 -> `main@069abb5`)**:
   - **First-Class Electron Live2D Smoke Runner (`scripts/smoke-electron-live2d.js`, `tests/scripts/smoke-electron-live2d.test.js`, `npm run smoke:electron-live2d`)**: Isolated temp-profile real Electron `BrowserWindow` smoke runner exercising `apps/desktop/index.html` + `preload.js` + `renderer.js` across `live2d-open-mascot` (HitArea click + `PET_SAY` lip-sync), `skeleton-spine-runner` (`jumping` switch), `community-spine-42` (`PetPackService` -> `ActionService` `rigData`), `community-live2d-cubism` (missing-Core WebGL2 preview fallback + BYO mock `live2dcubismcore.min.js` `file://` injection), and round-trip back to `live2d-open-mascot` + `legacy-cat`.
-  - **Live2D Fidelity, Artist PSD & Canonical Docs Sync**: Advances Live2D visual/physics fidelity, artist PSD-to-rig pipeline enhancements, and canonical tracker alignment on the active Wave 17 branch.
+  - **Live2D Fidelity, Artist PSD & Canonical Docs Sync**: Landed Live2D visual/physics fidelity improvements, artist PSD-to-rig pipeline enhancements, and canonical tracker alignment.
+- [ ] **Wave 18 (Live2D Studio Depth & Control Center Workbench — Active branch `wave18/live2d-studio-depth`, pending PR/merge)**:
+  - **18A–18C (Desktop Stage, Importers, Menu & Contracts)**: Added Cubism `.cdi3.json` DisplayInfo, 2D pendulum `.physics3.json`, `.pose3.json` part crossfades, cubic Bezier (`1`) / `InverseStepped` (`3`) / `Target: Model` motion evaluation, `motionGroup`/`motionIndex` dispatch, enriched `PetPackRigSummary` fields, right-click expression menu (`PET_MENU_COMMAND`), and stage `setParameterOverride`/`getInspectorState` inspector APIs.
+  - **18D (Control Center Studio Workbench, CCW Mock Core & Electron/Playwright E2E)**: Upgraded `<Live2dRigPreviewCard />` & `PetPacksSection.tsx` with enriched capability chips, interactive expression chip selector, motion group pills, and interactive 2D gaze crosshair preview pad + reset (`tests/control-center/live2d-spine-ui.spec.js`), fixed mock Cubism Core CCW triangle winding (`[0, 3, 2, 0, 2, 1]`) with mixed single/double-sided drawables (`scripts/smoke-rig-stage.js`, `scripts/smoke-electron-live2d.js`), and expanded Electron E2E verification (`npm run smoke:electron-live2d`, `tests/scripts/smoke-electron-live2d.test.js`).

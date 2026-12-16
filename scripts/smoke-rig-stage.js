@@ -240,7 +240,7 @@ const buildMockCubismCoreScript = () => `
           drawables: {
             count: 3,
             ids: ['HitAreaBody', 'HitAreaHead', 'PupilMasked'],
-            constantFlags: new Uint8Array([0, 0, 1]),
+            constantFlags: new Uint8Array([0x04, 0, 1]),
             dynamicFlags: new Uint8Array([1, 1, 1]),
             textureIndices: new Int32Array([0, 0, 0]),
             drawOrders: new Int32Array([0, 1, 2]),
@@ -257,9 +257,10 @@ const buildMockCubismCoreScript = () => `
             ],
             indexCounts: new Int32Array([6, 6, 6]),
             indices: [
-              new Uint16Array([0, 1, 2, 0, 2, 3]),
-              new Uint16Array([0, 1, 2, 0, 2, 3]),
-              new Uint16Array([0, 1, 2, 0, 2, 3])
+              // Y-up quad vertices are TL -> TR -> BR -> BL, so [0, 3, 2, 0, 2, 1] is CCW.
+              new Uint16Array([0, 3, 2, 0, 2, 1]),
+              new Uint16Array([0, 3, 2, 0, 2, 1]),
+              new Uint16Array([0, 3, 2, 0, 2, 1])
             ]
           },
           update: function () {

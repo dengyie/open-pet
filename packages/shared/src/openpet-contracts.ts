@@ -1063,6 +1063,15 @@ export interface PetPackRigSummary {
   requiresCubismCore: boolean
   coreAvailable?: boolean
   interopReport?: PetPackRigInteropReport | null
+  expressionCount?: number
+  expressions?: string[]
+  motionGroups?: string[]
+  parameterCount?: number
+  hitAreaCount?: number
+  hasPhysics?: boolean
+  hasPose?: boolean
+  hasDisplayInfo?: boolean
+  cubismVersion?: number
 }
 
 export interface PetPackSummary {

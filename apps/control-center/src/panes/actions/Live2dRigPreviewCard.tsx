@@ -1,10 +1,13 @@
 /**
- * Live2D / Spine / Non-Sprite Action Preview Card.
+ * Live2D / Spine / Non-Sprite Studio Workbench Preview Card.
  *
- * awesome-ui v3.19.0 registry checked: no domain-specific Live2D/Spine rig preview card;
- * mode icons follow UiIcon (llms.txt #0), pill tags follow Badge/Tag (llms.txt #70),
- * and BYO Cubism Core notice follows AlertBanner (llms.txt #62), styled via OpenPet tokens.
+ * awesome-ui v3.19.0 registry checked (llms.txt): no domain-specific Live2D/Spine rig workbench
+ * or 2D XY gaze crosshair pad exists in the 284-component registry; mode/reset icons follow
+ * UiIcon (llms.txt #0), capability & motion pills follow Tag (llms.txt #70), interactive
+ * expression chips follow PromptChips (llms.txt #9), and BYO Cubism Core notice follows
+ * AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
  */
+import { useEffect, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import type { ActionEntry } from '@openpet/shared/src/openpet-contracts.ts'
 import {
   getRigCapabilityChips,
@@ -18,9 +21,40 @@ export interface Live2dRigPreviewCardProps {
   activePack?: PetPackWithV2
 }
 
+const GAZE_STEP = 0.2
+
 const nonEmptyText = (value: unknown): string => (
   typeof value === 'string' && value.trim() ? value.trim() : ''
 )
+
+const clamp = (value: number, min: number, max: number): number => (
+  value < min ? min : value > max ? max : value
+)
+
+const roundGaze = (value: number): number => Math.round(value * 100) / 100
+
+const normalizeStringList = (raw: unknown): string[] => {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of raw) {
+    const text = nonEmptyText(item)
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    result.push(text)
+  }
+  return result
+}
+
+const computeSimulatedGazeParams = (nx: number, ny: number, renderMode?: string) => {
+  const isCubism = renderMode === 'live2d-cubism'
+  const angleXScale = isCubism ? 30 : 24
+  const angleYScale = isCubism ? 22 : 18
+  const angleX = nx * angleXScale
+  const angleY = ny * angleYScale
+  const bodyAngleX = angleX * 0.25
+  return { angleX, angleY, bodyAngleX }
+}
 
 function RigModeIcon({ mode, size = 12 }: { mode?: string; size?: number }) {
   return (
@@ -60,6 +94,25 @@ function RigModeIcon({ mode, size = 12 }: { mode?: string; size?: number }) {
   )
 }
 
+function ResetGazeIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+    </svg>
+  )
+}
+
 export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCardProps) {
   const renderMode = activePack?.renderMode
   const renderBadge = resolveRenderModeBadge(renderMode)
@@ -75,7 +128,7 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
   const motionIndex = typeof action.motionIndex === 'number' && Number.isFinite(action.motionIndex)
     ? action.motionIndex
     : null
-  const expression = nonEmptyText(action.expression)
+  const actionExpression = nonEmptyText(action.expression)
 
   const frameCount = Number(action.frameCount || 0)
   const frameMs = Number(action.frameMs || 0)
@@ -87,7 +140,100 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
     : (durationMs > 0 ? `Rig clip · ${durationMs}ms` : 'Rig clip')
 
   const capabilityChips = getRigCapabilityChips(activePack?.rigSummary)
+  const expressions = normalizeStringList(activePack?.rigSummary?.expressions)
+  const motionGroups = normalizeStringList(activePack?.rigSummary?.motionGroups)
+  const defaultExpression = actionExpression || expressions[0] || ''
+
+  const [selectedExpression, setSelectedExpression] = useState(defaultExpression)
+  const [gaze, setGaze] = useState<{ nx: number; ny: number }>({ nx: 0, ny: 0 })
+  const [isDraggingGaze, setIsDraggingGaze] = useState(false)
+
+  useEffect(() => {
+    setSelectedExpression(defaultExpression)
+  }, [action.id, actionExpression, activePack?.id, defaultExpression])
+
+  useEffect(() => {
+    setGaze({ nx: 0, ny: 0 })
+    setIsDraggingGaze(false)
+  }, [activePack?.id])
+
   const showByoCubismNote = shouldShowByoCubismNotice(activePack)
+  const simParams = computeSimulatedGazeParams(gaze.nx, gaze.ny, renderMode)
+
+  const updateGazeFromClientPoint = (clientX: number, clientY: number, rect: DOMRect) => {
+    const width = Math.max(1, rect.width)
+    const height = Math.max(1, rect.height)
+    const nx = clamp(((clientX - rect.left) / width - 0.5) * 2, -1, 1)
+    const ny = clamp(-(((clientY - rect.top) / height - 0.5) * 2), -1, 1)
+    setGaze({ nx: roundGaze(nx), ny: roundGaze(ny) })
+  }
+
+  const handleGazePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    setIsDraggingGaze(true)
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+    } catch {
+      // Ignore synthetic pointer ids in headless environments
+    }
+    updateGazeFromClientPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
+  }
+
+  const handleGazePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'touch' && !isDraggingGaze) return
+    updateGazeFromClientPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
+  }
+
+  const handleGazePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    setIsDraggingGaze(false)
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
+    } catch {
+      // Ignore synthetic pointer release failures
+    }
+  }
+
+  const handleGazeClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    updateGazeFromClientPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
+  }
+
+  const handleGazeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    switch (event.key) {
+      case 'ArrowLeft':
+        event.preventDefault()
+        setGaze((prev) => ({ nx: roundGaze(clamp(prev.nx - GAZE_STEP, -1, 1)), ny: prev.ny }))
+        break
+      case 'ArrowRight':
+        event.preventDefault()
+        setGaze((prev) => ({ nx: roundGaze(clamp(prev.nx + GAZE_STEP, -1, 1)), ny: prev.ny }))
+        break
+      case 'ArrowUp':
+        event.preventDefault()
+        setGaze((prev) => ({ nx: prev.nx, ny: roundGaze(clamp(prev.ny + GAZE_STEP, -1, 1)) }))
+        break
+      case 'ArrowDown':
+        event.preventDefault()
+        setGaze((prev) => ({ nx: prev.nx, ny: roundGaze(clamp(prev.ny - GAZE_STEP, -1, 1)) }))
+        break
+      case 'Home':
+        event.preventDefault()
+        setGaze({ nx: 0, ny: 0 })
+        break
+      case 'Enter':
+      case ' ':
+        event.preventDefault()
+        setGaze((prev) => (prev.nx === 0 && prev.ny === 0 ? { nx: 0.4, ny: 0.2 } : { nx: 0, ny: 0 }))
+        break
+      default:
+        break
+    }
+  }
+
+  const previewTransformStyle = {
+    transform: `translate3d(${(gaze.nx * 7).toFixed(1)}px, ${(-gaze.ny * 5).toFixed(1)}px, 0) rotate(${(gaze.nx * 2.5).toFixed(1)}deg)`
+  }
 
   return (
     <div className="action-preview rig-action-preview" data-testid="rig-action-preview">
@@ -104,9 +250,18 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
 
         <div className="rig-preview-viewport">
           {previewSrc ? (
-            <img className="rig-preview-image" src={previewSrc} alt={previewAlt} />
+            <img
+              className="rig-preview-image"
+              src={previewSrc}
+              alt={previewAlt}
+              style={previewTransformStyle}
+            />
           ) : (
-            <div className="rig-preview-placeholder" data-testid="rig-action-preview-placeholder">
+            <div
+              className="rig-preview-placeholder"
+              data-testid="rig-action-preview-placeholder"
+              style={previewTransformStyle}
+            >
               <span className="rig-preview-avatar" aria-hidden="true">
                 <RigModeIcon mode={renderMode} size={28} />
               </span>
@@ -134,7 +289,7 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
               {motionIndex !== null ? ` #${motionIndex}` : ''}
             </code>
           ) : null}
-          {expression ? <code>expr: {expression}</code> : null}
+          {actionExpression ? <code>expr: {actionExpression}</code> : null}
           {!clipId && !motionGroup && action.id ? <code>id: {action.id}</code> : null}
         </div>
       </div>
@@ -142,10 +297,109 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
       {capabilityChips.length > 0 ? (
         <div className="pet-pack-rig-stats rig-preview-capabilities" data-testid="rig-action-preview-capabilities">
           {capabilityChips.map((chip) => (
-            <span key={chip.key}>{chip.label}</span>
+            <span key={chip.key} data-chip-kind={chip.kind || 'stat'}>
+              {chip.label}
+            </span>
           ))}
         </div>
       ) : null}
+
+      {expressions.length > 0 ? (
+        <div className="rig-workbench-section">
+          <div className="rig-workbench-section-head">
+            <span className="rig-workbench-label">表情预览</span>
+            <span className="badge badge-accent" data-testid="rig-selected-expression">
+              {selectedExpression}
+            </span>
+          </div>
+          <div className="rig-chip-group" role="group" aria-label="表情切换" data-testid="rig-expression-chips">
+            {expressions.map((exprName) => {
+              const isSelected = exprName === selectedExpression
+              return (
+                <button
+                  key={exprName}
+                  type="button"
+                  className={isSelected ? 'rig-chip active' : 'rig-chip'}
+                  aria-pressed={isSelected}
+                  onClick={() => setSelectedExpression(exprName)}
+                >
+                  {exprName}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {motionGroups.length > 0 ? (
+        <div className="rig-workbench-section">
+          <div className="rig-workbench-section-head">
+            <span className="rig-workbench-label">动作分组</span>
+            <span className="rig-workbench-count">{motionGroups.length}</span>
+          </div>
+          <div className="rig-chip-group" data-testid="rig-motion-groups">
+            {motionGroups.map((group) => {
+              const isCurrent = Boolean(motionGroup && motionGroup.toLowerCase() === group.toLowerCase())
+              return (
+                <span key={group} className={isCurrent ? 'rig-motion-pill active' : 'rig-motion-pill'}>
+                  {group}
+                </span>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="rig-workbench-section rig-gaze-section">
+        <div className="rig-workbench-section-head">
+          <span className="rig-workbench-label">视线追踪预览</span>
+          <button
+            type="button"
+            className="ghost rig-gaze-reset-btn"
+            data-testid="rig-gaze-reset"
+            onClick={() => setGaze({ nx: 0, ny: 0 })}
+          >
+            <ResetGazeIcon size={12} />
+            <span>重置视角</span>
+          </button>
+        </div>
+
+        <div
+          className={isDraggingGaze ? 'rig-gaze-pad dragging' : 'rig-gaze-pad'}
+          data-testid="rig-gaze-pad"
+          role="group"
+          aria-roledescription="2D gaze preview pad"
+          aria-label="视线追踪十字预览板"
+          tabIndex={0}
+          onPointerDown={handleGazePointerDown}
+          onPointerMove={handleGazePointerMove}
+          onPointerUp={handleGazePointerUp}
+          onPointerCancel={handleGazePointerUp}
+          onLostPointerCapture={() => setIsDraggingGaze(false)}
+          onClick={handleGazeClick}
+          onKeyDown={handleGazeKeyDown}
+        >
+          <div className="rig-gaze-axis-x" aria-hidden="true" />
+          <div className="rig-gaze-axis-y" aria-hidden="true" />
+          <div className="rig-gaze-center-dot" aria-hidden="true" />
+          <div
+            className="rig-gaze-reticle"
+            aria-hidden="true"
+            style={{
+              left: `${((gaze.nx + 1) * 50).toFixed(2)}%`,
+              top: `${((1 - gaze.ny) * 50).toFixed(2)}%`
+            }}
+          />
+        </div>
+
+        <div className="rig-gaze-readout" data-testid="rig-gaze-readout">
+          <span><code>nx</code> {gaze.nx.toFixed(2)}</span>
+          <span><code>ny</code> {gaze.ny.toFixed(2)}</span>
+          <span><code>ParamAngleX</code> {simParams.angleX.toFixed(1)}°</span>
+          <span><code>ParamAngleY</code> {simParams.angleY.toFixed(1)}°</span>
+          <span><code>ParamBodyAngleX</code> {simParams.bodyAngleX.toFixed(1)}°</span>
+        </div>
+      </div>
 
       {showByoCubismNote ? (
         <div className="pet-pack-byo-cubism-note" data-testid="rig-action-preview-byo-cubism-note" role="status">

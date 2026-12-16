@@ -40,20 +40,41 @@ export const resolveRenderModeBadge = (renderMode?: string): { label: 'Live2D' |
 
 export const getRigCapabilityChips = (
   rigSummary?: PetPackRigSummaryLike | null
-): Array<{ key: string; label: string }> => {
+): Array<{ key: string; label: string; kind?: 'stat' | 'feature' }> => {
   if (!rigSummary) return []
-  const chips: Array<{ key: string; label: string }> = []
+  const chips: Array<{ key: string; label: string; kind?: 'stat' | 'feature' }> = []
+  if (typeof rigSummary.cubismVersion === 'number' && rigSummary.cubismVersion > 0) {
+    chips.push({ key: 'cubismVersion', label: `Cubism v${rigSummary.cubismVersion}`, kind: 'feature' })
+  }
   if (typeof rigSummary.boneCount === 'number') {
-    chips.push({ key: 'bones', label: `bones ${rigSummary.boneCount}` })
+    chips.push({ key: 'bones', label: `bones ${rigSummary.boneCount}`, kind: 'stat' })
   }
   if (typeof rigSummary.partCount === 'number') {
-    chips.push({ key: 'parts', label: `parts ${rigSummary.partCount}` })
+    chips.push({ key: 'parts', label: `parts ${rigSummary.partCount}`, kind: 'stat' })
   }
   if (typeof rigSummary.ikCount === 'number' && rigSummary.ikCount > 0) {
-    chips.push({ key: 'ik', label: `IK ${rigSummary.ikCount}` })
+    chips.push({ key: 'ik', label: `IK ${rigSummary.ikCount}`, kind: 'stat' })
   }
   if (typeof rigSummary.animationCount === 'number') {
-    chips.push({ key: 'animations', label: `animations ${rigSummary.animationCount}` })
+    chips.push({ key: 'animations', label: `animations ${rigSummary.animationCount}`, kind: 'stat' })
+  }
+  if (typeof rigSummary.expressionCount === 'number' && rigSummary.expressionCount > 0) {
+    chips.push({ key: 'expressions', label: `expressions ${rigSummary.expressionCount}`, kind: 'stat' })
+  }
+  if (typeof rigSummary.parameterCount === 'number' && rigSummary.parameterCount > 0) {
+    chips.push({ key: 'parameters', label: `params ${rigSummary.parameterCount}`, kind: 'stat' })
+  }
+  if (typeof rigSummary.hitAreaCount === 'number' && rigSummary.hitAreaCount > 0) {
+    chips.push({ key: 'hitAreas', label: `hitAreas ${rigSummary.hitAreaCount}`, kind: 'stat' })
+  }
+  if (rigSummary.hasPhysics) {
+    chips.push({ key: 'physics', label: 'Physics', kind: 'feature' })
+  }
+  if (rigSummary.hasPose) {
+    chips.push({ key: 'pose', label: 'Pose', kind: 'feature' })
+  }
+  if (rigSummary.hasDisplayInfo) {
+    chips.push({ key: 'displayInfo', label: 'CDI', kind: 'feature' })
   }
   return chips
 }
@@ -128,7 +149,11 @@ export function PetPackRigSummaryBlock({
     <div className="pet-pack-rig-summary" data-testid={`${testIdPrefix}-rig-summary`}>
       {capabilityChips.length ? (
         <div className="pet-pack-rig-stats">
-          {capabilityChips.map((chip) => <span key={chip.key}>{chip.label}</span>)}
+          {capabilityChips.map((chip) => (
+            <span key={chip.key} data-chip-kind={chip.kind || 'stat'}>
+              {chip.label}
+            </span>
+          ))}
         </div>
       ) : null}
       {interopWarnings.length ? (

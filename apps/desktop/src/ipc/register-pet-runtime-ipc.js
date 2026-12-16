@@ -165,7 +165,19 @@ const registerPetRuntimeIpc = ({
   ipcMainService.handle(IPC.PET_SHOW_CONTEXT_MENU, (event, point = {}) => {
     const win = browserWindowService.fromWebContents(event.sender)
     if (!win || win.isDestroyed()) return null
-    const actions = petService.getAnimations()?.actions || []
+    const animationsConfig = petService.getAnimations?.() || {}
+    const actions = animationsConfig.actions || []
+    const renderMode = animationsConfig.renderMode || 'sprite-atlas'
+    const isNonSprite = Boolean(renderMode && renderMode !== 'sprite-atlas')
+    const menuExpressions = isNonSprite
+      ? Array.from(new Set([
+          ...(Array.isArray(animationsConfig.model?.expressions) ? animationsConfig.model.expressions : []),
+          ...(Array.isArray(animationsConfig.model?.expressionUrls)
+            ? animationsConfig.model.expressionUrls.map((item) => item?.name)
+            : []),
+          ...actions.map((action) => action?.expression)
+        ].map((name) => (typeof name === 'string' ? name.trim() : '')).filter(Boolean))).slice(0, 16)
+      : []
     const bounds = win.getBounds()
     const { workArea } = screenService.getDisplayMatching(bounds)
     const settings = petService.getSettings?.() || {}
@@ -176,6 +188,10 @@ const registerPetRuntimeIpc = ({
     const sendMenuCommand = (payload) => sendToPetWindow(() => win, IPC.PET_MENU_COMMAND, payload)
     const template = buildPetContextMenuItems({
       actions,
+      ...(menuExpressions.length > 0 ? {
+        expressions: menuExpressions,
+        onExpression: (expression) => sendMenuCommand({ command: 'expression', expression })
+      } : {}),
       canChat: Boolean(petBubbleChatWindowService || petChatWindowService),
       onWalk: () => sendMenuCommand({ command: 'walk' }),
       onAction: (actionId) => sendMenuCommand({ command: 'action', actionId }),

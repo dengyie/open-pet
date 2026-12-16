@@ -157,6 +157,161 @@ const resolveElectronExecutable = (
   )
 }
 
+const copyDirectoryRecursive = (srcDir, dstDir) => {
+  fs.mkdirSync(dstDir, { recursive: true })
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name)
+    const dstPath = path.join(dstDir, entry.name)
+    if (entry.isDirectory()) {
+      copyDirectoryRecursive(srcPath, dstPath)
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, dstPath)
+    }
+  }
+}
+
+/**
+ * Create an enriched community .model3.json pack directory in tempDir with
+ * .cdi3.json, 2D pendulum .physics3.json, .pose3.json, Bezier/InverseStepped/Model motions,
+ * and multi-motion Wave group for motionGroup/motionIndex dispatch verification.
+ * @param {string} sourceDir
+ * @param {string} targetDir
+ * @returns {string}
+ */
+const buildEnrichedCommunityCubismPack = (sourceDir, targetDir) => {
+  copyDirectoryRecursive(sourceDir, targetDir)
+
+  fs.writeFileSync(path.join(targetDir, 'Mascot.model3.json'), `${JSON.stringify({
+    Version: 4,
+    FileReferences: {
+      Moc: 'Mascot.moc3',
+      Textures: ['textures/tex00.png'],
+      Physics: 'Mascot.physics3.json',
+      Pose: 'Mascot.pose3.json',
+      DisplayInfo: 'Mascot.cdi3.json',
+      Expressions: [
+        { Name: 'happy', File: 'expressions/happy.exp3.json' }
+      ],
+      Motions: {
+        Idle: [{ File: 'motions/idle.motion3.json' }],
+        Wave: [
+          { File: 'motions/wave.motion3.json' },
+          { File: 'motions/wave_alt.motion3.json' }
+        ]
+      }
+    },
+    Groups: [
+      { Target: 'Parameter', Name: 'EyeBlink', Ids: ['ParamEyeLOpen', 'ParamEyeROpen'] },
+      { Target: 'Parameter', Name: 'LipSync', Ids: ['ParamMouthOpenY'] }
+    ],
+    HitAreas: [
+      { Id: 'HitAreaHead', Name: 'Head' },
+      { Id: 'HitAreaBody', Name: 'Body' }
+    ]
+  }, null, 2)}\n`, 'utf8')
+
+  fs.writeFileSync(path.join(targetDir, 'Mascot.cdi3.json'), `${JSON.stringify({
+    Version: 3,
+    Parameters: [
+      { Id: 'ParamAngleX', GroupId: 'ParamGroupHead', Name: 'Head Yaw' },
+      { Id: 'ParamAngleY', GroupId: 'ParamGroupHead', Name: 'Head Pitch' },
+      { Id: 'ParamHairFront', GroupId: 'ParamGroupHair', Name: 'Front Hair' },
+      { Id: 'ParamMouthForm', GroupId: 'ParamGroupMouth', Name: 'Mouth Form' }
+    ],
+    ParameterGroups: [
+      { Id: 'ParamGroupHead', Name: 'Head' },
+      { Id: 'ParamGroupHair', Name: 'Hair' },
+      { Id: 'ParamGroupMouth', Name: 'Mouth' }
+    ],
+    Parts: [
+      { Id: 'PartHead', Name: 'Head Part' },
+      { Id: 'PartBody', Name: 'Body Part' },
+      { Id: 'PartArmA', Name: 'Arm Pose A' },
+      { Id: 'PartArmB', Name: 'Arm Pose B' }
+    ]
+  }, null, 2)}\n`, 'utf8')
+
+  fs.writeFileSync(path.join(targetDir, 'Mascot.pose3.json'), `${JSON.stringify({
+    Type: 'Live2D Pose',
+    FadeInTime: 0.2,
+    Groups: [
+      [
+        { Id: 'PartArmA', Link: [] },
+        { Id: 'PartArmB', Link: [] }
+      ]
+    ]
+  }, null, 2)}\n`, 'utf8')
+
+  fs.writeFileSync(path.join(targetDir, 'Mascot.physics3.json'), `${JSON.stringify({
+    Version: 3,
+    Meta: {
+      PhysicsSettingCount: 1,
+      Fps: 60,
+      EffectiveForces: {
+        Gravity: { X: 0, Y: -1 },
+        Wind: { X: 0.2, Y: 0 }
+      }
+    },
+    PhysicsSettings: [
+      {
+        Id: 'HairFront2D',
+        Input: [
+          { Source: { Target: 'Parameter', Id: 'ParamAngleX' }, Weight: 100, Type: 'X', Reflect: false },
+          { Source: { Target: 'Parameter', Id: 'ParamAngleY' }, Weight: 60, Type: 'Y', Reflect: false },
+          { Source: { Target: 'Parameter', Id: 'ParamAngleZ' }, Weight: 50, Type: 'Angle', Reflect: false }
+        ],
+        Output: [
+          { Destination: { Target: 'Parameter', Id: 'ParamHairFront' }, VertexIndex: 1, Scale: 12, Weight: 100, Type: 'Angle', Reflect: false }
+        ],
+        Normalization: {
+          Position: { Minimum: -10, Default: 0, Maximum: 10 },
+          Angle: { Minimum: -10, Default: 0, Maximum: 10 }
+        },
+        Vertices: [
+          { Position: { X: 0, Y: 0 }, Mobility: 1, Delay: 0.8, Acceleration: 1.2, Radius: 0 },
+          { Position: { X: 0, Y: -10 }, Mobility: 1, Delay: 0.9, Acceleration: 1.4, Radius: 10 },
+          { Position: { X: 0, Y: -22 }, Mobility: 1.1, Delay: 1.0, Acceleration: 1.5, Radius: 12 }
+        ]
+      }
+    ]
+  }, null, 2)}\n`, 'utf8')
+
+  fs.mkdirSync(path.join(targetDir, 'motions'), { recursive: true })
+  fs.writeFileSync(path.join(targetDir, 'motions', 'idle.motion3.json'), `${JSON.stringify({
+    Version: 3,
+    Meta: { Duration: 1.8, Loop: true },
+    Curves: [
+      { Target: 'Parameter', Id: 'ParamAngleZ', Segments: [0, -3, 1, 0.3, 4, 0.6, 4, 0.9, 3, 0, 1.8, -3] },
+      { Target: 'Parameter', Id: 'ParamAngleY', Segments: [0, 0, 3, 0.9, 2.5, 0, 1.8, 0] },
+      { Target: 'Model', Id: 'Opacity', Segments: [0, 0.94, 1, 0.2, 0.97, 0.4, 1.0, 0.6, 1.0] },
+      { Target: 'Model', Id: 'EyeBlink', Segments: [0, 1.0, 0, 1.8, 0.9] },
+      { Target: 'Model', Id: 'LipSync', Segments: [0, 0.0, 3, 0.4, 0.15] }
+    ]
+  }, null, 2)}\n`, 'utf8')
+
+  fs.writeFileSync(path.join(targetDir, 'motions', 'wave.motion3.json'), `${JSON.stringify({
+    Version: 3,
+    Meta: { Duration: 1.0, Loop: false },
+    Curves: [
+      { Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 1, 0.25, 16, 0.65, -14, 1.0, 0] },
+      { Target: 'Parameter', Id: 'ParamMouthForm', Segments: [0, 0, 3, 0.5, 0.4] },
+      { Target: 'Model', Id: 'Opacity', Segments: [0, 0.96, 0, 0.5, 1.0, 0, 1.0, 1.0] }
+    ]
+  }, null, 2)}\n`, 'utf8')
+
+  fs.writeFileSync(path.join(targetDir, 'motions', 'wave_alt.motion3.json'), `${JSON.stringify({
+    Version: 3,
+    Meta: { Duration: 0.9, Loop: false },
+    Curves: [
+      { Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 1, 0.2, -14, 0.6, 14, 0.9, 0] },
+      { Target: 'PartOpacity', Id: 'PartArmB', Segments: [0, 0, 3, 0.1, 1.0] },
+      { Target: 'Model', Id: 'EyeBlink', Segments: [0, 1.0, 3, 0.2, 0.85] }
+    ]
+  }, null, 2)}\n`, 'utf8')
+
+  return targetDir
+}
+
 /**
  * Build a deterministic mock Live2DCubismCore browser script for BYO Core E2E verification.
  * @returns {string}
@@ -168,7 +323,10 @@ const buildMockCubismCoreScript = () => `
     mocReleased: 0,
     modelCreated: 0,
     modelReleased: 0,
-    updates: 0
+    updates: 0,
+    lastHairFront: 0,
+    lastAngleX: 0,
+    lastPartOpacities: [1, 1, 1, 0]
   };
   var paramIds = [
     'ParamAngleX',
@@ -181,7 +339,8 @@ const buildMockCubismCoreScript = () => `
     'ParamMouthOpenY',
     'ParamMouthForm',
     'ParamBreath',
-    'ParamHairFront'
+    'ParamHairFront',
+    'ParamBodyAngleX'
   ];
 
   root.Live2DCubismCore = {
@@ -208,6 +367,7 @@ const buildMockCubismCoreScript = () => `
         var maxVals = new Float32Array(paramIds.map(function (id) {
           return (id.indexOf('Eye') >= 0 && id.indexOf('Open') >= 0) || id === 'ParamMouthOpenY' || id === 'ParamBreath' ? 1 : 30;
         }));
+        var partOpacities = new Float32Array([1, 1, 1, 0]);
 
         var baseBody = [-0.55, -0.05, 0.55, -0.05, 0.55, -0.88, -0.55, -0.88];
         var baseHead = [-0.48, 0.85, 0.48, 0.85, 0.48, 0.02, -0.48, 0.02];
@@ -241,14 +401,15 @@ const buildMockCubismCoreScript = () => `
             maximumValues: maxVals
           },
           parts: {
-            count: 2,
-            ids: ['PartHead', 'PartBody'],
-            opacities: new Float32Array([1, 1])
+            count: 4,
+            ids: ['PartHead', 'PartBody', 'PartArmA', 'PartArmB'],
+            opacities: partOpacities
           },
           drawables: {
             count: 3,
             ids: ['HitAreaBody', 'HitAreaHead', 'PupilMasked'],
-            constantFlags: new Uint8Array([0, 0, 1]),
+            // Exercise both double-sided (0x04) and single-sided CCW culling paths.
+            constantFlags: new Uint8Array([0x04, 0, 1]),
             dynamicFlags: new Uint8Array([1, 1, 1]),
             textureIndices: new Int32Array([0, 0, 0]),
             drawOrders: new Int32Array([0, 1, 2]),
@@ -265,9 +426,10 @@ const buildMockCubismCoreScript = () => `
             ],
             indexCounts: new Int32Array([6, 6, 6]),
             indices: [
-              new Uint16Array([0, 1, 2, 0, 2, 3]),
-              new Uint16Array([0, 1, 2, 0, 2, 3]),
-              new Uint16Array([0, 1, 2, 0, 2, 3])
+              // Y-up quad vertices are TL -> TR -> BR -> BL, so [0, 3, 2, 0, 2, 1] is CCW.
+              new Uint16Array([0, 3, 2, 0, 2, 1]),
+              new Uint16Array([0, 3, 2, 0, 2, 1]),
+              new Uint16Array([0, 3, 2, 0, 2, 1])
             ]
           },
           update: function () {
@@ -277,6 +439,9 @@ const buildMockCubismCoreScript = () => `
             var eyeX = values[5] || 0;
             var eyeY = values[6] || 0;
             var breath = values[9] || 0;
+            stats.lastAngleX = angleX;
+            stats.lastHairFront = values[10] || 0;
+            stats.lastPartOpacities = [partOpacities[0], partOpacities[1], partOpacities[2], partOpacities[3]];
             shiftQuad(bodyVerts, baseBody, angleX * 0.002, breath * 0.02);
             shiftQuad(headVerts, baseHead, angleX * 0.008, angleY * 0.006);
             shiftQuad(pupilVerts, basePupil, angleX * 0.008 + eyeX * 0.08, angleY * 0.006 + eyeY * 0.06);
@@ -294,14 +459,14 @@ const buildMockCubismCoreScript = () => `
 const buildElectronHarnessScript = () => `'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
-const { app, BrowserWindow, ipcMain, screen } = require('electron')
+const { app, BrowserWindow, ipcMain, screen, session } = require('electron')
 
 const configPath = process.env.OPENPET_ELECTRON_LIVE2D_SMOKE_CONFIG
 if (!configPath) {
   throw new Error('OPENPET_ELECTRON_LIVE2D_SMOKE_CONFIG is required')
 }
 const smokeConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'))
-const { repoRoot, tempDir, fixtureRoot, mockCubismCorePath, resultPath, artifactsDir } = smokeConfig
+const { repoRoot, tempDir, fixtureRoot, enrichedCubismDir, mockCubismCorePath, smokePreloadPath, resultPath, artifactsDir } = smokeConfig
 
 const { configureUserDataPath } = require(path.join(repoRoot, 'apps/desktop/src/services/user-data-path'))
 const resolvedUserDataDir = configureUserDataPath({ app })
@@ -323,6 +488,12 @@ const { createPetService } = require(path.join(repoRoot, 'apps/desktop/src/servi
 const { createPetMovementPolicy } = require(path.join(repoRoot, 'apps/desktop/src/pet/pet-movement-policy'))
 const { reloadAndSendAnimations, createPetRendererSettings } = require(path.join(repoRoot, 'apps/desktop/src/ipc'))
 const { registerPetRuntimeIpc } = require(path.join(repoRoot, 'apps/desktop/src/ipc/register-pet-runtime-ipc'))
+const { buildPetContextMenuItems } = require(path.join(repoRoot, 'apps/desktop/src/windows/pet-context-menu-model'))
+const {
+  constrainPetContextMenuSize,
+  layoutPetContextMenu,
+  measurePetContextMenu
+} = require(path.join(repoRoot, 'apps/desktop/src/windows/pet-context-menu-layout'))
 const { IPC } = require(path.join(repoRoot, 'apps/desktop/src/shared/ipc-channels'))
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -407,6 +578,7 @@ const run = async () => {
     sendToPetWindow(getPetWindow, IPC.PET_SAY, payload)
   })
 
+  let capturedMenuItems = null
   registerPetRuntimeIpc({
     ipcMainService: ipcMain,
     browserWindowService: BrowserWindow,
@@ -422,11 +594,13 @@ const run = async () => {
     persistCanonicalSettings: null,
     petChatWindowService: null,
     petBubbleChatWindowService: null,
-    buildPetContextMenuItems: () => [],
-    constrainPetContextMenuSize: (x) => x,
-    layoutPetContextMenu: (x) => x,
-    measurePetContextMenu: () => ({ width: 100, height: 100 }),
-    showContextMenuWindow: () => {},
+    buildPetContextMenuItems,
+    constrainPetContextMenuSize,
+    layoutPetContextMenu,
+    measurePetContextMenu,
+    showContextMenuWindow: ({ items }) => {
+      capturedMenuItems = Array.isArray(items) ? items : []
+    },
     createPetRendererSettings,
     recordAppLog,
     requestAppQuit: () => app.quit(),
@@ -544,6 +718,14 @@ const run = async () => {
     }
   }
 
+  if (smokePreloadPath) {
+    if (typeof session.defaultSession.registerPreloadScript === 'function') {
+      session.defaultSession.registerPreloadScript({ type: 'frame', filePath: smokePreloadPath })
+    } else if (typeof session.defaultSession.setPreloads === 'function') {
+      session.defaultSession.setPreloads([smokePreloadPath])
+    }
+  }
+
   petWindow = createWindow({ load: false })
   petWindow.webContents.on('console-message', (_event, level, message) => {
     if (level >= 3) consoleErrors.push(String(message || ''))
@@ -565,17 +747,18 @@ const run = async () => {
   await waitForLog((e) => e.event === 'pet.renderer.started', { label: 'pet.renderer.started' })
   await waitForLog((e) => e.event === 'pet.action.changed', { label: 'initial legacy-cat action' })
 
-  const importAndActivateFixture = async (folderName) => {
-    const dirPath = path.join(fixtureRoot, folderName)
+  const importAndActivatePath = async (dirPath, label) => {
     const inspected = await petPackService.inspectPackDirectory(dirPath)
-    assertCondition(inspected.valid === true, 'Expected valid inspection for ' + folderName + ': ' + (inspected.errors || []).join('; '))
+    assertCondition(inspected.valid === true, 'Expected valid inspection for ' + label + ': ' + (inspected.errors || []).join('; '))
     const imported = await petPackService.importPack(inspected.selectionId)
     const packId = imported && imported.pack && imported.pack.id
-    assertCondition(Boolean(packId), 'Expected imported pack id for ' + folderName)
+    assertCondition(Boolean(packId), 'Expected imported pack id for ' + label)
     await petPackService.setActivePack(packId)
     const config = reloadAndSendAnimations(getPetWindow, petService)
     return { packId, inspected, config }
   }
+
+  const importAndActivateFixture = (folderName) => importAndActivatePath(path.join(fixtureRoot, folderName), folderName)
 
   // 1. live2d-open-mascot
   const s1Index = recordedLogs.length
@@ -688,7 +871,91 @@ const run = async () => {
   assertCondition(step5Sample.cubismStats && step5Sample.cubismStats.updates > 0, 'Step 5 expected cubismStats.updates > 0')
   assertCondition(step5Sample.nonEmptyPixels > 50, 'Step 5 expected nonEmptyPixels > 50, got ' + step5Sample.nonEmptyPixels)
 
-  // 6a. Round-trip back to live2d-open-mascot (shared WebGL2 texture orientation & reuse post-Cubism)
+  // 5b. Enriched community .model3.json (.cdi3.json + 2D pendulum .physics3.json + .pose3.json + Bezier/InverseStepped/Model motions + motionGroup/motionIndex + context menu expression)
+  const s5bIndex = recordedLogs.length
+  const enrichedPack = await importAndActivatePath(enrichedCubismDir, 'enriched-community-cubism')
+  const enrichedRigSummary = enrichedPack.inspected && enrichedPack.inspected.pack && enrichedPack.inspected.pack.rigSummary
+  assertCondition(Boolean(enrichedRigSummary), 'Step 5b expected enriched rigSummary')
+  assertCondition(enrichedRigSummary.hasDisplayInfo === true, 'Step 5b expected hasDisplayInfo=true')
+  assertCondition(enrichedRigSummary.hasPhysics === true, 'Step 5b expected hasPhysics=true')
+  assertCondition(enrichedRigSummary.hasPose === true, 'Step 5b expected hasPose=true')
+  assertCondition(enrichedRigSummary.parameterCount === 4, 'Step 5b expected parameterCount=4, got ' + enrichedRigSummary.parameterCount)
+  assertCondition(enrichedRigSummary.expressionCount === 1, 'Step 5b expected expressionCount=1')
+  assertCondition(enrichedRigSummary.hitAreaCount === 2, 'Step 5b expected hitAreaCount=2')
+  assertCondition(enrichedRigSummary.cubismVersion === 4, 'Step 5b expected cubismVersion=4')
+  assertCondition(
+    Array.isArray(enrichedRigSummary.motionGroups) && enrichedRigSummary.motionGroups.includes('Wave'),
+    'Step 5b expected motionGroups to include Wave'
+  )
+
+  await waitForLog((e) => e.event === 'live2d.cubism.core-ready', { sinceIndex: s5bIndex, label: 'enriched live2d.cubism.core-ready' })
+  await waitForLog(
+    (e) => e.event === 'pet.action.changed' && e.details && e.details.renderMode === 'live2d-cubism',
+    { sinceIndex: s5bIndex, label: 'enriched live2d-cubism action' }
+  )
+
+  const wave0Index = recordedLogs.length
+  petService.playAction({ actionId: 'wave', source: 'manual' })
+  await waitForLog(
+    (e) => e.event === 'pet.action.changed' && e.details && e.details.nextAction === 'wave',
+    { sinceIndex: wave0Index, label: 'enriched wave motionIndex 0 action' }
+  )
+  await waitFrames(2)
+  const inspectorWave0 = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(Boolean(inspectorWave0), 'Step 5b expected getInspectorState() in live2d-cubism mode')
+  assertCondition(inspectorWave0.currentMotionIndex === 0, 'Step 5b expected Wave motionIndex=0, got ' + inspectorWave0.currentMotionIndex)
+  assertCondition(inspectorWave0.motionGroups && inspectorWave0.motionGroups.Wave === 2, 'Step 5b expected 2 Wave motions')
+  assertCondition(
+    inspectorWave0.displayInfoLabels && inspectorWave0.displayInfoLabels.parameters && inspectorWave0.displayInfoLabels.parameters.ParamAngleX === 'Head Yaw',
+    'Step 5b expected .cdi3.json DisplayInfo label for ParamAngleX'
+  )
+
+  // Dispatch Wave motionIndex=1 with lookAt so 2D pendulum physics + Pose PartArmB crossfade + Model curves evaluate
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController.setLookAt(0.85, -0.35);
+    window.__smokeStageController.setAction('Wave', { motionGroup: 'Wave', motionIndex: 1 });
+  \`)
+  await sleep(220)
+  const step5bSample = await sampleStage({ artifactName: '05b-cubism-studio-enriched.png', checkGlPixels: true })
+  assertCondition(step5bSample.nonEmptyPixels > 50, 'Step 5b expected nonEmptyPixels > 50, got ' + step5bSample.nonEmptyPixels)
+  assertCondition(
+    step5bSample.cubismStats && Math.abs(step5bSample.cubismStats.lastHairFront) > 0.001,
+    'Step 5b expected 2D pendulum physics to drive ParamHairFront, got ' + (step5bSample.cubismStats && step5bSample.cubismStats.lastHairFront)
+  )
+  assertCondition(
+    step5bSample.cubismStats && Array.isArray(step5bSample.cubismStats.lastPartOpacities) && step5bSample.cubismStats.lastPartOpacities[3] > 0.05,
+    'Step 5b expected pose3 + InverseStepped PartOpacity to raise PartArmB opacity, got ' + JSON.stringify(step5bSample.cubismStats && step5bSample.cubismStats.lastPartOpacities)
+  )
+  const inspectorWave1 = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(inspectorWave1 && inspectorWave1.currentMotionIndex === 1, 'Step 5b expected Wave motionIndex=1, got ' + (inspectorWave1 && inspectorWave1.currentMotionIndex))
+
+  // Right-click context menu -> PET_MENU_COMMAND { command: 'expression', expression: 'happy' }
+  capturedMenuItems = null
+  const menuLogIndex = recordedLogs.length
+  const menuClickX = Math.max(1, Math.round(step5bSample.canvasRect.left + step5bSample.canvasRect.width * 0.5))
+  const menuClickY = Math.max(1, Math.round(step5bSample.canvasRect.top + step5bSample.canvasRect.height * 0.5))
+  petWindow.webContents.sendInputEvent({ type: 'mouseDown', x: menuClickX, y: menuClickY, button: 'right', clickCount: 1 })
+  await sleep(40)
+  petWindow.webContents.sendInputEvent({ type: 'mouseUp', x: menuClickX, y: menuClickY, button: 'right', clickCount: 1 })
+  await waitForLog((e) => e.event === 'pet.menu.popup', { sinceIndex: menuLogIndex, label: 'pet.menu.popup' })
+  assertCondition(Array.isArray(capturedMenuItems) && capturedMenuItems.length > 0, 'Step 5b expected context menu items from right-click')
+  const expressionsMenu = capturedMenuItems.find((item) => item && item.id === 'expressions')
+  assertCondition(Boolean(expressionsMenu && Array.isArray(expressionsMenu.submenu)), 'Step 5b expected expressions submenu in right-click menu')
+  const happyMenuItem = expressionsMenu.submenu.find((item) => item && item.id === 'expression:happy')
+  assertCondition(Boolean(happyMenuItem && typeof happyMenuItem.onSelect === 'function'), 'Step 5b expected expression:happy item in submenu')
+  happyMenuItem.onSelect()
+  const menuSelectedLog = await waitForLog(
+    (e) => e.event === 'pet.menu.action.selected' && e.details && e.details.selectedAction === 'expression' && e.details.expression === 'happy',
+    { sinceIndex: menuLogIndex, label: 'PET_MENU_COMMAND expression:happy' }
+  )
+  await waitFrames(2)
+  const inspectorAfterMenu = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    inspectorAfterMenu && inspectorAfterMenu.currentExpression === 'happy',
+    'Step 5b expected PET_MENU_COMMAND expression=happy to update currentExpression, got ' + (inspectorAfterMenu && inspectorAfterMenu.currentExpression)
+  )
+
+  // 6a. Round-trip back to live2d-open-mascot (shared WebGL2 texture orientation, parameter overrides & inspector)
   const s6OpenIndex = recordedLogs.length
   await petPackService.setActivePack(openPack.packId)
   reloadAndSendAnimations(getPetWindow, petService)
@@ -697,6 +964,26 @@ const run = async () => {
     (e) => e.event === 'pet.action.changed' && e.details && e.details.renderMode === 'live2d-open',
     { sinceIndex: s6OpenIndex, label: 'round-trip live2d-open action' }
   )
+  const openInspectorBefore = await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var ctrl = window.__smokeStageController;
+      if (!ctrl) return null;
+      ctrl.setParameterOverride('ParamAngleX', 22.5);
+      ctrl.setParameterOverride('ParamMouthOpenY', 0.85);
+      return ctrl.getInspectorState();
+    })()
+  \`)
+  assertCondition(Boolean(openInspectorBefore), 'Step 6a expected live2d-open getInspectorState()')
+  assertCondition(openInspectorBefore.rigType === 'live2d-open', 'Step 6a expected rigType=live2d-open, got ' + openInspectorBefore.rigType)
+  assertCondition(
+    openInspectorBefore.parameterOverrides && openInspectorBefore.parameterOverrides.ParamAngleX === 22.5 && openInspectorBefore.parameterOverrides.ParamMouthOpenY === 0.85,
+    'Step 6a expected setParameterOverride values in getInspectorState(), got ' + JSON.stringify(openInspectorBefore.parameterOverrides)
+  )
+  assertCondition(
+    Array.isArray(openInspectorBefore.parameterIds) && openInspectorBefore.parameterIds.includes('ParamAngleX'),
+    'Step 6a expected parameterIds to include ParamAngleX'
+  )
+
   const step6OpenSample = await sampleStage({
     artifactName: '06-roundtrip-live2d-open.png',
     checkGlPixels: true,
@@ -705,6 +992,19 @@ const run = async () => {
   assertCondition(step6OpenSample.glType === 'webgl2', 'Step 6a expected glType webgl2')
   assertCondition(step6OpenSample.unpackFlipY === false, 'Step 6a expected UNPACK_FLIP_Y_WEBGL === false post-Cubism, got ' + step6OpenSample.unpackFlipY)
   assertCondition(step6OpenSample.nonEmptyPixels > 50, 'Step 6a expected nonEmptyPixels > 50, got ' + step6OpenSample.nonEmptyPixels)
+
+  const openInspectorCleared = await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var ctrl = window.__smokeStageController;
+      if (!ctrl) return null;
+      ctrl.clearParameterOverrides();
+      return ctrl.getInspectorState();
+    })()
+  \`)
+  assertCondition(
+    openInspectorCleared && Object.keys(openInspectorCleared.parameterOverrides || {}).length === 0,
+    'Step 6a expected clearParameterOverrides() to clear parameterOverrides'
+  )
 
   // 6b. Round-trip back to built-in legacy-cat
   const s6LegacyIndex = recordedLogs.length
@@ -776,8 +1076,21 @@ const run = async () => {
         cubismCoreUrlScheme: 'file:',
         ...step5Sample
       },
+      cubismStudioEnriched: {
+        packId: enrichedPack.packId,
+        rigSummary: enrichedRigSummary,
+        motionIndex0: inspectorWave0.currentMotionIndex,
+        motionIndex1: inspectorWave1.currentMotionIndex,
+        menuExpressionCommand: menuSelectedLog.details && menuSelectedLog.details.expression,
+        currentExpressionAfterMenu: inspectorAfterMenu.currentExpression,
+        ...step5bSample
+      },
       roundTrip: {
-        live2dOpen: step6OpenSample,
+        live2dOpen: {
+          ...step6OpenSample,
+          parameterOverridesApplied: openInspectorBefore.parameterOverrides,
+          parameterOverridesCleared: openInspectorCleared.parameterOverrides
+        },
         legacyCat: step6LegacySample
       }
     },
@@ -857,17 +1170,51 @@ async function runElectronLive2dSmoke({
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-electron-live2d-smoke-'))
   try {
     const mockCubismCorePath = path.join(tempDir, 'live2dcubismcore.min.js')
+    const smokePreloadPath = path.join(tempDir, 'smoke-stage-hook-preload.js')
+    const enrichedCubismDir = buildEnrichedCommunityCubismPack(
+      path.join(resolvedRoot, 'tests', 'fixtures', 'rig-packs', 'community-live2d-cubism'),
+      path.join(tempDir, 'enriched-community-cubism')
+    )
     const harnessPath = path.join(tempDir, 'smoke-harness.js')
     const configPath = path.join(tempDir, 'smoke-config.json')
     const resultPath = path.join(tempDir, 'smoke-result.json')
 
     fs.writeFileSync(mockCubismCorePath, `${buildMockCubismCoreScript()}\n`, 'utf8')
+    fs.writeFileSync(smokePreloadPath, [
+      "const { webFrame } = require('electron')",
+      'webFrame.executeJavaScript(`',
+      '  (function () {',
+      '    var _stageNs;',
+      "    Object.defineProperty(window, 'OpenPetPetStage', {",
+      '      configurable: true,',
+      '      enumerable: true,',
+      '      get: function () { return _stageNs; },',
+      '      set: function (val) {',
+      "        if (val && typeof val.createPetStageController === 'function') {",
+      '          var origCreate = val.createPetStageController;',
+      '          _stageNs = Object.assign({}, val, {',
+      '            createPetStageController: function () {',
+      '              var ctrl = origCreate.apply(this, arguments);',
+      '              window.__smokeStageController = ctrl;',
+      '              return ctrl;',
+      '            }',
+      '          });',
+      '        } else {',
+      '          _stageNs = val;',
+      '        }',
+      '      }',
+      '    });',
+      '  })();',
+      '`)'
+    ].join('\n') + '\n', 'utf8')
     fs.writeFileSync(harnessPath, buildElectronHarnessScript(), 'utf8')
     fs.writeFileSync(configPath, JSON.stringify({
       repoRoot: resolvedRoot,
       tempDir,
       fixtureRoot: path.join(resolvedRoot, 'tests', 'fixtures', 'rig-packs'),
+      enrichedCubismDir,
       mockCubismCorePath,
+      smokePreloadPath,
       resultPath,
       artifactsDir: resolvedArtifactsDir
     }, null, 2), 'utf8')
@@ -990,6 +1337,7 @@ const formatSummaryLine = (report) => {
     `community-spine=${t.communitySpine42.nonEmptyPixels}px`,
     `cubism-missing=${t.cubismCoreMissing.nonEmptyPixels}px`,
     `cubism-ready=${t.cubismCoreReady.nonEmptyPixels}px(updates=${t.cubismCoreReady.cubismStats?.updates || 0})`,
+    `cubism-studio=${t.cubismStudioEnriched?.nonEmptyPixels || 0}px(expr=${t.cubismStudioEnriched?.currentExpressionAfterMenu || 'none'})`,
     `roundtrip=${t.roundTrip.live2dOpen.nonEmptyPixels}px`,
     `released=${report.cubismLifecycle.mocReleased}/${report.cubismLifecycle.mocCreated}`
   ].join(' ')
@@ -1024,5 +1372,6 @@ module.exports = {
   parseArgs,
   resolveElectronExecutable,
   runElectronLive2dSmoke,
-  buildMockCubismCoreScript
+  buildMockCubismCoreScript,
+  buildEnrichedCommunityCubismPack
 }
