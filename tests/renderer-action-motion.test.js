@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 const path = require('node:path')
 
-const harness = async ({ stopMotion = async () => {} } = {}) => {
+const harness = async ({ stopMotion = async () => {}, random = () => 0.9 } = {}) => {
   const elements = {}, callbacks = {}, timers = [], motionStarts = [], moves = []
   const style = () => ({ setProperty() {} })
   for (const id of ['pet', 'cat', 'bubble', 'menu', 'custom-cursor-overlay']) elements[id] = {
@@ -14,7 +14,8 @@ const harness = async ({ stopMotion = async () => {} } = {}) => {
   const actions = [{ id: 'idle', sprite: 'idle.webp', loop: true, frameCount: 1, frameMs: 100, frameWidth: 192, frameHeight: 208 },
     { id: 'jumping', sprite: 'jump.webp', loop: false, frameCount: 120, frameMs: 50, frameWidth: 300, frameHeight: 208, atlas: { columns: 8, rows: 15 }, motion: { type: 'jump' } },
     ...['running-right', 'running-left'].map(id => ({ id, sprite: 'run.webp', loop: true, frameCount: 48, frameMs: 42, frameWidth: 192, frameHeight: 208, atlas: { columns: 8, rows: 6 } }))]
-  const context = { console, document: { getElementById: id => elements[id], documentElement: { style: style() }, body: { style: style() } }, window: {
+  // Keep Math.random deterministic inside the isolated VM realm (tickWalk / toggleWalk).
+  const context = { console, Math: Object.create(Math, { random: { value: random, writable: true, configurable: true } }), document: { getElementById: id => elements[id], documentElement: { style: style() }, body: { style: style() } }, window: {
     Image: class { set src(value) { this.onload?.() } },
     innerWidth: 104, innerHeight: 176, clearTimeout() {}, setTimeout: cb => { timers.push(cb); return timers.length }, setInterval() {}, addEventListener() {},
     OpenPetActionMotion: { createActionMotionController: options => {
