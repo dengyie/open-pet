@@ -457,3 +457,301 @@ test('Live2DCubismStage renders missing-core preview fallback on WebGL2 when 2d 
   assert.ok(webglOnlyCanvas.glCalls.some((c) => c[0] === 'drawElements'), 'preview fallback must draw textured quad via WebGL2')
   stage.dispose()
 })
+
+test('Live2DCubismStage parses .model3.json EyeBlink/LipSync Groups and drives .pose3.json mutual-exclusion Link transitions', async () => {
+  const canvas = createWebGl2MockCanvas()
+  const paramIds = [
+    'ParamAngleX',
+    'ParamAngleY',
+    'ParamAngleZ',
+    'ParamEyeLOpen',
+    'ParamEyeROpen',
+    'ParamEyeExtra',
+    'ParamEyeBallX',
+    'ParamEyeBallY',
+    'ParamMouthOpenY',
+    'ParamMouthCustom',
+    'ParamMouthForm',
+    'ParamBreath'
+  ]
+  const partIds = ['PartArmA', 'PartHandA', 'PartArmB', 'PartHandB']
+  let lastModel = null
+
+  const core = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: { fromArrayBuffer: () => ({ release() {} }) },
+    Model: {
+      fromMoc: () => {
+        const defaultValues = new Float32Array(paramIds.length)
+        defaultValues[3] = 1
+        defaultValues[4] = 1
+        defaultValues[5] = 1
+        const minimumValues = new Float32Array(paramIds.map((id) => (id.includes('Eye') && !id.includes('Ball') || id.includes('MouthOpen') || id === 'ParamBreath' ? 0 : -30)))
+        const maximumValues = new Float32Array(paramIds.map((id) => (id.includes('Eye') && !id.includes('Ball') || id.includes('MouthOpen') || id === 'ParamBreath' ? 1 : 30)))
+        lastModel = {
+          canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+          parameters: {
+            count: paramIds.length,
+            ids: paramIds,
+            values: new Float32Array(defaultValues),
+            defaultValues,
+            minimumValues,
+            maximumValues
+          },
+          parts: {
+            count: partIds.length,
+            ids: partIds,
+            opacities: new Float32Array([1, 1, 1, 1])
+          },
+          drawables: {
+            count: 1,
+            ids: ['Body'],
+            constantFlags: new Uint8Array([0]),
+            dynamicFlags: new Uint8Array([1]),
+            textureIndices: new Int32Array([0]),
+            renderOrders: new Int32Array([0]),
+            opacities: new Float32Array([1]),
+            maskCounts: new Int32Array([0]),
+            masks: [new Int32Array([])],
+            vertexPositions: [new Float32Array([-0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5, -0.5])],
+            vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+            indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+          },
+          update() {},
+          release() {}
+        }
+        return lastModel
+      }
+    }
+  }
+
+  const fixtures = {
+    'file:///pose/Mascot.model3.json': {
+      Version: 4,
+      FileReferences: {
+        Moc: 'Mascot.moc3',
+        Textures: ['tex00.png'],
+        Pose: 'Mascot.pose3.json',
+        Motions: {
+          Idle: [{ File: 'motions/idle.motion3.json' }],
+          Wave: [{ File: 'motions/wave.motion3.json' }]
+        }
+      },
+      Groups: [
+        { Target: 'Parameter', Name: 'EyeBlink', Ids: ['ParamEyeLOpen', 'ParamEyeExtra'] },
+        { Target: 'Parameter', Name: 'LipSync', Ids: ['ParamMouthOpenY', 'ParamMouthCustom'] }
+      ]
+    },
+    'file:///pose/Mascot.pose3.json': {
+      Type: 'Live2D Pose',
+      FadeInTime: 0.4,
+      Groups: [
+        [
+          { Id: 'PartArmA', Link: ['PartHandA'] },
+          { Id: 'PartArmB', Link: ['PartHandB'] }
+        ]
+      ]
+    },
+    'file:///pose/motions/idle.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 2.0, Loop: true, FadeInTime: 0 },
+      Curves: [
+        { Target: 'PartOpacity', Id: 'PartArmA', Segments: [0, 1, 0, 2.0, 1] }
+      ]
+    },
+    'file:///pose/motions/wave.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 2.0, Loop: true, FadeInTime: 0 },
+      Curves: [
+        { Target: 'PartOpacity', Id: 'PartArmA', Segments: [0, 0, 0, 2.0, 0] },
+        { Target: 'PartOpacity', Id: 'PartArmB', Segments: [0, 1, 0, 2.0, 1] }
+      ]
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => fixtures[url],
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({
+    defaultAction: 'idle',
+    model: { modelJsonUrl: 'file:///pose/Mascot.model3.json', baseUrl: 'file:///pose/' }
+  })
+
+  // Pose initialization enforces mutual exclusion with Link parts
+  assert.equal(lastModel.parts.opacities[0], 1)
+  assert.equal(lastModel.parts.opacities[1], 1)
+  assert.equal(lastModel.parts.opacities[2], 0)
+  assert.equal(lastModel.parts.opacities[3], 0)
+
+  // EyeBlink & LipSync custom Groups drive all listed parameters
+  const baseTs = Date.now()
+  const offsetToBlink = ((4075 - (baseTs % 4200)) + 4200) % 4200
+  const blinkCloseTs = baseTs + offsetToBlink
+  stage.setLipSync(0.85, 15000)
+  let peakLipTs = blinkCloseTs
+  for (let ts = blinkCloseTs; ts <= blinkCloseTs + 260; ts += 4) {
+    if (Math.abs(Math.sin(ts * 0.024)) > 0.92) {
+      peakLipTs = ts
+      break
+    }
+  }
+  stage.renderNow(blinkCloseTs)
+  const pIdx = (id) => paramIds.indexOf(id)
+  assert.ok(lastModel.parameters.values[pIdx('ParamEyeLOpen')] < 0.25, 'EyeBlink group drives ParamEyeLOpen')
+  assert.ok(lastModel.parameters.values[pIdx('ParamEyeExtra')] < 0.25, 'EyeBlink group drives custom ParamEyeExtra')
+  assert.equal(lastModel.parameters.values[pIdx('ParamEyeROpen')], 1, 'ParamEyeROpen omitted from EyeBlink group stays at default')
+
+  stage.renderNow(peakLipTs)
+  assert.ok(lastModel.parameters.values[pIdx('ParamMouthOpenY')] > 0.6, 'LipSync group drives ParamMouthOpenY')
+  assert.ok(lastModel.parameters.values[pIdx('ParamMouthCustom')] > 0.6, 'LipSync group drives custom ParamMouthCustom')
+
+  // Pose mutual-exclusion fade over FadeInTime=0.4s
+  const tSwitch = peakLipTs
+  stage.setAction('Wave', { fadeInMs: 0 })
+  stage.renderNow(tSwitch + 200)
+  assert.ok(lastModel.parts.opacities[0] > 0.35 && lastModel.parts.opacities[0] < 0.65, 'PartArmA fades out mid-transition')
+  assert.ok(lastModel.parts.opacities[1] > 0.35 && lastModel.parts.opacities[1] < 0.65, 'Linked PartHandA follows PartArmA')
+  assert.ok(lastModel.parts.opacities[2] > 0.35 && lastModel.parts.opacities[2] < 0.65, 'PartArmB fades in mid-transition')
+  assert.ok(lastModel.parts.opacities[3] > 0.35 && lastModel.parts.opacities[3] < 0.65, 'Linked PartHandB follows PartArmB')
+
+  stage.renderNow(tSwitch + 450)
+  assert.equal(lastModel.parts.opacities[0], 0)
+  assert.equal(lastModel.parts.opacities[1], 0)
+  assert.equal(lastModel.parts.opacities[2], 1)
+  assert.equal(lastModel.parts.opacities[3], 1)
+  stage.dispose()
+})
+
+test('Live2DCubismStage supports expression crossfade, motion crossfade, exponential lookAt damping, and idle micro-saccade', async () => {
+  const canvas = createWebGl2MockCanvas()
+  const { core, lifecycle } = createMockCubismCoreStub()
+
+  const fixtures = {
+    'file:///xfade/Mascot.model3.json': {
+      Version: 4,
+      FileReferences: {
+        Moc: 'Mascot.moc3',
+        Textures: ['tex00.png'],
+        Expressions: [
+          { Name: 'happy', File: 'expressions/happy.exp3.json' },
+          { Name: 'sad', File: 'expressions/sad.exp3.json' }
+        ],
+        Motions: {
+          Idle: [{ File: 'motions/idle.motion3.json' }],
+          Wave: [{ File: 'motions/wave.motion3.json' }]
+        }
+      }
+    },
+    'file:///xfade/expressions/happy.exp3.json': {
+      Type: 'Live2D Expression',
+      FadeInTime: 0.4,
+      FadeOutTime: 0.4,
+      Parameters: [
+        { Id: 'ParamMouthForm', Value: 0.8, Blend: 'Overwrite' },
+        { Id: 'ParamEyeLOpen', Value: 0.2, Blend: 'Multiply' }
+      ]
+    },
+    'file:///xfade/expressions/sad.exp3.json': {
+      Type: 'Live2D Expression',
+      FadeInTime: 0.4,
+      FadeOutTime: 0.4,
+      Parameters: [
+        { Id: 'ParamMouthForm', Value: -0.6, Blend: 'Overwrite' }
+      ]
+    },
+    'file:///xfade/motions/idle.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 2.0, Loop: true, FadeInTime: 0.4, FadeOutTime: 0.4 },
+      Curves: [
+        { Target: 'Parameter', Id: 'ParamAngleZ', Segments: [0, -10, 0, 2.0, -10] }
+      ]
+    },
+    'file:///xfade/motions/wave.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 2.0, Loop: true, FadeInTime: 0.4, FadeOutTime: 0.4 },
+      Curves: [
+        { Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 20, 0, 2.0, 20] }
+      ]
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => fixtures[url],
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({
+    defaultAction: 'idle',
+    model: { modelJsonUrl: 'file:///xfade/Mascot.model3.json', baseUrl: 'file:///xfade/' }
+  })
+  const model = lifecycle.lastModel
+  const idx = (id) => model.parameters.ids.indexOf(id)
+
+  // 1. Subtle idle micro-saccade when idle and targetLookAt == (0, 0)
+  const t0 = Date.now()
+  stage.renderNow(t0 + 400)
+  const sacc1X = model.parameters.values[idx('ParamEyeBallX')]
+  const sacc1Y = model.parameters.values[idx('ParamEyeBallY')]
+  assert.ok(Math.abs(sacc1X) <= 0.06 && Math.abs(sacc1Y) <= 0.06, 'micro-saccade amplitude must stay <= 0.06')
+  stage.renderNow(t0 + 1100)
+  const sacc2X = model.parameters.values[idx('ParamEyeBallX')]
+  assert.ok(Math.abs(sacc2X) <= 0.06)
+  assert.notEqual(sacc1X, sacc2X, 'idle micro-saccade gently shifts over time')
+
+  // 2. Exponential lookAt damping
+  stage.setLookAt(1, -0.5)
+  stage.renderNow(t0 + 1125)
+  const earlyLookX = model.parameters.values[idx('ParamEyeBallX')]
+  assert.ok(earlyLookX > 0.25 && earlyLookX < 0.7, `expected exponential damping mid-step in (0.25, 0.7), got ${earlyLookX}`)
+  stage.renderNow(t0 + 1245)
+  const lateLookX = model.parameters.values[idx('ParamEyeBallX')]
+  assert.ok(lateLookX > 0.85 && lateLookX <= 1, `expected >85% convergence after ~145ms, got ${lateLookX}`)
+  stage.renderNow(t0 + 1600)
+  assert.equal(model.parameters.values[idx('ParamEyeBallX')], 1)
+  assert.equal(model.parameters.values[idx('ParamEyeBallY')], -0.5)
+
+  // 3. Expression crossfade (normal -> happy -> sad)
+  const tExpr = Date.now()
+  stage.setExpression('happy')
+  stage.renderNow(tExpr + 200)
+  const midHappyForm = model.parameters.values[idx('ParamMouthForm')]
+  assert.ok(midHappyForm > 0.25 && midHappyForm < 0.55, `happy fade-in mid-point should be ~0.4, got ${midHappyForm}`)
+  stage.renderNow(tExpr + 450)
+  assert.ok(Math.abs(model.parameters.values[idx('ParamMouthForm')] - 0.8) < 1e-4)
+
+  const tExpr2 = Date.now()
+  stage.setExpression('sad')
+  stage.renderNow(tExpr2 + 200)
+  const midSadForm = model.parameters.values[idx('ParamMouthForm')]
+  assert.ok(midSadForm > -0.1 && midSadForm < 0.3, `happy->sad crossfade mid-point should be ~0.1, got ${midSadForm}`)
+  stage.renderNow(tExpr2 + 450)
+  assert.ok(Math.abs(model.parameters.values[idx('ParamMouthForm')] - (-0.6)) < 1e-4)
+
+  // 4. Motion crossfade (Idle -> Wave)
+  stage.setLookAt(0, 0)
+  stage.renderNow(tExpr2 + 950)
+  const tMot = Date.now()
+  stage.setAction('Wave')
+  stage.renderNow(tMot + 200)
+  const midAngleX = model.parameters.values[idx('ParamAngleX')]
+  const midAngleZ = model.parameters.values[idx('ParamAngleZ')]
+  assert.ok(midAngleX > 6 && midAngleX < 14, `Wave fade-in mid-point ParamAngleX should be ~10, got ${midAngleX}`)
+  assert.ok(midAngleZ > -7 && midAngleZ < -3, `Idle fade-out mid-point ParamAngleZ should be ~-5, got ${midAngleZ}`)
+
+  stage.renderNow(tMot + 450)
+  assert.ok(Math.abs(model.parameters.values[idx('ParamAngleX')] - 20) < 1e-4)
+  assert.ok(Math.abs(model.parameters.values[idx('ParamAngleZ')]) < 1e-4)
+  stage.dispose()
+})

@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "project": "OpenPet",
   "version": "1.0.1",
-  "updated": "2026-12-15",
+  "updated": "2026-12-16",
   "reviewedSource": {
     "branch": "main",
     "commit": "e14defcb",
@@ -50,7 +50,8 @@
     "Creator dashboard retry requests and Shell retry-action, retry-identity, and accept-identity propagate client cancellation through the HTTP/service bridge, runExclusively, the Creator command bridge, and the plugin command runner; focused regressions verify process termination and no post-cancel success mutation.",
     "New and migrated remote SSH settings are unconfigured until the operator enters a validated live alias; the retired gz-cvm value is migrated to empty and is retained only in historical evidence.",
     "OpenPet 2.0 Waves 13-15 (PR #189 -> main@265d8da, PR #190 -> main@6a3ddbd, PR #191 -> main@99e348005a5b27f1c13a5f5c4bde16cdde75494a) delivered Pet Pack Schema v2 (sprite-atlas, live2d-open, skeleton-spine, live2d-cubism), MIT openpet-rig-v1 under packages/shared/runtime/rig/, Spine 3.8-4.2 interop, single-image multi-backend layer decomposition, 7-gate Rig QA, multi-mode desktop PetStageController under apps/desktop/src/stage/, dynamic BYO live2dcubismcore.min.js WebGL2 playback, tools/see-through-worker/, and headless Chromium WebGL2 stage verification (scripts/smoke-rig-stage.js, tests/main/rig-stage-e2e.test.js).",
-    "Wave 16 (branch wave16/psd2live-export-plugin-and-release, pending PR/merge) adds an optional process-isolated GPL-3.0 psd2live export bridge plugin under examples/plugins/psd2live-exporter/ alongside canonical documentation alignment without linking GPL or proprietary Cubism/Spine SDKs into OpenPet core."
+    "Wave 16 (PR #192 -> main@859ef326) added an optional process-isolated GPL-3.0 psd2live export bridge plugin under examples/plugins/psd2live-exporter/ alongside canonical documentation alignment without linking GPL or proprietary Cubism/Spine SDKs into OpenPet core, and hotfix PR #193 -> main@c2a995d6 landed 3 real Electron WebGL2 / spine-json rigData / UNPACK_FLIP_Y_WEBGL fixes verified across 6 real Windows Electron 42.4.0 scenarios.",
+    "Wave 17 (branch wave17/live2d-fidelity-artist-psd-and-electron-e2e, pending PR/merge) adds first-class real Electron Live2D smoke runner (scripts/smoke-electron-live2d.js, tests/scripts/smoke-electron-live2d.test.js, npm run smoke:electron-live2d) driving real BrowserWindow rendering across 6 multi-mode WebGL2 transitions, alongside Live2D visual/physics fidelity and artist PSD-to-rig workflow enhancements."
   ],
   "apiSnapshot": {
     "asOf": "2026-12-15",
@@ -119,7 +120,8 @@
       "npm run test:core",
       "npm run test:backend",
       "npm run test:resilience",
-      "npm run test:all"
+      "npm run test:all",
+      "npm run smoke:electron-live2d"
     ],
     "ui": [
       "npm run test:control-center",

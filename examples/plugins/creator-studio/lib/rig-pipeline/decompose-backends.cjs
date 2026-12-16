@@ -74,13 +74,34 @@ const assertSafeWorkerUrl = (rawUrl) => {
   return parsed.toString()
 }
 
+const VALID_BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'add'])
+
+const normalizeBlendMode = (blendMode) => {
+  const b = typeof blendMode === 'string' ? blendMode.trim().toLowerCase() : ''
+  return VALID_BLEND_MODES.has(b) ? b : 'normal'
+}
+
 const normalizeWorkerLayers = async (payload, canvasWidth, canvasHeight) => {
   const rawLayers = Array.isArray(payload?.layers) ? payload.layers : []
   if (!rawLayers.length) throw new Error('Layer decomposition returned empty layers')
   const layers = []
+  const usedIds = new Set()
   for (let i = 0; i < rawLayers.length; i += 1) {
     const entry = rawLayers[i]
-    const id = String(entry.id || entry.name || `layer_${i}`).replace(/[^a-zA-Z0-9_-]+/g, '_')
+    const rawName = String(entry.name || entry.id || `layer_${i}`)
+    const role = entry.role || classifyLayerRole(rawName)
+    const sanitizedBase = String(entry.id || entry.name || '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+    const seed = sanitizedBase || (role !== 'accessory' ? role : `layer_${i}`)
+    let id = seed
+    if (usedIds.has(id)) {
+      let suffix = 1
+      while (usedIds.has(`${seed}_${suffix}`)) suffix += 1
+      id = `${seed}_${suffix}`
+    }
+    usedIds.add(id)
+
     let pngBuffer
     if (Buffer.isBuffer(entry.pngBuffer)) {
       pngBuffer = entry.pngBuffer
@@ -97,7 +118,7 @@ const normalizeWorkerLayers = async (payload, canvasWidth, canvasHeight) => {
     layers.push({
       id,
       name: entry.name || id,
-      role: entry.role || classifyLayerRole(id),
+      role,
       x: Number(entry.x ?? entry.left ?? 0),
       y: Number(entry.y ?? entry.top ?? 0),
       width: Number(entry.width ?? meta.width ?? canvasWidth),
@@ -105,6 +126,10 @@ const normalizeWorkerLayers = async (payload, canvasWidth, canvasHeight) => {
       zIndex: Number(entry.zIndex ?? i),
       opacity: Number(entry.opacity ?? 1),
       visible: entry.visible !== false,
+      blendMode: normalizeBlendMode(entry.blendMode),
+      ...(entry.clipping ? { clipping: true } : {}),
+      ...(typeof entry.clippingBaseName === 'string' && entry.clippingBaseName ? { clippingBaseName: entry.clippingBaseName } : {}),
+      ...(Array.isArray(entry.clippingMask) ? { clippingMask: entry.clippingMask } : {}),
       pngBuffer
     })
   }
@@ -170,8 +195,15 @@ const runApiMultiscaleDecompose = async ({ sourcePngBuffer, providerBridge, sign
 const runPsdOrDirectoryImport = async ({ psdPath, layersDir }) => {
   if (psdPath) {
     const parsed = parseMinimalPsd(fs.readFileSync(psdPath))
+    const visibleByOrigIndex = new Map()
+    const visibleEntries = []
+    parsed.layers.forEach((l, origIdx) => {
+      if (l.visible === false || l.effectiveVisible === false) return
+      visibleByOrigIndex.set(origIdx, visibleEntries.length)
+      visibleEntries.push(l)
+    })
     const converted = await normalizeWorkerLayers({
-      layers: parsed.layers.map((l, idx) => ({
+      layers: visibleEntries.map((l, idx) => ({
         id: l.name,
         name: l.name,
         left: l.left,
@@ -180,10 +212,25 @@ const runPsdOrDirectoryImport = async ({ psdPath, layersDir }) => {
         height: l.height,
         opacity: l.opacity,
         visible: l.visible,
+        blendMode: l.blendMode,
+        clipping: l.clipping,
+        clippingBaseName: l.clippingBaseName,
         zIndex: idx,
         rgbaBuffer: l.rgbaBuffer
       }))
     }, parsed.width, parsed.height)
+
+    // Resolve exact clippingMask base part ID via original PSD index when available
+    for (let idx = 0; idx < visibleEntries.length; idx += 1) {
+      const src = visibleEntries[idx]
+      if (src.clipping && Number.isInteger(src.clippingBaseIndex) && src.clippingBaseIndex >= 0) {
+        const baseVisIdx = visibleByOrigIndex.get(src.clippingBaseIndex)
+        if (baseVisIdx !== undefined && converted[baseVisIdx] && converted[baseVisIdx].id !== converted[idx].id) {
+          converted[idx].clippingMask = [converted[baseVisIdx].id]
+        }
+      }
+    }
+
     return {
       backend: 'psd-import',
       canvas: { width: parsed.width, height: parsed.height },
@@ -196,7 +243,7 @@ const runPsdOrDirectoryImport = async ({ psdPath, layersDir }) => {
     const layers = parsed.layers.map((l) => ({
       id: l.id,
       name: l.name,
-      role: l.role || classifyLayerRole(l.id),
+      role: l.role || classifyLayerRole(l.name || l.id),
       x: l.left,
       y: l.top,
       width: l.width,
@@ -204,6 +251,9 @@ const runPsdOrDirectoryImport = async ({ psdPath, layersDir }) => {
       zIndex: l.zIndex,
       opacity: l.opacity,
       visible: l.visible,
+      blendMode: normalizeBlendMode(l.blendMode),
+      ...(l.clippingBaseName ? { clippingBaseName: l.clippingBaseName } : {}),
+      ...(Array.isArray(l.clippingMask) ? { clippingMask: l.clippingMask } : {}),
       pngBuffer: l.pngBuffer
     }))
     return {

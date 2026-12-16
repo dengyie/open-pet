@@ -2,40 +2,30 @@ import type {
   ActionEntry,
   PetPackInspectionResult,
   PetPackPreviewAction,
+  PetPackRenderMode,
+  PetPackRigInteropReport,
+  PetPackRigSummary,
   PetPackSummary,
   PetPacksViewState
 } from '@openpet/shared/src/openpet-contracts.ts'
 
-interface PetPackRigInteropReport {
-  sourceVersion?: string
-  importedBones?: number
-  importedParts?: number
-  importedIk?: number
-  importedWeightedMeshes?: number
-  importedAnimations?: number
-  warnings?: string[]
-  unsupportedFeatures?: string[]
-}
-
-interface PetPackRigSummary {
-  partCount?: number
-  boneCount?: number
-  ikCount?: number
-  animationCount?: number
-  requiresCubismCore?: boolean
-  coreAvailable?: boolean
+export type PetPackRigSummaryLike = Partial<Omit<PetPackRigSummary, 'interopReport'>> & {
   interopReport?: PetPackRigInteropReport | null
 }
 
-interface PetPackV2Meta {
-  schemaVersion?: number
-  renderMode?: 'live2d-open' | 'skeleton-spine' | 'live2d-cubism' | 'sprite-atlas' | string
-  rigSummary?: PetPackRigSummary | null
+export type PetPackWithV2 = Omit<PetPackSummary, 'rootPath' | 'renderMode' | 'rigSummary'> & {
+  rootPath?: string
+  renderMode?: PetPackRenderMode | string
+  rigSummary?: PetPackRigSummaryLike | null
 }
 
-type PetPackWithV2 = Omit<PetPackSummary, 'rootPath'> & PetPackV2Meta
+export const isRigRenderMode = (renderMode?: string): boolean => (
+  renderMode === 'live2d-open'
+  || renderMode === 'skeleton-spine'
+  || renderMode === 'live2d-cubism'
+)
 
-const resolveRenderModeBadge = (renderMode?: string): { label: 'Live2D' | 'Spine' | 'Cubism' | 'Sprite'; tone: string } => {
+export const resolveRenderModeBadge = (renderMode?: string): { label: 'Live2D' | 'Spine' | 'Cubism' | 'Sprite'; tone: string } => {
   switch (renderMode) {
     case 'live2d-open':
       return { label: 'Live2D', tone: 'badge-accent' }
@@ -47,6 +37,42 @@ const resolveRenderModeBadge = (renderMode?: string): { label: 'Live2D' | 'Spine
       return { label: 'Sprite', tone: 'badge-neutral' }
   }
 }
+
+export const getRigCapabilityChips = (
+  rigSummary?: PetPackRigSummaryLike | null
+): Array<{ key: string; label: string }> => {
+  if (!rigSummary) return []
+  const chips: Array<{ key: string; label: string }> = []
+  if (typeof rigSummary.boneCount === 'number') {
+    chips.push({ key: 'bones', label: `bones ${rigSummary.boneCount}` })
+  }
+  if (typeof rigSummary.partCount === 'number') {
+    chips.push({ key: 'parts', label: `parts ${rigSummary.partCount}` })
+  }
+  if (typeof rigSummary.ikCount === 'number' && rigSummary.ikCount > 0) {
+    chips.push({ key: 'ik', label: `IK ${rigSummary.ikCount}` })
+  }
+  if (typeof rigSummary.animationCount === 'number') {
+    chips.push({ key: 'animations', label: `animations ${rigSummary.animationCount}` })
+  }
+  return chips
+}
+
+export const shouldShowByoCubismNotice = (
+  pack?: Pick<PetPackWithV2, 'renderMode' | 'rigSummary'> | null
+): boolean => {
+  if (!pack) return false
+  const isCubism = pack.renderMode === 'live2d-cubism' || Boolean(pack.rigSummary?.requiresCubismCore)
+  return isCubism && pack.rigSummary?.coreAvailable !== true
+}
+
+const getRigInteropWarnings = (rigSummary?: PetPackRigSummaryLike | null): string[] => (
+  Array.isArray(rigSummary?.interopReport?.warnings)
+    ? rigSummary.interopReport.warnings.filter(
+        (warning): warning is string => typeof warning === 'string' && warning.trim().length > 0
+      )
+    : []
+)
 
 function SpriteFrame({
   sprite,
@@ -84,42 +110,35 @@ function SpriteFrame({
   )
 }
 
-function PetPackRigSummaryBlock({ pack }: { pack: PetPackWithV2 }) {
+export function PetPackRigSummaryBlock({
+  pack,
+  testIdPrefix = 'pet-pack'
+}: {
+  pack: PetPackWithV2
+  testIdPrefix?: string
+}) {
   const rigSummary = pack.rigSummary
-  const isCubism = pack.renderMode === 'live2d-cubism' || Boolean(rigSummary?.requiresCubismCore)
-  const showByoCubismNote = isCubism && rigSummary?.coreAvailable !== true
-  const interopWarnings = Array.isArray(rigSummary?.interopReport?.warnings)
-    ? rigSummary.interopReport.warnings.filter((warning) => typeof warning === 'string' && warning.trim().length > 0)
-    : []
-  const hasStats = Boolean(
-    rigSummary && (
-      typeof rigSummary.boneCount === 'number' ||
-      typeof rigSummary.partCount === 'number' ||
-      typeof rigSummary.ikCount === 'number' ||
-      typeof rigSummary.animationCount === 'number'
-    )
-  )
+  const showByoCubismNote = shouldShowByoCubismNotice(pack)
+  const interopWarnings = getRigInteropWarnings(rigSummary)
+  const capabilityChips = getRigCapabilityChips(rigSummary)
 
-  if (!hasStats && !interopWarnings.length && !showByoCubismNote) return null
+  if (!capabilityChips.length && !interopWarnings.length && !showByoCubismNote) return null
 
   return (
-    <div className="pet-pack-rig-summary" data-testid="pet-pack-rig-summary">
-      {hasStats ? (
+    <div className="pet-pack-rig-summary" data-testid={`${testIdPrefix}-rig-summary`}>
+      {capabilityChips.length ? (
         <div className="pet-pack-rig-stats">
-          {typeof rigSummary?.boneCount === 'number' ? <span>bones {rigSummary.boneCount}</span> : null}
-          {typeof rigSummary?.partCount === 'number' ? <span>parts {rigSummary.partCount}</span> : null}
-          {typeof rigSummary?.ikCount === 'number' && rigSummary.ikCount > 0 ? <span>IK {rigSummary.ikCount}</span> : null}
-          {typeof rigSummary?.animationCount === 'number' ? <span>animations {rigSummary.animationCount}</span> : null}
+          {capabilityChips.map((chip) => <span key={chip.key}>{chip.label}</span>)}
         </div>
       ) : null}
       {interopWarnings.length ? (
-        <div className="pet-pack-rig-warnings" data-testid="pet-pack-spine-warnings">
+        <div className="pet-pack-rig-warnings" data-testid={`${testIdPrefix}-spine-warnings`}>
           <strong>Spine Interop 提示</strong>
           {interopWarnings.map((warning) => <span key={warning}>{warning}</span>)}
         </div>
       ) : null}
       {showByoCubismNote ? (
-        <div className="pet-pack-byo-cubism-note" data-testid="pet-pack-byo-cubism-note">
+        <div className="pet-pack-byo-cubism-note" data-testid={`${testIdPrefix}-byo-cubism-note`}>
           <strong>BYO Cubism Core</strong>
           <span>尚未配置专有 live2dcubismcore.min.js。导入不受阻塞，桌宠会先以静态预览图运行；可在 Service -&gt; Live2D &amp; Rig Worker 配置本地 Core JS。</span>
         </div>
@@ -238,23 +257,29 @@ export function PetPacksSection({
         {petPacks.packs.length === 0 ? (
           <div className="empty-chat">暂无 Pet pack</div>
         ) : petPacks.packs.map((rawPack) => {
-          const pack = rawPack as PetPackSummary & PetPackV2Meta
+          const pack = rawPack as PetPackWithV2
           const renderBadge = resolveRenderModeBadge(pack.renderMode)
+          const showRigSummary = isRigRenderMode(pack.renderMode)
           return (
             <div className={pack.active ? 'pet-pack-row active' : 'pet-pack-row'} key={`${pack.source}:${pack.id}`}>
-              <div className="pet-pack-identity">
-                <SpriteFrame sprite={pack.previewSprite} action={pack.previewAction} alt={pack.displayName} />
-                <div>
-                  <div className="pet-pack-title-row">
-                    <strong>{pack.displayName}</strong>
-                    <span className={`badge ${renderBadge.tone}`} data-testid={`pet-pack-render-mode-${pack.id}`}>
-                      {renderBadge.label}
-                    </span>
+              <div className="pet-pack-row-main">
+                <div className="pet-pack-identity">
+                  <SpriteFrame sprite={pack.previewSprite} action={pack.previewAction} alt={pack.displayName} />
+                  <div>
+                    <div className="pet-pack-title-row">
+                      <strong>{pack.displayName}</strong>
+                      <span className={`badge ${renderBadge.tone}`} data-testid={`pet-pack-render-mode-${pack.id}`}>
+                        {renderBadge.label}
+                      </span>
+                    </div>
+                    <span>{pack.id} · {pack.version}</span>
+                    <span>{pack.source} · {pack.actionCount || 0} 动作</span>
+                    {pack.error ? <span className="danger-text">{pack.error}</span> : null}
                   </div>
-                  <span>{pack.id} · {pack.version}</span>
-                  <span>{pack.source} · {pack.actionCount || 0} 动作</span>
-                  {pack.error ? <span className="danger-text">{pack.error}</span> : null}
                 </div>
+                {showRigSummary ? (
+                  <PetPackRigSummaryBlock pack={pack} testIdPrefix={`pet-pack-row-${pack.id}`} />
+                ) : null}
               </div>
               <div className="pet-pack-actions">
                 <button type="button" className="ghost" disabled={working || pack.source === 'built-in' || pack.valid === false} onClick={() => onExportPetPack(pack.id)}>

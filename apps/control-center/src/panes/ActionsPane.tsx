@@ -12,7 +12,8 @@ import type {
   PetPacksViewState
 } from '@openpet/shared/src/openpet-contracts.ts'
 import { ActionImportHeaderActions, ActionImportSection } from './actions/ActionImportSection.tsx'
-import { PetPacksSection } from './actions/PetPacksSection.tsx'
+import { Live2dRigPreviewCard } from './actions/Live2dRigPreviewCard.tsx'
+import { isRigRenderMode, PetPacksSection, type PetPackWithV2 } from './actions/PetPacksSection.tsx'
 import { TriggerProposalsSection } from './actions/TriggerProposalsSection.tsx'
 import { findTargetAction } from './actions/trigger-proposal-meta.ts'
 
@@ -64,13 +65,16 @@ export interface ActionsPaneProps {
   lastTriggerProposalResult: ActionTriggerProposalAcceptanceResult | null
 }
 
-function ActionPreview({ action }: { action?: ActionEntry }) {
+function ActionPreview({ action, activePack }: { action?: ActionEntry; activePack?: PetPackWithV2 }) {
   const [frameIndex, setFrameIndex] = useState(0)
+  const isRigPreview = Boolean(
+    action && (isRigRenderMode(activePack?.renderMode) || !action.frameWidth || !action.frameHeight)
+  )
 
   useEffect(() => {
     setFrameIndex(0)
     const frameCount = Number(action?.frameCount || 0)
-    if (!action || frameCount <= 1) return undefined
+    if (!action || isRigPreview || frameCount <= 1) return undefined
     let timeoutId = 0
     const tick = () => {
       setFrameIndex((current) => {
@@ -83,10 +87,14 @@ function ActionPreview({ action }: { action?: ActionEntry }) {
     const durations = Array.isArray(action.frameDurations) ? action.frameDurations : []
     timeoutId = window.setTimeout(tick, durations[0] || action.frameMs || 100)
     return () => window.clearTimeout(timeoutId)
-  }, [action])
+  }, [action, isRigPreview])
 
   if (!action) {
     return <div className="action-preview empty-chat">暂无可预览动作</div>
+  }
+
+  if (isRigPreview) {
+    return <Live2dRigPreviewCard action={action} activePack={activePack} />
   }
 
   const frameWidth = Number(action.frameWidth || 0)
@@ -175,6 +183,12 @@ export function ActionsPane({
     actionsConfig.defaultAction
   )
   const selectedActionLabel = selectedAction?.label || selectedAction?.id || '未选择'
+  const activePack = (
+    (petPacks.activePackId
+      ? petPacks.packs.find((pack) => pack.id === petPacks.activePackId)
+      : undefined)
+    || petPacks.packs.find((pack) => pack.active)
+  ) as PetPackWithV2 | undefined
 
   return (
     <section className="pane">
@@ -262,12 +276,18 @@ export function ActionsPane({
       </div>
 
       <div className="actions-workspace">
-        <ActionPreview action={selectedAction} />
+        <ActionPreview action={selectedAction} activePack={activePack} />
         <div className="action-list">
           {actionsConfig.actions.length === 0 ? (
             <div className="empty-chat">暂无动作</div>
           ) : actionsConfig.actions.map((action) => {
             const actionId = action.id || ''
+            const frameCount = Number(action.frameCount || 0)
+            const rigClipName = typeof action.clipId === 'string' && action.clipId.trim()
+              ? action.clipId.trim()
+              : typeof action.motionGroup === 'string' && action.motionGroup.trim()
+                ? action.motionGroup.trim()
+                : 'Rig clip'
             return (
               <div
                 className={selectedAction?.id === action.id ? 'action-row selected' : 'action-row'}
@@ -284,8 +304,10 @@ export function ActionsPane({
                   <span>{action.id}</span>
                 </div>
                 <div className="action-meta">
-                  <span>{action.frameCount} 帧</span>
-                  <span>{action.frameWidth}x{action.frameHeight}</span>
+                  <span>{frameCount > 0 ? `${frameCount} 帧` : rigClipName}</span>
+                  {action.frameWidth && action.frameHeight ? (
+                    <span>{action.frameWidth}x{action.frameHeight}</span>
+                  ) : null}
                   <span>{action.loop ? '循环' : '单次'}</span>
                   <button
                     type="button"

@@ -90,6 +90,7 @@
     "smoke:creator-studio-provider": "node scripts/run-creator-studio-provider-smoke.js",
     "smoke:video-actions": "node scripts/run-video-action-matrix-smoke.js",
     "smoke:creator-workflow-host": "node scripts/run-creator-workflow-host-smoke.js",
+    "smoke:electron-live2d": "node scripts/smoke-electron-live2d.js --json",
     "configure-agent-awareness:codex": "node scripts/configure-agent-awareness-codex.js",
     "create-plugin-sandbox-evaluation": "node scripts/create-plugin-sandbox-evaluation.js",
     "create-plugin-submission-report": "node scripts/create-plugin-submission-report.js",

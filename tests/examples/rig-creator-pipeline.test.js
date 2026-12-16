@@ -10,6 +10,8 @@ const sharp = require('sharp')
 const { parseMinimalPsd, writeMinimalPsd } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/psd-layer-reader.cjs')
 const { decomposeCharacterToLayers } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/decompose-backends.cjs')
 const { runRigCreationPipeline } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/rig-creator-orchestrator.cjs')
+const { buildLive2DOpenRig } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
+const { validateRigDocument } = require('../../packages/shared/runtime/rig/rig-schema.cjs')
 const { loadPetPackFromDirectory } = require('../../packages/shared/runtime/pet-pack-loader.cjs')
 const { validatePackModelAssets } = require('../../apps/desktop/src/services/pet-pack/pack-validation')
 
@@ -383,5 +385,135 @@ test('Creator Studio full lifecycle create-run -> run-step -> approve-run -> imp
       failServer.closeAllConnections?.()
       failServer.close()
     }
+  })
+})
+
+test('parseMinimalPsd decodes ZIP (2) & ZIP-with-prediction (3), lsct folder visibility, blend modes, and clipping chains into openpet-rig-v1', async () => {
+  const makePatternRgba = (w, h, seed) => {
+    const buf = Buffer.alloc(w * h * 4)
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const idx = (y * w + x) * 4
+        buf[idx] = (x * 19 + y * 7 + seed) & 0xff
+        buf[idx + 1] = (x * 11 + y * 23 + seed * 3) & 0xff
+        buf[idx + 2] = (x * 5 + y * 29 + seed * 7) & 0xff
+        buf[idx + 3] = 220
+      }
+    }
+    return buf
+  }
+
+  const bodyRgba = makePatternRgba(96, 110, 17)
+  const faceRgba = makePatternRgba(96, 96, 41)
+  const shadowRgba = makePatternRgba(72, 64, 73)
+  const highlightRgba = makePatternRgba(48, 28, 109)
+  const eyeLRgba = makePatternRgba(28, 22, 131)
+  const pupilLRgba = makePatternRgba(16, 16, 167)
+  const hairRgba = makePatternRgba(110, 64, 211)
+  const hiddenGuideRgba = makePatternRgba(40, 40, 5)
+
+  // Bottom-to-top Photoshop PSD record order with nested/closed lsct folders, ZIP(2) & ZIP+pred(3), blend modes, and clipping chain
+  const psdBuffer = writeMinimalPsd({
+    width: 256,
+    height: 256,
+    layers: [
+      { name: '身体', left: 80, top: 120, width: 96, height: 110, compression: 2, rgbaBuffer: bodyRgba },
+      // Visible closed folder "HeadGroup" (type=2, visible=true) with Photoshop-style hidden </Layer group> divider (type=3, visible=false)
+      { name: '</Layer group>', sectionDividerType: 3, visible: false, width: 0, height: 0 },
+      { name: '脸部', left: 80, top: 40, width: 96, height: 96, compression: 3, rgbaBuffer: faceRgba },
+      { name: 'face_shadow', left: 88, top: 64, width: 72, height: 64, compression: 3, blendMode: 'mul ', clipping: true, rgbaBuffer: shadowRgba },
+      { name: 'face_glow', left: 96, top: 52, width: 48, height: 28, compression: 2, blendMode: 'scrn', clipping: true, rgbaBuffer: highlightRgba },
+      { name: '左眼', left: 86, top: 76, width: 28, height: 22, compression: 2, rgbaBuffer: eyeLRgba },
+      { name: '左瞳', left: 92, top: 79, width: 16, height: 16, compression: 3, blendMode: 'lddg', clipping: true, rgbaBuffer: pupilLRgba },
+      { name: 'HeadGroup', sectionDividerType: 2, visible: true, width: 0, height: 0 },
+      // Hidden folder "DraftGuides" (type=1, visible=false) containing visible=true child -> must inherit visible=false
+      { name: '</Layer group>', sectionDividerType: 3, visible: true, width: 0, height: 0 },
+      { name: 'guide_sketch', left: 20, top: 20, width: 40, height: 40, compression: 2, visible: true, rgbaBuffer: hiddenGuideRgba },
+      { name: 'DraftGuides', sectionDividerType: 1, visible: false, width: 0, height: 0 },
+      { name: '前髪', left: 72, top: 24, width: 110, height: 64, compression: 3, blendMode: 'mul ', rgbaBuffer: hairRgba }
+    ]
+  })
+
+  const parsed = parseMinimalPsd(psdBuffer)
+  // 4 lsct divider pseudo-layers skipped; 8 drawable layers remain
+  assert.equal(parsed.layers.length, 8)
+  assert.deepEqual(
+    parsed.layers.map((l) => l.name),
+    ['身体', '脸部', 'face_shadow', 'face_glow', '左眼', '左瞳', 'guide_sketch', '前髪']
+  )
+
+  // Verify exact pixel round-trip for compression 2 (ZIP) and compression 3 (ZIP with horizontal prediction)
+  assert.equal(Buffer.compare(parsed.layers[0].rgbaBuffer, bodyRgba), 0)
+  assert.equal(Buffer.compare(parsed.layers[1].rgbaBuffer, faceRgba), 0)
+  assert.equal(Buffer.compare(parsed.layers[2].rgbaBuffer, shadowRgba), 0)
+
+  // Folder visibility inheritance
+  assert.equal(parsed.layers[1].visible, true)
+  assert.equal(parsed.layers[1].effectiveVisible, true)
+  assert.deepEqual(parsed.layers[1].folderPath, ['HeadGroup'])
+  const guideLayer = parsed.layers.find((l) => l.name === 'guide_sketch')
+  assert.equal(guideLayer.selfVisible, true)
+  assert.equal(guideLayer.visible, false)
+  assert.equal(guideLayer.effectiveVisible, false)
+
+  // Blend modes and clipping chain
+  assert.equal(parsed.layers[2].blendMode, 'multiply')
+  assert.equal(parsed.layers[2].rawBlendMode, 'mul ')
+  assert.equal(parsed.layers[2].clippingBaseName, '脸部')
+  assert.equal(parsed.layers[3].blendMode, 'screen')
+  assert.equal(parsed.layers[3].clippingBaseName, '脸部')
+  assert.equal(parsed.layers[5].blendMode, 'add')
+  assert.equal(parsed.layers[5].clippingBaseName, '左眼')
+
+  await withTempDir(async (root) => {
+    const psdPath = path.join(root, 'artist-cjk.psd')
+    fs.writeFileSync(psdPath, psdBuffer)
+
+    // 1) decomposeCharacterToLayers excludes hidden folder layer & preserves blendMode + clippingBaseName
+    const decomposed = await decomposeCharacterToLayers({ backend: 'psd-import', psdPath })
+    assert.equal(decomposed.layers.some((l) => l.name === 'guide_sketch'), false)
+    assert.equal(decomposed.layers.length, 7)
+
+    const rigFromDecomposed = buildLive2DOpenRig({
+      layers: decomposed.layers.map((l, idx) => ({ ...l, image: `layers/part_${idx}.png` })),
+      canvas: decomposed.canvas
+    })
+    assert.equal(validateRigDocument(rigFromDecomposed).ok, true)
+    const faceId = rigFromDecomposed.parts.find((p) => p.role === 'face' || p.id === 'face').id
+    const eyeLId = rigFromDecomposed.parts.find((p) => p.id === 'eye_l').id
+    const shadowPart = rigFromDecomposed.parts.find((p) => p.id === 'face_shadow')
+    const glowPart = rigFromDecomposed.parts.find((p) => p.id === 'face_glow')
+    const pupilPart = rigFromDecomposed.parts.find((p) => p.id === 'pupil_l')
+    const hairPart = rigFromDecomposed.parts.find((p) => p.id === 'front_hair')
+    assert.equal(shadowPart.blendMode, 'multiply')
+    assert.deepEqual(shadowPart.clippingMask, [faceId])
+    assert.equal(glowPart.blendMode, 'screen')
+    assert.deepEqual(glowPart.clippingMask, [faceId])
+    assert.equal(pupilPart.blendMode, 'add')
+    assert.deepEqual(pupilPart.clippingMask, [eyeLId])
+    assert.equal(hairPart.blendMode, 'multiply')
+
+    // 2) Full runRigCreationPipeline propagates everything end-to-end into output/rig.json and passes 7-gate QA
+    const outDir = path.join(root, 'artist-pack')
+    const pipeResult = await runRigCreationPipeline({
+      creationMode: 'live2d-rig',
+      decomposeBackend: 'psd-import',
+      psdPath,
+      outputDir: outDir,
+      petId: 'artist-cjk-pet',
+      displayName: 'Artist CJK Pet'
+    })
+    assert.equal(pipeResult.ok, true)
+    assert.equal(pipeResult.qa.gates.every((g) => g.ok), true)
+
+    const emittedRig = JSON.parse(fs.readFileSync(path.join(outDir, 'rig.json'), 'utf-8'))
+    assert.equal(validateRigDocument(emittedRig).ok, true)
+    assert.equal(emittedRig.parts.length, 7)
+    assert.equal(emittedRig.parts.find((p) => p.id === 'face_shadow').blendMode, 'multiply')
+    assert.deepEqual(emittedRig.parts.find((p) => p.id === 'face_shadow').clippingMask, [faceId])
+    assert.equal(emittedRig.parts.find((p) => p.id === 'face_glow').blendMode, 'screen')
+    assert.deepEqual(emittedRig.parts.find((p) => p.id === 'face_glow').clippingMask, [faceId])
+    assert.equal(emittedRig.parts.find((p) => p.id === 'pupil_l').blendMode, 'add')
+    assert.deepEqual(emittedRig.parts.find((p) => p.id === 'pupil_l').clippingMask, [eyeLId])
   })
 })

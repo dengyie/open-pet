@@ -65,7 +65,7 @@ User Portrait / Prompt
 
 ---
 
-## 4. Multi-Wave Rollout Plan (Waves 13 → 16)
+## 4. Multi-Wave Rollout Plan (Waves 13 → 17)
 
 For exact schemas, licensing boundaries, API DTOs, GPU worker protocols, and non-overlapping subagent file ownership, follow [`2026-12-15-openpet-2.0-live2d-skeleton-dev-spec.md`](../specs/2026-12-15-openpet-2.0-live2d-skeleton-dev-spec.md).
 
@@ -82,6 +82,10 @@ For exact schemas, licensing boundaries, API DTOs, GPU worker protocols, and non
 - [x] **Wave 15 (`See-through` GPU Worker Kit & Live Stage E2E — Merged PR #191 -> `main@99e348005a5b27f1c13a5f5c4bde16cdde75494a`)**:
   - **15A (`tools/see-through-worker/`)**: SIGGRAPH 2026 `See-through` FastAPI server, RTX 3070 8GB low-VRAM mode, Colab Pro+ A100/L4 outbound zero-tunnel worker kit, and mock HTTP end-to-end tests.
   - **15B (`scripts/smoke-rig-stage.js` & `tests/main/rig-stage-e2e.test.js`)**: Real headless Chromium WebGL2/Canvas2D multi-mode stage rendering, hit-testing, and fixture verification (`tests/fixtures/rig-packs/`) with zero page/console errors. Verified: 4,814 tests (4,780 passed / 0 failed / 34 skipped), Control Center 99/99, Web Control 7/7; 3-OS CI passed.
-- [x] **Wave 16 (Optional External `psd2live` Export Plugin & Docs Sync — Active branch `wave16/psd2live-export-plugin-and-release`)**:
-  - **16A (`examples/plugins/psd2live-exporter/`)**: Process-isolated external GPL-3.0 `psd2live` CLI bridge for `.moc3`/`.cmo3` export.
-  - **16B (Canonical Docs Sync)**: Synced `TODO.md`, `HANDOFF.md`, `jishuwendang.md`, `pet-character-generation.md`, `project-context.json`, and this architecture plan (PR/merge, 3-OS CI, and `home-win` / `tencent-lh` rollout pending on branch completion).
+- [x] **Wave 16 (Optional External `psd2live` Export Plugin, Docs Sync & Real Electron Hotfix — Merged PR #192 -> `main@859ef326` + PR #193 -> `main@c2a995d6`)**:
+  - **16A (`examples/plugins/psd2live-exporter/`)**: Process-isolated external GPL-3.0 `psd2live` CLI bridge for `.moc3`/`.cmo3` export (merged PR #192 -> `main@859ef326`).
+  - **16B (Canonical Docs Sync)**: Synced `TODO.md`, `HANDOFF.md`, `jishuwendang.md`, `pet-character-generation.md`, `project-context.json`, and this architecture plan (merged PR #192 -> `main@859ef326`).
+  - **Hotfix PR #193 (`main@c2a995d6`)**: Added `ActionService` `resolveSpineModelDetails` inline `rigData` conversion for `spine-json` packs, WebGL2 `renderPreview` in `Live2DCubismStage` when `2d` context is locked out, and `UNPACK_FLIP_Y_WEBGL = false` texture-orientation reset + `rigData` structural validation in `OpenRigStage`, verified across 6 real Windows Electron 42.4.0 scenarios.
+- [ ] **Wave 17 (Live2D Visual Fidelity, Artist PSD Workflow & First-Class Electron E2E — Active branch `wave17/live2d-fidelity-artist-psd-and-electron-e2e`, pending PR/merge)**:
+  - **First-Class Electron Live2D Smoke Runner (`scripts/smoke-electron-live2d.js`, `tests/scripts/smoke-electron-live2d.test.js`, `npm run smoke:electron-live2d`)**: Isolated temp-profile real Electron `BrowserWindow` smoke runner exercising `apps/desktop/index.html` + `preload.js` + `renderer.js` across `live2d-open-mascot` (HitArea click + `PET_SAY` lip-sync), `skeleton-spine-runner` (`jumping` switch), `community-spine-42` (`PetPackService` -> `ActionService` `rigData`), `community-live2d-cubism` (missing-Core WebGL2 preview fallback + BYO mock `live2dcubismcore.min.js` `file://` injection), and round-trip back to `live2d-open-mascot` + `legacy-cat`.
+  - **Live2D Fidelity, Artist PSD & Canonical Docs Sync**: Advances Live2D visual/physics fidelity, artist PSD-to-rig pipeline enhancements, and canonical tracker alignment on the active Wave 17 branch.
