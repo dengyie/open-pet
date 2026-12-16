@@ -20,27 +20,79 @@ const STANDARD_LIVE2D_PARAMETERS = [
 
 const classifyLayerRole = (rawName = '') => {
   const n = String(rawName || '').toLowerCase()
-  if (/back.?hair|hair.?back/.test(n)) return 'back_hair'
-  if (/front.?hair|bang|ahoge/.test(n)) return 'front_hair'
-  if (/tail/.test(n)) return 'tail'
+  if (/back.?hair|hair.?back|后发|后脑|後髪|後ろ髪|後髪|後腦/.test(n)) return 'back_hair'
+  if (/front.?hair|bang|ahoge|前发|刘海|瀏海|呆毛|前髪|前髮|アホ毛/.test(n)) return 'front_hair'
+  if (/tail|尾巴|尻尾|しっぽ/.test(n)) return 'tail'
   if (/ear.*(l|left)/.test(n) || /(l|left).*ear/.test(n)) return 'ear_l'
   if (/ear.*(r|right)/.test(n) || /(r|right).*ear/.test(n)) return 'ear_r'
+  if (/耳|みみ/.test(n)) {
+    if (/左/.test(n)) return 'ear_l'
+    if (/右/.test(n)) return 'ear_r'
+    if (/(?:^|[^a-z])l(?:$|[^a-z])|left|(?:耳|みみ)l/.test(n)) return 'ear_l'
+    if (/(?:^|[^a-z])r(?:$|[^a-z])|right|(?:耳|みみ)r/.test(n)) return 'ear_r'
+  }
   if (/pupil.*(l|left)/.test(n) || /(l|left).*pupil/.test(n)) return 'pupil_l'
   if (/pupil.*(r|right)/.test(n) || /(r|right).*pupil/.test(n)) return 'pupil_r'
+  if (/瞳|眼球|黒目|黑眼珠/.test(n)) {
+    if (/左/.test(n)) return 'pupil_l'
+    if (/右/.test(n)) return 'pupil_r'
+    if (/(?:^|[^a-z])l(?:$|[^a-z])|left|(?:瞳|眼球|黒目)l/.test(n)) return 'pupil_l'
+    if (/(?:^|[^a-z])r(?:$|[^a-z])|right|(?:瞳|眼球|黒目)r/.test(n)) return 'pupil_r'
+  }
   if (/eye.*(l|left)/.test(n) || /(l|left).*eye/.test(n)) return 'eye_l'
   if (/eye.*(r|right)/.test(n) || /(r|right).*eye/.test(n)) return 'eye_r'
-  if (/brow.*(l|left)/.test(n)) return 'brow_l'
-  if (/brow.*(r|right)/.test(n)) return 'brow_r'
-  if (/mouth|lip/.test(n)) return 'mouth'
+  if (/眼|目|白目/.test(n)) {
+    if (/左/.test(n)) return 'eye_l'
+    if (/右/.test(n)) return 'eye_r'
+    if (/(?:^|[^a-z])l(?:$|[^a-z])|left|(?:眼|目)l/.test(n)) return 'eye_l'
+    if (/(?:^|[^a-z])r(?:$|[^a-z])|right|(?:眼|目)r/.test(n)) return 'eye_r'
+  }
+  if (/brow.*(l|left)/.test(n) || /(l|left).*brow/.test(n)) return 'brow_l'
+  if (/brow.*(r|right)/.test(n) || /(r|right).*brow/.test(n)) return 'brow_r'
+  if (/眉|まゆ/.test(n)) {
+    if (/左/.test(n)) return 'brow_l'
+    if (/右/.test(n)) return 'brow_r'
+    if (/(?:^|[^a-z])l(?:$|[^a-z])|left|(?:眉|まゆ)l/.test(n)) return 'brow_l'
+    if (/(?:^|[^a-z])r(?:$|[^a-z])|right|(?:眉|まゆ)r/.test(n)) return 'brow_r'
+  }
+  if (/mouth|lip|嘴巴|嘴唇|嘴|唇|くち|口元|(?<![袖领領襟])口/.test(n)) return 'mouth'
   if (/arm.*(l|left)|hand.*(l|left)/.test(n)) return 'arm_l'
   if (/arm.*(r|right)|hand.*(r|right)/.test(n)) return 'arm_r'
+  if (/手|臂|腕|袖/.test(n)) {
+    if (/左/.test(n)) return 'arm_l'
+    if (/右/.test(n)) return 'arm_r'
+    if (/(?:^|[^a-z])l(?:$|[^a-z])|left|(?:手|臂|腕)l/.test(n)) return 'arm_l'
+    if (/(?:^|[^a-z])r(?:$|[^a-z])|right|(?:手|臂|腕)r/.test(n)) return 'arm_r'
+  }
   if (/leg.*(l|left)|foot.*(l|left)/.test(n)) return 'leg_l'
   if (/leg.*(r|right)|foot.*(r|right)/.test(n)) return 'leg_r'
-  if (/neck/.test(n)) return 'neck'
-  if (/face|skin_face/.test(n)) return 'face'
-  if (/head/.test(n)) return 'head'
-  if (/body|torso|cloth|outfit|coat|dress/.test(n)) return 'body'
+  if (/脚|腳|腿|足/.test(n)) {
+    if (/左/.test(n)) return 'leg_l'
+    if (/右/.test(n)) return 'leg_r'
+    if (/(?:^|[^a-z])l(?:$|[^a-z])|left|(?:脚|腳|腿|足)l/.test(n)) return 'leg_l'
+    if (/(?:^|[^a-z])r(?:$|[^a-z])|right|(?:脚|腳|腿|足)r/.test(n)) return 'leg_r'
+  }
+  if (/neck|脖子|颈|頸|(?<![手足])首/.test(n)) return 'neck'
+  if (/face|skin_face|脸部|脸|臉部|臉|顔/.test(n)) return 'face'
+  if (/head|头部|头|頭部|頭/.test(n)) return 'head'
+  if (/body|torso|cloth|outfit|coat|dress|身体|身體|躯干|軀幹|衣服|体|胴|服|上衣|裙/.test(n)) return 'body'
   return 'accessory'
+}
+
+const resolveLayerRole = (layer) => {
+  if (layer?.role) return layer.role
+  if (layer?.name) {
+    const byName = classifyLayerRole(layer.name)
+    if (byName !== 'accessory' || !layer?.id) return byName
+  }
+  return classifyLayerRole(layer?.id || layer?.name)
+}
+
+const VALID_PART_BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'add'])
+
+const normalizePartBlendMode = (blendMode) => {
+  const normalized = typeof blendMode === 'string' ? blendMode.trim().toLowerCase() : ''
+  return VALID_PART_BLEND_MODES.has(normalized) ? normalized : 'normal'
 }
 
 const DEPTH_PARALLAX_BY_ROLE = {
@@ -383,7 +435,7 @@ const resolveEyeMaskByRole = (layers = []) => {
   const masks = {}
   layers.forEach((layer, index) => {
     const id = layer.id || `layer_${index}`
-    const role = layer.role || classifyLayerRole(layer.id || layer.name)
+    const role = resolveLayerRole(layer)
     if (role === 'eye_l' && !masks.eye_l) masks.eye_l = id
     if (role === 'eye_r' && !masks.eye_r) masks.eye_r = id
   })
@@ -394,6 +446,50 @@ const resolveClippingMaskForRole = (role, eyeMasks) => {
   if (role === 'pupil_l' && eyeMasks.eye_l) return [eyeMasks.eye_l]
   if (role === 'pupil_r' && eyeMasks.eye_r) return [eyeMasks.eye_r]
   return undefined
+}
+
+const buildPartIdLookup = (layers = []) => {
+  const lookup = new Map()
+  const validPartIds = new Set()
+  layers.forEach((layer, index) => {
+    const id = layer.id || `layer_${index}`
+    validPartIds.add(id)
+    lookup.set(id, id)
+    if (typeof layer.name === 'string' && layer.name.trim() && !lookup.has(layer.name.trim())) {
+      lookup.set(layer.name.trim(), id)
+    }
+  })
+  return { lookup, validPartIds }
+}
+
+const resolveLayerClippingMask = ({ layer, id, role, eyeMasks, lookup, validPartIds }) => {
+  const candidates = []
+  const roleDefault = resolveClippingMaskForRole(role, eyeMasks)
+  if (Array.isArray(roleDefault)) candidates.push(...roleDefault)
+
+  if (typeof layer.clippingBaseName === 'string' && layer.clippingBaseName.trim()) {
+    const key = layer.clippingBaseName.trim()
+    const resolved = lookup.get(key) || (validPartIds.has(key) ? key : null)
+    if (resolved) candidates.push(resolved)
+  }
+
+  if (Array.isArray(layer.clippingMask)) {
+    for (const rawTarget of layer.clippingMask) {
+      if (typeof rawTarget !== 'string' || !rawTarget.trim()) continue
+      const key = rawTarget.trim()
+      const resolved = lookup.get(key) || (validPartIds.has(key) ? key : null)
+      if (resolved) candidates.push(resolved)
+    }
+  }
+
+  const deduped = []
+  const seen = new Set()
+  for (const targetId of candidates) {
+    if (!targetId || targetId === id || seen.has(targetId)) continue
+    seen.add(targetId)
+    deduped.push(targetId)
+  }
+  return deduped.length > 0 ? deduped : undefined
 }
 
 const PHYSICS_CHAIN_CONFIG_BY_ROLE = {
@@ -444,10 +540,11 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
   ]
 
   const eyeMasks = resolveEyeMaskByRole(layers)
+  const { lookup: partLookup, validPartIds } = buildPartIdLookup(layers)
   const roleById = new Map()
   const parts = layers.map((layer, index) => {
     const id = layer.id || `layer_${index}`
-    const role = layer.role || classifyLayerRole(layer.id || layer.name)
+    const role = resolveLayerRole(layer)
     roleById.set(id, role)
     const lx = Number(layer.x ?? 0)
     const ly = Number(layer.y ?? 0)
@@ -458,7 +555,7 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     const parentBoneId = ['back_hair', 'front_hair', 'head', 'face', 'ear_l', 'ear_r', 'eye_l', 'eye_r', 'pupil_l', 'pupil_r', 'brow_l', 'brow_r', 'mouth'].includes(role)
       ? 'head'
       : 'torso'
-    const clippingMask = resolveClippingMaskForRole(role, eyeMasks)
+    const clippingMask = resolveLayerClippingMask({ layer, id, role, eyeMasks, lookup: partLookup, validPartIds })
 
     return {
       id,
@@ -467,6 +564,7 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       zIndex: Number(layer.zIndex ?? index),
       opacity: layer.opacity ?? 1,
       visible: layer.visible !== false,
+      blendMode: normalizePartBlendMode(layer.blendMode),
       ...(clippingMask ? { clippingMask } : {}),
       parentBoneId,
       x: lx + lw / 2,
@@ -737,11 +835,12 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
   }
 
   const eyeMasks = resolveEyeMaskByRole(layers)
+  const { lookup: partLookup, validPartIds } = buildPartIdLookup(layers)
   const spineRoleById = new Map()
   const deformerRoles = new Set(['eye_l', 'pupil_l', 'eye_r', 'pupil_r', 'mouth', 'face', 'front_hair', 'back_hair', 'body'])
   const parts = layers.map((layer, index) => {
     const id = layer.id || `layer_${index}`
-    const role = layer.role || classifyLayerRole(layer.id || layer.name)
+    const role = resolveLayerRole(layer)
     spineRoleById.set(id, role)
     const lx = Number(layer.x ?? 0)
     const ly = Number(layer.y ?? 0)
@@ -753,7 +852,7 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
 
     const cols = ['body', 'face', 'head', 'arm_l', 'arm_r', 'leg_l', 'leg_r', 'tail'].includes(role) ? 4 : 2
     const rows = cols
-    const clippingMask = resolveClippingMaskForRole(role, eyeMasks)
+    const clippingMask = resolveLayerClippingMask({ layer, id, role, eyeMasks, lookup: partLookup, validPartIds })
     return {
       id,
       slot: id,
@@ -761,6 +860,7 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       zIndex: Number(layer.zIndex ?? index),
       opacity: layer.opacity ?? 1,
       visible: layer.visible !== false,
+      blendMode: normalizePartBlendMode(layer.blendMode),
       ...(clippingMask ? { clippingMask } : {}),
       parentBoneId: bA,
       x: lx + lw / 2,

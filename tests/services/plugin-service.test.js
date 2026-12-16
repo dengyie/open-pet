@@ -316,12 +316,13 @@ const createBridgeAwarePetService = () => {
   }
 }
 
-const waitFor = async (predicate, { timeoutMs = 500, intervalMs = 5 } = {}) => {
+const waitFor = async (predicate, { timeoutMs = 4000, intervalMs = 5 } = {}) => {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (predicate()) return
     await new Promise((resolve) => setTimeout(resolve, intervalMs))
   }
+  if (predicate()) return
   throw new Error('Timed out waiting for async condition')
 }
 

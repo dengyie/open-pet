@@ -312,8 +312,13 @@
     let fadeStartedTs = 0
     let fadeDurationMs = 0
     let currentExpression = 'normal'
+    let prevExpression = ''
+    let exprFadeStartedTs = 0
+    let exprFadeDurationMs = 0
     let lookAtX = 0
     let lookAtY = 0
+    let smoothLookAtX = 0
+    let smoothLookAtY = 0
     let lipSync = 0
     let lipVowel = 'neutral'
     let lipDecayTs = 0
@@ -328,8 +333,25 @@
       return renderer
     }
 
+    const transitionExpression = (nextExpression, { fadeMs, fadeInMs } = {}, now = Date.now()) => {
+      if (!nextExpression || nextExpression === currentExpression) return
+      const explicitFade = fadeMs ?? fadeInMs
+      const resolvedFade = explicitFade ?? rig?.expressions?.[nextExpression]?.fadeInMs ?? 220
+      const clampedFade = Math.max(0, Number(resolvedFade) || 0)
+      if (clampedFade > 0) {
+        prevExpression = currentExpression
+        exprFadeStartedTs = now
+        exprFadeDurationMs = clampedFade
+      } else {
+        prevExpression = ''
+        exprFadeDurationMs = 0
+      }
+      currentExpression = nextExpression
+    }
+
     const renderNow = (nowTs = Date.now()) => {
       if (disposed || !evaluator || !rig) return null
+      const rawDtMs = lastTickTs ? Math.max(0, nowTs - lastTickTs) : 0
       const dtMs = lastTickTs ? Math.min(33, Math.max(1, nowTs - lastTickTs)) : 16.67
       lastTickTs = nowTs
 
@@ -361,6 +383,35 @@
         }
       }
 
+      let expressionBlendAlpha = 1
+      if (exprFadeDurationMs > 0 && prevExpression) {
+        const exprElapsed = Math.max(0, nowTs - exprFadeStartedTs)
+        if (exprElapsed < exprFadeDurationMs) {
+          expressionBlendAlpha = Math.max(0, Math.min(1, exprElapsed / exprFadeDurationMs))
+        } else {
+          prevExpression = ''
+          exprFadeDurationMs = 0
+        }
+      }
+
+      // Exponential look-at damping + subtle idle micro-saccade
+      const lookAlpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 18) : 0
+      smoothLookAtX += (lookAtX - smoothLookAtX) * lookAlpha
+      smoothLookAtY += (lookAtY - smoothLookAtY) * lookAlpha
+      if (Math.abs(lookAtX - smoothLookAtX) < 0.005) smoothLookAtX = lookAtX
+      if (Math.abs(lookAtY - smoothLookAtY) < 0.005) smoothLookAtY = lookAtY
+
+      const isUnsteered =
+        lookAtX === 0 &&
+        lookAtY === 0 &&
+        Math.abs(smoothLookAtX) < 0.01 &&
+        Math.abs(smoothLookAtY) < 0.01
+      const tSec = nowTs / 1000
+      const saccadeX = isUnsteered ? (0.032 * Math.sin(tSec * 1.15) + 0.014 * Math.sin(tSec * 2.9)) : 0
+      const saccadeY = isUnsteered ? (0.022 * Math.sin(tSec * 0.78) + 0.01 * Math.cos(tSec * 2.1)) : 0
+      const gazeX = Math.max(-1, Math.min(1, smoothLookAtX + saccadeX))
+      const gazeY = Math.max(-1, Math.min(1, smoothLookAtY + saccadeY))
+
       const evaluated = evaluator.step({
         timeMs: elapsed,
         dtMs,
@@ -369,8 +420,10 @@
         previousTimeMs,
         crossfadeAlpha,
         expression: currentExpression,
-        lookAtX,
-        lookAtY,
+        previousExpression: prevExpression,
+        expressionBlendAlpha,
+        lookAtX: gazeX,
+        lookAtY: gazeY,
         lipSync: lipSync > 0 ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync : 0,
         vowel: lipVowel,
         impulseX,
@@ -427,6 +480,12 @@
       prevAction = ''
       fadeDurationMs = 0
       currentExpression = 'normal'
+      prevExpression = ''
+      exprFadeDurationMs = 0
+      lookAtX = 0
+      lookAtY = 0
+      smoothLookAtX = 0
+      smoothLookAtY = 0
       actionStartedTs = Date.now()
       lastTickTs = actionStartedTs
       if (rafId) cancelScheduledFrame(rafId)
@@ -455,12 +514,12 @@
       }
       currentAction = nextAction
       actionStartedTs = now
-      if (expression) currentExpression = expression
+      if (expression) transitionExpression(expression, fadeInMs === 0 ? { fadeMs: 0 } : {}, now)
       return true
     }
 
-    const setExpression = (expression) => {
-      if (expression) currentExpression = expression
+    const setExpression = (expression, opts = {}) => {
+      transitionExpression(expression, opts)
     }
 
     const setLookAt = (nx, ny) => {

@@ -126,15 +126,64 @@ const parseSpineAtlas = (atlasText) => {
   return { pages }
 }
 
-const normalizeAttachmentMap = (skins) => {
+const extractAvailableSkins = (skins) => {
+  if (Array.isArray(skins)) {
+    return skins
+      .map((s) => (typeof s?.name === 'string' ? s.name.trim() : ''))
+      .filter(Boolean)
+  }
+  if (skins && typeof skins === 'object') {
+    return Object.keys(skins).filter(Boolean)
+  }
+  return []
+}
+
+const getSkinAttachmentsByName = (skins, targetName) => {
+  if (!targetName) return null
+  if (Array.isArray(skins)) {
+    const found = skins.find((s) => typeof s?.name === 'string' && s.name.trim() === targetName)
+    return found?.attachments && typeof found.attachments === 'object' ? found.attachments : null
+  }
+  if (skins && typeof skins === 'object') {
+    const found = skins[targetName]
+    return found && typeof found === 'object' ? found : null
+  }
+  return null
+}
+
+const normalizeAttachmentMap = (skins, skinName, warnings = []) => {
   const merged = new Map()
-  const mergeSkinAttachments = (attachmentsObj) => {
+  const selectedOnly = new Map()
+  const mergeSkinAttachments = (attachmentsObj, targetMap = merged) => {
     if (!attachmentsObj || typeof attachmentsObj !== 'object') return
     for (const [slotName, entries] of Object.entries(attachmentsObj)) {
       if (!entries || typeof entries !== 'object') continue
-      const existing = merged.get(slotName) || {}
-      merged.set(slotName, { ...existing, ...entries })
+      const existing = targetMap.get(slotName) || {}
+      targetMap.set(slotName, { ...existing, ...entries })
     }
+  }
+
+  const availableSkins = extractAvailableSkins(skins)
+  const skinsCount = availableSkins.length
+  const requested = typeof skinName === 'string' ? skinName.trim() : ''
+
+  if (requested) {
+    if (availableSkins.includes(requested)) {
+      if (requested !== 'default') {
+        mergeSkinAttachments(getSkinAttachmentsByName(skins, 'default'), merged)
+      }
+      const chosenAttachments = getSkinAttachmentsByName(skins, requested)
+      mergeSkinAttachments(chosenAttachments, merged)
+      mergeSkinAttachments(chosenAttachments, selectedOnly)
+      return {
+        slotMap: merged,
+        selectedSlotMap: selectedOnly,
+        skinsCount,
+        availableSkins,
+        selectedSkin: requested
+      }
+    }
+    warnings.push(`Requested skin "${requested}" was not found; falling back to default skin`)
   }
 
   if (Array.isArray(skins)) {
@@ -142,17 +191,22 @@ const normalizeAttachmentMap = (skins) => {
     const defaultSkin = skins.find((s) => s?.name === 'default')
     for (const skin of nonDefaults) mergeSkinAttachments(skin?.attachments)
     if (defaultSkin) mergeSkinAttachments(defaultSkin.attachments)
-    return { slotMap: merged, skinsCount: skins.length }
-  }
-  if (skins && typeof skins === 'object') {
+  } else if (skins && typeof skins === 'object') {
     const entries = Object.entries(skins)
     for (const [name, skinSlots] of entries) {
       if (name !== 'default') mergeSkinAttachments(skinSlots)
     }
     if (skins.default) mergeSkinAttachments(skins.default)
-    return { slotMap: merged, skinsCount: entries.length }
   }
-  return { slotMap: merged, skinsCount: 0 }
+
+  const fallbackSelectedSkin = availableSkins.includes('default') ? 'default' : (availableSkins[0] || null)
+  return {
+    slotMap: merged,
+    selectedSlotMap: null,
+    skinsCount,
+    availableSkins,
+    selectedSkin: fallbackSelectedSkin
+  }
 }
 
 const mapRegionUv = (lu, lv, region, page) => {
@@ -330,6 +384,91 @@ const buildMeshAttachment = ({ attachment, region, page, bones, bindWorld, paren
   }
 }
 
+const parseSpineCurve = (kf) => {
+  if (!kf || typeof kf !== 'object') return {}
+  const { curve } = kf
+  if (curve === undefined || curve === null) return {}
+
+  if (typeof curve === 'string') {
+    const mode = curve.trim().toLowerCase()
+    if (mode === 'stepped' || mode === 'step') return { interpolation: 'step' }
+    if (mode === 'linear') return { interpolation: 'linear' }
+    return {}
+  }
+
+  if (typeof curve === 'number' && Number.isFinite(curve)) {
+    const handles = [curve, Number(kf.c2 ?? 0), Number(kf.c3 ?? 1), Number(kf.c4 ?? 1)]
+      .filter((n) => Number.isFinite(n))
+    return {
+      interpolation: 'ease-in-out',
+      ...(handles.length >= 4 ? { curveHandles: handles } : {})
+    }
+  }
+
+  if (Array.isArray(curve)) {
+    const handles = curve.map((v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? Number(v) : NaN))
+      .filter((n) => Number.isFinite(n))
+    if (handles.length >= 4) {
+      return { interpolation: 'ease-in-out', curveHandles: handles }
+    }
+    if (curve.some((entry) => String(entry).trim().toLowerCase() === 'stepped')) {
+      return { interpolation: 'step' }
+    }
+    return {}
+  }
+
+  if (typeof curve === 'object') {
+    const type = String(curve.type || curve.mode || '').trim().toLowerCase()
+    if (type === 'stepped' || type === 'step') return { interpolation: 'step' }
+    if (type === 'linear') return { interpolation: 'linear' }
+
+    let handles = []
+    if (Array.isArray(curve.handles)) {
+      handles = curve.handles.map(Number).filter((n) => Number.isFinite(n))
+    } else if (Array.isArray(curve.values)) {
+      handles = curve.values.map(Number).filter((n) => Number.isFinite(n))
+    } else {
+      const candidates = [
+        [curve.cx1, curve.cy1, curve.cx2, curve.cy2],
+        [curve.x1, curve.y1, curve.x2, curve.y2],
+        [curve.c1, curve.c2, curve.c3, curve.c4]
+      ]
+      for (const candidate of candidates) {
+        if (candidate.every((n) => n !== undefined && n !== null && n !== '' && Number.isFinite(Number(n)))) {
+          handles = candidate.map(Number)
+          break
+        }
+      }
+    }
+
+    if (type === 'bezier' || handles.length >= 4) {
+      return {
+        interpolation: 'ease-in-out',
+        ...(handles.length >= 4 ? { curveHandles: handles } : {})
+      }
+    }
+  }
+
+  return {}
+}
+
+const parseHexColorAlpha = (rawColor) => {
+  if (typeof rawColor !== 'string') return { ok: false, alpha: 1, hex: null }
+  const cleaned = rawColor.trim().replace(/^#/, '')
+  if (/^[0-9a-fA-F]{8}$/.test(cleaned)) {
+    const alphaByte = parseInt(cleaned.slice(6, 8), 16)
+    return {
+      ok: true,
+      alpha: Number((alphaByte / 255).toFixed(4)),
+      hex: cleaned.toLowerCase()
+    }
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return { ok: true, alpha: 1, hex: `${cleaned.toLowerCase()}ff` }
+  }
+  return { ok: false, alpha: 1, hex: null }
+}
+
 const mapSpineBlendMode = (blend) => {
   const b = String(blend || '').toLowerCase()
   if (b === 'additive') return 'add'
@@ -338,7 +477,7 @@ const mapSpineBlendMode = (blend) => {
   return 'normal'
 }
 
-const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '' } = {}) => {
+const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', skinName } = {}) => {
   if (!skeletonJson || typeof skeletonJson !== 'object') {
     throw new Error('Spine skeletonJson object is required')
   }
@@ -391,16 +530,32 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '' }
       mix: Number(ik.mix ?? 1)
     }))
 
-  const { slotMap: slotAttachments, skinsCount } = normalizeAttachmentMap(skeletonJson.skins)
+  const {
+    slotMap: slotAttachments,
+    selectedSlotMap,
+    skinsCount,
+    availableSkins,
+    selectedSkin
+  } = normalizeAttachmentMap(skeletonJson.skins, skinName, warnings)
   const defaultPage = atlas.pages[0] || { name: 'atlas.png', width: 512, height: 512 }
   const parts = []
   const rawSlots = Array.isArray(skeletonJson.slots) ? skeletonJson.slots : []
+  const slotSet = new Set()
   let importedWeightedMeshes = 0
 
   rawSlots.forEach((slot, idx) => {
     const slotName = String(slot.name || `slot_${idx}`)
+    slotSet.add(slotName)
     const attachments = slotAttachments.get(slotName) || {}
-    const attachmentName = slot.attachment || Object.keys(attachments)[0]
+    const selectedOnlyEntries = selectedSlotMap?.get(slotName) || null
+    let attachmentName = slot.attachment || Object.keys(attachments)[0]
+    if (selectedOnlyEntries && Object.keys(selectedOnlyEntries).length > 0) {
+      if (slot.attachment && Object.hasOwn(selectedOnlyEntries, slot.attachment)) {
+        attachmentName = slot.attachment
+      } else {
+        attachmentName = Object.keys(selectedOnlyEntries)[0]
+      }
+    }
     const attachment = (attachmentName && attachments[attachmentName]) || {}
     if (attachment.type && !['region', 'mesh', 'weightedmesh'].includes(attachment.type)) {
       warnings.push(`Slot "${slotName}" uses unsupported attachment type "${attachment.type}"; approximated as region`)
@@ -411,6 +566,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '' }
     const imageRel = (atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), page.name) : page.name)
     const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
     const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
+    const initialOpacity = slot.color !== undefined ? parseHexColorAlpha(slot.color).alpha : 1
 
     let geom = null
     if (attachment.type === 'mesh' || attachment.type === 'weightedmesh') {
@@ -440,7 +596,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '' }
       slot: slotName,
       image: imageRel,
       zIndex: idx,
-      opacity: 1,
+      opacity: initialOpacity,
       visible: Boolean(slot.attachment),
       blendMode: mapSpineBlendMode(slot.blend),
       parentBoneId,
@@ -474,39 +630,167 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '' }
   }
 
   const animations = {}
+  let slotTimelinesCount = 0
   for (const [animName, animData] of Object.entries(skeletonJson.animations || {})) {
     let maxTimeSec = 0
     const boneTracks = {}
     for (const [boneName, channels] of Object.entries(animData?.bones || {})) {
-      if (!boneSet.has(boneName)) continue
+      if (!boneSet.has(boneName) || !channels || typeof channels !== 'object') continue
       const track = {}
       if (Array.isArray(channels.rotate)) {
         track.rotate = channels.rotate.map((kf) => {
-          const t = Number(kf.time || 0)
-          if (t > maxTimeSec) maxTimeSec = t
-          return { timeMs: Math.round(t * 1000), angle: -Number(kf.value ?? kf.angle ?? 0) }
+          const t = Number(kf?.time || 0)
+          if (Number.isFinite(t) && t > maxTimeSec) maxTimeSec = t
+          return {
+            timeMs: Math.round((Number.isFinite(t) ? t : 0) * 1000),
+            angle: -Number(kf?.value ?? kf?.angle ?? 0),
+            ...parseSpineCurve(kf)
+          }
         })
       }
       if (Array.isArray(channels.translate)) {
         track.translate = channels.translate.map((kf) => {
-          const t = Number(kf.time || 0)
-          if (t > maxTimeSec) maxTimeSec = t
-          return { timeMs: Math.round(t * 1000), x: Number(kf.x || 0), y: -Number(kf.y || 0) }
+          const t = Number(kf?.time || 0)
+          if (Number.isFinite(t) && t > maxTimeSec) maxTimeSec = t
+          return {
+            timeMs: Math.round((Number.isFinite(t) ? t : 0) * 1000),
+            x: Number(kf?.x || 0),
+            y: -Number(kf?.y || 0),
+            ...parseSpineCurve(kf)
+          }
         })
       }
       if (Array.isArray(channels.scale)) {
         track.scale = channels.scale.map((kf) => {
-          const t = Number(kf.time || 0)
-          if (t > maxTimeSec) maxTimeSec = t
-          return { timeMs: Math.round(t * 1000), x: Number(kf.x ?? 1), y: Number(kf.y ?? 1) }
+          const t = Number(kf?.time || 0)
+          if (Number.isFinite(t) && t > maxTimeSec) maxTimeSec = t
+          return {
+            timeMs: Math.round((Number.isFinite(t) ? t : 0) * 1000),
+            x: Number(kf?.x ?? 1),
+            y: Number(kf?.y ?? 1),
+            ...parseSpineCurve(kf)
+          }
         })
       }
       boneTracks[boneName] = track
     }
+
+    const partOpacity = {}
+    const slotTracks = {}
+    for (const [slotName, channels] of Object.entries(animData?.slots || {})) {
+      if (!channels || typeof channels !== 'object') continue
+      if (slotSet.size > 0 && !slotSet.has(slotName)) {
+        warnings.push(`Animation "${animName}" references unknown slot "${slotName}"; skipped`)
+        continue
+      }
+      const slotTrack = {}
+      const alphaKeyframes = []
+
+      for (const colorKey of ['rgba', 'color']) {
+        if (!Array.isArray(channels[colorKey]) || channels[colorKey].length === 0) continue
+        slotTimelinesCount += 1
+        const colorFrames = []
+        for (const kf of channels[colorKey]) {
+          const t = Number(kf?.time || 0)
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
+          const rawColor = kf?.color ?? kf?.rgba ?? (kf?.color === undefined ? 'ffffffff' : null)
+          const parsedColor = parseHexColorAlpha(rawColor)
+          if (!parsedColor.ok) {
+            warnings.push(`Animation "${animName}" slot "${slotName}" ${colorKey} keyframe has invalid color "${rawColor}"`)
+          }
+          const curveMeta = parseSpineCurve(kf)
+          const timeMs = Math.round(safeT * 1000)
+          colorFrames.push({
+            timeMs,
+            color: parsedColor.hex || 'ffffffff',
+            alpha: parsedColor.alpha,
+            ...curveMeta
+          })
+          alphaKeyframes.push({
+            timeMs,
+            value: parsedColor.alpha,
+            ...curveMeta
+          })
+        }
+        slotTrack[colorKey] = colorFrames
+      }
+
+      if (Array.isArray(channels.alpha) && channels.alpha.length > 0) {
+        slotTimelinesCount += 1
+        for (const kf of channels.alpha) {
+          const t = Number(kf?.time || 0)
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
+          const rawAlpha = kf?.value ?? kf?.alpha
+          const parsedAlpha = rawAlpha === undefined || rawAlpha === null ? 0 : Number(rawAlpha)
+          const alpha = Number.isFinite(parsedAlpha) ? Math.min(1, Math.max(0, parsedAlpha)) : 1
+          alphaKeyframes.push({
+            timeMs: Math.round(safeT * 1000),
+            value: alpha,
+            ...parseSpineCurve(kf)
+          })
+        }
+      }
+
+      if (Array.isArray(channels.rgb) && channels.rgb.length > 0) {
+        slotTimelinesCount += 1
+        slotTrack.rgb = channels.rgb.map((kf) => {
+          const t = Number(kf?.time || 0)
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
+          const rawColor = kf?.color ?? kf?.rgb ?? 'ffffff'
+          const parsed = parseHexColorAlpha(rawColor)
+          return {
+            timeMs: Math.round(safeT * 1000),
+            color: parsed.hex ? parsed.hex.slice(0, 6) : 'ffffff',
+            ...parseSpineCurve(kf)
+          }
+        })
+        warnings.push(`Animation "${animName}" slot "${slotName}" uses rgb tint timeline; recorded in slot metadata`)
+      }
+
+      for (const twoColorKey of ['rgba2', 'rgb2']) {
+        if (!Array.isArray(channels[twoColorKey]) || channels[twoColorKey].length === 0) continue
+        slotTimelinesCount += 1
+        for (const kf of channels[twoColorKey]) {
+          const t = Number(kf?.time || 0)
+          if (Number.isFinite(t) && t > maxTimeSec) maxTimeSec = t
+        }
+        warnings.push(`Animation "${animName}" slot "${slotName}" uses two-color "${twoColorKey}" timeline; tinting is not approximated`)
+      }
+
+      if (Array.isArray(channels.attachment) && channels.attachment.length > 0) {
+        slotTimelinesCount += 1
+        slotTrack.attachment = channels.attachment.map((kf) => {
+          const t = Number(kf?.time || 0)
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
+          return {
+            timeMs: Math.round(safeT * 1000),
+            name: typeof kf?.name === 'string' && kf.name ? kf.name : null,
+            interpolation: 'step'
+          }
+        })
+        warnings.push(`Animation "${animName}" slot "${slotName}" uses attachment timeline; recorded in slot metadata`)
+      }
+
+      if (alphaKeyframes.length > 0) {
+        alphaKeyframes.sort((a, b) => a.timeMs - b.timeMs)
+        partOpacity[slotName] = alphaKeyframes
+        slotTrack.alpha = alphaKeyframes
+      }
+      if (Object.keys(slotTrack).length > 0) {
+        slotTracks[slotName] = slotTrack
+      }
+    }
+
     animations[animName] = {
       durationMs: Math.max(500, Math.round(maxTimeSec * 1000) || 1500),
       loop: true,
-      bones: boneTracks
+      bones: boneTracks,
+      ...(Object.keys(partOpacity).length > 0 ? { partOpacity } : {}),
+      ...(Object.keys(slotTracks).length > 0 ? { slots: slotTracks } : {})
     }
   }
 
@@ -539,6 +823,9 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '' }
       importedWeightedMeshes,
       rotatedRegions,
       skinsCount,
+      availableSkins,
+      selectedSkin,
+      slotTimelinesCount,
       importedAnimations: Object.keys(animations),
       warnings,
       unsupportedFeatures

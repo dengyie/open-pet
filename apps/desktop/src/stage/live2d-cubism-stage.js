@@ -197,6 +197,158 @@
     return { evaluate }
   }
 
+  const parseModelParameterGroups = (modelJson) => {
+    const groups = Array.isArray(modelJson?.Groups) ? modelJson.Groups : []
+    const eyeBlink = []
+    const lipSync = []
+    for (const group of groups) {
+      if (!group || group.Target !== 'Parameter' || !Array.isArray(group.Ids)) continue
+      const target = group.Name === 'EyeBlink' ? eyeBlink : group.Name === 'LipSync' ? lipSync : null
+      if (!target) continue
+      for (const rawId of group.Ids) {
+        if (typeof rawId === 'string') {
+          const trimmed = rawId.trim()
+          if (trimmed && !target.includes(trimmed)) target.push(trimmed)
+        }
+      }
+    }
+    return {
+      eyeBlinkIds: eyeBlink.length > 0 ? eyeBlink : ['ParamEyeLOpen', 'ParamEyeROpen'],
+      lipSyncIds: lipSync.length > 0 ? lipSync : ['ParamMouthOpenY']
+    }
+  }
+
+  const createPoseRuntime = (poseJson, model) => {
+    const partIds = Array.isArray(model?.parts?.ids) ? model.parts.ids : []
+    const partOpacities = model?.parts?.opacities
+    const rawGroups = Array.isArray(poseJson?.Groups) ? poseJson.Groups : []
+    if (!partIds.length || !partOpacities || !rawGroups.length) return null
+
+    const partIndexById = new Map(partIds.map((id, i) => [id, i]))
+    const rawFadeIn = poseJson?.FadeInTime
+    const fadeInSec = rawFadeIn != null && Number.isFinite(Number(rawFadeIn))
+      ? Math.max(0, Number(rawFadeIn))
+      : 0.5
+
+    const groups = []
+    for (const rawGroup of rawGroups) {
+      const items = Array.isArray(rawGroup)
+        ? rawGroup
+        : (Array.isArray(rawGroup?.Parts) ? rawGroup.Parts : [])
+      const entries = []
+      for (const item of items) {
+        const id = typeof item?.Id === 'string' ? item.Id : ''
+        const partIdx = partIndexById.get(id)
+        if (partIdx == null) continue
+        const linkIndices = []
+        if (Array.isArray(item.Link)) {
+          for (const lid of item.Link) {
+            const lIdx = partIndexById.get(lid)
+            if (lIdx != null && lIdx !== partIdx && !linkIndices.includes(lIdx)) {
+              linkIndices.push(lIdx)
+            }
+          }
+        }
+        entries.push({ id, partIdx, linkIndices, opacity: 0, lastAppliedOpacity: 0 })
+      }
+      if (!entries.length) continue
+
+      let initialActive = 0
+      for (let i = 0; i < entries.length; i += 1) {
+        if ((Number(partOpacities[entries[i].partIdx]) || 0) > 0.001) {
+          initialActive = i
+          break
+        }
+      }
+      for (let i = 0; i < entries.length; i += 1) {
+        const op = i === initialActive ? 1 : 0
+        entries[i].opacity = op
+        entries[i].lastAppliedOpacity = op
+        partOpacities[entries[i].partIdx] = op
+        for (const lIdx of entries[i].linkIndices) {
+          partOpacities[lIdx] = op
+        }
+      }
+      groups.push({ activeIndex: initialActive, entries })
+    }
+
+    if (!groups.length) return null
+
+    const evaluate = (targetModel, dtSec) => {
+      const opacities = targetModel?.parts?.opacities
+      if (!opacities) return
+      const eps = 1e-4
+      const step = fadeInSec <= 0 ? 1 : clamp(Math.max(0, dtSec) / fadeInSec, 0, 1)
+
+      for (const group of groups) {
+        const { entries } = group
+        let nextActive = group.activeIndex
+        for (let i = 0; i < entries.length; i += 1) {
+          if (i === group.activeIndex) continue
+          const entry = entries[i]
+          const curOp = Number(opacities[entry.partIdx]) || 0
+          if (curOp > eps && Math.abs(curOp - entry.lastAppliedOpacity) > eps) {
+            nextActive = i
+            break
+          }
+        }
+        if (nextActive === group.activeIndex) {
+          const activeCur = Number(opacities[entries[group.activeIndex].partIdx]) || 0
+          if (activeCur <= eps) {
+            for (let i = 0; i < entries.length; i += 1) {
+              if ((Number(opacities[entries[i].partIdx]) || 0) > eps) {
+                nextActive = i
+                break
+              }
+            }
+          }
+        }
+        group.activeIndex = nextActive
+
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i]
+          if (fadeInSec <= 0) {
+            entry.opacity = i === nextActive ? 1 : 0
+          } else {
+            entry.opacity = i === nextActive
+              ? clamp(entry.opacity + step, 0, 1)
+              : clamp(entry.opacity - step, 0, 1)
+          }
+          opacities[entry.partIdx] = entry.opacity
+          for (const lIdx of entry.linkIndices) {
+            opacities[lIdx] = entry.opacity
+          }
+          entry.lastAppliedOpacity = entry.opacity
+        }
+      }
+    }
+
+    return { evaluate }
+  }
+
+  const normalizeExpressionEntries = (expr) => {
+    const map = new Map()
+    if (!expr) return map
+    if (Array.isArray(expr.Parameters)) {
+      for (const p of expr.Parameters) {
+        if (!p?.Id) continue
+        map.set(p.Id, { value: Number(p.Value) || 0, blend: p.Blend || 'Add' })
+      }
+    } else if (expr.parameters && typeof expr.parameters === 'object') {
+      for (const [pid, val] of Object.entries(expr.parameters)) {
+        map.set(pid, { value: Number(val) || 0, blend: 'Overwrite' })
+      }
+    }
+    return map
+  }
+
+  const evaluateExpressionEntry = (baseVal, entry, weight) => {
+    const w = clamp(weight, 0, 1)
+    if (entry.blend === 'Add') return baseVal + entry.value * w
+    if (entry.blend === 'Multiply') return baseVal * lerp(1, entry.value, w)
+    return lerp(baseVal, entry.value, w)
+  }
+
   const VS_SOURCE = `#version 300 es
     in vec2 a_pos;
     in vec2 a_uv;
@@ -604,9 +756,20 @@
     let previewImg = null
     let coreAvailable = false
     let currentAction = 'idle'
+    let prevAction = ''
+    let prevActionStartedTs = 0
+    let motionFadeStartedTs = 0
+    let motionFadeDurationMs = 0
     let currentExpression = 'normal'
+    let prevExpression = ''
+    let prevExprStartWeight = 1
+    let exprFadeStartedTs = 0
+    let exprFadeInMs = 200
+    let exprFadeOutMs = 200
     let lookAtX = 0
     let lookAtY = 0
+    let smoothLookAtX = 0
+    let smoothLookAtY = 0
     let lipSync = 0
     let lipVowel = 'neutral'
     let lipDecayTs = 0
@@ -628,6 +791,9 @@
     let expressions = new Map()
     let motions = new Map()
     let physicsRuntime = null
+    let poseRuntime = null
+    let eyeBlinkParamIds = ['ParamEyeLOpen', 'ParamEyeROpen']
+    let lipSyncParamIds = ['ParamMouthOpenY']
     let hitAreas = []
     let paramIndexById = new Map()
 
@@ -646,8 +812,15 @@
       expressions = new Map()
       motions = new Map()
       physicsRuntime = null
+      poseRuntime = null
+      eyeBlinkParamIds = ['ParamEyeLOpen', 'ParamEyeROpen']
+      lipSyncParamIds = ['ParamMouthOpenY']
       hitAreas = []
       paramIndexById = new Map()
+      prevAction = ''
+      motionFadeDurationMs = 0
+      prevExpression = ''
+      prevExprStartWeight = 1
     }
 
     const ensureRenderer = () => {
@@ -690,6 +863,61 @@
       return null
     }
 
+    const resolveExpressionDef = (exprName) => {
+      if (!exprName) return null
+      return expressions.get(exprName) || expressions.get(String(exprName).toLowerCase()) || null
+    }
+
+    const resolveExpressionFadeMs = (expr, field, defaultSec = 0.2) => {
+      const raw = expr?.[field]
+      if (raw != null && Number.isFinite(Number(raw))) {
+        return Math.max(0, Number(raw) * 1000)
+      }
+      return defaultSec * 1000
+    }
+
+    const transitionExpression = (nextExpr, opts = {}) => {
+      if (!nextExpr || nextExpr === currentExpression) return
+      const now = Date.now()
+      const prevDef = resolveExpressionDef(currentExpression)
+      const nextDef = resolveExpressionDef(nextExpr)
+      let currentWeight = 1
+      if (prevExpression && exprFadeInMs > 0) {
+        currentWeight = clamp(Math.max(0, now - exprFadeStartedTs) / exprFadeInMs, 0, 1)
+      }
+      const fadeOutOverride = opts.fadeOutMs ?? opts.fadeMs
+      const fadeInOverride = opts.fadeInMs ?? opts.fadeMs
+      exprFadeOutMs = fadeOutOverride != null
+        ? Math.max(0, Number(fadeOutOverride) || 0)
+        : resolveExpressionFadeMs(prevDef, 'FadeOutTime', 0.2)
+      exprFadeInMs = fadeInOverride != null
+        ? Math.max(0, Number(fadeInOverride) || 0)
+        : resolveExpressionFadeMs(nextDef, 'FadeInTime', 0.2)
+      if ((prevDef && exprFadeOutMs > 0) || (nextDef && exprFadeInMs > 0)) {
+        prevExpression = currentExpression
+        prevExprStartWeight = currentWeight
+        exprFadeStartedTs = now
+      } else {
+        prevExpression = ''
+        prevExprStartWeight = 1
+        exprFadeStartedTs = now
+      }
+      currentExpression = nextExpr
+    }
+
+    const sampleMotionCurvesAt = (motion, tSec) => {
+      const paramTargets = new Map()
+      const partTargets = new Map()
+      for (const curve of motion?.Curves || []) {
+        if (curve.Target === 'Parameter' && curve.Id) {
+          paramTargets.set(curve.Id, evaluateMotionSegments(curve.Segments, tSec))
+        } else if (curve.Target === 'PartOpacity' && curve.Id) {
+          partTargets.set(curve.Id, clamp(evaluateMotionSegments(curve.Segments, tSec), 0, 1))
+        }
+      }
+      return { paramTargets, partTargets }
+    }
+
     const setParam = (id, val, mode = 'Overwrite') => {
       const idx = paramIndexById.get(id)
       const params = model?.parameters
@@ -704,6 +932,7 @@
 
     const renderNow = (nowTs = Date.now()) => {
       if (disposed || !model) return false
+      const rawDtMs = lastTickTs ? Math.max(0, nowTs - lastTickTs) : 0
       const dtMs = lastTickTs ? Math.min(33, Math.max(1, nowTs - lastTickTs)) : 16.67
       lastTickTs = nowTs
 
@@ -723,46 +952,120 @@
         }
       }
 
-      // Ambient breath & blink
+      // Ambient breath & EyeBlink parameter group
       setParam('ParamBreath', 0.5 + 0.5 * Math.sin((nowTs / 1000) * 1.9))
       const blink = computeAutoBlink(nowTs)
-      setParam('ParamEyeLOpen', blink)
-      setParam('ParamEyeROpen', blink)
+      for (const pid of eyeBlinkParamIds) {
+        setParam(pid, blink)
+      }
 
-      // Motion curves (.motion3.json)
+      // Motion curves (.motion3.json) with smooth crossfade
       const motionList = resolveMotionForAction(currentAction)
       const activeMotion = Array.isArray(motionList) && motionList.length > 0 ? motionList[0] : null
       const elapsedMs = Math.max(0, nowTs - actionStartedTs)
+      let activeTSec = 0
       if (activeMotion) {
         const durSec = Math.max(0.01, Number(activeMotion.Meta?.Duration) || 1)
         const loopMotion = activeMotion.Meta?.Loop !== false
-        const tSec = loopMotion ? ((elapsedMs / 1000) % durSec) : clamp(elapsedMs / 1000, 0, durSec)
+        activeTSec = loopMotion ? ((elapsedMs / 1000) % durSec) : clamp(elapsedMs / 1000, 0, durSec)
         if (!loopMotion && elapsedMs >= durSec * 1000) {
           onActionComplete(currentAction)
         }
+      }
+
+      let motionAlpha = 1
+      let prevMotion = null
+      let prevTSec = 0
+      if (prevAction && motionFadeDurationMs > 0) {
+        const fadeElapsed = Math.max(0, nowTs - motionFadeStartedTs)
+        if (fadeElapsed < motionFadeDurationMs) {
+          motionAlpha = clamp(fadeElapsed / motionFadeDurationMs, 0, 1)
+          const prevList = resolveMotionForAction(prevAction)
+          prevMotion = Array.isArray(prevList) && prevList.length > 0 ? prevList[0] : null
+          if (prevMotion) {
+            const pDur = Math.max(0.01, Number(prevMotion.Meta?.Duration) || 1)
+            const pLoop = prevMotion.Meta?.Loop !== false
+            const pElapsed = Math.max(0, nowTs - prevActionStartedTs)
+            prevTSec = pLoop ? ((pElapsed / 1000) % pDur) : clamp(pElapsed / 1000, 0, pDur)
+          }
+        } else {
+          prevAction = ''
+          motionFadeDurationMs = 0
+        }
+      }
+
+      if (motionAlpha < 1 && (prevMotion || activeMotion)) {
+        const prevSample = prevMotion ? sampleMotionCurvesAt(prevMotion, prevTSec) : { paramTargets: new Map(), partTargets: new Map() }
+        const nextSample = activeMotion ? sampleMotionCurvesAt(activeMotion, activeTSec) : { paramTargets: new Map(), partTargets: new Map() }
+        const allParamIds = new Set([...prevSample.paramTargets.keys(), ...nextSample.paramTargets.keys()])
+        for (const pid of allParamIds) {
+          const idx = paramIndexById.get(pid)
+          if (idx == null || !params?.values) continue
+          const baseVal = params.values[idx]
+          const v0 = prevSample.paramTargets.has(pid) ? prevSample.paramTargets.get(pid) : baseVal
+          const v1 = nextSample.paramTargets.has(pid) ? nextSample.paramTargets.get(pid) : baseVal
+          setParam(pid, lerp(v0, v1, motionAlpha))
+        }
+        if (model.parts?.ids && model.parts.opacities) {
+          const allPartIds = new Set([...prevSample.partTargets.keys(), ...nextSample.partTargets.keys()])
+          for (const partId of allPartIds) {
+            const pIdx = model.parts.ids.indexOf(partId)
+            if (pIdx < 0) continue
+            const baseOp = model.parts.opacities[pIdx]
+            const o0 = prevSample.partTargets.has(partId) ? prevSample.partTargets.get(partId) : baseOp
+            const o1 = nextSample.partTargets.has(partId) ? nextSample.partTargets.get(partId) : baseOp
+            model.parts.opacities[pIdx] = clamp(lerp(o0, o1, motionAlpha), 0, 1)
+          }
+        }
+      } else if (activeMotion) {
         for (const curve of activeMotion.Curves || []) {
           if (curve.Target === 'Parameter' && curve.Id) {
-            setParam(curve.Id, evaluateMotionSegments(curve.Segments, tSec))
+            setParam(curve.Id, evaluateMotionSegments(curve.Segments, activeTSec))
           } else if (curve.Target === 'PartOpacity' && curve.Id && model.parts?.ids) {
             const pIdx = model.parts.ids.indexOf(curve.Id)
             if (pIdx >= 0 && model.parts.opacities) {
-              model.parts.opacities[pIdx] = clamp(evaluateMotionSegments(curve.Segments, tSec), 0, 1)
+              model.parts.opacities[pIdx] = clamp(evaluateMotionSegments(curve.Segments, activeTSec), 0, 1)
             }
           }
         }
       }
 
-      // Gaze & Lip-Sync
-      setParam('ParamAngleX', lookAtX * 30, 'Add')
-      setParam('ParamAngleY', lookAtY * 22, 'Add')
-      setParam('ParamAngleZ', lookAtX * 8, 'Add')
-      setParam('ParamEyeBallX', lookAtX)
-      setParam('ParamEyeBallY', lookAtY)
+      // Pose runtime (.pose3.json mutually-exclusive part opacity transitions)
+      poseRuntime?.evaluate(model, rawDtMs / 1000)
 
+      // Exponential look-at damping + subtle idle micro-saccade
+      const lookAlpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 20) : 0
+      smoothLookAtX += (lookAtX - smoothLookAtX) * lookAlpha
+      smoothLookAtY += (lookAtY - smoothLookAtY) * lookAlpha
+      if (Math.abs(lookAtX - smoothLookAtX) <= 0.008) smoothLookAtX = lookAtX
+      if (Math.abs(lookAtY - smoothLookAtY) <= 0.008) smoothLookAtY = lookAtY
+
+      const isIdleUnsteered =
+        String(currentAction || '').toLowerCase() === 'idle' &&
+        lookAtX === 0 &&
+        lookAtY === 0 &&
+        Math.abs(smoothLookAtX) < 0.01 &&
+        Math.abs(smoothLookAtY) < 0.01
+      const tSecNow = nowTs / 1000
+      const saccadeX = isIdleUnsteered ? (0.04 * Math.sin(tSecNow * 1.1) + 0.015 * Math.sin(tSecNow * 2.7)) : 0
+      const saccadeY = isIdleUnsteered ? (0.025 * Math.sin(tSecNow * 0.75) + 0.01 * Math.cos(tSecNow * 2.1)) : 0
+      const gazeX = clamp(smoothLookAtX + saccadeX, -1, 1)
+      const gazeY = clamp(smoothLookAtY + saccadeY, -1, 1)
+
+      setParam('ParamAngleX', gazeX * 30, 'Add')
+      setParam('ParamAngleY', gazeY * 22, 'Add')
+      setParam('ParamAngleZ', gazeX * 8, 'Add')
+      setParam('ParamEyeBallX', gazeX)
+      setParam('ParamEyeBallY', gazeY)
+
+      // Lip-Sync parameter group + vowel shaping
       const activeMouth = lipSync > 0 ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync : 0
       const vowelPreset = VOWEL_MOUTH_PRESETS[String(lipVowel || '').toLowerCase()] || null
-      if (activeMouth > 0 || paramIndexById.has('ParamMouthOpenY')) {
-        setParam('ParamMouthOpenY', vowelPreset ? clamp(activeMouth * vowelPreset.openScale, 0, 1) : activeMouth)
+      const targetMouthOpen = vowelPreset ? clamp(activeMouth * vowelPreset.openScale, 0, 1) : activeMouth
+      for (const pid of lipSyncParamIds) {
+        if (activeMouth > 0 || paramIndexById.has(pid)) {
+          setParam(pid, targetMouthOpen)
+        }
       }
       if (vowelPreset && activeMouth > 0) {
         const mouthFormIdx = paramIndexById.get('ParamMouthForm')
@@ -770,17 +1073,47 @@
         setParam('ParamMouthForm', lerp(baseForm, vowelPreset.form, activeMouth))
       }
 
-      // Expression overrides (.exp3.json)
-      const expr = expressions.get(currentExpression) || expressions.get(String(currentExpression).toLowerCase())
-      if (expr) {
-        if (Array.isArray(expr.Parameters)) {
-          for (const p of expr.Parameters) {
-            setParam(p.Id, p.Value, p.Blend || 'Add')
+      // Expression overrides (.exp3.json) with smooth crossfade
+      const nextExprDef = resolveExpressionDef(currentExpression)
+      const prevExprDef = prevExpression ? resolveExpressionDef(prevExpression) : null
+      if (prevExpression) {
+        const exprElapsed = Math.max(0, nowTs - exprFadeStartedTs)
+        const wIn = exprFadeInMs > 0 ? clamp(exprElapsed / exprFadeInMs, 0, 1) : 1
+        const wOut = exprFadeOutMs > 0 ? prevExprStartWeight * clamp(1 - exprElapsed / exprFadeOutMs, 0, 1) : 0
+        if (wIn >= 1 && wOut <= 0) {
+          prevExpression = ''
+          prevExprStartWeight = 1
+          if (nextExprDef) {
+            const nextEntries = normalizeExpressionEntries(nextExprDef)
+            for (const [pid, entry] of nextEntries.entries()) {
+              setParam(pid, entry.value, entry.blend)
+            }
           }
-        } else if (expr.parameters) {
-          for (const [pid, val] of Object.entries(expr.parameters)) {
-            setParam(pid, val, 'Overwrite')
+        } else {
+          const prevEntries = normalizeExpressionEntries(prevExprDef)
+          const nextEntries = normalizeExpressionEntries(nextExprDef)
+          const allExprParams = new Set([...prevEntries.keys(), ...nextEntries.keys()])
+          for (const pid of allExprParams) {
+            const idx = paramIndexById.get(pid)
+            if (idx == null || !params?.values) continue
+            const baseVal = params.values[idx]
+            const prevE = prevEntries.get(pid)
+            const nextE = nextEntries.get(pid)
+            if (prevE && nextE) {
+              const vPrev = evaluateExpressionEntry(baseVal, prevE, prevExprStartWeight)
+              const vNext = evaluateExpressionEntry(baseVal, nextE, 1)
+              setParam(pid, lerp(vPrev, vNext, wIn), 'Overwrite')
+            } else if (prevE) {
+              setParam(pid, evaluateExpressionEntry(baseVal, prevE, wOut), 'Overwrite')
+            } else if (nextE) {
+              setParam(pid, evaluateExpressionEntry(baseVal, nextE, wIn), 'Overwrite')
+            }
           }
+        }
+      } else if (nextExprDef) {
+        const nextEntries = normalizeExpressionEntries(nextExprDef)
+        for (const [pid, entry] of nextEntries.entries()) {
+          setParam(pid, entry.value, entry.blend)
         }
       }
 
@@ -809,6 +1142,10 @@
       currentConfig = config
       currentAction = config?.defaultAction || 'idle'
       currentExpression = 'normal'
+      lookAtX = 0
+      lookAtY = 0
+      smoothLookAtX = 0
+      smoothLookAtY = 0
 
       let core = getCubismCore()
       const coreUrl = config?.model?.cubismCoreUrl || config?.cubismCoreUrl || ''
@@ -884,6 +1221,9 @@
 
         const ids = model?.parameters?.ids || []
         paramIndexById = new Map(ids.map((id, i) => [id, i]))
+        const paramGroups = parseModelParameterGroups(modelJson)
+        eyeBlinkParamIds = paramGroups.eyeBlinkIds
+        lipSyncParamIds = paramGroups.lipSyncIds
 
         const texUrls = Array.isArray(config?.model?.textureUrls) && config.model.textureUrls.length
           ? config.model.textureUrls
@@ -950,6 +1290,15 @@
           try {
             const physicsJson = await fetchJson(physicsUrl)
             physicsRuntime = createPhysicsRuntime(physicsJson)
+          } catch (_) {}
+        }
+
+        // Load pose (.pose3.json)
+        const poseUrl = config?.model?.poseUrl || (fileRefs.Pose ? new URL(fileRefs.Pose, baseUrl).toString() : '')
+        if (poseUrl) {
+          try {
+            const poseJson = await fetchJson(poseUrl)
+            poseRuntime = createPoseRuntime(poseJson, model)
           } catch (_) {}
         }
 
@@ -1074,13 +1423,38 @@
       load,
       renderNow,
       setAction(actionId, opts = {}) {
-        currentAction = actionId || currentAction
-        actionStartedTs = Date.now()
-        if (opts.expression) currentExpression = opts.expression
+        const now = Date.now()
+        const nextAction = actionId || currentAction
+        if (nextAction !== currentAction) {
+          const nextList = resolveMotionForAction(nextAction)
+          const nextMotion = Array.isArray(nextList) && nextList.length > 0 ? nextList[0] : null
+          const prevList = resolveMotionForAction(currentAction)
+          const prevMotion = Array.isArray(prevList) && prevList.length > 0 ? prevList[0] : null
+          let resolvedFadeMs = 200
+          if (opts.fadeInMs != null && Number.isFinite(Number(opts.fadeInMs))) {
+            resolvedFadeMs = Math.max(0, Number(opts.fadeInMs))
+          } else if (nextMotion?.Meta?.FadeInTime != null && Number.isFinite(Number(nextMotion.Meta.FadeInTime))) {
+            resolvedFadeMs = Math.max(0, Number(nextMotion.Meta.FadeInTime) * 1000)
+          } else if (prevMotion?.Meta?.FadeOutTime != null && Number.isFinite(Number(prevMotion.Meta.FadeOutTime))) {
+            resolvedFadeMs = Math.max(0, Number(prevMotion.Meta.FadeOutTime) * 1000)
+          }
+          if (resolvedFadeMs > 0) {
+            prevAction = currentAction
+            prevActionStartedTs = actionStartedTs
+            motionFadeStartedTs = now
+            motionFadeDurationMs = resolvedFadeMs
+          } else {
+            prevAction = ''
+            motionFadeDurationMs = 0
+          }
+        }
+        currentAction = nextAction
+        actionStartedTs = now
+        if (opts.expression) transitionExpression(opts.expression, opts.fadeInMs === 0 ? { fadeMs: 0 } : {})
         return true
       },
-      setExpression(expr) {
-        if (expr) currentExpression = expr
+      setExpression(expr, opts = {}) {
+        transitionExpression(expr, opts)
       },
       setLookAt(nx, ny) {
         lookAtX = clamp(Number(nx) || 0, -1, 1)

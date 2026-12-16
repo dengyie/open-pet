@@ -132,7 +132,11 @@ const runRigCreationPipeline = async ({
         height: layer.height,
         zIndex: layer.zIndex,
         opacity: layer.opacity,
-        visible: layer.visible
+        visible: layer.visible,
+        ...(layer.blendMode ? { blendMode: layer.blendMode } : {}),
+        ...(layer.clipping !== undefined ? { clipping: Boolean(layer.clipping) } : {}),
+        ...(layer.clippingBaseName ? { clippingBaseName: layer.clippingBaseName } : {}),
+        ...(Array.isArray(layer.clippingMask) ? { clippingMask: layer.clippingMask } : {})
       })
     }
 

@@ -629,6 +629,9 @@ const updateMousePassthroughFromPoint = (event) => {
 const clearPointerHoverState = (event = {}) => {
   state.lastPointerPoint = null
   state.cursorFocusRequested = false
+  if (petStage && !petStage.isSpriteMode()) {
+    petStage.setLookAt(0, 0)
+  }
   hideCursorOverlay()
   setNativeCursor('')
   maybeLogMouseDiagnostic({
@@ -975,7 +978,12 @@ const onPointerUp = (event) => {
   const insideFrame = isPointInsideCurrentFrame(event.clientX, event.clientY)
   const insideCursorRegion = isPointInsideCursorRegion(event.clientX, event.clientY)
   clearDrag()
-  if (wasDrag) window.petAPI.dragEnded?.()
+  if (wasDrag) {
+    window.petAPI.dragEnded?.()
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setPhysicsImpulse(0, 18)
+    }
+  }
   updateMousePassthroughFromPoint(event)
   logPetEvent('pet.pointer.up', {
     ...createPointDetails(event),

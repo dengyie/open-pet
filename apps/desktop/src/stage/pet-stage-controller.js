@@ -128,8 +128,8 @@
         if (activeMode === 'sprite-atlas') return false
         return Boolean(activeAdapter?.setAction?.(actionId, opts))
       },
-      setExpression(expr) {
-        if (activeMode !== 'sprite-atlas') activeAdapter?.setExpression?.(expr)
+      setExpression(expr, opts) {
+        if (activeMode !== 'sprite-atlas') activeAdapter?.setExpression?.(expr, opts)
       },
       setLookAt(nx, ny) {
         if (activeMode !== 'sprite-atlas') activeAdapter?.setLookAt?.(nx, ny)

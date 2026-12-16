@@ -4,7 +4,7 @@ const sharp = require('sharp')
 
 const { validateRigDocument } = require('../../packages/shared/runtime/rig/rig-schema.cjs')
 const { parseSpineAtlas, importSpineToOpenRig } = require('../../packages/shared/runtime/rig/spine-importer.cjs')
-const { buildLive2DOpenRig, buildSkeletonSpineRig } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
+const { buildLive2DOpenRig, buildSkeletonSpineRig, classifyLayerRole } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
 const { evaluateRigQa } = require('../../packages/shared/runtime/rig/rig-qa.cjs')
 const { createRigEvaluator, solveTwoBoneIk } = require('../../apps/desktop/src/stage/rig-evaluator.js')
 
@@ -299,4 +299,262 @@ test('importSpineToOpenRig unpacks weighted meshes, rotated atlas regions (90/27
   assert.ok(Math.abs((capePart.mesh.boneWeights[2][0].weight + capePart.mesh.boneWeights[2][1].weight) - 1) < 1e-6)
   // Rotated UV (90 deg) swaps orientation compared to standard [u0,v0, u1,v0, u1,v1, u0,v1]
   assert.notDeepEqual(capePart.mesh.uvs.slice(0, 4), [10 / 512, 20 / 512, 110 / 512, 20 / 512])
+})
+
+test('importSpineToOpenRig parses Spine 3.8-4.2 curve interpolation, skinName selection, and slot timelines safely', () => {
+  const atlasText = [
+    '',
+    'hero.png',
+    'size: 256, 256',
+    'body',
+    '  xy: 0, 0',
+    '  size: 80, 100',
+    'hat_default',
+    '  xy: 80, 0',
+    '  size: 40, 40',
+    'hat_royal',
+    '  xy: 120, 0',
+    '  size: 56, 48',
+    'aura',
+    '  xy: 180, 0',
+    '  size: 64, 64'
+  ].join('\n')
+
+  // 1) Spine 3.8 object skins + stepped/bezier curves + color/attachment slot timelines
+  const skel38 = {
+    skeleton: { spine: '3.8.99', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'torso', parent: 'root', y: 40, length: 60 }
+    ],
+    slots: [
+      { name: 'body_slot', bone: 'torso', attachment: 'body' },
+      { name: 'hat_slot', bone: 'torso', attachment: 'hat' },
+      { name: 'aura_slot', bone: 'torso', attachment: 'aura', color: 'ffffff80' }
+    ],
+    skins: {
+      default: {
+        body_slot: { body: { width: 80, height: 100 } },
+        hat_slot: { hat: { path: 'hat_default', width: 40, height: 40 } }
+      },
+      royal: {
+        hat_slot: { hat: { path: 'hat_royal', width: 56, height: 48 } }
+      },
+      shadow: {
+        aura_slot: { aura: { width: 64, height: 64 } }
+      }
+    },
+    animations: {
+      emote: {
+        bones: {
+          torso: {
+            rotate: [
+              { time: 0, angle: 0, curve: 'stepped' },
+              { time: 0.5, angle: 20, curve: [0.25, 0, 0.75, 1] },
+              { time: 1.0, angle: 0 }
+            ],
+            translate: [
+              { time: 0, x: 0, y: 0, curve: [0.2, 0.1, 0.8, 0.9] },
+              { time: 1.0, x: 10, y: 20 }
+            ],
+            scale: [
+              { time: 0, x: 1, y: 1, curve: 'stepped' },
+              { time: 1.0, x: 1.2, y: 0.8 }
+            ]
+          }
+        },
+        slots: {
+          aura_slot: {
+            color: [
+              { time: 0, color: 'ffffffff', curve: 'stepped' },
+              { time: 0.5, color: 'ffffff00' }
+            ],
+            attachment: [
+              { time: 0, name: 'aura' },
+              { time: 0.5, name: null }
+            ]
+          }
+        }
+      }
+    }
+  }
+
+  const royalRes = importSpineToOpenRig({ skeletonJson: skel38, atlasText, skinName: 'royal' })
+  assert.equal(validateRigDocument(royalRes.rig).ok, true)
+  assert.deepEqual(royalRes.interopReport.availableSkins, ['default', 'royal', 'shadow'])
+  assert.equal(royalRes.interopReport.selectedSkin, 'royal')
+  assert.equal(royalRes.interopReport.skinsCount, 3)
+  assert.equal(royalRes.interopReport.slotTimelinesCount, 2)
+  assert.equal(royalRes.rig.parts.find((p) => p.id === 'hat_slot').width, 56)
+  assert.ok(Math.abs(royalRes.rig.parts.find((p) => p.id === 'aura_slot').opacity - 0.502) < 0.01)
+
+  const emoteAnim = royalRes.rig.animations.emote
+  assert.equal(emoteAnim.bones.torso.rotate[0].interpolation, 'step')
+  assert.equal(emoteAnim.bones.torso.rotate[1].interpolation, 'ease-in-out')
+  assert.deepEqual(emoteAnim.bones.torso.rotate[1].curveHandles, [0.25, 0, 0.75, 1])
+  assert.equal(emoteAnim.bones.torso.translate[0].interpolation, 'ease-in-out')
+  assert.equal(emoteAnim.bones.torso.scale[0].interpolation, 'step')
+  assert.equal(emoteAnim.partOpacity.aura_slot[0].value, 1)
+  assert.equal(emoteAnim.partOpacity.aura_slot[0].interpolation, 'step')
+  assert.equal(emoteAnim.partOpacity.aura_slot[1].value, 0)
+  assert.equal(emoteAnim.slots.aura_slot.attachment[1].name, null)
+  assert.ok(royalRes.interopReport.warnings.some((w) => /attachment/i.test(w)))
+
+  // Verify evaluator honors stepped interpolation emitted by importer
+  const evaluator = createRigEvaluator(royalRes.rig)
+  const stepEval = evaluator.step({ timeMs: 250, actionId: 'emote' })
+  assert.ok(Math.abs(stepEval.bonesWorld.torso.x - 128) < 1)
+
+  // Omitting skinName preserves backward-compatible merge of all skins (shadow aura_slot width 64)
+  const defaultMerged = importSpineToOpenRig({ skeletonJson: skel38, atlasText })
+  assert.equal(defaultMerged.interopReport.selectedSkin, 'default')
+  assert.equal(defaultMerged.rig.parts.find((p) => p.id === 'hat_slot').width, 40)
+  assert.equal(defaultMerged.rig.parts.find((p) => p.id === 'aura_slot').width, 64)
+
+  // 2) Spine 4.2 array skins + object/8-number bezier curves + split rgb/alpha/rgba slot channels
+  const skel42 = {
+    skeleton: { spine: '4.2.30', width: 256, height: 256 },
+    bones: [{ name: 'root' }, { name: 'torso', parent: 'root' }],
+    slots: [
+      { name: 'body_slot', bone: 'torso', attachment: 'body' },
+      { name: 'hat_slot', bone: 'torso', attachment: 'hat_a' }
+    ],
+    skins: [
+      { name: 'default', attachments: { body_slot: { body: { width: 80, height: 100 } }, hat_slot: { hat_a: { path: 'hat_default', width: 40, height: 40 } } } },
+      { name: 'crimson', attachments: { hat_slot: { hat_b: { path: 'hat_royal', width: 56, height: 48 } } } }
+    ],
+    animations: {
+      split: {
+        bones: {
+          torso: {
+            rotate: [
+              { time: 0, value: 0, curve: { type: 'bezier', cx1: 0.1, cy1: 0, cx2: 0.9, cy2: 1 } },
+              { time: 0.8, value: 15 }
+            ],
+            translate: [
+              { time: 0, x: 0, y: 0, curve: [0.1, 0, 0.9, 1, 0.2, 0, 0.8, 1] },
+              { time: 0.8, x: 12, y: 0 }
+            ]
+          }
+        },
+        slots: {
+          body_slot: {
+            rgba: [{ time: 0, color: 'ffffffff' }, { time: 0.4, color: 'ffffff80', curve: [0.2, 0, 0.8, 1] }]
+          },
+          hat_slot: {
+            rgb: [{ time: 0, color: 'ff8844' }],
+            alpha: [{ time: 0, value: 1 }, { time: 0.6, value: 0.25 }]
+          }
+        }
+      }
+    }
+  }
+
+  const crimsonRes = importSpineToOpenRig({ skeletonJson: skel42, atlasText, skinName: 'crimson' })
+  assert.equal(validateRigDocument(crimsonRes.rig).ok, true)
+  assert.deepEqual(crimsonRes.interopReport.availableSkins, ['default', 'crimson'])
+  assert.equal(crimsonRes.interopReport.selectedSkin, 'crimson')
+  assert.equal(crimsonRes.interopReport.slotTimelinesCount, 3)
+  assert.equal(crimsonRes.rig.parts.find((p) => p.id === 'hat_slot').width, 56)
+  assert.equal(crimsonRes.rig.animations.split.bones.torso.rotate[0].interpolation, 'ease-in-out')
+  assert.equal(crimsonRes.rig.animations.split.bones.torso.translate[0].curveHandles.length, 8)
+  assert.ok(Math.abs(crimsonRes.rig.animations.split.partOpacity.body_slot[1].value - 0.502) < 0.01)
+  assert.equal(crimsonRes.rig.animations.split.partOpacity.body_slot[1].interpolation, 'ease-in-out')
+  assert.equal(crimsonRes.rig.animations.split.partOpacity.hat_slot[1].value, 0.25)
+
+  // Missing skin warns without crashing
+  const missingSkinRes = importSpineToOpenRig({ skeletonJson: skel42, atlasText, skinName: 'nonexistent' })
+  assert.equal(validateRigDocument(missingSkinRes.rig).ok, true)
+  assert.ok(missingSkinRes.interopReport.warnings.some((w) => /nonexistent/i.test(w)))
+})
+
+test('classifyLayerRole handles CJK/JP and English layer names and auto-rigger propagates blendMode and clippingBaseName', () => {
+  const expectedRoles = [
+    ['前发', 'front_hair'],
+    ['刘海', 'front_hair'],
+    ['呆毛', 'front_hair'],
+    ['前髪', 'front_hair'],
+    ['アホ毛', 'front_hair'],
+    ['后发', 'back_hair'],
+    ['后脑', 'back_hair'],
+    ['後ろ髪', 'back_hair'],
+    ['後髪', 'back_hair'],
+    ['左眼', 'eye_l'],
+    ['左目', 'eye_l'],
+    ['目L', 'eye_l'],
+    ['左目_blur', 'eye_l'],
+    ['右眼', 'eye_r'],
+    ['右目', 'eye_r'],
+    ['目R', 'eye_r'],
+    ['右目_light', 'eye_r'],
+    ['左瞳', 'pupil_l'],
+    ['左眼球', 'pupil_l'],
+    ['右瞳', 'pupil_r'],
+    ['右眼球', 'pupil_r'],
+    ['左眉', 'brow_l'],
+    ['右眉', 'brow_r'],
+    ['嘴', 'mouth'],
+    ['嘴巴', 'mouth'],
+    ['口', 'mouth'],
+    ['唇', 'mouth'],
+    ['袖口', 'accessory'],
+    ['脸', 'face'],
+    ['脸部', 'face'],
+    ['顔', 'face'],
+    ['头', 'head'],
+    ['头部', 'head'],
+    ['頭', 'head'],
+    ['脖子', 'neck'],
+    ['首', 'neck'],
+    ['身体', 'body'],
+    ['躯干', 'body'],
+    ['衣服', 'body'],
+    ['体', 'body'],
+    ['服', 'body'],
+    ['左耳', 'ear_l'],
+    ['右耳', 'ear_r'],
+    ['尾巴', 'tail'],
+    ['尻尾', 'tail'],
+    ['左手', 'arm_l'],
+    ['左臂', 'arm_l'],
+    ['右手', 'arm_r'],
+    ['右臂', 'arm_r'],
+    ['左脚', 'leg_l'],
+    ['左腿', 'leg_l'],
+    ['右脚', 'leg_r'],
+    ['右腿', 'leg_r'],
+    ['front_hair', 'front_hair'],
+    ['back_hair', 'back_hair'],
+    ['eye_l', 'eye_l'],
+    ['pupil_r', 'pupil_r']
+  ]
+  for (const [name, expected] of expectedRoles) {
+    assert.equal(classifyLayerRole(name), expected, `expected "${name}" -> ${expected}`)
+  }
+
+  const layers = [
+    { id: 'body_cjk', name: '身体', image: 'layers/body.png', x: 70, y: 140, width: 110, height: 100 },
+    { id: 'face_cjk', name: '脸部', image: 'layers/face.png', x: 64, y: 40, width: 128, height: 120 },
+    { id: 'blush', name: '腮红', image: 'layers/blush.png', x: 78, y: 95, width: 96, height: 32, blendMode: 'multiply', clippingBaseName: '脸部' },
+    { id: 'eye_l_cjk', name: '左眼', image: 'layers/eye_l.png', x: 85, y: 80, width: 28, height: 22 },
+    { id: 'pupil_l_cjk', name: '左瞳', image: 'layers/pupil_l.png', x: 92, y: 83, width: 14, height: 16, blendMode: 'screen', clippingBaseName: '左眼' },
+    { id: 'hair_front_cjk', name: '前髪', image: 'layers/front_hair.png', x: 56, y: 24, width: 144, height: 70, blendMode: 'add' }
+  ]
+
+  const live2dRig = buildLive2DOpenRig({ layers, canvas: { width: 256, height: 256 } })
+  assert.equal(validateRigDocument(live2dRig).ok, true)
+  const blushPart = live2dRig.parts.find((p) => p.id === 'blush')
+  const pupilPart = live2dRig.parts.find((p) => p.id === 'pupil_l_cjk')
+  const hairPart = live2dRig.parts.find((p) => p.id === 'hair_front_cjk')
+  assert.equal(blushPart.blendMode, 'multiply')
+  assert.deepEqual(blushPart.clippingMask, ['face_cjk'])
+  assert.equal(pupilPart.blendMode, 'screen')
+  assert.deepEqual(pupilPart.clippingMask, ['eye_l_cjk'])
+  assert.equal(hairPart.blendMode, 'add')
+  assert.ok(live2dRig.physics.some((c) => c.partId === 'hair_front_cjk'))
+
+  const spineRig = buildSkeletonSpineRig({ layers, canvas: { width: 256, height: 256 } })
+  assert.equal(validateRigDocument(spineRig).ok, true)
+  assert.equal(spineRig.parts.find((p) => p.id === 'blush').blendMode, 'multiply')
+  assert.deepEqual(spineRig.parts.find((p) => p.id === 'blush').clippingMask, ['face_cjk'])
 })

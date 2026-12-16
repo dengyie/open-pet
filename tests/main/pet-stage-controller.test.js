@@ -684,3 +684,193 @@ test('OpenRigStage loads inline model.rigData without fetchJson, rejects malform
   )
   badStage.dispose()
 })
+
+test('RigEvaluator and OpenRigStage smoothly crossfade expressions, apply exponential lookAt damping, and emit idle micro-saccade', async () => {
+  const { createRigEvaluator } = require('../../apps/desktop/src/stage/rig-evaluator.js')
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'mouth_normal', image: 'layers/mouth_n.png', x: 96, y: 120, width: 64, height: 32 },
+      { id: 'mouth_happy', image: 'layers/mouth_h.png', x: 96, y: 120, width: 64, height: 32 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  rig.parts[1].opacity = 0
+  rig.expressions = {
+    normal: {
+      parameters: { ParamMouthForm: 0, ParamBrowLY: 0 },
+      partOpacity: { mouth_normal: 1, mouth_happy: 0 }
+    },
+    happy: {
+      parameters: { ParamMouthForm: 0.8, ParamBrowLY: 0.6 },
+      partOpacity: { mouth_normal: 0, mouth_happy: 1 }
+    },
+    shy: {
+      parameters: { ParamMouthForm: 0.2, ParamBrowLY: -0.4 },
+      partOpacity: { mouth_normal: 0.2, mouth_happy: 0.8 }
+    }
+  }
+
+  // 1. Direct synchronous RigEvaluator.step({ expression }) without previousExpression stays instant
+  const evaluator = createRigEvaluator(rig)
+  const directHappy = evaluator.step({ expression: 'happy' })
+  assert.equal(directHappy.parameters.ParamMouthForm, 0.8)
+  assert.equal(directHappy.drawList.find((d) => d.id === 'mouth_happy')?.opacity, 1)
+  assert.equal(directHappy.drawList.find((d) => d.id === 'mouth_normal'), undefined)
+
+  // 2. RigEvaluator expression crossfade blends both parameters and partOpacity
+  const midCrossfade = evaluator.step({
+    expression: 'happy',
+    previousExpression: 'normal',
+    expressionBlendAlpha: 0.5
+  })
+  assert.ok(Math.abs(midCrossfade.parameters.ParamMouthForm - 0.4) < 1e-5)
+  assert.ok(Math.abs(midCrossfade.parameters.ParamBrowLY - 0.3) < 1e-5)
+  assert.ok(Math.abs(midCrossfade.drawList.find((d) => d.id === 'mouth_normal').opacity - 0.5) < 1e-5)
+  assert.ok(Math.abs(midCrossfade.drawList.find((d) => d.id === 'mouth_happy').opacity - 0.5) < 1e-5)
+
+  const happyToShy = evaluator.step({
+    expression: 'shy',
+    previousExpression: 'happy',
+    expressionBlendAlpha: 0.5
+  })
+  assert.ok(Math.abs(happyToShy.parameters.ParamMouthForm - 0.5) < 1e-5)
+  assert.ok(Math.abs(happyToShy.parameters.ParamBrowLY - 0.1) < 1e-5)
+  assert.ok(Math.abs(happyToShy.drawList.find((d) => d.id === 'mouth_normal').opacity - 0.1) < 1e-5)
+  assert.ok(Math.abs(happyToShy.drawList.find((d) => d.id === 'mouth_happy').opacity - 0.9) < 1e-5)
+
+  // 3. OpenRigStage expression crossfade + exponential lookAt damping + subtle idle micro-saccade
+  const stage = createOpenRigStage({
+    canvas: createMockCanvas(),
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 64, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig/rig.json', baseUrl: 'file:///rig/' } })
+
+  const t0 = Date.now()
+  const sacc1 = stage.renderNow(t0 + 400)
+  const sacc2 = stage.renderNow(t0 + 1100)
+  assert.ok(Math.abs(sacc1.parameters.ParamEyeBallX) <= 0.05 && Math.abs(sacc1.parameters.ParamEyeBallY) <= 0.05)
+  assert.ok(Math.abs(sacc2.parameters.ParamEyeBallX) <= 0.05)
+  assert.notEqual(sacc1.parameters.ParamEyeBallX, sacc2.parameters.ParamEyeBallX)
+
+  stage.setLookAt(1, -0.5)
+  const earlyLook = stage.renderNow(t0 + 1125)
+  assert.ok(earlyLook.parameters.ParamEyeBallX > 0.25 && earlyLook.parameters.ParamEyeBallX < 0.65, `expected damped lookAtX, got ${earlyLook.parameters.ParamEyeBallX}`)
+  const lateLook = stage.renderNow(t0 + 1245)
+  assert.ok(lateLook.parameters.ParamEyeBallX > 0.85 && lateLook.parameters.ParamEyeBallX <= 1)
+  const settledLook = stage.renderNow(t0 + 1600)
+  assert.equal(settledLook.parameters.ParamEyeBallX, 1)
+  assert.equal(settledLook.parameters.ParamEyeBallY, -0.5)
+
+  const tExpr = Date.now()
+  stage.setExpression('happy', { fadeMs: 300 })
+  const midExpr = stage.renderNow(tExpr + 150)
+  assert.ok(midExpr.parameters.ParamMouthForm > 0.25 && midExpr.parameters.ParamMouthForm < 0.55, `expected mid expression fade ~0.4, got ${midExpr.parameters.ParamMouthForm}`)
+  const doneExpr = stage.renderNow(tExpr + 350)
+  assert.equal(doneExpr.parameters.ParamMouthForm, 0.8)
+  stage.dispose()
+})
+
+test('renderer.js resets lookAt on pointerleave and applies landing physics impulse after drag pointerup', async () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const vm = require('node:vm')
+
+  const rendererSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'apps', 'desktop', 'renderer.js'), 'utf8')
+  const stageCalls = { lookAts: [], physicsImpulses: [], dragEnded: 0 }
+  const elements = {}
+  const style = () => ({ setProperty() {} })
+  for (const id of ['pet', 'cat', 'pet-stage-canvas', 'bubble', 'custom-cursor-overlay']) {
+    elements[id] = {
+      style: style(),
+      classList: { add() {}, remove() {}, contains() { return false } },
+      listeners: {},
+      addEventListener(name, cb) { (this.listeners[name] ||= []).push(cb) },
+      setPointerCapture() {},
+      releasePointerCapture() {},
+      hasPointerCapture() { return false }
+    }
+  }
+
+  const context = {
+    console,
+    document: {
+      documentElement: { style: style() },
+      body: { style: style() },
+      hasFocus: () => true,
+      getElementById: (id) => elements[id] || null
+    },
+    window: {
+      Image: class { set src(_v) {} },
+      innerWidth: 256,
+      innerHeight: 256,
+      clearTimeout() {},
+      setTimeout: () => 1,
+      setInterval() { return 1 },
+      addEventListener() {},
+      OpenPetPetStage: {
+        createPetStageController: () => ({
+          isSpriteMode: () => false,
+          getMode: () => 'live2d-open',
+          configure: async () => ({ mode: 'live2d-open' }),
+          setScale() {},
+          setAction: () => true,
+          setExpression() {},
+          setLookAt: (nx, ny) => stageCalls.lookAts.push([nx, ny]),
+          setLipSync() {},
+          setPhysicsImpulse: (vx, vy) => stageCalls.physicsImpulses.push([vx, vy]),
+          hitTest: () => ({ hit: true, areaId: 'Head', partId: 'head' }),
+          dispose() {}
+        })
+      },
+      petAPI: {
+        getAnimations: async () => ({
+          renderMode: 'live2d-open',
+          defaultAction: 'idle',
+          clickAction: 'waving',
+          actions: [{ id: 'idle', label: 'Idle', loop: true }],
+          model: { entryUrl: 'file:///rig.json', canvasWidth: 256, canvasHeight: 256 }
+        }),
+        getBounds: async () => ({ x: 100, y: 100, width: 256, height: 256 }),
+        getMovementState: async () => ({}),
+        setPosition() {},
+        dragEnded: () => { stageCalls.dragEnded += 1 },
+        setViewport() {},
+        setMousePassthrough() {},
+        recordAppLog() {},
+        onSettingsChanged() {},
+        onPetSay() {},
+        onPetAction() {},
+        onAnimationsChanged() {},
+        onPetMenuCommand() {}
+      }
+    }
+  }
+  context.window.document = context.document
+  context.globalThis = context
+  vm.runInNewContext(rendererSrc, context, { filename: 'renderer.js' })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  // Pointer move near right edge steers gaze, pointerleave resets lookAt to center (0, 0)
+  elements.pet.listeners.pointermove[0]({ clientX: 256, clientY: 128, screenX: 356, screenY: 228 })
+  assert.ok(stageCalls.lookAts.at(-1)[0] > 0.9)
+  elements.pet.listeners.pointerleave[0]({ clientX: 260, clientY: 128, screenX: 360, screenY: 228 })
+  assert.deepEqual(stageCalls.lookAts.at(-1), [0, 0])
+
+  // Dragging and releasing injects landing physics bounce (0, 18)
+  await elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 7, clientX: 120, clientY: 120, screenX: 220, screenY: 220 })
+  await new Promise((resolve) => setImmediate(resolve))
+  elements.pet.listeners.pointermove[1]({ pointerId: 7, clientX: 145, clientY: 135, screenX: 245, screenY: 235 })
+  elements.pet.listeners.pointerup[0]({ pointerId: 7, clientX: 145, clientY: 135, screenX: 245, screenY: 235 })
+  assert.equal(stageCalls.dragEnded, 1)
+  assert.deepEqual(stageCalls.physicsImpulses.at(-1), [0, 18])
+
+  // Simple click without movement does NOT inject landing bounce
+  const impulseCountAfterDrag = stageCalls.physicsImpulses.length
+  await elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 8, clientX: 120, clientY: 120, screenX: 220, screenY: 220 })
+  await new Promise((resolve) => setImmediate(resolve))
+  elements.pet.listeners.pointerup[0]({ pointerId: 8, clientX: 120, clientY: 120, screenX: 220, screenY: 220 })
+  assert.equal(stageCalls.physicsImpulses.length, impulseCountAfterDrag)
+})

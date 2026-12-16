@@ -327,6 +327,8 @@
       previousTimeMs = 0,
       crossfadeAlpha = 1,
       expression = '',
+      previousExpression = '',
+      expressionBlendAlpha = 1,
       lookAtX = 0,
       lookAtY = 0,
       lipSync = 0,
@@ -396,9 +398,30 @@
         }
       }
 
-      // Expression layer overrides
+      // Expression layer overrides (with optional smooth crossfade)
       const exprDef = expression ? rig.expressions?.[expression] : null
-      if (exprDef?.parameters) {
+      const exprAlpha = expressionBlendAlpha == null || !Number.isFinite(Number(expressionBlendAlpha))
+        ? 1
+        : clamp(Number(expressionBlendAlpha), 0, 1)
+      const isExprCrossfade = Boolean(previousExpression) && previousExpression !== expression && exprAlpha < 1
+      const prevExprDef = isExprCrossfade ? rig.expressions?.[previousExpression] : null
+
+      if (isExprCrossfade) {
+        const exprParamIds = new Set([
+          ...Object.keys(prevExprDef?.parameters || {}),
+          ...Object.keys(exprDef?.parameters || {})
+        ])
+        for (const paramId of exprParamIds) {
+          const baseVal = Number(params[paramId] ?? 0)
+          const prevVal = prevExprDef?.parameters && Object.hasOwn(prevExprDef.parameters, paramId)
+            ? Number(prevExprDef.parameters[paramId])
+            : baseVal
+          const nextVal = exprDef?.parameters && Object.hasOwn(exprDef.parameters, paramId)
+            ? Number(exprDef.parameters[paramId])
+            : baseVal
+          params[paramId] = lerp(prevVal, nextVal, exprAlpha)
+        }
+      } else if (exprDef?.parameters) {
         for (const [paramId, val] of Object.entries(exprDef.parameters)) {
           params[paramId] = Number(val)
         }
@@ -559,7 +582,16 @@
       const drawList = []
 
       for (const { part, mesh } of partMeshes) {
-        const opacity = exprDef?.partOpacity?.[part.id] ?? part.opacity
+        let opacity = exprDef?.partOpacity?.[part.id] ?? part.opacity
+        if (isExprCrossfade) {
+          const prevOpacity = prevExprDef?.partOpacity && Object.hasOwn(prevExprDef.partOpacity, part.id)
+            ? Number(prevExprDef.partOpacity[part.id])
+            : part.opacity
+          const nextOpacity = exprDef?.partOpacity && Object.hasOwn(exprDef.partOpacity, part.id)
+            ? Number(exprDef.partOpacity[part.id])
+            : part.opacity
+          opacity = clamp(lerp(prevOpacity, nextOpacity, exprAlpha), 0, 1)
+        }
         if (!part.visible || opacity <= 0) continue
 
         let dOffX = 0
