@@ -28,6 +28,34 @@ const findFirstMatchingFile = (rootPath, matcher, maxDepth = 1) => {
   return null
 }
 
+const sanitizeSafeRelPath = (rawPath) => {
+  if (typeof rawPath !== 'string') return ''
+  const normalized = rawPath.replace(/\\/g, '/').trim().replace(/^\.\//, '')
+  if (
+    !normalized ||
+    normalized.startsWith('/') ||
+    /^[a-zA-Z]:\//.test(normalized) ||
+    normalized.includes('\0') ||
+    normalized.split('/').includes('..')
+  ) {
+    return ''
+  }
+  return normalized
+}
+
+const inferCubismActionKind = (group, id) => {
+  const probe = `${group} ${id}`
+  if (/idle|stand|breath/i.test(probe)) return 'idle'
+  if (/tap|click|flick|touch|poke|eat/i.test(probe)) return 'click'
+  if (/wave|hello|greet/i.test(probe)) return 'greeting'
+  if (/think/i.test(probe)) return 'thinking'
+  if (/work|run/i.test(probe)) return 'working'
+  if (/wait/i.test(probe)) return 'waiting'
+  if (/success|done|ok/i.test(probe)) return 'success'
+  if (/fail|error|broken/i.test(probe)) return 'failure'
+  return 'custom'
+}
+
 const detectLive2DCubismDirectory = (rootPath) => {
   const hit = findFirstMatchingFile(rootPath, (name) => /\.model3\.json$/i.test(name), 1)
   if (!hit) return null
@@ -35,29 +63,108 @@ const detectLive2DCubismDirectory = (rootPath) => {
   const sourceRoot = hit.parentDir
   const relModelJson = path.relative(sourceRoot, hit.fullPath).replace(/\\/g, '/')
   const raw = JSON.parse(fs.readFileSync(hit.fullPath, 'utf-8'))
-  const fileRefs = raw.FileReferences || {}
+  const fileRefs = raw.FileReferences && typeof raw.FileReferences === 'object' ? raw.FileReferences : {}
   const baseName = path.basename(hit.fullPath).replace(/\.model3\.json$/i, '')
-  const textures = Array.isArray(fileRefs.Textures) ? fileRefs.Textures.filter((t) => typeof t === 'string') : []
-  const motions = fileRefs.Motions && typeof fileRefs.Motions === 'object' ? fileRefs.Motions : {}
-  const motionGroups = Object.keys(motions)
-  const actions = [
-    {
+  const textures = Array.isArray(fileRefs.Textures)
+    ? fileRefs.Textures.map(sanitizeSafeRelPath).filter(Boolean)
+    : []
+
+  const expressionMap = {}
+  if (Array.isArray(fileRefs.Expressions)) {
+    for (const item of fileRefs.Expressions) {
+      const relFile = sanitizeSafeRelPath(item?.File)
+      if (!relFile) continue
+      const exprName = typeof item?.Name === 'string' && item.Name.trim()
+        ? item.Name.trim()
+        : path.posix.basename(relFile).replace(/\.(exp3\.json|json)$/i, '')
+      if (exprName) expressionMap[exprName] = relFile
+    }
+  }
+
+  const motions = fileRefs.Motions && typeof fileRefs.Motions === 'object' && !Array.isArray(fileRefs.Motions)
+    ? fileRefs.Motions
+    : {}
+  const motionMap = {}
+  const rawGroups = Object.keys(motions)
+  for (const group of rawGroups) {
+    const entries = motions[group]
+    if (!Array.isArray(entries)) continue
+    const files = entries
+      .map((entry) => sanitizeSafeRelPath(typeof entry === 'string' ? entry : entry?.File))
+      .filter(Boolean)
+    if (files.length > 0) motionMap[group] = files
+  }
+
+  const hitAreaMap = {}
+  const rawHitAreas = Array.isArray(raw.HitAreas)
+    ? raw.HitAreas
+    : (Array.isArray(fileRefs.HitAreas) ? fileRefs.HitAreas : [])
+  for (const area of rawHitAreas) {
+    const areaId = typeof (area?.Id ?? area?.id) === 'string' ? (area.Id ?? area.id).trim() : ''
+    const areaName = typeof (area?.Name ?? area?.name) === 'string' ? (area.Name ?? area.name).trim() : ''
+    const key = areaName || areaId
+    const value = areaId || areaName
+    if (key && value) hitAreaMap[key] = value
+  }
+
+  let selectedGroups = rawGroups
+  if (selectedGroups.length > 24) {
+    const idleGroup = selectedGroups.find((g) => /^idle$/i.test(g)) || selectedGroups.find((g) => /idle/i.test(g))
+    const clickGroup = selectedGroups.find((g) => /tap|click|flick/i.test(g))
+    const priority = [...new Set([idleGroup, clickGroup].filter(Boolean))]
+    const rest = selectedGroups.filter((g) => !priority.includes(g))
+    selectedGroups = [...priority, ...rest].slice(0, 24)
+  }
+
+  const usedActionIds = new Set()
+  const actions = selectedGroups.map((group, idx) => {
+    const baseId = slugifyPackId(group, `motion-${idx + 1}`)
+    let actionId = baseId
+    let suffix = 2
+    while (usedActionIds.has(actionId)) {
+      actionId = `${baseId}-${suffix}`
+      suffix += 1
+    }
+    usedActionIds.add(actionId)
+    const entries = Array.isArray(motions[group]) ? motions[group] : []
+    const firstEntry = entries[0]
+    const loop = typeof firstEntry?.Loop === 'boolean'
+      ? firstEntry.Loop
+      : /idle|loop|stand|walk|run|breath/i.test(group)
+    return {
+      id: actionId,
+      label: group,
+      kind: inferCubismActionKind(group, actionId),
+      loop,
+      motionGroup: group,
+      motionIndex: 0
+    }
+  })
+
+  if (actions.length === 0) {
+    actions.push({
       id: 'idle',
       label: 'Idle',
       kind: 'idle',
-      loop: true,
-      ...(motionGroups.includes('Idle') ? { motionGroup: 'Idle', motionIndex: 0 } : motionGroups[0] ? { motionGroup: motionGroups[0], motionIndex: 0 } : {})
-    },
-    {
-      id: 'click',
-      label: 'React',
-      kind: 'click',
-      loop: false,
-      ...(motionGroups.find((g) => /tap|click|flick/i.test(g))
-        ? { motionGroup: motionGroups.find((g) => /tap|click|flick/i.test(g)), motionIndex: 0 }
-        : {})
-    }
-  ]
+      loop: true
+    })
+  }
+
+  const defaultAction = (
+    actions.find((a) => a.id === 'idle') ||
+    actions.find((a) => a.kind === 'idle') ||
+    actions[0]
+  ).id
+  const clickAction = (
+    actions.find((a) => a.kind === 'click' || /tap|click|flick/i.test(a.motionGroup || a.id)) ||
+    actions.find((a) => a.id !== defaultAction) ||
+    actions[0]
+  ).id
+
+  const parsedVersion = Math.round(Number(raw.Version || 4))
+  const cubismVersion = Number.isInteger(parsedVersion)
+    ? Math.min(5, Math.max(2, parsedVersion))
+    : 4
 
   const id = slugifyPackId(baseName || path.basename(sourceRoot), 'live2d-cubism-pet')
   return {
@@ -74,13 +181,16 @@ const detectLive2DCubismDirectory = (rootPath) => {
       },
       model: {
         modelJson: relModelJson,
-        cubismVersion: Number(raw.Version || 4),
+        cubismVersion,
         canvasWidth: 512,
         canvasHeight: 512,
-        ...(textures[0] ? { preview: textures[0].replace(/\\/g, '/') } : {})
+        ...(textures[0] ? { preview: textures[0] } : {}),
+        ...(Object.keys(expressionMap).length > 0 ? { expressionMap } : {}),
+        ...(Object.keys(motionMap).length > 0 ? { motionMap } : {}),
+        ...(Object.keys(hitAreaMap).length > 0 ? { hitAreaMap } : {})
       },
-      defaultAction: 'idle',
-      clickAction: 'click',
+      defaultAction,
+      clickAction,
       actions
     }
   }

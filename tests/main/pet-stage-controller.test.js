@@ -874,3 +874,371 @@ test('renderer.js resets lookAt on pointerleave and applies landing physics impu
   elements.pet.listeners.pointerup[0]({ pointerId: 8, clientX: 120, clientY: 120, screenX: 220, screenY: 220 })
   assert.equal(stageCalls.physicsImpulses.length, impulseCountAfterDrag)
 })
+
+test('PetStageController forwards inspector overrides, runtime options, inspector state, and motionIndex safely across sprite and rig modes', async () => {
+  const calls = {
+    actions: [],
+    setOverrides: [],
+    clearOverrides: [],
+    clearAllCount: 0,
+    runtimeOptions: []
+  }
+  const inspectorSnapshot = {
+    renderMode: 'live2d-cubism',
+    parameters: [{ id: 'ParamAngleX', value: 12 }],
+    overrides: { ParamAngleX: 12 }
+  }
+
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      getState: () => ({ loaded: true }),
+      dispose: () => {}
+    }),
+    cubismStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setAction: (id, opts) => { calls.actions.push({ id, opts }); return true },
+      setParameterOverride: (...args) => { calls.setOverrides.push(args); return true },
+      clearParameterOverride: (...args) => { calls.clearOverrides.push(args); return true },
+      clearParameterOverrides: () => { calls.clearAllCount += 1 },
+      setRuntimeOptions: (...args) => { calls.runtimeOptions.push(args); return true },
+      getInspectorState: () => inspectorSnapshot,
+      getState: () => ({ loaded: true }),
+      dispose: () => {}
+    })
+  })
+
+  // Guarded in default sprite-atlas mode
+  assert.equal(controller.setParameterOverride('ParamAngleX', 15), false)
+  assert.equal(controller.clearParameterOverride('ParamAngleX'), false)
+  assert.equal(controller.clearParameterOverrides(), false)
+  assert.equal(controller.setRuntimeOptions({ eyeBlink: false }), false)
+  assert.equal(controller.getInspectorState(), null)
+
+  // Guarded when adapter omits optional inspector methods
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    model: { entryUrl: 'file:///open/rig.json', baseUrl: 'file:///open/', canvasWidth: 256, canvasHeight: 256 }
+  }, 0.5)
+  assert.equal(controller.setParameterOverride('ParamAngleX', 10), false)
+  assert.equal(controller.clearParameterOverride('ParamAngleX'), false)
+  assert.equal(controller.clearParameterOverrides(), false)
+  assert.equal(controller.setRuntimeOptions({ eyeBlink: true }), false)
+  assert.equal(controller.getInspectorState(), null)
+
+  // Full forwarding in rig/cubism mode, including motionIndex pass-through
+  await controller.configure({
+    renderMode: 'live2d-cubism',
+    defaultAction: 'idle',
+    model: { modelJsonUrl: 'file:///l2d/Hiyori.model3.json', canvasWidth: 256, canvasHeight: 256 }
+  }, 0.5)
+  assert.equal(controller.setAction('TapBody', { expression: 'happy', motionIndex: 2 }), true)
+  assert.deepEqual(calls.actions.at(-1), { id: 'TapBody', opts: { expression: 'happy', motionIndex: 2 } })
+
+  assert.equal(controller.setParameterOverride('ParamAngleX', 12), true)
+  assert.deepEqual(calls.setOverrides, [['ParamAngleX', 12]])
+  assert.equal(controller.clearParameterOverride('ParamAngleX'), true)
+  assert.deepEqual(calls.clearOverrides, [['ParamAngleX']])
+  assert.equal(controller.clearParameterOverrides(), true)
+  assert.equal(calls.clearAllCount, 1)
+  assert.equal(controller.setRuntimeOptions({ physicsEnabled: false }), true)
+  assert.deepEqual(calls.runtimeOptions, [[{ physicsEnabled: false }]])
+  assert.deepEqual(controller.getInspectorState(), inspectorSnapshot)
+
+  // Re-guarded after returning to sprite-atlas
+  await controller.configure({ renderMode: 'sprite-atlas', defaultAction: 'idle', actions: [] }, 0.5)
+  assert.equal(controller.setParameterOverride('ParamAngleX', 5), false)
+  assert.equal(controller.getInspectorState(), null)
+  controller.dispose()
+})
+
+test('renderer.js dispatches Cubism motionGroup/motionIndex and handles expression menu commands while clearing auto-reset timer', async () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const vm = require('node:vm')
+
+  const rendererSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'apps', 'desktop', 'renderer.js'), 'utf8')
+  const stageCalls = { actions: [], expressions: [] }
+  const clearedTimerIds = []
+  const timers = []
+  const apiCallbacks = {}
+  const elements = {}
+  const style = () => ({ setProperty() {} })
+  for (const id of ['pet', 'cat', 'pet-stage-canvas', 'bubble', 'custom-cursor-overlay']) {
+    elements[id] = {
+      style: style(),
+      classList: { add() {}, remove() {}, contains() { return false } },
+      addEventListener() {},
+      setPointerCapture() {}
+    }
+  }
+
+  let spriteMode = false
+  const context = {
+    console,
+    document: {
+      documentElement: { style: style() },
+      body: { style: style() },
+      hasFocus: () => true,
+      getElementById: (id) => elements[id] || null
+    },
+    window: {
+      Image: class { set src(_v) {} },
+      innerWidth: 256,
+      innerHeight: 256,
+      clearTimeout: (id) => { if (id) clearedTimerIds.push(id) },
+      setTimeout: (cb, delay) => {
+        const id = timers.length + 1
+        timers.push({ id, cb, delay })
+        return id
+      },
+      setInterval: () => 1,
+      addEventListener() {},
+      OpenPetPetStage: {
+        createPetStageController: () => ({
+          isSpriteMode: () => spriteMode,
+          getMode: () => (spriteMode ? 'sprite-atlas' : 'live2d-cubism'),
+          configure: async () => ({ mode: 'live2d-cubism' }),
+          setScale() {},
+          setAction: (id, opts) => { stageCalls.actions.push({ id, opts }); return true },
+          setExpression: (expr) => { stageCalls.expressions.push(expr) },
+          setLookAt() {},
+          setLipSync() {},
+          setPhysicsImpulse() {},
+          hitTest: () => ({ hit: true, areaId: 'Head', partId: 'head' }),
+          dispose() {}
+        })
+      },
+      petAPI: {
+        getAnimations: async () => ({
+          renderMode: 'live2d-cubism',
+          defaultAction: 'idle',
+          clickAction: 'tap_body',
+          actions: [
+            { id: 'idle', label: 'Idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'tap_body', label: 'Tap', loop: false, motionGroup: 'TapBody', motionIndex: 1, expression: 'happy' }
+          ],
+          model: {
+            modelJsonUrl: 'file:///hiyori/Hiyori.model3.json',
+            expressions: ['happy', 'shy'],
+            canvasWidth: 256,
+            canvasHeight: 256
+          }
+        }),
+        getBounds: async () => ({ x: 0, y: 0, width: 256, height: 256 }),
+        getMovementState: async () => ({}),
+        setViewport() {},
+        setMousePassthrough() {},
+        recordAppLog() {},
+        onSettingsChanged() {},
+        onPetSay() {},
+        onPetAction: (cb) => { apiCallbacks.action = cb },
+        onAnimationsChanged() {},
+        onPetMenuCommand: (cb) => { apiCallbacks.menuCommand = cb }
+      }
+    }
+  }
+  context.window.document = context.document
+  context.globalThis = context
+  vm.runInNewContext(rendererSrc, context, { filename: 'renderer.js' })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(vm.runInNewContext('state.renderMode', context), 'live2d-cubism')
+  assert.deepEqual(JSON.parse(vm.runInNewContext('JSON.stringify(state.expressions)', context)), ['happy', 'shy'])
+
+  // Trigger Cubism action with motionGroup + motionIndex + expression
+  apiCallbacks.action({ actionId: 'tap_body' })
+  assert.deepEqual(JSON.parse(JSON.stringify(stageCalls.actions.at(-1))), {
+    id: 'TapBody',
+    opts: { expression: 'happy', motionIndex: 1 }
+  })
+
+  // Start temporary expression auto-reset timer, then override via context menu expression command
+  vm.runInNewContext('scheduleTemporaryExpression("happy", 1800)', context)
+  const pendingTimerId = vm.runInNewContext('state.expressionResetTimer', context)
+  assert.ok(pendingTimerId > 0)
+
+  apiCallbacks.menuCommand({ command: 'expression', expression: 'shy' })
+  assert.ok(clearedTimerIds.includes(pendingTimerId))
+  assert.equal(vm.runInNewContext('state.expressionResetTimer', context), 0)
+  assert.equal(stageCalls.expressions.at(-1), 'shy')
+
+  // Guarded when in sprite mode
+  const exprCountBeforeSprite = stageCalls.expressions.length
+  spriteMode = true
+  apiCallbacks.menuCommand({ command: 'expression', expression: 'happy' })
+  assert.equal(stageCalls.expressions.length, exprCountBeforeSprite)
+})
+
+test('buildRigSummary and ActionService expose enriched inspector metadata across Live2D/Spine formats and handle missing fields gracefully', async () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const { pathToFileURL } = require('node:url')
+  const { buildRigSummary } = require('../../apps/desktop/src/services/pet-pack/pack-validation')
+  const { createActionService } = require('../../apps/desktop/src/services/action-service')
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-rig-meta-'))
+  try {
+    // 1. live2d-open with >32 expressions, parameters, hitAreas, physics
+    const openDir = path.join(root, 'open-rich')
+    fs.mkdirSync(path.join(openDir, 'parts'), { recursive: true })
+    fs.writeFileSync(path.join(openDir, 'parts', 'body.png'), 'png')
+    const manyExpressions = Object.fromEntries(
+      Array.from({ length: 40 }, (_, idx) => [`expr_${idx}`, { parameters: { ParamMouthForm: 0.5 } }])
+    )
+    fs.writeFileSync(path.join(openDir, 'rig.json'), JSON.stringify({
+      schemaVersion: 1,
+      format: 'openpet-rig-v1',
+      rigType: 'live2d-open',
+      canvas: { width: 256, height: 256 },
+      parameters: [{ id: 'ParamAngleX', min: -30, default: 0, max: 30 }, { id: 'ParamMouthForm', min: -1, default: 0, max: 1 }],
+      bones: [{ id: 'root', parentId: null, x: 128, y: 128 }],
+      ikConstraints: [],
+      parts: [{ id: 'body', image: 'parts/body.png', x: 64, y: 64, width: 128, height: 128 }],
+      physics: [{ id: 'hair', boneId: 'root', inputParams: [], stiffness: 20, damping: 0.4, maxAngleDeg: 20, gravity: 1 }],
+      expressions: manyExpressions,
+      animations: { idle: { durationMs: 1000, loop: true } },
+      hitAreas: [{ id: 'head', x: 0, y: 0, width: 128, height: 128 }]
+    }))
+    const openPack = {
+      rootPath: openDir,
+      manifest: {
+        schemaVersion: 2,
+        renderMode: 'live2d-open',
+        id: 'open-rich',
+        model: { format: 'openpet-rig-v1', entry: 'rig.json' },
+        defaultAction: 'idle',
+        clickAction: 'idle',
+        actions: [{ id: 'idle', clipId: 'idle', loop: true }]
+      }
+    }
+    const openSummary = buildRigSummary(openPack)
+    assert.equal(openSummary.expressionCount, 40)
+    assert.equal(openSummary.expressions.length, 32)
+    assert.equal(openSummary.expressions[0], 'expr_0')
+    assert.equal(openSummary.parameterCount, 2)
+    assert.equal(openSummary.hitAreaCount, 1)
+    assert.equal(openSummary.hasPhysics, true)
+
+    const openActionConfig = createActionService({ projectRoot: openDir, loadPetPack: () => openPack }).getConfig()
+    assert.equal(openActionConfig.model.expressions.length, 32)
+    assert.equal(openActionConfig.model.expressions[0], 'expr_0')
+
+    // 2. skeleton-spine (openpet-rig-v1) reads expressions cleanly & handles missing rig gracefully
+    const spineOpenPack = {
+      rootPath: openDir,
+      manifest: {
+        schemaVersion: 2,
+        renderMode: 'skeleton-spine',
+        id: 'spine-open',
+        model: { format: 'openpet-rig-v1', entry: 'rig.json' },
+        defaultAction: 'idle',
+        clickAction: 'idle',
+        actions: [{ id: 'idle', clipId: 'idle', loop: true }]
+      }
+    }
+    const spineOpenConfig = createActionService({ projectRoot: openDir, loadPetPack: () => spineOpenPack }).getConfig()
+    assert.equal(spineOpenConfig.model.expressions.length, 32)
+    const missingRigPack = {
+      rootPath: openDir,
+      manifest: {
+        schemaVersion: 2,
+        renderMode: 'live2d-open',
+        id: 'missing-rig',
+        model: { entry: 'missing.json' },
+        defaultAction: 'idle',
+        clickAction: 'idle',
+        actions: [{ id: 'idle' }]
+      }
+    }
+    assert.equal(createActionService({ projectRoot: openDir, loadPetPack: () => missingRigPack }).getConfig().model.expressions, undefined)
+
+    // 3. skeleton-spine (spine-json) populates open rig summary fields
+    const spineDir = path.join(root, 'spine-pack')
+    fs.mkdirSync(spineDir, { recursive: true })
+    fs.writeFileSync(path.join(spineDir, 'hero.png'), 'png')
+    fs.writeFileSync(path.join(spineDir, 'hero.atlas'), '\nhero.png\nsize: 64, 64\nbody\n  bounds: 0, 0, 64, 64\n')
+    fs.writeFileSync(path.join(spineDir, 'hero.json'), JSON.stringify({
+      skeleton: { spine: '4.2.0', width: 128, height: 128 },
+      bones: [{ name: 'root' }],
+      slots: [{ name: 'body', bone: 'root', attachment: 'body' }],
+      skins: [{ name: 'default', attachments: { body: { body: { width: 64, height: 64 } } } }],
+      animations: { idle: {} }
+    }))
+    const spineSummary = buildRigSummary({
+      rootPath: spineDir,
+      manifest: {
+        schemaVersion: 2,
+        renderMode: 'skeleton-spine',
+        model: { format: 'spine-json', entry: 'hero.json', atlas: 'hero.atlas' },
+        actions: [{ id: 'idle' }]
+      }
+    })
+    assert.equal(spineSummary.parameterCount, 3)
+    assert.equal(spineSummary.hitAreaCount, 1)
+    assert.equal(spineSummary.expressionCount, 1)
+    assert.deepEqual(spineSummary.expressions, ['normal'])
+
+    // 4. live2d-cubism reads Expressions, Motions, Physics, Pose, DisplayInfo, HitAreas, Version
+    const cubismDir = path.join(root, 'cubism-rich')
+    fs.mkdirSync(path.join(cubismDir, 'model'), { recursive: true })
+    fs.writeFileSync(path.join(cubismDir, 'model', 'hero.moc3'), 'moc3')
+    fs.writeFileSync(path.join(cubismDir, 'model', 'hero.cdi3.json'), JSON.stringify({
+      Version: 3,
+      Parameters: [{ Id: 'ParamAngleX', Name: 'Angle X' }, { Id: 'ParamEyeLOpen', Name: 'Eye L' }, { Id: 'ParamMouthOpenY', Name: 'Mouth' }]
+    }))
+    fs.writeFileSync(path.join(cubismDir, 'model', 'hero.model3.json'), JSON.stringify({
+      Version: 4,
+      FileReferences: {
+        Moc: 'hero.moc3',
+        Textures: ['tex0.png'],
+        Physics: 'hero.physics3.json',
+        Pose: 'hero.pose3.json',
+        DisplayInfo: 'hero.cdi3.json',
+        Expressions: [
+          { Name: 'Smile', File: 'exp/Smile.exp3.json' },
+          { Name: 'Blush', File: 'exp/Blush.exp3.json' }
+        ],
+        Motions: {
+          Idle: [{ File: 'motions/idle.motion3.json' }],
+          TapBody: [{ File: 'motions/tap0.motion3.json' }, { File: 'motions/tap1.motion3.json' }]
+        }
+      },
+      HitAreas: [{ Id: 'HitAreaHead', Name: 'Head' }, { Id: 'HitAreaBody', Name: 'Body' }]
+    }))
+    const cubismPack = {
+      rootPath: cubismDir,
+      manifest: {
+        schemaVersion: 2,
+        renderMode: 'live2d-cubism',
+        id: 'cubism-rich',
+        defaultAction: 'idle',
+        clickAction: 'tap',
+        model: { modelJson: 'model/hero.model3.json' },
+        actions: [{ id: 'idle', motionGroup: 'Idle', motionIndex: 0 }]
+      }
+    }
+    const cubismSummary = buildRigSummary(cubismPack, { coreAvailable: true })
+    assert.equal(cubismSummary.cubismVersion, 4)
+    assert.equal(cubismSummary.expressionCount, 2)
+    assert.deepEqual(cubismSummary.expressions, ['Smile', 'Blush'])
+    assert.deepEqual(cubismSummary.motionGroups, ['Idle', 'TapBody'])
+    assert.equal(cubismSummary.parameterCount, 3)
+    assert.equal(cubismSummary.hitAreaCount, 2)
+    assert.equal(cubismSummary.hasPhysics, true)
+    assert.equal(cubismSummary.hasPose, true)
+    assert.equal(cubismSummary.hasDisplayInfo, true)
+
+    const cubismActionConfig = createActionService({ projectRoot: cubismDir, loadPetPack: () => cubismPack }).getConfig()
+    assert.equal(cubismActionConfig.model.displayInfoUrl, pathToFileURL(path.join(cubismDir, 'model', 'hero.cdi3.json')).href)
+    assert.deepEqual(cubismActionConfig.model.expressions, ['Smile', 'Blush'])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

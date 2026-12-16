@@ -59,6 +59,8 @@ const state = {
   action: '',            // 当前播放的动作 id
   defaultAction: '',     // 待机动作 id（循环播放）
   clickAction: '',       // 点击触发的一次性动作 id
+  renderMode: 'sprite-atlas',
+  expressions: [],
   animations: {},        // 动作查找表 { id → { sprite, frameCount, frameMs, … } }
   currentAnimation: null,
   spriteRequest: 0,
@@ -669,8 +671,9 @@ const setAction = (action, options = {}) => {
     state.currentAnimation = targetAction
     state.spritePending = false
     window.clearTimeout(state.frameTimer)
-    petStage.setAction(targetAction.clipId || targetAction.id, {
-      expression: options.expression || targetAction.expression
+    petStage.setAction(targetAction.motionGroup || targetAction.clipId || targetAction.id, {
+      expression: options.expression || targetAction.expression,
+      motionIndex: targetAction.motionIndex
     })
     if (!options.preserveMotion) {
       if (options.scheduleFrame === false || state.walking) actionMotion?.stop().catch(() => {})
@@ -1006,11 +1009,15 @@ const onPointerUp = (event) => {
 // ═══════════════════════════════════════════
 
 const applyAnimationsConfig = (config = {}) => {
-  const { actions = [], defaultAction, clickAction, renderMode = 'sprite-atlas' } = config
+  const { actions = [], defaultAction, clickAction, renderMode = 'sprite-atlas', model = null } = config
   state.spriteRequest += 1
   const spriteRevision = state.spriteRequest
   state.spritePending = false
   state.loadedSprites.clear()
+  window.clearTimeout(state.expressionResetTimer)
+  state.expressionResetTimer = 0
+  state.renderMode = renderMode
+  state.expressions = Array.isArray(model?.expressions) ? model.expressions.slice() : []
   state.defaultAction = defaultAction
   state.clickAction = clickAction
   state.animations = Object.fromEntries(actions.map((a) => [
@@ -1047,12 +1054,19 @@ const showContextMenu = (event) => {
 
 const runMenuCommand = (payload) => {
   logPetEvent('pet.menu.action.selected', {
-    selectedAction: payload?.command === 'action' ? payload.actionId : payload?.command
+    selectedAction: payload?.command === 'action' ? payload.actionId : payload?.command,
+    ...(payload?.command === 'expression' && payload.expression ? { expression: payload.expression } : {})
   }, { level: 'info', actor: 'user', message: 'Pet menu action selected' })
   if (payload?.command === 'walk') toggleWalk()
   else if (payload?.command === 'action' && payload.actionId) {
     stopWalk()
     setAction(payload.actionId)
+  } else if (payload?.command === 'expression' && payload.expression) {
+    window.clearTimeout(state.expressionResetTimer)
+    state.expressionResetTimer = 0
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setExpression?.(payload.expression)
+    }
   }
 }
 

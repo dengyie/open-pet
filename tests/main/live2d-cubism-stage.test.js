@@ -93,8 +93,14 @@ const createWebGl2MockCanvas = () => {
     clearColor: () => {},
     clearStencil: () => {},
     clear: (mask) => glCalls.push(['clear', mask]),
-    enable: (cap) => glCalls.push(['enable', cap]),
-    disable: (cap) => glCalls.push(['disable', cap]),
+    enable: (cap) => {
+      if (cap === 0x0b44) cullFaceEnabled = true
+      glCalls.push(['enable', cap])
+    },
+    disable: (cap) => {
+      if (cap === 0x0b44) cullFaceEnabled = false
+      glCalls.push(['disable', cap])
+    },
     colorMask: (...a) => glCalls.push(['colorMask', ...a]),
     stencilFunc: (...a) => glCalls.push(['stencilFunc', ...a]),
     stencilOp: (...a) => glCalls.push(['stencilOp', ...a]),
@@ -592,8 +598,15 @@ test('Live2DCubismStage parses .model3.json EyeBlink/LipSync Groups and drives .
 
   // EyeBlink & LipSync custom Groups drive all listed parameters
   const baseTs = Date.now()
-  const offsetToBlink = ((4075 - (baseTs % 4200)) + 4200) % 4200
-  const blinkCloseTs = baseTs + offsetToBlink
+  const pIdx = (id) => paramIds.indexOf(id)
+  let blinkCloseTs = baseTs
+  for (let ts = baseTs; ts <= baseTs + 5500; ts += 20) {
+    stage.renderNow(ts)
+    if (lastModel.parameters.values[pIdx('ParamEyeLOpen')] < 0.25) {
+      blinkCloseTs = ts
+      break
+    }
+  }
   stage.setLipSync(0.85, 15000)
   let peakLipTs = blinkCloseTs
   for (let ts = blinkCloseTs; ts <= blinkCloseTs + 260; ts += 4) {
@@ -603,7 +616,6 @@ test('Live2DCubismStage parses .model3.json EyeBlink/LipSync Groups and drives .
     }
   }
   stage.renderNow(blinkCloseTs)
-  const pIdx = (id) => paramIds.indexOf(id)
   assert.ok(lastModel.parameters.values[pIdx('ParamEyeLOpen')] < 0.25, 'EyeBlink group drives ParamEyeLOpen')
   assert.ok(lastModel.parameters.values[pIdx('ParamEyeExtra')] < 0.25, 'EyeBlink group drives custom ParamEyeExtra')
   assert.equal(lastModel.parameters.values[pIdx('ParamEyeROpen')], 1, 'ParamEyeROpen omitted from EyeBlink group stays at default')
@@ -754,4 +766,863 @@ test('Live2DCubismStage supports expression crossfade, motion crossfade, exponen
   assert.ok(Math.abs(model.parameters.values[idx('ParamAngleX')] - 20) < 1e-4)
   assert.ok(Math.abs(model.parameters.values[idx('ParamAngleZ')]) < 1e-4)
   stage.dispose()
+})
+
+test('Live2DCubismStage solves non-uniform/uniform Cubic Bezier, Stepped/InverseStepped, Model curves, UserData timeline, and multi-motion indexing', async () => {
+  const canvas = createCanvas2DMock()
+  const { core, lifecycle } = createMockCubismCoreStub()
+  const userDataEvents = []
+
+  const fixtures = {
+    'file:///motion/Mascot.model3.json': {
+      Version: 4,
+      FileReferences: {
+        Moc: 'Mascot.moc3',
+        Textures: ['tex00.png'],
+        Motions: {
+          Idle: [
+            { File: 'motions/idle0.motion3.json' },
+            { File: 'motions/idle1.motion3.json' },
+            { File: 'motions/idle2.motion3.json' }
+          ],
+          EasingTest: [{ File: 'motions/easing.motion3.json' }],
+          ModelTest: [{ File: 'motions/model_curves.motion3.json' }],
+          PlainTest: [{ File: 'motions/plain.motion3.json' }]
+        }
+      }
+    },
+    'file:///motion/motions/idle0.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: true, FadeInTime: 0 },
+      Curves: [{ Target: 'Parameter', Id: 'ParamAngleZ', Segments: [0, -10, 0, 1.0, -10] }]
+    },
+    'file:///motion/motions/idle1.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: true, FadeInTime: 0 },
+      Curves: [{ Target: 'Parameter', Id: 'ParamAngleZ', Segments: [0, 0, 0, 1.0, 0] }]
+    },
+    'file:///motion/motions/idle2.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: true, FadeInTime: 0 },
+      Curves: [{ Target: 'Parameter', Id: 'ParamAngleZ', Segments: [0, 15, 0, 1.0, 15] }]
+    },
+    'file:///motion/motions/easing.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 4.0, Loop: false, FadeInTime: 0 },
+      Curves: [
+        // Non-uniform Bezier: (0,0) -> c1(0,0), c2(0.2, 20), (1.0, 20)
+        // At s=0.5: t(0.5) = 3*0.5*0.25*0.2 + 0.125 = 0.20, v(0.5) = 3*0.5*0.25*20 + 0.125*20 = 10.0
+        { Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 1, 0, 0, 0.2, 20, 1.0, 20] },
+        // Uniform Bezier fast path: c1t = 1/3, c2t = 2/3, with c1v = 0, c2v = 24, v1 = 24 -> at t=0.5 (s=0.5), v = 12
+        { Target: 'Parameter', Id: 'ParamAngleY', Segments: [0, 0, 1, 1 / 3, 0, 2 / 3, 24, 1.0, 24] },
+        // Stepped (2) then InverseStepped (3) + malformed trailing segment guard
+        { Target: 'Parameter', Id: 'ParamAngleZ', Segments: [0, 2, 2, 1.0, 8, 3, 2.0, 18, 99, 1.0] },
+        // Malformed empty/NaN segment should never produce NaN
+        { Target: 'Parameter', Id: 'ParamHairFront', Segments: [0, 3, 1, NaN, 5] }
+      ]
+    },
+    'file:///motion/motions/model_curves.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: true, FadeInTime: 0.4, FadeOutTime: 0.4 },
+      Curves: [
+        { Target: 'Model', Id: 'Opacity', Segments: [0, 0.4, 0, 1.0, 0.4] },
+        { Target: 'Model', Id: 'EyeBlink', Segments: [0, 0.5, 0, 1.0, 0.5] },
+        { Target: 'Model', Id: 'LipSync', Segments: [0, 0.6, 0, 1.0, 0.6] }
+      ],
+      UserData: [
+        { Time: 0.8, Value: 'late_event' },
+        { Time: 0.2, Value: 'early_event' }
+      ]
+    },
+    'file:///motion/motions/plain.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: true, FadeInTime: 0.4, FadeOutTime: 0.4 },
+      Curves: [{ Target: 'Parameter', Id: 'ParamAngleZ', Segments: [0, 5, 0, 1.0, 5] }]
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => fixtures[url],
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {},
+    onUserData: (ev) => userDataEvents.push(ev)
+  })
+
+  await stage.load({
+    defaultAction: 'Idle',
+    model: { modelJsonUrl: 'file:///motion/Mascot.model3.json', baseUrl: 'file:///motion/' }
+  })
+
+  const model = lifecycle.lastModel
+  const idx = (id) => model.parameters.ids.indexOf(id)
+  stage.setRuntimeOptions({ lookAtEnabled: false, autoBlink: false })
+
+  // 1. Multi-motion cycling and explicit motionIndex
+  stage.renderNow(Date.now())
+  assert.equal(model.parameters.values[idx('ParamAngleZ')], -10, 'initial load plays Idle #0')
+
+  stage.setAction('Idle', { fadeInMs: 0 })
+  stage.renderNow(Date.now())
+  assert.equal(model.parameters.values[idx('ParamAngleZ')], 0, 'deterministic cycle advances to Idle #1')
+
+  stage.setAction('Idle', { fadeInMs: 0 })
+  stage.renderNow(Date.now())
+  assert.equal(model.parameters.values[idx('ParamAngleZ')], 15, 'deterministic cycle advances to Idle #2')
+
+  stage.setAction('Idle', { motionIndex: 0, fadeInMs: 0 })
+  stage.renderNow(Date.now())
+  assert.equal(model.parameters.values[idx('ParamAngleZ')], -10, 'explicit motionIndex selects Idle #0')
+
+  // 2. Bezier (non-uniform + uniform fast path), Stepped, InverseStepped, malformed guard
+  const tEase = Date.now()
+  stage.setAction('EasingTest', { fadeInMs: 0 })
+  stage.renderNow(tEase + 200) // t = 0.2s
+  assert.ok(Math.abs(model.parameters.values[idx('ParamAngleX')] - 10) < 0.05, `expected parametric Bezier v(t=0.2)=10, got ${model.parameters.values[idx('ParamAngleX')]}`)
+  assert.equal(model.parameters.values[idx('ParamAngleZ')], 2, 'Stepped holds v0=2 before t1=1.0')
+  assert.equal(model.parameters.values[idx('ParamHairFront')], 3, 'malformed trailing segment cleanly yields last valid v0')
+
+  stage.renderNow(tEase + 500) // t = 0.5s
+  assert.ok(Math.abs(model.parameters.values[idx('ParamAngleY')] - 12) < 1e-4, 'uniform Bezier fast path evaluates exact cubic at t=0.5')
+
+  stage.renderNow(tEase + 1000) // t = 1.0s (Stepped boundary -> jumps to 8)
+  assert.equal(model.parameters.values[idx('ParamAngleZ')], 8, 'Stepped jumps to v1=8 at t === t1')
+
+  stage.renderNow(tEase + 1100) // t = 1.1s (InverseStepped from t0=1.0 -> jumps immediately to 18)
+  assert.equal(model.parameters.values[idx('ParamAngleZ')], 18, 'InverseStepped jumps immediately to v1=18 for t > t0')
+
+  // 3. Target === 'Model' curves + UserData timeline events (chronological, once per cycle, loop reset, setAction reset)
+  const tModel = Date.now()
+  stage.setAction('ModelTest', { fadeInMs: 0 })
+  canvas.ops.length = 0
+  stage.renderNow(tModel + 250)
+  assert.equal(userDataEvents.length, 1)
+  assert.equal(userDataEvents[0].value, 'early_event')
+  assert.equal(userDataEvents[0].cycle, 0)
+  const alphaOps = canvas.ops.filter((op) => op[0] === 'save')
+  assert.ok(alphaOps.length > 0)
+  assert.ok(Math.abs(model.parameters.values[idx('ParamEyeLOpen')] - 0.5) < 1e-5, 'Model/EyeBlink=0.5 scales eye openness')
+  assert.ok(Math.abs(model.parameters.values[idx('ParamMouthOpenY')] - 0.6) < 1e-5, 'Model/LipSync=0.6 drives mouth open channel')
+
+  // Same cycle -> early_event must NOT re-fire
+  stage.renderNow(tModel + 450)
+  assert.equal(userDataEvents.length, 1)
+
+  // Cross 0.8s -> late_event fires once
+  stage.renderNow(tModel + 850)
+  assert.equal(userDataEvents.length, 2)
+  assert.equal(userDataEvents[1].value, 'late_event')
+
+  // Loop wrap past 1.0s into cycle 1 -> early_event fires once for cycle 1
+  stage.renderNow(tModel + 1250)
+  assert.equal(userDataEvents.length, 3)
+  assert.equal(userDataEvents[2].value, 'early_event')
+  assert.equal(userDataEvents[2].cycle, 1)
+
+  // Calling setAction resets timeline cleanly
+  const tRestart = Date.now()
+  stage.setAction('ModelTest', { fadeInMs: 0 })
+  stage.renderNow(tRestart + 250)
+  assert.equal(userDataEvents.length, 4)
+  assert.equal(userDataEvents[3].value, 'early_event')
+  assert.equal(userDataEvents[3].cycle, 0)
+
+  // Crossfading from ModelTest (Opacity=0.4, EyeBlink=0.5, LipSync=0.6) to PlainTest (1, 1, 0)
+  const tXfade = Date.now()
+  stage.setAction('PlainTest', { fadeInMs: 400 })
+  stage.renderNow(tXfade + 200)
+  assert.ok(Math.abs(model.parameters.values[idx('ParamEyeLOpen')] - 0.75) < 0.08, 'Model/EyeBlink crossfades smoothly toward 1.0')
+  assert.ok(Math.abs(model.parameters.values[idx('ParamMouthOpenY')] - 0.3) < 0.08, 'Model/LipSync crossfades smoothly toward 0.0')
+
+  stage.dispose()
+})
+
+test('Live2DCubismStage runs 2D linked-pendulum .physics3.json with EffectiveForces, Normalization, X/Y/Angle outputs, Reflect, and NaN guards', async () => {
+  const canvas = createCanvas2DMock()
+  const paramIds = ['ParamAngleX', 'ParamAngleZ', 'ParamHairAngle', 'ParamHairTipAngle', 'ParamHairX', 'ParamHairY', 'ParamHairReflect']
+  let lastModel = null
+  const core = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: { fromArrayBuffer: () => ({ release() {} }) },
+    Model: {
+      fromMoc: () => {
+        const defaultValues = new Float32Array(paramIds.length)
+        const minimumValues = new Float32Array(paramIds.length).fill(-30)
+        const maximumValues = new Float32Array(paramIds.length).fill(30)
+        lastModel = {
+          canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+          parameters: {
+            count: paramIds.length,
+            ids: paramIds,
+            values: new Float32Array(defaultValues),
+            defaultValues,
+            minimumValues,
+            maximumValues
+          },
+          drawables: {
+            count: 1,
+            ids: ['Body'],
+            dynamicFlags: new Uint8Array([1]),
+            constantFlags: new Uint8Array([0]),
+            textureIndices: new Int32Array([0]),
+            renderOrders: new Int32Array([0]),
+            opacities: new Float32Array([1]),
+            vertexPositions: [new Float32Array([-0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5, -0.5])],
+            vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+            indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+          },
+          update() {},
+          release() {}
+        }
+        return lastModel
+      }
+    }
+  }
+
+  const fixtures = {
+    'file:///phys/Mascot.model3.json': {
+      Version: 4,
+      FileReferences: {
+        Moc: 'Mascot.moc3',
+        Textures: ['tex00.png'],
+        Physics: 'Mascot.physics3.json'
+      }
+    },
+    'file:///phys/Mascot.physics3.json': {
+      Version: 3,
+      Meta: {
+        Fps: 60,
+        EffectiveForces: {
+          Gravity: { X: 0, Y: -1 },
+          Wind: { X: 1, Y: 0 }
+        }
+      },
+      PhysicsSettings: [
+        {
+          Id: 'TwinTail',
+          Normalization: {
+            Position: { Minimum: -10, Default: 0, Maximum: 10 },
+            Angle: { Minimum: -10, Default: 0, Maximum: 10 }
+          },
+          Input: [
+            { Source: { Target: 'Parameter', Id: 'ParamAngleX' }, Weight: 100, Type: 'X', Reflect: false },
+            { Source: { Target: 'Parameter', Id: 'ParamAngleZ' }, Weight: 50, Type: 'Angle', Reflect: true }
+          ],
+          Output: [
+            { Destination: { Target: 'Parameter', Id: 'ParamHairAngle' }, VertexIndex: 1, Scale: 8, Weight: 100, Type: 'Angle', Reflect: false },
+            { Destination: { Target: 'Parameter', Id: 'ParamHairTipAngle' }, VertexIndex: 2, Scale: 8, Weight: 100, Type: 'Angle', Reflect: false },
+            { Destination: { Target: 'Parameter', Id: 'ParamHairX' }, VertexIndex: 1, Scale: 2, Weight: 100, Type: 'X', Reflect: false },
+            { Destination: { Target: 'Parameter', Id: 'ParamHairY' }, VertexIndex: 1, Scale: 2, Weight: 100, Type: 'Y', Reflect: false },
+            { Destination: { Target: 'Parameter', Id: 'ParamHairReflect' }, VertexIndex: 1, Scale: 8, Weight: 100, Type: 'Angle', Reflect: true }
+          ],
+          Vertices: [
+            { Position: { X: 0, Y: 0 }, Mobility: 1, Delay: 1, Acceleration: 1, Radius: 0 },
+            { Position: { X: 0, Y: -10 }, Mobility: 1, Delay: 0.8, Acceleration: 1.5, Radius: 10 },
+            { Position: { X: 0, Y: -20 }, Mobility: 1, Delay: 0.8, Acceleration: 1.5, Radius: 10 }
+          ]
+        }
+      ]
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => fixtures[url],
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({ model: { modelJsonUrl: 'file:///phys/Mascot.model3.json', baseUrl: 'file:///phys/' } })
+  const idx = (id) => paramIds.indexOf(id)
+
+  // Step 30 frames under steady Wind={X:1, Y:0}
+  const baseTs = Date.now()
+  for (let f = 1; f <= 30; f += 1) {
+    stage.renderNow(baseTs + f * 16)
+  }
+  const hairAngle = lastModel.parameters.values[idx('ParamHairAngle')]
+  const hairTipAngle = lastModel.parameters.values[idx('ParamHairTipAngle')]
+  const hairX = lastModel.parameters.values[idx('ParamHairX')]
+  const hairY = lastModel.parameters.values[idx('ParamHairY')]
+  const hairReflect = lastModel.parameters.values[idx('ParamHairReflect')]
+
+  assert.ok(hairAngle > 1.0, `positive Wind.X should swing segment 1 positively, got ${hairAngle}`)
+  assert.ok(Math.abs(hairTipAngle) > 0.05 && Number.isFinite(hairTipAngle), '2-segment linked pendulum propagates whip motion to VertexIndex 2')
+  assert.ok(hairX > 0.5, `Output Type=X should displace positively under +X wind, got ${hairX}`)
+  assert.ok(hairY > 0.01, `Output Type=Y should reflect pendulum upward lift on arc, got ${hairY}`)
+  assert.ok(Math.abs(hairReflect + hairAngle) < 1e-4, 'Reflect=true should negate output delta cleanly')
+
+  // NaN / Infinity guard check
+  stage.setPhysicsImpulse(NaN, Infinity)
+  stage.renderNow(baseTs + 31 * 16)
+  for (const val of lastModel.parameters.values) {
+    assert.ok(Number.isFinite(val), 'all parameters must remain finite after invalid impulse')
+  }
+  stage.dispose()
+})
+
+test('Live2DCubismStage WebGL2 enforces premultiplied shader/blending, culling flag (0x04), model Layout framing, Model/Opacity, and context loss/recovery', async () => {
+  const glCalls = []
+  const listeners = new Map()
+  let shaderSources = []
+  let contextLostFlag = false
+  let cullFaceEnabled = false
+  let programSeq = 0
+  let textureSeq = 0
+
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    CULL_FACE: 0x0b44,
+    CCW: 0x0901,
+    BACK: 0x0405,
+    STENCIL_TEST: 0x0b90,
+    ALWAYS: 0x0207,
+    EQUAL: 0x0202,
+    NOTEQUAL: 0x0205,
+    KEEP: 0x1e00,
+    REPLACE: 0x1e01,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    DST_COLOR: 0x0306,
+    isContextLost: () => contextLostFlag,
+    createShader: () => ({}),
+    shaderSource: (_sh, src) => shaderSources.push(src),
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({ id: ++programSeq }),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => glCalls.push(['deleteProgram']),
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    createTexture: () => {
+      const t = { texId: ++textureSeq }
+      glCalls.push(['createTexture', t.texId])
+      return t
+    },
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    pixelStorei: (pname, val) => glCalls.push(['pixelStorei', pname, val]),
+    texParameteri: () => {},
+    texImage2D: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: (mask) => glCalls.push(['clear', mask]),
+    enable: (cap) => {
+      if (cap === 0x0b44) cullFaceEnabled = true
+      glCalls.push(['enable', cap])
+    },
+    disable: (cap) => {
+      if (cap === 0x0b44) cullFaceEnabled = false
+      glCalls.push(['disable', cap])
+    },
+    frontFace: (mode) => glCalls.push(['frontFace', mode]),
+    cullFace: (mode) => glCalls.push(['cullFace', mode]),
+    colorMask: () => {},
+    stencilFunc: () => {},
+    stencilOp: () => {},
+    blendFuncSeparate: (...a) => glCalls.push(['blendFuncSeparate', ...a]),
+    useProgram: () => {},
+    uniform1f: (loc, v) => glCalls.push(['uniform1f', loc?.name, v]),
+    uniform4f: (loc, x, y, z, w) => glCalls.push(['uniform4f', loc?.name, x, y, z, w]),
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: (_m, count) => glCalls.push(['drawElements', count])
+  }
+
+  const canvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? gl : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 }),
+    addEventListener: (name, cb) => {
+      if (!listeners.has(name)) listeners.set(name, new Set())
+      listeners.get(name).add(cb)
+    },
+    removeEventListener: (name, cb) => {
+      listeners.get(name)?.delete(cb)
+    }
+  }
+
+  const core = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: { fromArrayBuffer: () => ({ release() {} }) },
+    Model: {
+      fromMoc: () => ({
+        canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+        parameters: {
+          count: 1,
+          ids: ['ParamAngleX'],
+          values: new Float32Array([0]),
+          defaultValues: new Float32Array([0]),
+          minimumValues: new Float32Array([-30]),
+          maximumValues: new Float32Array([30])
+        },
+        drawables: {
+          count: 3,
+          ids: ['SingleNormal', 'DoubleAdditive', 'SingleMultiply'],
+          // 0=normal+single-sided, 0x01|0x04=additive+double-sided, 0x02=multiplicative+single-sided
+          constantFlags: new Uint8Array([0, 0x01 | 0x04, 0x02]),
+          dynamicFlags: new Uint8Array([1, 1, 1]),
+          textureIndices: new Int32Array([0, 0, 0]),
+          renderOrders: new Int32Array([0, 1, 2]),
+          opacities: new Float32Array([1, 1, 1]),
+          maskCounts: new Int32Array([0, 0, 0]),
+          masks: [new Int32Array([]), new Int32Array([]), new Int32Array([])],
+          vertexPositions: [
+            new Float32Array([-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5]),
+            new Float32Array([-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5]),
+            new Float32Array([-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5])
+          ],
+          vertexUvs: [
+            new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+            new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+            new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])
+          ],
+          indices: [
+            new Uint16Array([0, 1, 2, 0, 2, 3]),
+            new Uint16Array([0, 1, 2, 0, 2, 3]),
+            new Uint16Array([0, 1, 2, 0, 2, 3])
+          ]
+        },
+        update() {},
+        release() {}
+      })
+    }
+  }
+
+  const fixtures = {
+    'file:///gl/Mascot.model3.json': {
+      Version: 4,
+      Layout: { Width: 1.0, CenterX: 0.5, CenterY: -0.25 },
+      FileReferences: {
+        Moc: 'Mascot.moc3',
+        Textures: ['tex00.png'],
+        Motions: { Idle: [{ File: 'motions/fade.motion3.json' }] }
+      },
+      HitAreas: [{ Id: 'SingleNormal', Name: 'Body' }]
+    },
+    'file:///gl/motions/fade.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: true, FadeInTime: 0 },
+      Curves: [{ Target: 'Model', Id: 'Opacity', Segments: [0, 0.5, 0, 1.0, 0.5] }]
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => fixtures[url],
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({
+    defaultAction: 'Idle',
+    model: { modelJsonUrl: 'file:///gl/Mascot.model3.json', baseUrl: 'file:///gl/' }
+  })
+
+  // 1. Premultiplied alpha shader + blend modes + texture premultiply upload
+  const fragShader = shaderSources.find((s) => s.includes('outColor'))
+  assert.ok(fragShader.includes('vec4(rgb * alpha, alpha)') || fragShader.includes('u_premultipliedTex'))
+  assert.ok(glCalls.some((c) => c[0] === 'pixelStorei' && c[1] === gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL && c[2] === true))
+  assert.ok(glCalls.some((c) => c[0] === 'blendFuncSeparate' && c[1] === gl.ONE && c[2] === gl.ONE_MINUS_SRC_ALPHA), 'Normal uses ONE, ONE_MINUS_SRC_ALPHA')
+  assert.ok(glCalls.some((c) => c[0] === 'blendFuncSeparate' && c[1] === gl.ONE && c[2] === gl.ONE), 'Additive uses ONE, ONE')
+  assert.ok(glCalls.some((c) => c[0] === 'blendFuncSeparate' && c[1] === gl.DST_COLOR && c[2] === gl.ONE_MINUS_SRC_ALPHA), 'Multiplicative uses DST_COLOR, ONE_MINUS_SRC_ALPHA')
+
+  // 2. Culling flags: 0x04=0 enables CULL_FACE + CCW + BACK; 0x04!=0 disables CULL_FACE; end-of-frame resets CULL_FACE
+  assert.ok(glCalls.some((c) => c[0] === 'enable' && c[1] === gl.CULL_FACE))
+  assert.ok(glCalls.some((c) => c[0] === 'frontFace' && c[1] === gl.CCW))
+  assert.ok(glCalls.some((c) => c[0] === 'cullFace' && c[1] === gl.BACK))
+  assert.ok(glCalls.some((c) => c[0] === 'disable' && c[1] === gl.CULL_FACE))
+  assert.equal(cullFaceEnabled, false, 'gl.CULL_FACE must be disabled at end of render() even when last drawable is single-sided')
+
+  // 3. Model/Opacity=0.5 modulates rendered u_opacity
+  assert.ok(glCalls.some((c) => c[0] === 'uniform1f' && c[1] === 'u_opacity' && Math.abs(c[2] - 0.5) < 1e-5))
+
+  // 4. Layout { Width: 1.0, CenterX: 0.5, CenterY: -0.25 } shifts cx=192, cy=160 and aligns hitTest
+  const canvasInfoCall = glCalls.find((c) => c[0] === 'uniform4f' && c[1] === 'u_canvasInfo')
+  assert.deepEqual(canvasInfoCall.slice(2), [256, 256, 192, 160])
+  assert.equal(stage.hitTest(192, 160).hit, true, 'hitTest honors Layout CenterX/CenterY framing')
+  assert.equal(stage.hitTest(32, 32).hit, false)
+
+  // 5. WebGL context loss / restoration and listener cleanup
+  let prevented = false
+  contextLostFlag = true
+  for (const cb of listeners.get('webglcontextlost') || []) {
+    cb({ preventDefault: () => { prevented = true } })
+  }
+  assert.equal(prevented, true)
+  const drawsBeforeLost = glCalls.filter((c) => c[0] === 'drawElements').length
+  stage.renderNow(Date.now())
+  assert.equal(glCalls.filter((c) => c[0] === 'drawElements').length, drawsBeforeLost, 'lost context skips draws')
+
+  const programsBeforeRestore = programSeq
+  const texturesBeforeRestore = textureSeq
+  contextLostFlag = false
+  for (const cb of listeners.get('webglcontextrestored') || []) {
+    cb()
+  }
+  assert.equal(programSeq, programsBeforeRestore + 1, 'webglcontextrestored rebuilds shader program')
+  stage.renderNow(Date.now())
+  assert.equal(textureSeq, texturesBeforeRestore + 1, 'next render re-uploads textures after context restore')
+  assert.ok(glCalls.filter((c) => c[0] === 'drawElements').length > drawsBeforeLost, 'drawing resumes after restore')
+
+  stage.dispose()
+  assert.equal(cullFaceEnabled, false, 'gl.CULL_FACE remains disabled after dispose()')
+  assert.equal(listeners.get('webglcontextlost').size, 0, 'dispose removes webglcontextlost listener')
+  assert.equal(listeners.get('webglcontextrestored').size, 0, 'dispose removes webglcontextrestored listener')
+})
+
+test('Live2DCubismStage supports Cubism 2.1 aliases, parameterMap/expressionMap, .cdi3.json DisplayInfo, natural blink, overrides, runtimeOptions, and getInspectorState', async () => {
+  const canvas = createCanvas2DMock()
+  const paramIds = [
+    'PARAM_ANGLE_X',
+    'PARAM_EYE_L_OPEN',
+    'PARAM_EYE_R_OPEN',
+    'PARAM_MOUTH_OPEN_Y',
+    'PARAM_BREATH',
+    'PARAM_CUSTOM_SMILE',
+    'ParamAngleY' // Exact Cubism 4 ID present alongside Cubism 2.1 IDs
+  ]
+  let lastModel = null
+  const core = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: { fromArrayBuffer: () => ({ release() {} }) },
+    Model: {
+      fromMoc: () => {
+        const defaultValues = new Float32Array([0, 1, 1, 0, 0, 0, 0])
+        const minimumValues = new Float32Array([-30, 0, 0, 0, 0, -1, -30])
+        const maximumValues = new Float32Array([30, 1, 1, 1, 1, 1, 30])
+        lastModel = {
+          canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+          parameters: {
+            count: paramIds.length,
+            ids: paramIds,
+            values: new Float32Array(defaultValues),
+            defaultValues,
+            minimumValues,
+            maximumValues
+          },
+          parts: { count: 1, ids: ['PartFace'], opacities: new Float32Array([1]) },
+          drawables: {
+            count: 1,
+            ids: ['Face'],
+            dynamicFlags: new Uint8Array([1]),
+            constantFlags: new Uint8Array([0]),
+            textureIndices: new Int32Array([0]),
+            renderOrders: new Int32Array([0]),
+            opacities: new Float32Array([1]),
+            vertexPositions: [new Float32Array([-0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5, -0.5])],
+            vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+            indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+          },
+          update() {},
+          release() {}
+        }
+        return lastModel
+      }
+    }
+  }
+
+  const fixtures = {
+    'file:///c2/Model.model3.json': {
+      Version: 3,
+      FileReferences: {
+        Moc: 'Model.moc3',
+        Textures: ['tex00.png'],
+        DisplayInfo: 'Model.cdi3.json',
+        Expressions: [{ Name: 'Smile_01', File: 'exp/smile.exp3.json' }],
+        Motions: {
+          Idle: [{ File: 'motions/idle.motion3.json' }, { File: 'motions/idle2.motion3.json' }]
+        }
+      },
+      HitAreas: [{ Id: 'Face', Name: 'Head' }]
+    },
+    'file:///c2/Model.cdi3.json': {
+      Version: 3,
+      Parameters: [{ Id: 'PARAM_ANGLE_X', GroupId: 'GroupHead', Name: 'Head Yaw' }],
+      ParameterGroups: [{ Id: 'GroupHead', GroupId: '', Name: 'Head Group' }],
+      Parts: [{ Id: 'PartFace', Name: 'Face Part' }]
+    },
+    'file:///c2/exp/smile.exp3.json': {
+      Type: 'Live2D Expression',
+      FadeInTime: 0,
+      FadeOutTime: 0,
+      Parameters: [{ Id: 'ParamMouthForm', Value: 0.75, Blend: 'Overwrite' }]
+    },
+    'file:///c2/motions/idle.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: true },
+      Curves: []
+    },
+    'file:///c2/motions/idle2.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: true },
+      Curves: []
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => {
+      if (!fixtures[url]) throw new Error(`404: ${url}`)
+      return fixtures[url]
+    },
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({
+    defaultAction: 'Idle',
+    model: {
+      modelJsonUrl: 'file:///c2/Model.model3.json',
+      baseUrl: 'file:///c2/',
+      parameterMap: { mouthForm: 'PARAM_CUSTOM_SMILE', ParamAngleY: 'PARAM_ANGLE_X' },
+      expressionMap: { happy: 'Smile_01' }
+    }
+  })
+
+  const pIdx = (id) => paramIds.indexOf(id)
+  const baseTs = Date.now()
+
+  // 1. Natural auto-blink: scan 32s to confirm varied intervals in ~2.8-5.2s AND occasional double-blink
+  const blinkCenters = []
+  let inBlink = false
+  for (let ts = baseTs; ts < baseTs + 32000; ts += 20) {
+    stage.renderNow(ts)
+    const eyeVal = lastModel.parameters.values[pIdx('PARAM_EYE_L_OPEN')]
+    if (eyeVal < 0.25 && !inBlink) {
+      inBlink = true
+      blinkCenters.push(ts)
+    } else if (eyeVal > 0.85 && inBlink) {
+      inBlink = false
+    }
+  }
+  assert.ok(blinkCenters.length >= 7, `expected at least 7 blinks in 32s, got ${blinkCenters.length}`)
+  const gaps = []
+  for (let i = 1; i < blinkCenters.length; i += 1) gaps.push(blinkCenters[i] - blinkCenters[i - 1])
+  assert.ok(gaps.some((g) => g >= 2600 && g <= 5300), 'blinks include natural 2.8s-5.2s intervals')
+  assert.ok(gaps.some((g) => g < 600), 'blinks include occasional double-blink')
+
+  // 2. Cubism 2.1 aliases + exact match priority + parameterMap + expressionMap
+  stage.setLookAt(0.5, 0.5)
+  stage.setExpression('happy', { fadeMs: 0 })
+  stage.renderNow(baseTs + 32400)
+  assert.ok(Math.abs(lastModel.parameters.values[pIdx('PARAM_ANGLE_X')] - 15) < 1e-4, 'ParamAngleX falls back to PARAM_ANGLE_X')
+  assert.ok(Math.abs(lastModel.parameters.values[pIdx('ParamAngleY')] - 11) < 1e-4, 'exact ParamAngleY stays exact (not overridden by parameterMap)')
+  assert.ok(Math.abs(lastModel.parameters.values[pIdx('PARAM_CUSTOM_SMILE')] - 0.75) < 1e-4, 'parameterMap + expressionMap drive PARAM_CUSTOM_SMILE')
+
+  // 3. Studio runtimeOptions + parameterOverrides + getInspectorState
+  stage.setRuntimeOptions({ autoBlink: false, lookAtEnabled: false, physicsEnabled: false, lipSyncEnabled: false })
+  stage.setParameterOverride('PARAM_EYE_L_OPEN', 0.35)
+  stage.setParameterOverride('ParamAngleY', 9)
+  stage.renderNow(baseTs + 32500)
+  assert.ok(Math.abs(lastModel.parameters.values[pIdx('PARAM_EYE_L_OPEN')] - 0.35) < 1e-5)
+  assert.equal(lastModel.parameters.values[pIdx('PARAM_ANGLE_X')], 0, 'lookAtEnabled=false stops lookAt gaze')
+  assert.equal(lastModel.parameters.values[pIdx('ParamAngleY')], 9)
+
+  const inspector = stage.getInspectorState()
+  assert.equal(inspector.currentAction, 'Idle')
+  assert.equal(inspector.currentExpression, 'happy')
+  assert.deepEqual(inspector.parameterOverrides, { PARAM_EYE_L_OPEN: 0.35, ParamAngleY: 9 })
+  assert.deepEqual(inspector.runtimeOptions, { autoBlink: false, physicsEnabled: false, lookAtEnabled: false, lipSyncEnabled: false })
+  assert.deepEqual(inspector.motionGroups, { Idle: 2 })
+  assert.ok(inspector.expressionNames.includes('Smile_01') && inspector.expressionNames.includes('happy'))
+  assert.deepEqual(inspector.hitAreaIds, ['Face'])
+  assert.deepEqual(inspector.displayInfoLabels, {
+    parameters: { PARAM_ANGLE_X: 'Head Yaw' },
+    parameterGroups: { GroupHead: 'Head Group' },
+    parts: { PartFace: 'Face Part' }
+  })
+
+  stage.clearParameterOverride('PARAM_EYE_L_OPEN')
+  assert.deepEqual(stage.getInspectorState().parameterOverrides, { ParamAngleY: 9 })
+  stage.clearParameterOverrides()
+  assert.deepEqual(stage.getInspectorState().parameterOverrides, {})
+
+  // 4. Non-fatal 404 DisplayInfo check
+  fixtures['file:///c2/Model.model3.json'].FileReferences.DisplayInfo = 'missing.cdi3.json'
+  const resMissingCdi = await stage.load({ model: { modelJsonUrl: 'file:///c2/Model.model3.json', baseUrl: 'file:///c2/' } })
+  assert.equal(resMissingCdi.ok, true)
+  assert.deepEqual(stage.getInspectorState().displayInfoLabels, { parameters: {}, parameterGroups: {}, parts: {} })
+
+  stage.dispose()
+})
+
+test('Live2DCubismStage rAF loop normalizes DOMHighResTimeStamp to Date.now() so motion3, pose3, and expression fades advance', async () => {
+  const canvas = createCanvas2DMock()
+  const paramIds = ['ParamAngleX', 'ParamMouthForm']
+  const partIds = ['PartArmA', 'PartArmB']
+  let lastModel = null
+  let scheduledLoopCb = null
+
+  const core = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: { fromArrayBuffer: () => ({ release() {} }) },
+    Model: {
+      fromMoc: () => {
+        const defaultValues = new Float32Array([0, 0])
+        lastModel = {
+          canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+          parameters: {
+            count: 2,
+            ids: paramIds,
+            values: new Float32Array(defaultValues),
+            defaultValues,
+            minimumValues: new Float32Array([-30, -1]),
+            maximumValues: new Float32Array([30, 1])
+          },
+          parts: {
+            count: 2,
+            ids: partIds,
+            opacities: new Float32Array([1, 0])
+          },
+          drawables: {
+            count: 1,
+            ids: ['Body'],
+            dynamicFlags: new Uint8Array([1]),
+            constantFlags: new Uint8Array([0]),
+            textureIndices: new Int32Array([0]),
+            renderOrders: new Int32Array([0]),
+            opacities: new Float32Array([1]),
+            vertexPositions: [new Float32Array([-0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5, -0.5])],
+            vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+            indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+          },
+          update() {},
+          release() {}
+        }
+        return lastModel
+      }
+    }
+  }
+
+  const fixtures = {
+    'file:///raf/Model.model3.json': {
+      Version: 4,
+      FileReferences: {
+        Moc: 'Model.moc3',
+        Textures: ['tex00.png'],
+        Pose: 'Model.pose3.json',
+        Expressions: [{ Name: 'happy', File: 'exp/happy.exp3.json' }],
+        Motions: {
+          Idle: [{ File: 'motions/idle.motion3.json' }],
+          Wave: [{ File: 'motions/wave.motion3.json' }]
+        }
+      }
+    },
+    'file:///raf/Model.pose3.json': {
+      Type: 'Live2D Pose',
+      FadeInTime: 0.4,
+      Groups: [[{ Id: 'PartArmA' }, { Id: 'PartArmB' }]]
+    },
+    'file:///raf/exp/happy.exp3.json': {
+      Type: 'Live2D Expression',
+      FadeInTime: 0.4,
+      FadeOutTime: 0.4,
+      Parameters: [{ Id: 'ParamMouthForm', Value: 1.0, Blend: 'Overwrite' }]
+    },
+    'file:///raf/motions/idle.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: true, FadeInTime: 0 },
+      Curves: [
+        { Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 1.0, 0] },
+        { Target: 'PartOpacity', Id: 'PartArmA', Segments: [0, 1, 0, 1.0, 1] }
+      ]
+    },
+    'file:///raf/motions/wave.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 1.0, Loop: false, FadeInTime: 0 },
+      Curves: [
+        { Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 1.0, 20] },
+        { Target: 'PartOpacity', Id: 'PartArmA', Segments: [0, 0, 0, 1.0, 0] },
+        { Target: 'PartOpacity', Id: 'PartArmB', Segments: [0, 1, 0, 1.0, 1] }
+      ]
+    }
+  }
+
+  const origDateNow = Date.now
+  let fakeEpochMs = 1_790_000_000_000
+  Date.now = () => fakeEpochMs
+
+  try {
+    const stage = createLive2DCubismStage({
+      canvas,
+      getCubismCore: () => core,
+      fetchJson: async (url) => fixtures[url],
+      fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      loadImage: async () => ({ width: 128, height: 128 }),
+      scheduleFrame: (cb) => {
+        scheduledLoopCb = cb
+        return 7
+      },
+      cancelScheduledFrame: () => {}
+    })
+
+    await stage.load({
+      defaultAction: 'Idle',
+      model: { modelJsonUrl: 'file:///raf/Model.model3.json', baseUrl: 'file:///raf/' }
+    })
+    stage.setRuntimeOptions({ lookAtEnabled: false })
+
+    // Trigger action + expression at fakeEpochMs, then advance Date.now() by 250ms and invoke rAF with small DOMHighResTimeStamp (250)
+    stage.setAction('Wave', { expression: 'happy' })
+    fakeEpochMs += 250
+    scheduledLoopCb(250)
+
+    assert.ok(Math.abs(lastModel.parameters.values[0] - 5) < 1e-4, `motion3 curve should advance to t=0.25s (5), got ${lastModel.parameters.values[0]}`)
+    assert.ok(lastModel.parameters.values[1] > 0.5 && lastModel.parameters.values[1] < 0.75, `expression fade should advance at 250ms, got ${lastModel.parameters.values[1]}`)
+    assert.ok(lastModel.parts.opacities[0] > 0.25 && lastModel.parts.opacities[0] < 0.5, `pose3 PartArmA should fade at 250ms, got ${lastModel.parts.opacities[0]}`)
+    assert.ok(lastModel.parts.opacities[1] > 0.5 && lastModel.parts.opacities[1] < 0.75, `pose3 PartArmB should fade in at 250ms, got ${lastModel.parts.opacities[1]}`)
+
+    stage.dispose()
+  } finally {
+    Date.now = origDateNow
+  }
 })

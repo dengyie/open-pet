@@ -17,6 +17,85 @@
 
   const clamp = (v, min, max) => (v < min ? min : v > max ? max : v)
   const lerp = (a, b, t) => a + (b - a) * t
+  const toFinite = (v, fallback = 0) => {
+    const n = Number(v)
+    return Number.isFinite(n) ? n : fallback
+  }
+
+  const CUBISM_PARAM_ALIASES = [
+    ['ParamAngleX', 'PARAM_ANGLE_X'],
+    ['ParamAngleY', 'PARAM_ANGLE_Y'],
+    ['ParamAngleZ', 'PARAM_ANGLE_Z'],
+    ['ParamEyeLOpen', 'PARAM_EYE_L_OPEN'],
+    ['ParamEyeROpen', 'PARAM_EYE_R_OPEN'],
+    ['ParamEyeBallX', 'PARAM_EYE_BALL_X'],
+    ['ParamEyeBallY', 'PARAM_EYE_BALL_Y'],
+    ['ParamMouthOpenY', 'PARAM_MOUTH_OPEN_Y'],
+    ['ParamMouthForm', 'PARAM_MOUTH_FORM'],
+    ['ParamBodyAngleX', 'PARAM_BODY_ANGLE_X'],
+    ['ParamBodyAngleY', 'PARAM_BODY_ANGLE_Y'],
+    ['ParamBodyAngleZ', 'PARAM_BODY_ANGLE_Z'],
+    ['ParamBreath', 'PARAM_BREATH']
+  ]
+
+  const SEMANTIC_PARAM_SHORTHANDS = {
+    anglex: 'ParamAngleX',
+    angley: 'ParamAngleY',
+    anglez: 'ParamAngleZ',
+    eyel: 'ParamEyeLOpen',
+    eyelopen: 'ParamEyeLOpen',
+    eyer: 'ParamEyeROpen',
+    eyeropen: 'ParamEyeROpen',
+    eyeballx: 'ParamEyeBallX',
+    lookatx: 'ParamEyeBallX',
+    eyebally: 'ParamEyeBallY',
+    lookaty: 'ParamEyeBallY',
+    mouth: 'ParamMouthOpenY',
+    mouthopen: 'ParamMouthOpenY',
+    lipsync: 'ParamMouthOpenY',
+    mouthform: 'ParamMouthForm',
+    bodyanglex: 'ParamBodyAngleX',
+    breath: 'ParamBreath'
+  }
+
+  const buildParameterIndexMap = (ids, parameterMap = null) => {
+    const map = new Map()
+    if (Array.isArray(ids)) {
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i]
+        if (typeof id === 'string' && id && !map.has(id)) {
+          map.set(id, i)
+        }
+      }
+    }
+
+    if (parameterMap && typeof parameterMap === 'object') {
+      for (const [rawKey, rawTarget] of Object.entries(parameterMap)) {
+        const key = typeof rawKey === 'string' ? rawKey.trim() : ''
+        const target = typeof rawTarget === 'string' ? rawTarget.trim() : ''
+        if (!key || !target) continue
+        if (!map.has(key) && map.has(target)) {
+          map.set(key, map.get(target))
+        } else if (!map.has(target) && map.has(key)) {
+          map.set(target, map.get(key))
+        }
+        const canonical = SEMANTIC_PARAM_SHORTHANDS[key.toLowerCase()]
+        if (canonical && !map.has(canonical) && map.has(target)) {
+          map.set(canonical, map.get(target))
+        }
+      }
+    }
+
+    for (const [v3Id, v2Id] of CUBISM_PARAM_ALIASES) {
+      if (!map.has(v3Id) && map.has(v2Id)) {
+        map.set(v3Id, map.get(v2Id))
+      } else if (!map.has(v2Id) && map.has(v3Id)) {
+        map.set(v2Id, map.get(v3Id))
+      }
+    }
+
+    return map
+  }
 
   const defaultLoadImage = (url) => new Promise((resolve, reject) => {
     const img = new window.Image()
@@ -79,21 +158,70 @@
     return promise
   }
 
+  const evalCubicBezier = (p0, p1, p2, p3, s) => {
+    const inv = 1 - s
+    return inv * inv * inv * p0 + 3 * inv * inv * s * p1 + 3 * inv * s * s * p2 + s * s * s * p3
+  }
+
+  const evalCubicBezierDeriv = (p0, p1, p2, p3, s) => {
+    const inv = 1 - s
+    return 3 * inv * inv * (p1 - p0) + 6 * inv * s * (p2 - p1) + 3 * s * s * (p3 - p2)
+  }
+
+  const solveCubicBezierT = (t0, c1t, c2t, t1, timeSec) => {
+    const dt = t1 - t0
+    if (!Number.isFinite(dt) || dt <= 1e-9) {
+      return timeSec >= t1 ? 1 : 0
+    }
+    if (timeSec <= t0) return 0
+    if (timeSec >= t1) return 1
+
+    // Fast path for uniform Cubism control times (t0 + dt/3, t0 + 2*dt/3)
+    if (
+      Math.abs(c1t - (t0 + dt / 3)) <= 1e-5 &&
+      Math.abs(c2t - (t0 + (2 * dt) / 3)) <= 1e-5
+    ) {
+      return clamp((timeSec - t0) / dt, 0, 1)
+    }
+
+    // Hybrid Newton-Raphson + bisection solver for non-uniform Cubism easing curves
+    let lo = 0
+    let hi = 1
+    let s = clamp((timeSec - t0) / dt, 0, 1)
+    const tol = 1e-6 * Math.max(1, dt)
+    for (let iter = 0; iter < 12; iter += 1) {
+      const ts = evalCubicBezier(t0, c1t, c2t, t1, s)
+      const err = ts - timeSec
+      if (Math.abs(err) <= tol) break
+      if (err < 0) lo = Math.max(lo, s)
+      else hi = Math.min(hi, s)
+      const dts = evalCubicBezierDeriv(t0, c1t, c2t, t1, s)
+      let nextS = Number.isFinite(dts) && Math.abs(dts) > 1e-9 ? s - err / dts : NaN
+      if (!Number.isFinite(nextS) || nextS <= lo || nextS >= hi) {
+        nextS = 0.5 * (lo + hi)
+      }
+      s = clamp(nextS, 0, 1)
+    }
+    return clamp(s, 0, 1)
+  }
+
   const evaluateMotionSegments = (segments, timeSec) => {
     if (!Array.isArray(segments) || segments.length < 2) return 0
-    if (timeSec <= segments[0]) return Number(segments[1]) || 0
+    let t0 = toFinite(segments[0], NaN)
+    let v0 = toFinite(segments[1], NaN)
+    if (!Number.isFinite(t0) || !Number.isFinite(v0)) return 0
+    if (!Number.isFinite(timeSec) || timeSec <= t0) return v0
 
-    let t0 = Number(segments[0]) || 0
-    let v0 = Number(segments[1]) || 0
     let i = 2
     while (i < segments.length) {
       const segType = segments[i]
       if (segType === 0 && i + 2 < segments.length) {
         // Linear: [0, t1, v1]
-        const t1 = Number(segments[i + 1]) || 0
-        const v1 = Number(segments[i + 2]) || 0
+        const t1 = toFinite(segments[i + 1], NaN)
+        const v1 = toFinite(segments[i + 2], NaN)
+        if (!Number.isFinite(t1) || !Number.isFinite(v1)) break
         if (timeSec <= t1) {
-          const u = clamp((timeSec - t0) / Math.max(1e-6, t1 - t0), 0, 1)
+          const u = t1 - t0 <= 1e-9 ? 1 : clamp((timeSec - t0) / (t1 - t0), 0, 1)
           return lerp(v0, v1, u)
         }
         t0 = t1
@@ -101,24 +229,28 @@
         i += 3
       } else if (segType === 1 && i + 6 < segments.length) {
         // Bezier: [1, c1t, c1v, c2t, c2v, t1, v1]
-        const c1v = Number(segments[i + 2]) || 0
-        const c2v = Number(segments[i + 4]) || 0
-        const t1 = Number(segments[i + 5]) || 0
-        const v1 = Number(segments[i + 6]) || 0
+        const c1t = toFinite(segments[i + 1], NaN)
+        const c1v = toFinite(segments[i + 2], NaN)
+        const c2t = toFinite(segments[i + 3], NaN)
+        const c2v = toFinite(segments[i + 4], NaN)
+        const t1 = toFinite(segments[i + 5], NaN)
+        const v1 = toFinite(segments[i + 6], NaN)
+        if (![c1t, c1v, c2t, c2v, t1, v1].every(Number.isFinite)) break
         if (timeSec <= t1) {
-          const u = clamp((timeSec - t0) / Math.max(1e-6, t1 - t0), 0, 1)
-          const inv = 1 - u
-          return inv * inv * inv * v0 + 3 * inv * inv * u * c1v + 3 * inv * u * u * c2v + u * u * u * v1
+          const s = solveCubicBezierT(t0, c1t, c2t, t1, timeSec)
+          return evalCubicBezier(v0, c1v, c2v, v1, s)
         }
         t0 = t1
         v0 = v1
         i += 7
       } else if ((segType === 2 || segType === 3) && i + 2 < segments.length) {
         // Stepped (2) / InverseStepped (3): [type, t1, v1]
-        const t1 = Number(segments[i + 1]) || 0
-        const v1 = Number(segments[i + 2]) || 0
+        const t1 = toFinite(segments[i + 1], NaN)
+        const v1 = toFinite(segments[i + 2], NaN)
+        if (!Number.isFinite(t1) || !Number.isFinite(v1)) break
         if (timeSec <= t1) {
-          return segType === 2 ? v0 : (timeSec >= t1 ? v1 : v0)
+          if (segType === 2) return timeSec < t1 ? v0 : v1
+          return timeSec <= t0 ? v0 : v1
         }
         t0 = t1
         v0 = v1
@@ -130,66 +262,209 @@
     return v0
   }
 
+  const normalizePhysicsInput = (val, pMin, pDef, pMax, normRange, reflect) => {
+    const normMin = toFinite(normRange?.Minimum, -10)
+    const normDef = toFinite(normRange?.Default, 0)
+    const normMax = toFinite(normRange?.Maximum, 10)
+    const p = clamp(toFinite(val, pDef), pMin, pMax)
+    let normalized = normDef
+    if (p > pDef) {
+      const diff = pMax - pDef
+      if (diff > 1e-6) normalized = normDef + ((p - pDef) / diff) * (normMax - normDef)
+    } else if (p < pDef) {
+      const diff = pDef - pMin
+      if (diff > 1e-6) normalized = normDef - ((pDef - p) / diff) * (normDef - normMin)
+    }
+    if (reflect) normalized = normDef - (normalized - normDef)
+    return Number.isFinite(normalized) ? normalized : normDef
+  }
+
   const createPhysicsRuntime = (physicsJson) => {
     const settings = Array.isArray(physicsJson?.PhysicsSettings) ? physicsJson.PhysicsSettings : []
     if (!settings.length) return null
+
+    const rawGravity = physicsJson?.Meta?.EffectiveForces?.Gravity
+    const rawWind = physicsJson?.Meta?.EffectiveForces?.Wind
+    const gravity = {
+      x: toFinite(rawGravity?.X, 0),
+      y: toFinite(rawGravity?.Y, -1)
+    }
+    const wind = {
+      x: toFinite(rawWind?.X, 0),
+      y: toFinite(rawWind?.Y, 0)
+    }
+    const gLen = Math.hypot(gravity.x, gravity.y)
+    const gDir = gLen > 1e-6 ? { x: gravity.x / gLen, y: gravity.y / gLen } : { x: 0, y: -1 }
+    const fps = clamp(toFinite(physicsJson?.Meta?.Fps, 60), 1, 240)
+
     const chains = settings.map((setting) => {
-      const vertices = Array.isArray(setting.Vertices) ? setting.Vertices : []
-      const state = vertices.map((v) => ({
-        x: Number(v?.Position?.X || 0),
-        y: Number(v?.Position?.Y || 0),
-        vx: 0,
-        vy: 0,
-        angle: 0
-      }))
-      return { setting, state }
+      const vertices = Array.isArray(setting?.Vertices) ? setting.Vertices : []
+      const normPos = setting?.Normalization?.Position || { Minimum: -10, Default: 0, Maximum: 10 }
+      const normAngle = setting?.Normalization?.Angle || { Minimum: -10, Default: 0, Maximum: 10 }
+      const state = []
+      for (let vi = 0; vi < vertices.length; vi += 1) {
+        const v = vertices[vi] || {}
+        const rawX = toFinite(v?.Position?.X, vi === 0 ? 0 : state[vi - 1].rawX + gDir.x * 10)
+        const rawY = toFinite(v?.Position?.Y, vi === 0 ? 0 : state[vi - 1].rawY + gDir.y * 10)
+        let radius = 0
+        let restX = rawX
+        let restY = rawY
+        if (vi > 0) {
+          const prev = state[vi - 1]
+          const explicitRadius = toFinite(v?.Radius, 0)
+          const rawDist = Math.hypot(rawX - prev.rawX, rawY - prev.rawY)
+          radius = explicitRadius > 1e-4 ? explicitRadius : (rawDist > 1e-4 ? rawDist : 5)
+          restX = prev.restX + gDir.x * radius
+          restY = prev.restY + gDir.y * radius
+        }
+        state.push({
+          rawX,
+          rawY,
+          restX,
+          restY,
+          x: restX,
+          y: restY,
+          vx: 0,
+          vy: 0,
+          radius,
+          angleRad: 0,
+          localAngleRad: 0,
+          mobility: clamp(toFinite(v?.Mobility, 1), 0, 2),
+          delay: clamp(toFinite(v?.Delay, 1), 0.05, 10),
+          accel: clamp(toFinite(v?.Acceleration, 1), 0.05, 10)
+        })
+      }
+      return { setting, state, normPos, normAngle }
     })
 
     const evaluate = (model, paramIndexById, dtSec, impulseX = 0, impulseY = 0) => {
-      const safeDt = clamp(dtSec, 0.001, 0.033)
+      const safeDt = clamp(toFinite(dtSec, 1 / fps), 0.001, 0.05)
+      const safeImpulseX = clamp(toFinite(impulseX, 0), -30, 30)
+      const safeImpulseY = clamp(toFinite(impulseY, 0), -30, 30)
       const params = model?.parameters
       if (!params?.values) return
 
-      for (const { setting, state } of chains) {
-        let totalInputX = clamp(impulseX, -30, 30) * 0.25
+      const steps = safeDt > 1 / fps ? Math.min(4, Math.max(1, Math.ceil(safeDt * fps))) : 1
+      const stepDt = safeDt / steps
+      const gMag = gLen > 1e-6 ? gLen : 1
+
+      for (const { setting, state, normPos, normAngle } of chains) {
+        if (!state.length) continue
+        const normPosDef = toFinite(normPos?.Default, 0)
+        const normAngleDef = toFinite(normAngle?.Default, 0)
+
+        let totalInputX = 0
+        let totalInputY = 0
         let totalInputAngle = 0
         for (const inp of setting.Input || []) {
           const pid = inp?.Source?.Id
           const idx = paramIndexById.get(pid)
           if (idx == null) continue
-          const val = Number(params.values[idx]) || 0
-          const w = (Number(inp.Weight) || 0) / 100
-          const sign = inp.Reflect ? -1 : 1
-          if (inp.Type === 'Angle') totalInputAngle += val * w * sign
-          else totalInputX += val * w * sign
+          const pMin = params.minimumValues ? toFinite(params.minimumValues[idx], -30) : -30
+          const pMax = params.maximumValues ? toFinite(params.maximumValues[idx], 30) : 30
+          const pDef = params.defaultValues ? toFinite(params.defaultValues[idx], 0) : 0
+          const val = toFinite(params.values[idx], pDef)
+          const w = clamp(toFinite(inp.Weight, 0) / 100, 0, 2)
+          const inpType = inp.Type || 'X'
+          if (inpType === 'Angle') {
+            const normVal = normalizePhysicsInput(val, pMin, pDef, pMax, normAngle, Boolean(inp.Reflect))
+            totalInputAngle += (normVal - normAngleDef) * w
+          } else {
+            const normVal = normalizePhysicsInput(val, pMin, pDef, pMax, normPos, Boolean(inp.Reflect))
+            if (inpType === 'Y') totalInputY += (normVal - normPosDef) * w
+            else totalInputX += (normVal - normPosDef) * w
+          }
         }
 
-        for (let vi = 1; vi < state.length; vi += 1) {
-          const prev = state[vi - 1]
-          const cur = state[vi]
-          const vertDef = setting.Vertices?.[vi] || {}
-          const delay = Math.max(0.1, Number(vertDef.Delay) || 1)
-          const mobility = Math.max(0.1, Number(vertDef.Mobility) || 1)
-          const accel = Math.max(0.1, Number(vertDef.Acceleration) || 1)
-          const targetAngle = clamp(prev.angle * 0.8 + totalInputX * 0.6 + totalInputAngle * 0.5, -45, 45)
-          const force = (targetAngle - cur.angle) * (18 * accel / delay) - cur.vx * (4.5 / mobility) + impulseY * 0.05
-          cur.vx = clamp(cur.vx + force * safeDt, -500, 500)
-          cur.angle = clamp(cur.angle + cur.vx * safeDt, -45, 45)
-          if (!Number.isFinite(cur.angle)) { cur.angle = 0; cur.vx = 0 }
+        const baseAngleRad = clamp((totalInputAngle * Math.PI) / 180, -Math.PI, Math.PI)
+        for (let step = 0; step < steps; step += 1) {
+          state[0].x = state[0].restX + totalInputX
+          state[0].y = state[0].restY + totalInputY
+          state[0].angleRad = baseAngleRad
+          state[0].localAngleRad = baseAngleRad
+
+          for (let vi = 1; vi < state.length; vi += 1) {
+            const parent = state[vi - 1]
+            const cur = state[vi]
+            const parentAngle = Number.isFinite(parent.angleRad) ? parent.angleRad : 0
+            const cosA = Math.cos(parentAngle)
+            const sinA = Math.sin(parentAngle)
+            const px = gDir.x * cosA - gDir.y * sinA
+            const py = gDir.x * sinA + gDir.y * cosA
+
+            const effGx = lerp(px, gDir.x, cur.mobility) * gMag
+            const effGy = lerp(py, gDir.y, cur.mobility) * gMag
+            const forceScale = cur.accel * cur.radius * 90
+            const forceX = (effGx + wind.x * cur.mobility) * forceScale + safeImpulseX * cur.radius * 24 * cur.mobility
+            const forceY = (effGy + wind.y * cur.mobility) * forceScale + safeImpulseY * cur.radius * 24 * cur.mobility
+
+            const prevX = cur.x
+            const prevY = cur.y
+            const damp = Math.exp(-stepDt * (4.0 / cur.delay))
+            const vx = cur.vx * damp + (forceX / cur.delay) * stepDt
+            const vy = cur.vy * damp + (forceY / cur.delay) * stepDt
+            cur.x += vx * stepDt
+            cur.y += vy * stepDt
+
+            const dx = cur.x - parent.x
+            const dy = cur.y - parent.y
+            const dist = Math.hypot(dx, dy)
+            if (Number.isFinite(dist) && dist > 1e-6) {
+              const inv = cur.radius / dist
+              cur.x = parent.x + dx * inv
+              cur.y = parent.y + dy * inv
+            } else {
+              cur.x = parent.x + gDir.x * cur.radius
+              cur.y = parent.y + gDir.y * cur.radius
+            }
+
+            cur.vx = clamp((cur.x - prevX) / stepDt, -500, 500)
+            cur.vy = clamp((cur.y - prevY) / stepDt, -500, 500)
+
+            if (!Number.isFinite(cur.x) || !Number.isFinite(cur.y) || !Number.isFinite(cur.vx) || !Number.isFinite(cur.vy)) {
+              cur.x = parent.x + gDir.x * cur.radius
+              cur.y = parent.y + gDir.y * cur.radius
+              cur.vx = 0
+              cur.vy = 0
+              cur.angleRad = parentAngle
+              cur.localAngleRad = 0
+              continue
+            }
+
+            const ux = (cur.x - parent.x) / cur.radius
+            const uy = (cur.y - parent.y) / cur.radius
+            const worldAngle = Math.atan2(gDir.x * uy - gDir.y * ux, gDir.x * ux + gDir.y * uy)
+            cur.angleRad = Number.isFinite(worldAngle) ? worldAngle : 0
+            cur.localAngleRad = Number.isFinite(worldAngle - parentAngle) ? (worldAngle - parentAngle) : 0
+          }
         }
 
         for (const out of setting.Output || []) {
           const pid = out?.Destination?.Id
           const idx = paramIndexById.get(pid)
           if (idx == null) continue
-          const vIdx = clamp(Math.floor(Number(out.VertexIndex) || 1), 0, state.length - 1)
-          const weight = (Number(out.Weight) || 100) / 100
-          const scale = Number(out.Scale) || 1
+          const vIdx = clamp(Math.floor(toFinite(out.VertexIndex, 1)), 0, state.length - 1)
+          const weight = clamp(toFinite(out.Weight, 100) / 100, 0, 1)
+          const scale = toFinite(out.Scale, 1)
           const sign = out.Reflect ? -1 : 1
-          const delta = state[vIdx].angle * (scale / 10) * weight * sign
-          const minV = params.minimumValues ? params.minimumValues[idx] : -30
-          const maxV = params.maximumValues ? params.maximumValues[idx] : 30
-          params.values[idx] = clamp(params.values[idx] + delta, minV, maxV)
+          const outType = out.Type || 'Angle'
+          let rawOut = 0
+          if (outType === 'X') {
+            rawOut = vIdx >= 1
+              ? (state[vIdx].x - state[vIdx - 1].x) - gDir.x * state[vIdx].radius
+              : (state[0].x - state[0].restX)
+          } else if (outType === 'Y') {
+            rawOut = vIdx >= 1
+              ? (state[vIdx].y - state[vIdx - 1].y) - gDir.y * state[vIdx].radius
+              : (state[0].y - state[0].restY)
+          } else {
+            rawOut = vIdx >= 1 ? state[vIdx].localAngleRad : 0
+          }
+          const delta = rawOut * scale * weight * sign
+          if (!Number.isFinite(delta)) continue
+          const minV = params.minimumValues ? toFinite(params.minimumValues[idx], -30) : -30
+          const maxV = params.maximumValues ? toFinite(params.maximumValues[idx], 30) : 30
+          params.values[idx] = clamp(toFinite(params.values[idx], 0) + delta, minV, maxV)
         }
       }
     }
@@ -349,6 +624,98 @@
     return lerp(baseVal, entry.value, w)
   }
 
+  const parseDisplayInfoLabels = (cdiJson) => {
+    const parameters = {}
+    const parameterGroups = {}
+    const parts = {}
+    if (!cdiJson || typeof cdiJson !== 'object') {
+      return { parameters, parameterGroups, parts }
+    }
+    if (Array.isArray(cdiJson.Parameters)) {
+      for (const item of cdiJson.Parameters) {
+        const id = typeof item?.Id === 'string' ? item.Id.trim() : ''
+        const name = typeof item?.Name === 'string' ? item.Name.trim() : ''
+        if (id) parameters[id] = name || id
+      }
+    }
+    if (Array.isArray(cdiJson.ParameterGroups)) {
+      for (const item of cdiJson.ParameterGroups) {
+        const id = typeof item?.Id === 'string' ? item.Id.trim() : ''
+        const name = typeof item?.Name === 'string' ? item.Name.trim() : ''
+        if (id) parameterGroups[id] = name || id
+      }
+    }
+    if (Array.isArray(cdiJson.Parts)) {
+      for (const item of cdiJson.Parts) {
+        const id = typeof item?.Id === 'string' ? item.Id.trim() : ''
+        const name = typeof item?.Name === 'string' ? item.Name.trim() : ''
+        if (id) parts[id] = name || id
+      }
+    }
+    return { parameters, parameterGroups, parts }
+  }
+
+  const resolveModelFrameTransform = (model, layout = null) => {
+    const info = model?.canvasinfo || {}
+    const cw = Math.max(1e-6, toFinite(info.CanvasWidth, 2))
+    const ch = Math.max(1e-6, toFinite(info.CanvasHeight, 2))
+    const cx = info.CentralPosX != null ? toFinite(info.CentralPosX, cw * 0.5) : cw * 0.5
+    const cy = info.CentralPosY != null ? toFinite(info.CentralPosY, ch * 0.5) : ch * 0.5
+    const basePpu = Math.max(1e-6, toFinite(info.PixelsPerUnit, 1))
+
+    if (!layout || typeof layout !== 'object') {
+      return { cw, ch, cx, cy, ppu: basePpu }
+    }
+
+    const modelWidthUnits = cw / basePpu
+    const modelHeightUnits = ch / basePpu
+    let scale = 1
+    const hasWidth = layout.Width != null && Number.isFinite(Number(layout.Width)) && Number(layout.Width) > 0
+    const hasHeight = layout.Height != null && Number.isFinite(Number(layout.Height)) && Number(layout.Height) > 0
+    if (hasWidth) {
+      scale = Number(layout.Width) / modelWidthUnits
+    }
+    if (hasHeight) {
+      scale = Number(layout.Height) / modelHeightUnits
+    }
+    if (!hasWidth && !hasHeight) {
+      if (layout.Left != null && layout.Right != null && Number.isFinite(Number(layout.Left)) && Number.isFinite(Number(layout.Right))) {
+        const spanW = Math.abs(Number(layout.Right) - Number(layout.Left))
+        if (spanW > 1e-6) scale = spanW / modelWidthUnits
+      } else if (layout.Top != null && layout.Bottom != null && Number.isFinite(Number(layout.Top)) && Number.isFinite(Number(layout.Bottom))) {
+        const spanH = Math.abs(Number(layout.Top) - Number(layout.Bottom))
+        if (spanH > 1e-6) scale = spanH / modelHeightUnits
+      }
+    }
+    const ppu = basePpu * scale
+
+    let offsetX = 0
+    let offsetY = 0
+    if (layout.CenterX != null && Number.isFinite(Number(layout.CenterX))) {
+      offsetX = Number(layout.CenterX)
+    } else if (layout.Left != null && Number.isFinite(Number(layout.Left))) {
+      offsetX = Number(layout.Left) + (modelWidthUnits * scale) * 0.5
+    } else if (layout.Right != null && Number.isFinite(Number(layout.Right))) {
+      offsetX = Number(layout.Right) - (modelWidthUnits * scale) * 0.5
+    }
+
+    if (layout.CenterY != null && Number.isFinite(Number(layout.CenterY))) {
+      offsetY = Number(layout.CenterY)
+    } else if (layout.Top != null && Number.isFinite(Number(layout.Top))) {
+      offsetY = Number(layout.Top) - (modelHeightUnits * scale) * 0.5
+    } else if (layout.Bottom != null && Number.isFinite(Number(layout.Bottom))) {
+      offsetY = Number(layout.Bottom) + (modelHeightUnits * scale) * 0.5
+    }
+
+    return {
+      cw,
+      ch,
+      cx: cx + offsetX * (cw * 0.5),
+      cy: cy - offsetY * (ch * 0.5),
+      ppu
+    }
+  }
+
   const VS_SOURCE = `#version 300 es
     in vec2 a_pos;
     in vec2 a_uv;
@@ -374,6 +741,7 @@
     uniform sampler2D u_tex;
     uniform float u_opacity;
     uniform float u_alphaCutoff;
+    uniform float u_premultipliedTex;
     uniform vec4 u_multiplyColor;
     uniform vec4 u_screenColor;
     out vec4 outColor;
@@ -382,19 +750,25 @@
       if (u_alphaCutoff > 0.0 && tex.a <= u_alphaCutoff) {
         discard;
       }
-      vec3 rgb = tex.rgb * u_multiplyColor.rgb;
-      rgb = rgb + u_screenColor.rgb - (rgb * u_screenColor.rgb);
       float alpha = tex.a * u_opacity * u_multiplyColor.a;
-      outColor = vec4(rgb, alpha);
+      vec3 rgb = tex.rgb * u_multiplyColor.rgb;
+      if (u_premultipliedTex > 0.5) {
+        rgb = rgb + u_screenColor.rgb * tex.a - (rgb * u_screenColor.rgb);
+        outColor = vec4(rgb * (u_opacity * u_multiplyColor.a), alpha);
+      } else {
+        rgb = rgb + u_screenColor.rgb - (rgb * u_screenColor.rgb);
+        outColor = vec4(rgb * alpha, alpha);
+      }
     }
   `
 
   const createCubismWebGl2Renderer = (canvas) => {
-    const gl = canvas?.getContext?.('webgl2', { alpha: true, premultipliedAlpha: false, antialias: true, stencil: true })
+    const gl = canvas?.getContext?.('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, stencil: true })
     if (!gl) return null
 
     const compile = (type, src) => {
       const sh = gl.createShader(type)
+      if (!sh) return null
       gl.shaderSource(sh, src)
       gl.compileShader(sh)
       if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
@@ -404,27 +778,86 @@
       return sh
     }
 
-    const vs = compile(gl.VERTEX_SHADER, VS_SOURCE)
-    const fs = compile(gl.FRAGMENT_SHADER, FS_SOURCE)
-    if (!vs || !fs) return null
-    const program = gl.createProgram()
-    gl.attachShader(program, vs)
-    gl.attachShader(program, fs)
-    gl.linkProgram(program)
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null
-
-    const posLoc = gl.getAttribLocation(program, 'a_pos')
-    const uvLoc = gl.getAttribLocation(program, 'a_uv')
-    const canvasInfoLoc = gl.getUniformLocation(program, 'u_canvasInfo')
-    const opacityLoc = gl.getUniformLocation(program, 'u_opacity')
-    const alphaCutoffLoc = gl.getUniformLocation(program, 'u_alphaCutoff')
-    const mulColorLoc = gl.getUniformLocation(program, 'u_multiplyColor')
-    const screenColorLoc = gl.getUniformLocation(program, 'u_screenColor')
-    const posBuf = gl.createBuffer()
-    const uvBuf = gl.createBuffer()
-    const idxBuf = gl.createBuffer()
+    let program = null
+    let posLoc = -1
+    let uvLoc = -1
+    let canvasInfoLoc = null
+    let opacityLoc = null
+    let alphaCutoffLoc = null
+    let premultipliedTexLoc = null
+    let mulColorLoc = null
+    let screenColorLoc = null
+    let posBuf = null
+    let uvBuf = null
+    let idxBuf = null
     const glTextures = []
     let glTextureSources = []
+    let contextLost = Boolean(gl.isContextLost?.())
+    const usesPremultipliedUpload = gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL !== undefined
+
+    const initGlResources = () => {
+      const vs = compile(gl.VERTEX_SHADER, VS_SOURCE)
+      const fs = compile(gl.FRAGMENT_SHADER, FS_SOURCE)
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader?.(vs)
+        if (fs) gl.deleteShader?.(fs)
+        return false
+      }
+      const nextProgram = gl.createProgram()
+      if (!nextProgram) {
+        gl.deleteShader?.(vs)
+        gl.deleteShader?.(fs)
+        return false
+      }
+      gl.attachShader(nextProgram, vs)
+      gl.attachShader(nextProgram, fs)
+      gl.linkProgram(nextProgram)
+      gl.deleteShader?.(vs)
+      gl.deleteShader?.(fs)
+      if (!gl.getProgramParameter(nextProgram, gl.LINK_STATUS)) {
+        gl.deleteProgram?.(nextProgram)
+        return false
+      }
+
+      program = nextProgram
+      posLoc = gl.getAttribLocation(program, 'a_pos')
+      uvLoc = gl.getAttribLocation(program, 'a_uv')
+      canvasInfoLoc = gl.getUniformLocation(program, 'u_canvasInfo')
+      opacityLoc = gl.getUniformLocation(program, 'u_opacity')
+      alphaCutoffLoc = gl.getUniformLocation(program, 'u_alphaCutoff')
+      premultipliedTexLoc = gl.getUniformLocation(program, 'u_premultipliedTex')
+      mulColorLoc = gl.getUniformLocation(program, 'u_multiplyColor')
+      screenColorLoc = gl.getUniformLocation(program, 'u_screenColor')
+      posBuf = gl.createBuffer()
+      uvBuf = gl.createBuffer()
+      idxBuf = gl.createBuffer()
+      return true
+    }
+
+    if (!initGlResources()) return null
+
+    const onContextLost = (e) => {
+      e?.preventDefault?.()
+      contextLost = true
+      glTextures.length = 0
+      glTextureSources = []
+      program = null
+      posBuf = null
+      uvBuf = null
+      idxBuf = null
+    }
+
+    const onContextRestored = () => {
+      contextLost = false
+      glTextures.length = 0
+      glTextureSources = []
+      initGlResources()
+    }
+
+    if (typeof canvas?.addEventListener === 'function') {
+      canvas.addEventListener('webglcontextlost', onContextLost)
+      canvas.addEventListener('webglcontextrestored', onContextRestored)
+    }
 
     const ensureTextures = (images) => {
       const sameSources = glTextures.length === images.length && images.every((img, idx) => glTextureSources[idx] === img)
@@ -436,6 +869,9 @@
         const tex = gl.createTexture()
         gl.bindTexture(gl.TEXTURE_2D, tex)
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
+        if (usesPremultipliedUpload) {
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
+        }
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
@@ -445,7 +881,20 @@
       }
     }
 
+    const applyCulling = (constFlag) => {
+      const isDoubleSided = (constFlag & 0x04) !== 0
+      if (gl.CULL_FACE === undefined) return
+      if (isDoubleSided) {
+        if (typeof gl.disable === 'function') gl.disable(gl.CULL_FACE)
+        return
+      }
+      if (typeof gl.enable === 'function') gl.enable(gl.CULL_FACE)
+      if (typeof gl.frontFace === 'function' && gl.CCW !== undefined) gl.frontFace(gl.CCW)
+      if (typeof gl.cullFace === 'function' && gl.BACK !== undefined) gl.cullFace(gl.BACK)
+    }
+
     const drawDrawable = (drawables, idx, ppu, opacity, alphaCutoff) => {
+      if (!program || !posBuf || !uvBuf || !idxBuf) return
       const texIdx = drawables.textureIndices?.[idx] ?? 0
       const tex = glTextures[texIdx]
       const verts = drawables.vertexPositions?.[idx]
@@ -473,6 +922,9 @@
       gl.bindTexture(gl.TEXTURE_2D, tex)
       gl.uniform1f(opacityLoc, opacity)
       gl.uniform1f(alphaCutoffLoc, alphaCutoff)
+      if (premultipliedTexLoc != null) {
+        gl.uniform1f(premultipliedTexLoc, usesPremultipliedUpload ? 1.0 : 0.0)
+      }
 
       gl.bindBuffer(gl.ARRAY_BUFFER, posBuf)
       gl.bufferData(gl.ARRAY_BUFFER, scaledVerts, gl.DYNAMIC_DRAW)
@@ -489,17 +941,14 @@
       gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0)
     }
 
-    const render = (model, images) => {
+    const render = (model, images, renderOpts = {}) => {
+      if (contextLost || gl.isContextLost?.() || !program) return
       const drawables = model?.drawables
       if (!drawables || !drawables.count) return
       ensureTextures(images)
 
-      const info = model.canvasinfo || {}
-      const cw = Number(info.CanvasWidth) || 2
-      const ch = Number(info.CanvasHeight) || 2
-      const cx = info.CentralPosX != null ? Number(info.CentralPosX) : cw * 0.5
-      const cy = info.CentralPosY != null ? Number(info.CentralPosY) : ch * 0.5
-      const ppu = Number(info.PixelsPerUnit) || 1
+      const modelOpacity = renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1
+      const { cw, ch, cx, cy, ppu } = resolveModelFrameTransform(model, renderOpts?.layout ?? null)
 
       gl.viewport(0, 0, canvas.width, canvas.height)
       gl.clearColor(0, 0, 0, 0)
@@ -516,7 +965,8 @@
       for (const idx of order) {
         const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
         if ((dynFlag & 1) === 0) continue
-        const opacity = drawables.opacities ? drawables.opacities[idx] : 1
+        const rawOpacity = drawables.opacities ? drawables.opacities[idx] : 1
+        const opacity = clamp(rawOpacity * modelOpacity, 0, 1)
         if (opacity <= 0) continue
 
         const maskCount = drawables.maskCounts?.[idx] ?? (drawables.masks?.[idx]?.length || 0)
@@ -531,19 +981,23 @@
           gl.stencilFunc(gl.ALWAYS, 1, 0xFF)
           gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
           for (let m = 0; m < maskCount; m += 1) {
-            drawDrawable(drawables, masks[m], ppu, 1.0, 0.05)
+            const maskIdx = masks[m]
+            applyCulling(drawables.constantFlags?.[maskIdx] ?? 0)
+            drawDrawable(drawables, maskIdx, ppu, 1.0, 0.05)
           }
           gl.colorMask(true, true, true, true)
           gl.stencilFunc(invertedMask ? gl.NOTEQUAL : gl.EQUAL, 1, 0xFF)
           gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
         }
 
+        applyCulling(constFlag)
+
         if ((constFlag & 0x01) !== 0) {
-          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+          gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         } else if ((constFlag & 0x02) !== 0) {
           gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         } else {
-          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+          gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         }
 
         drawDrawable(drawables, idx, ppu, opacity, 0.0)
@@ -551,6 +1005,9 @@
         if (masks && maskCount > 0) {
           gl.disable(gl.STENCIL_TEST)
         }
+      }
+      if (gl.CULL_FACE !== undefined && typeof gl.disable === 'function') {
+        gl.disable(gl.CULL_FACE)
       }
     }
 
@@ -581,7 +1038,7 @@
           textureIndices: new Int32Array([0]),
           renderOrders: new Int32Array([0]),
           dynamicFlags: new Uint8Array([1]),
-          constantFlags: new Uint8Array([0]),
+          constantFlags: new Uint8Array([0x04]),
           opacities: new Float32Array([1]),
           maskCounts: new Int32Array([0]),
           masks: [new Int32Array([])],
@@ -589,17 +1046,30 @@
           vertexUvs: [new Float32Array([0, 1, 1, 1, 1, 0, 0, 0])],
           indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
         }
-      }, [img])
+      }, [img], { modelOpacity: 1, layout: null })
     }
 
     const dispose = () => {
-      for (const tex of glTextures) gl.deleteTexture(tex)
+      if (typeof canvas?.removeEventListener === 'function') {
+        canvas.removeEventListener('webglcontextlost', onContextLost)
+        canvas.removeEventListener('webglcontextrestored', onContextRestored)
+      }
+      if (!gl.isContextLost?.()) {
+        if (gl.CULL_FACE !== undefined && typeof gl.disable === 'function') {
+          gl.disable(gl.CULL_FACE)
+        }
+        for (const tex of glTextures) gl.deleteTexture(tex)
+        if (posBuf) gl.deleteBuffer(posBuf)
+        if (uvBuf) gl.deleteBuffer(uvBuf)
+        if (idxBuf) gl.deleteBuffer(idxBuf)
+        if (program) gl.deleteProgram(program)
+      }
       glTextures.length = 0
       glTextureSources = []
-      gl.deleteBuffer(posBuf)
-      gl.deleteBuffer(uvBuf)
-      gl.deleteBuffer(idxBuf)
-      gl.deleteProgram(program)
+      posBuf = null
+      uvBuf = null
+      idxBuf = null
+      program = null
     }
 
     return { kind: 'webgl2', render, renderPreview, dispose }
@@ -609,17 +1079,13 @@
     const ctx = canvas?.getContext?.('2d')
     if (!ctx) return null
 
-    const render = (model, images) => {
+    const render = (model, images, renderOpts = {}) => {
       const drawables = model?.drawables
       if (!drawables || !drawables.count) return
       ctx.clearRect(0, 0, canvas.width, canvas.height)
 
-      const info = model.canvasinfo || {}
-      const cw = Number(info.CanvasWidth) || 2
-      const ch = Number(info.CanvasHeight) || 2
-      const cx = info.CentralPosX != null ? Number(info.CentralPosX) : cw * 0.5
-      const cy = info.CentralPosY != null ? Number(info.CentralPosY) : ch * 0.5
-      const ppu = Number(info.PixelsPerUnit) || 1
+      const modelOpacity = renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1
+      const { cw, ch, cx, cy, ppu } = resolveModelFrameTransform(model, renderOpts?.layout ?? null)
       const sx = canvas.width / Math.max(1e-6, cw)
       const sy = canvas.height / Math.max(1e-6, ch)
 
@@ -629,7 +1095,8 @@
       for (const idx of order) {
         const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
         if ((dynFlag & 1) === 0) continue
-        const opacity = drawables.opacities ? drawables.opacities[idx] : 1
+        const rawOpacity = drawables.opacities ? drawables.opacities[idx] : 1
+        const opacity = clamp(rawOpacity * modelOpacity, 0, 1)
         if (opacity <= 0) continue
         const img = images[drawables.textureIndices?.[idx] ?? 0]
         const verts = drawables.vertexPositions?.[idx]
@@ -737,6 +1204,50 @@
     return mx >= minX && mx <= maxX && my >= minY && my <= maxY
   }
 
+  const BLINK_INTERVALS_MS = [
+    { duration: 3400, doubleBlink: false },
+    { duration: 4600, doubleBlink: false },
+    { duration: 2900, doubleBlink: true },
+    { duration: 5100, doubleBlink: false },
+    { duration: 3800, doubleBlink: false },
+    { duration: 2850, doubleBlink: false },
+    { duration: 4950, doubleBlink: true },
+    { duration: 4200, doubleBlink: false }
+  ]
+  const BLINK_SLOTS = (() => {
+    const slots = []
+    let cursor = 0
+    for (const item of BLINK_INTERVALS_MS) {
+      slots.push({ start: cursor, end: cursor + item.duration, duration: item.duration, doubleBlink: item.doubleBlink })
+      cursor += item.duration
+    }
+    return { slots, totalMs: cursor }
+  })()
+
+  const evalBlinkPulse = (u) => {
+    if (u <= 0 || u >= 1) return 1
+    if (u <= 0.42) return 0.5 * (1 + Math.cos(Math.PI * (u / 0.42)))
+    return 0.5 * (1 - Math.cos(Math.PI * ((u - 0.42) / 0.58)))
+  }
+
+  const computeAutoBlink = (timeMs) => {
+    const tInMacro = ((toFinite(timeMs, 0) % BLINK_SLOTS.totalMs) + BLINK_SLOTS.totalMs) % BLINK_SLOTS.totalMs
+    for (const slot of BLINK_SLOTS.slots) {
+      if (tInMacro < slot.end) {
+        const localT = tInMacro - slot.start
+        const firstStart = slot.duration - (slot.doubleBlink ? 520 : 220)
+        const u1 = (localT - firstStart) / 220
+        if (u1 > 0 && u1 < 1) return evalBlinkPulse(u1)
+        if (slot.doubleBlink) {
+          const u2 = (localT - (firstStart + 300)) / 220
+          if (u2 > 0 && u2 < 1) return evalBlinkPulse(u2)
+        }
+        return 1
+      }
+    }
+    return 1
+  }
+
   const createLive2DCubismStage = ({
     canvas,
     loadImage = defaultLoadImage,
@@ -749,14 +1260,20 @@
     cancelScheduledFrame = (id) => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id)),
     onActionComplete = () => {},
     onHitArea = null,
+    onUserData = null,
     onDiagnostic = () => {}
   } = {}) => {
     const notifyHitArea = typeof onHitArea === 'function' ? onHitArea : () => {}
+    const notifyUserData = typeof onUserData === 'function' ? onUserData : () => {}
     let currentConfig = null
     let previewImg = null
     let coreAvailable = false
     let currentAction = 'idle'
+    let currentMotionGroupKey = ''
+    let currentMotionIndex = 0
     let prevAction = ''
+    let prevMotionGroupKey = ''
+    let prevMotionIndex = 0
     let prevActionStartedTs = 0
     let motionFadeStartedTs = 0
     let motionFadeDurationMs = 0
@@ -777,6 +1294,7 @@
     let impulseY = 0
     let cssWidth = 256
     let cssHeight = 256
+    let lastModelOpacity = 1
 
     let disposed = false
     let loadSeq = 0
@@ -789,13 +1307,36 @@
     let renderer = null
     let textures = []
     let expressions = new Map()
+    let canonicalExpressionNames = []
     let motions = new Map()
+    let motionAliasMap = new Map()
+    let motionCycleCursor = new Map()
     let physicsRuntime = null
     let poseRuntime = null
     let eyeBlinkParamIds = ['ParamEyeLOpen', 'ParamEyeROpen']
     let lipSyncParamIds = ['ParamMouthOpenY']
     let hitAreas = []
     let paramIndexById = new Map()
+    let modelLayout = null
+    let displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+    const parameterOverrides = new Map()
+    const runtimeOptions = {
+      autoBlink: true,
+      physicsEnabled: true,
+      lookAtEnabled: true,
+      lipSyncEnabled: true
+    }
+    const userDataState = {
+      motion: null,
+      cycle: -1,
+      firedIndices: new Set()
+    }
+
+    const resetUserDataTracking = () => {
+      userDataState.motion = null
+      userDataState.cycle = -1
+      userDataState.firedIndices.clear()
+    }
 
     const releaseModelResources = () => {
       if (rafId) {
@@ -810,17 +1351,29 @@
       moc = null
       textures = []
       expressions = new Map()
+      canonicalExpressionNames = []
       motions = new Map()
+      motionAliasMap = new Map()
+      motionCycleCursor = new Map()
       physicsRuntime = null
       poseRuntime = null
       eyeBlinkParamIds = ['ParamEyeLOpen', 'ParamEyeROpen']
       lipSyncParamIds = ['ParamMouthOpenY']
       hitAreas = []
       paramIndexById = new Map()
+      modelLayout = null
+      displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+      parameterOverrides.clear()
+      currentMotionGroupKey = ''
+      currentMotionIndex = 0
       prevAction = ''
+      prevMotionGroupKey = ''
+      prevMotionIndex = 0
       motionFadeDurationMs = 0
       prevExpression = ''
       prevExprStartWeight = 1
+      lastModelOpacity = 1
+      resetUserDataTracking()
     }
 
     const ensureRenderer = () => {
@@ -845,22 +1398,23 @@
       ctx.drawImage(previewImg, (canvas.width - w) / 2, canvas.height - h, w, h)
     }
 
-    const computeAutoBlink = (timeMs) => {
-      const cycle = ((timeMs % 4200) + 4200) % 4200
-      if (cycle < 3950) return 1
-      const t = (cycle - 3950) / 250
-      return Math.abs(Math.cos(t * Math.PI))
+    const resolveMotionGroupKey = (actionId) => {
+      if (!motions.size) return ''
+      const raw = String(actionId || '')
+      if (motions.has(raw)) return raw
+      const mapped = motionAliasMap.get(raw) || motionAliasMap.get(raw.toLowerCase()) || raw
+      if (motions.has(mapped)) return mapped
+      const lower = mapped.toLowerCase()
+      for (const k of motions.keys()) {
+        if (k.toLowerCase() === lower) return k
+      }
+      if (raw.toLowerCase() === 'idle' && motions.has('Idle')) return 'Idle'
+      return ''
     }
 
     const resolveMotionForAction = (actionId) => {
-      if (!motions.size) return null
-      if (motions.has(actionId)) return motions.get(actionId)
-      const lower = String(actionId || '').toLowerCase()
-      for (const [k, v] of motions.entries()) {
-        if (k.toLowerCase() === lower) return v
-      }
-      if (actionId === 'idle' && motions.has('Idle')) return motions.get('Idle')
-      return null
+      const key = resolveMotionGroupKey(actionId)
+      return key ? motions.get(key) : null
     }
 
     const resolveExpressionDef = (exprName) => {
@@ -908,14 +1462,63 @@
     const sampleMotionCurvesAt = (motion, tSec) => {
       const paramTargets = new Map()
       const partTargets = new Map()
+      const modelTargets = new Map()
       for (const curve of motion?.Curves || []) {
-        if (curve.Target === 'Parameter' && curve.Id) {
+        if (!curve || !curve.Id) continue
+        if (curve.Target === 'Parameter') {
           paramTargets.set(curve.Id, evaluateMotionSegments(curve.Segments, tSec))
-        } else if (curve.Target === 'PartOpacity' && curve.Id) {
+        } else if (curve.Target === 'PartOpacity') {
           partTargets.set(curve.Id, clamp(evaluateMotionSegments(curve.Segments, tSec), 0, 1))
+        } else if (curve.Target === 'Model') {
+          modelTargets.set(curve.Id, evaluateMotionSegments(curve.Segments, tSec))
         }
       }
-      return { paramTargets, partTargets }
+      return { paramTargets, partTargets, modelTargets }
+    }
+
+    const dispatchMotionUserData = (motion, cycleIndex, activeTSec, durSec, motionIdx) => {
+      if (!Array.isArray(motion?.UserData) || motion.UserData.length === 0) return
+      const entries = motion.UserData
+        .map((entry, idx) => ({ idx, time: toFinite(entry?.Time, NaN), value: entry?.Value }))
+        .filter((e) => Number.isFinite(e.time) && e.time >= 0)
+        .sort((a, b) => a.time - b.time)
+      if (!entries.length) return
+
+      if (userDataState.motion !== motion) {
+        userDataState.motion = motion
+        userDataState.cycle = cycleIndex
+        userDataState.firedIndices.clear()
+      } else if (cycleIndex !== userDataState.cycle) {
+        if (cycleIndex > userDataState.cycle && userDataState.cycle >= 0) {
+          for (const item of entries) {
+            if (!userDataState.firedIndices.has(item.idx) && item.time <= durSec) {
+              userDataState.firedIndices.add(item.idx)
+              notifyUserData({
+                time: item.time,
+                value: item.value ?? '',
+                action: currentAction,
+                motionIndex: motionIdx,
+                cycle: userDataState.cycle
+              })
+            }
+          }
+        }
+        userDataState.cycle = cycleIndex
+        userDataState.firedIndices.clear()
+      }
+
+      for (const item of entries) {
+        if (!userDataState.firedIndices.has(item.idx) && item.time <= activeTSec) {
+          userDataState.firedIndices.add(item.idx)
+          notifyUserData({
+            time: item.time,
+            value: item.value ?? '',
+            action: currentAction,
+            motionIndex: motionIdx,
+            cycle: cycleIndex
+          })
+        }
+      }
     }
 
     const setParam = (id, val, mode = 'Overwrite') => {
@@ -925,9 +1528,17 @@
       const minV = params.minimumValues ? params.minimumValues[idx] : -Infinity
       const maxV = params.maximumValues ? params.maximumValues[idx] : Infinity
       let next = Number(val)
+      if (!Number.isFinite(next)) return
       if (mode === 'Add') next = params.values[idx] + next
       else if (mode === 'Multiply') next = params.values[idx] * next
       params.values[idx] = clamp(next, minV, maxV)
+    }
+
+    const applyParameterOverrides = () => {
+      if (!parameterOverrides.size) return
+      for (const [pid, val] of parameterOverrides.entries()) {
+        setParam(pid, val, 'Overwrite')
+      }
     }
 
     const renderNow = (nowTs = Date.now()) => {
@@ -954,20 +1565,27 @@
 
       // Ambient breath & EyeBlink parameter group
       setParam('ParamBreath', 0.5 + 0.5 * Math.sin((nowTs / 1000) * 1.9))
-      const blink = computeAutoBlink(nowTs)
-      for (const pid of eyeBlinkParamIds) {
-        setParam(pid, blink)
+      if (runtimeOptions.autoBlink) {
+        const blink = computeAutoBlink(nowTs)
+        for (const pid of eyeBlinkParamIds) {
+          setParam(pid, blink)
+        }
       }
 
       // Motion curves (.motion3.json) with smooth crossfade
-      const motionList = resolveMotionForAction(currentAction)
-      const activeMotion = Array.isArray(motionList) && motionList.length > 0 ? motionList[0] : null
+      const motionList = resolveMotionForAction(currentMotionGroupKey || currentAction)
+      const activeIdx = Array.isArray(motionList) && motionList.length > 0
+        ? clamp(currentMotionIndex, 0, motionList.length - 1)
+        : 0
+      const activeMotion = Array.isArray(motionList) && motionList.length > 0 ? motionList[activeIdx] : null
       const elapsedMs = Math.max(0, nowTs - actionStartedTs)
       let activeTSec = 0
       if (activeMotion) {
         const durSec = Math.max(0.01, Number(activeMotion.Meta?.Duration) || 1)
         const loopMotion = activeMotion.Meta?.Loop !== false
+        const cycleIndex = loopMotion ? Math.floor((elapsedMs / 1000) / durSec) : 0
         activeTSec = loopMotion ? ((elapsedMs / 1000) % durSec) : clamp(elapsedMs / 1000, 0, durSec)
+        dispatchMotionUserData(activeMotion, cycleIndex, activeTSec, durSec, activeIdx)
         if (!loopMotion && elapsedMs >= durSec * 1000) {
           onActionComplete(currentAction)
         }
@@ -976,12 +1594,15 @@
       let motionAlpha = 1
       let prevMotion = null
       let prevTSec = 0
-      if (prevAction && motionFadeDurationMs > 0) {
+      if ((prevAction || prevMotionGroupKey) && motionFadeDurationMs > 0) {
         const fadeElapsed = Math.max(0, nowTs - motionFadeStartedTs)
         if (fadeElapsed < motionFadeDurationMs) {
           motionAlpha = clamp(fadeElapsed / motionFadeDurationMs, 0, 1)
-          const prevList = resolveMotionForAction(prevAction)
-          prevMotion = Array.isArray(prevList) && prevList.length > 0 ? prevList[0] : null
+          const prevList = resolveMotionForAction(prevMotionGroupKey || prevAction)
+          const pIdx = Array.isArray(prevList) && prevList.length > 0
+            ? clamp(prevMotionIndex, 0, prevList.length - 1)
+            : 0
+          prevMotion = Array.isArray(prevList) && prevList.length > 0 ? prevList[pIdx] : null
           if (prevMotion) {
             const pDur = Math.max(0.01, Number(prevMotion.Meta?.Duration) || 1)
             const pLoop = prevMotion.Meta?.Loop !== false
@@ -990,13 +1611,23 @@
           }
         } else {
           prevAction = ''
+          prevMotionGroupKey = ''
+          prevMotionIndex = 0
           motionFadeDurationMs = 0
         }
       }
 
+      let modelOpacity = 1
+      let modelEyeBlink = null
+      let modelLipSync = null
+
       if (motionAlpha < 1 && (prevMotion || activeMotion)) {
-        const prevSample = prevMotion ? sampleMotionCurvesAt(prevMotion, prevTSec) : { paramTargets: new Map(), partTargets: new Map() }
-        const nextSample = activeMotion ? sampleMotionCurvesAt(activeMotion, activeTSec) : { paramTargets: new Map(), partTargets: new Map() }
+        const prevSample = prevMotion
+          ? sampleMotionCurvesAt(prevMotion, prevTSec)
+          : { paramTargets: new Map(), partTargets: new Map(), modelTargets: new Map() }
+        const nextSample = activeMotion
+          ? sampleMotionCurvesAt(activeMotion, activeTSec)
+          : { paramTargets: new Map(), partTargets: new Map(), modelTargets: new Map() }
         const allParamIds = new Set([...prevSample.paramTargets.keys(), ...nextSample.paramTargets.keys()])
         for (const pid of allParamIds) {
           const idx = paramIndexById.get(pid)
@@ -1017,6 +1648,21 @@
             model.parts.opacities[pIdx] = clamp(lerp(o0, o1, motionAlpha), 0, 1)
           }
         }
+        if (prevSample.modelTargets.has('Opacity') || nextSample.modelTargets.has('Opacity')) {
+          const o0 = prevSample.modelTargets.has('Opacity') ? clamp(prevSample.modelTargets.get('Opacity'), 0, 1) : 1
+          const o1 = nextSample.modelTargets.has('Opacity') ? clamp(nextSample.modelTargets.get('Opacity'), 0, 1) : 1
+          modelOpacity = clamp(lerp(o0, o1, motionAlpha), 0, 1)
+        }
+        if (prevSample.modelTargets.has('EyeBlink') || nextSample.modelTargets.has('EyeBlink')) {
+          const e0 = prevSample.modelTargets.has('EyeBlink') ? Math.max(0, prevSample.modelTargets.get('EyeBlink')) : 1
+          const e1 = nextSample.modelTargets.has('EyeBlink') ? Math.max(0, nextSample.modelTargets.get('EyeBlink')) : 1
+          modelEyeBlink = lerp(e0, e1, motionAlpha)
+        }
+        if (prevSample.modelTargets.has('LipSync') || nextSample.modelTargets.has('LipSync')) {
+          const l0 = prevSample.modelTargets.has('LipSync') ? prevSample.modelTargets.get('LipSync') : 0
+          const l1 = nextSample.modelTargets.has('LipSync') ? nextSample.modelTargets.get('LipSync') : 0
+          modelLipSync = lerp(l0, l1, motionAlpha)
+        }
       } else if (activeMotion) {
         for (const curve of activeMotion.Curves || []) {
           if (curve.Target === 'Parameter' && curve.Id) {
@@ -1026,7 +1672,18 @@
             if (pIdx >= 0 && model.parts.opacities) {
               model.parts.opacities[pIdx] = clamp(evaluateMotionSegments(curve.Segments, activeTSec), 0, 1)
             }
+          } else if (curve.Target === 'Model' && curve.Id) {
+            const val = evaluateMotionSegments(curve.Segments, activeTSec)
+            if (curve.Id === 'Opacity') modelOpacity = clamp(val, 0, 1)
+            else if (curve.Id === 'EyeBlink') modelEyeBlink = Math.max(0, val)
+            else if (curve.Id === 'LipSync') modelLipSync = val
           }
+        }
+      }
+
+      if (modelEyeBlink != null) {
+        for (const pid of eyeBlinkParamIds) {
+          setParam(pid, modelEyeBlink, 'Multiply')
         }
       }
 
@@ -1034,40 +1691,49 @@
       poseRuntime?.evaluate(model, rawDtMs / 1000)
 
       // Exponential look-at damping + subtle idle micro-saccade
-      const lookAlpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 20) : 0
-      smoothLookAtX += (lookAtX - smoothLookAtX) * lookAlpha
-      smoothLookAtY += (lookAtY - smoothLookAtY) * lookAlpha
-      if (Math.abs(lookAtX - smoothLookAtX) <= 0.008) smoothLookAtX = lookAtX
-      if (Math.abs(lookAtY - smoothLookAtY) <= 0.008) smoothLookAtY = lookAtY
+      if (runtimeOptions.lookAtEnabled) {
+        const lookAlpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 20) : 0
+        smoothLookAtX += (lookAtX - smoothLookAtX) * lookAlpha
+        smoothLookAtY += (lookAtY - smoothLookAtY) * lookAlpha
+        if (Math.abs(lookAtX - smoothLookAtX) <= 0.008) smoothLookAtX = lookAtX
+        if (Math.abs(lookAtY - smoothLookAtY) <= 0.008) smoothLookAtY = lookAtY
 
-      const isIdleUnsteered =
-        String(currentAction || '').toLowerCase() === 'idle' &&
-        lookAtX === 0 &&
-        lookAtY === 0 &&
-        Math.abs(smoothLookAtX) < 0.01 &&
-        Math.abs(smoothLookAtY) < 0.01
-      const tSecNow = nowTs / 1000
-      const saccadeX = isIdleUnsteered ? (0.04 * Math.sin(tSecNow * 1.1) + 0.015 * Math.sin(tSecNow * 2.7)) : 0
-      const saccadeY = isIdleUnsteered ? (0.025 * Math.sin(tSecNow * 0.75) + 0.01 * Math.cos(tSecNow * 2.1)) : 0
-      const gazeX = clamp(smoothLookAtX + saccadeX, -1, 1)
-      const gazeY = clamp(smoothLookAtY + saccadeY, -1, 1)
+        const isIdleUnsteered =
+          String(currentAction || '').toLowerCase() === 'idle' &&
+          lookAtX === 0 &&
+          lookAtY === 0 &&
+          Math.abs(smoothLookAtX) < 0.01 &&
+          Math.abs(smoothLookAtY) < 0.01
+        const tSecNow = nowTs / 1000
+        const saccadeX = isIdleUnsteered ? (0.04 * Math.sin(tSecNow * 1.1) + 0.015 * Math.sin(tSecNow * 2.7)) : 0
+        const saccadeY = isIdleUnsteered ? (0.025 * Math.sin(tSecNow * 0.75) + 0.01 * Math.cos(tSecNow * 2.1)) : 0
+        const gazeX = clamp(smoothLookAtX + saccadeX, -1, 1)
+        const gazeY = clamp(smoothLookAtY + saccadeY, -1, 1)
 
-      setParam('ParamAngleX', gazeX * 30, 'Add')
-      setParam('ParamAngleY', gazeY * 22, 'Add')
-      setParam('ParamAngleZ', gazeX * 8, 'Add')
-      setParam('ParamEyeBallX', gazeX)
-      setParam('ParamEyeBallY', gazeY)
+        setParam('ParamAngleX', gazeX * 30, 'Add')
+        setParam('ParamAngleY', gazeY * 22, 'Add')
+        setParam('ParamAngleZ', gazeX * 8, 'Add')
+        setParam('ParamEyeBallX', gazeX)
+        setParam('ParamEyeBallY', gazeY)
+      }
 
-      // Lip-Sync parameter group + vowel shaping
-      const activeMouth = lipSync > 0 ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync : 0
+      // Lip-Sync parameter group + vowel shaping + Model/LipSync curve
+      const activeMouth = runtimeOptions.lipSyncEnabled && lipSync > 0
+        ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync
+        : 0
       const vowelPreset = VOWEL_MOUTH_PRESETS[String(lipVowel || '').toLowerCase()] || null
       const targetMouthOpen = vowelPreset ? clamp(activeMouth * vowelPreset.openScale, 0, 1) : activeMouth
-      for (const pid of lipSyncParamIds) {
-        if (activeMouth > 0 || paramIndexById.has(pid)) {
-          setParam(pid, targetMouthOpen)
+      if (activeMouth > 0 || modelLipSync != null) {
+        const motionLipOffset = modelLipSync != null ? modelLipSync : 0
+        for (const pid of lipSyncParamIds) {
+          if (activeMouth > 0 || modelLipSync != null || paramIndexById.has(pid)) {
+            const pIdx = paramIndexById.get(pid)
+            const baseMouth = pIdx != null && params?.values ? toFinite(params.values[pIdx], 0) : 0
+            setParam(pid, clamp(baseMouth + targetMouthOpen + motionLipOffset, 0, 1))
+          }
         }
       }
-      if (vowelPreset && activeMouth > 0) {
+      if (runtimeOptions.lipSyncEnabled && vowelPreset && activeMouth > 0) {
         const mouthFormIdx = paramIndexById.get('ParamMouthForm')
         const baseForm = mouthFormIdx != null ? (params.values[mouthFormIdx] || 0) : 0
         setParam('ParamMouthForm', lerp(baseForm, vowelPreset.form, activeMouth))
@@ -1117,21 +1783,31 @@
         }
       }
 
+      // Apply studio parameter overrides before physics (so physics reacts to manual head/body overrides)
+      applyParameterOverrides()
+
       // Physics evaluation
-      physicsRuntime?.evaluate(model, paramIndexById, dtMs / 1000, impulseX, impulseY)
+      if (runtimeOptions.physicsEnabled) {
+        physicsRuntime?.evaluate(model, paramIndexById, dtMs / 1000, impulseX, impulseY)
+      }
       impulseX *= 0.72
       impulseY *= 0.72
       if (Math.abs(impulseX) < 0.05) impulseX = 0
       if (Math.abs(impulseY) < 0.05) impulseY = 0
 
+      // Re-apply overrides after physics so explicit inspector overrides on physics output params stay authoritative
+      applyParameterOverrides()
+
+      lastModelOpacity = modelOpacity
       model.update?.()
-      ensureRenderer()?.render(model, textures)
+      ensureRenderer()?.render(model, textures, { modelOpacity, layout: modelLayout })
       return true
     }
 
     const loop = (nowTs) => {
       if (disposed || !model) return
-      renderNow(typeof nowTs === 'number' ? nowTs : Date.now())
+      const frameTs = typeof nowTs === 'number' && Number.isFinite(nowTs) && nowTs > 1e12 ? nowTs : Date.now()
+      renderNow(frameTs)
       rafId = scheduleFrame(loop)
     }
 
@@ -1220,10 +1896,20 @@
         model = core.Model.fromMoc(moc)
 
         const ids = model?.parameters?.ids || []
-        paramIndexById = new Map(ids.map((id, i) => [id, i]))
+        paramIndexById = buildParameterIndexMap(ids, config?.model?.parameterMap)
         const paramGroups = parseModelParameterGroups(modelJson)
         eyeBlinkParamIds = paramGroups.eyeBlinkIds
         lipSyncParamIds = paramGroups.lipSyncIds
+        modelLayout = modelJson?.Layout && typeof modelJson.Layout === 'object' ? modelJson.Layout : null
+
+        if (config?.model?.motionMap && typeof config.model.motionMap === 'object') {
+          for (const [alias, target] of Object.entries(config.model.motionMap)) {
+            if (typeof alias === 'string' && typeof target === 'string' && alias.trim() && target.trim()) {
+              motionAliasMap.set(alias.trim(), target.trim())
+              motionAliasMap.set(alias.trim().toLowerCase(), target.trim())
+            }
+          }
+        }
 
         const texUrls = Array.isArray(config?.model?.textureUrls) && config.model.textureUrls.length
           ? config.model.textureUrls
@@ -1257,8 +1943,22 @@
             const expJson = await fetchJson(url)
             expressions.set(name, expJson)
             expressions.set(name.toLowerCase(), expJson)
+            if (!canonicalExpressionNames.includes(name)) canonicalExpressionNames.push(name)
           } catch (_) {}
         }))
+        if (config?.model?.expressionMap && typeof config.model.expressionMap === 'object') {
+          for (const [alias, targetName] of Object.entries(config.model.expressionMap)) {
+            const aliasKey = typeof alias === 'string' ? alias.trim() : ''
+            const targetKey = typeof targetName === 'string' ? targetName.trim() : ''
+            if (!aliasKey || !targetKey) continue
+            const expJson = expressions.get(targetKey) || expressions.get(targetKey.toLowerCase())
+            if (expJson) {
+              if (!expressions.has(aliasKey)) expressions.set(aliasKey, expJson)
+              if (!expressions.has(aliasKey.toLowerCase())) expressions.set(aliasKey.toLowerCase(), expJson)
+              if (!canonicalExpressionNames.includes(aliasKey)) canonicalExpressionNames.push(aliasKey)
+            }
+          }
+        }
 
         // Load motions
         const motionEntries = new Map()
@@ -1302,6 +2002,17 @@
           } catch (_) {}
         }
 
+        // Load optional DisplayInfo (.cdi3.json) cleanly without failing on 404 or invalid JSON
+        const displayInfoUrl = config?.model?.displayInfoUrl || (fileRefs.DisplayInfo ? new URL(fileRefs.DisplayInfo, baseUrl).toString() : '')
+        if (displayInfoUrl) {
+          try {
+            const cdiJson = await fetchJson(displayInfoUrl)
+            displayInfoLabels = parseDisplayInfoLabels(cdiJson)
+          } catch (_) {
+            displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+          }
+        }
+
         if (seq !== loadSeq || disposed) {
           releaseModelResources()
           return { ok: false, cancelled: true }
@@ -1311,6 +2022,13 @@
           ...(Array.isArray(modelJson?.HitAreas) ? modelJson.HitAreas : []),
           ...(Array.isArray(config?.model?.hitAreas) ? config.model.hitAreas.map((h) => ({ Id: h.id || h.Id, Name: h.name || h.Name || h.id })) : [])
         ]
+
+        currentMotionGroupKey = resolveMotionGroupKey(currentAction)
+        const initialMotionList = currentMotionGroupKey ? motions.get(currentMotionGroupKey) : null
+        currentMotionIndex = 0
+        if (currentMotionGroupKey && Array.isArray(initialMotionList) && initialMotionList.length > 1) {
+          motionCycleCursor.set(currentMotionGroupKey, 1 % initialMotionList.length)
+        }
 
         actionStartedTs = Date.now()
         lastTickTs = actionStartedTs
@@ -1379,12 +2097,7 @@
 
       const nx = (clientX - rect.left) / Math.max(1, rect.width)
       const ny = (clientY - rect.top) / Math.max(1, rect.height)
-      const info = model.canvasinfo || {}
-      const cw = Number(info.CanvasWidth) || 2
-      const ch = Number(info.CanvasHeight) || 2
-      const cx = info.CentralPosX != null ? Number(info.CentralPosX) : cw * 0.5
-      const cy = info.CentralPosY != null ? Number(info.CentralPosY) : ch * 0.5
-      const ppu = Number(info.PixelsPerUnit) || 1
+      const { cw, ch, cx, cy, ppu } = resolveModelFrameTransform(model, modelLayout)
       const mx = (nx * cw - cx) / ppu
       const my = (cy - ny * ch) / ppu
 
@@ -1406,7 +2119,7 @@
       for (const idx of order) {
         const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
         if ((dynFlag & 1) === 0) continue
-        if ((drawables.opacities ? drawables.opacities[idx] : 1) <= 0) continue
+        if ((drawables.opacities ? drawables.opacities[idx] : 1) * lastModelOpacity <= 0) continue
         if (pointHitsDrawable(mx, my, drawables, idx)) {
           const id = String(drawableIds[idx] || `drawable_${idx}`)
           const lower = id.toLowerCase()
@@ -1419,17 +2132,73 @@
       return { hit: false, areaId: '', partId: '' }
     }
 
+    const getState = () => ({
+      loaded: Boolean(currentConfig),
+      modelLoaded: Boolean(model),
+      coreAvailable,
+      rendererKind: renderer?.kind || 'none',
+      currentAction,
+      currentExpression,
+      lookAtX,
+      lookAtY,
+      lipSync
+    })
+
+    const getInspectorState = () => {
+      const motionGroups = {}
+      for (const [group, list] of motions.entries()) {
+        motionGroups[group] = Array.isArray(list) ? list.length : 0
+      }
+      return {
+        ...getState(),
+        currentMotionIndex,
+        parameterOverrides: Object.fromEntries(parameterOverrides.entries()),
+        runtimeOptions: { ...runtimeOptions },
+        motionGroups,
+        expressionNames: canonicalExpressionNames.slice(),
+        hitAreaIds: hitAreas
+          .map((h) => String(h?.Id || h?.id || h?.Name || h?.name || ''))
+          .filter(Boolean),
+        displayInfoLabels: {
+          parameters: { ...displayInfoLabels.parameters },
+          parameterGroups: { ...displayInfoLabels.parameterGroups },
+          parts: { ...displayInfoLabels.parts }
+        }
+      }
+    }
+
     return {
       load,
       renderNow,
       setAction(actionId, opts = {}) {
         const now = Date.now()
         const nextAction = actionId || currentAction
-        if (nextAction !== currentAction) {
-          const nextList = resolveMotionForAction(nextAction)
-          const nextMotion = Array.isArray(nextList) && nextList.length > 0 ? nextList[0] : null
-          const prevList = resolveMotionForAction(currentAction)
-          const prevMotion = Array.isArray(prevList) && prevList.length > 0 ? prevList[0] : null
+        const nextGroupKey = resolveMotionGroupKey(opts.motionGroup || nextAction)
+        const nextList = nextGroupKey ? motions.get(nextGroupKey) : null
+
+        let nextMotionIndex = 0
+        if (Array.isArray(nextList) && nextList.length > 0) {
+          const len = nextList.length
+          if (opts.motionIndex != null && Number.isFinite(Number(opts.motionIndex))) {
+            nextMotionIndex = ((Math.floor(Number(opts.motionIndex)) % len) + len) % len
+          } else if (len > 1) {
+            const cursor = motionCycleCursor.get(nextGroupKey) ?? 0
+            nextMotionIndex = cursor % len
+          }
+          motionCycleCursor.set(nextGroupKey, (nextMotionIndex + 1) % len)
+        }
+
+        const isMotionChanged =
+          nextAction !== currentAction ||
+          nextGroupKey !== currentMotionGroupKey ||
+          nextMotionIndex !== currentMotionIndex
+
+        if (isMotionChanged) {
+          const nextMotion = Array.isArray(nextList) && nextList.length > 0 ? nextList[nextMotionIndex] : null
+          const prevList = resolveMotionForAction(currentMotionGroupKey || currentAction)
+          const prevMotion = Array.isArray(prevList) && prevList.length > 0
+            ? (prevList[prevMotionIndex] || prevList[currentMotionIndex] || prevList[0])
+            : null
           let resolvedFadeMs = 200
           if (opts.fadeInMs != null && Number.isFinite(Number(opts.fadeInMs))) {
             resolvedFadeMs = Math.max(0, Number(opts.fadeInMs))
@@ -1440,16 +2209,23 @@
           }
           if (resolvedFadeMs > 0) {
             prevAction = currentAction
+            prevMotionGroupKey = currentMotionGroupKey
+            prevMotionIndex = currentMotionIndex
             prevActionStartedTs = actionStartedTs
             motionFadeStartedTs = now
             motionFadeDurationMs = resolvedFadeMs
           } else {
             prevAction = ''
+            prevMotionGroupKey = ''
+            prevMotionIndex = 0
             motionFadeDurationMs = 0
           }
         }
         currentAction = nextAction
+        currentMotionGroupKey = nextGroupKey
+        currentMotionIndex = nextMotionIndex
         actionStartedTs = now
+        resetUserDataTracking()
         if (opts.expression) transitionExpression(opts.expression, opts.fadeInMs === 0 ? { fadeMs: 0 } : {})
         return true
       },
@@ -1469,21 +2245,38 @@
         impulseX = clamp(Number(vx) || 0, -30, 30)
         impulseY = clamp(Number(vy) || 0, -30, 30)
       },
+      setParameterOverride(paramId, value) {
+        if (typeof paramId !== 'string' || !paramId.trim()) return false
+        const num = Number(value)
+        if (!Number.isFinite(num)) return false
+        parameterOverrides.set(paramId.trim(), num)
+        return true
+      },
+      clearParameterOverride(paramId) {
+        if (typeof paramId !== 'string') return false
+        return parameterOverrides.delete(paramId.trim())
+      },
+      clearParameterOverrides() {
+        parameterOverrides.clear()
+        return true
+      },
+      setRuntimeOptions(opts = {}) {
+        if (opts && typeof opts === 'object') {
+          if (opts.autoBlink !== undefined) {
+            runtimeOptions.autoBlink = Boolean(opts.autoBlink)
+          } else if (opts.eyeBlink !== undefined) {
+            runtimeOptions.autoBlink = Boolean(opts.eyeBlink)
+          }
+          for (const key of ['physicsEnabled', 'lookAtEnabled', 'lipSyncEnabled']) {
+            if (opts[key] !== undefined) runtimeOptions[key] = Boolean(opts[key])
+          }
+        }
+        return { ...runtimeOptions }
+      },
       hitTest,
       resize,
-      getState() {
-        return {
-          loaded: Boolean(currentConfig),
-          modelLoaded: Boolean(model),
-          coreAvailable,
-          rendererKind: renderer?.kind || 'none',
-          currentAction,
-          currentExpression,
-          lookAtX,
-          lookAtY,
-          lipSync
-        }
-      },
+      getState,
+      getInspectorState,
       dispose() {
         disposed = true
         loadSeq += 1

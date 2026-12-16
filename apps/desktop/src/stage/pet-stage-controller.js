@@ -118,6 +118,13 @@
       }
     }
 
+    const forwardAdapterMethod = (methodName, ...args) => {
+      if (activeMode === 'sprite-atlas') return false
+      if (typeof activeAdapter?.[methodName] !== 'function') return false
+      const result = activeAdapter[methodName](...args)
+      return result === undefined ? true : result
+    }
+
     return {
       isSpriteMode: () => activeMode === 'sprite-atlas',
       getMode: () => activeMode,
@@ -139,6 +146,22 @@
       },
       setPhysicsImpulse(vx, vy) {
         if (activeMode !== 'sprite-atlas') activeAdapter?.setPhysicsImpulse?.(vx, vy)
+      },
+      setParameterOverride(...args) {
+        return forwardAdapterMethod('setParameterOverride', ...args)
+      },
+      clearParameterOverride(...args) {
+        return forwardAdapterMethod('clearParameterOverride', ...args)
+      },
+      clearParameterOverrides(...args) {
+        return forwardAdapterMethod('clearParameterOverrides', ...args)
+      },
+      setRuntimeOptions(...args) {
+        return forwardAdapterMethod('setRuntimeOptions', ...args)
+      },
+      getInspectorState() {
+        if (activeMode === 'sprite-atlas') return null
+        return activeAdapter?.getInspectorState?.() ?? null
       },
       hitTest(clientX, clientY, opts) {
         if (activeMode === 'sprite-atlas') return null

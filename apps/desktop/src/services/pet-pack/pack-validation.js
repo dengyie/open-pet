@@ -329,6 +329,24 @@ const pickPreviewAction = (actions = []) => {
     || actions[0]
 }
 
+const extractOpenRigInspectorSummary = (rig) => {
+  if (!rig || typeof rig !== 'object') return {}
+  const rawExpressions = rig.expressions && typeof rig.expressions === 'object' && !Array.isArray(rig.expressions)
+    ? Object.keys(rig.expressions).map((key) => String(key || '').trim()).filter(Boolean)
+    : []
+  const expressions = rawExpressions.slice(0, 32)
+  const parameterCount = Array.isArray(rig.parameters) ? rig.parameters.length : 0
+  const hitAreaCount = Array.isArray(rig.hitAreas) ? rig.hitAreas.length : 0
+  const hasPhysics = Array.isArray(rig.physics) && rig.physics.length > 0
+  return {
+    ...(rawExpressions.length > 0 ? { expressionCount: rawExpressions.length } : {}),
+    ...(expressions.length > 0 ? { expressions } : {}),
+    ...(parameterCount > 0 ? { parameterCount } : {}),
+    ...(hitAreaCount > 0 ? { hitAreaCount } : {}),
+    ...(hasPhysics ? { hasPhysics: true } : {})
+  }
+}
+
 const buildRigSummary = (pack, { coreAvailable } = {}) => {
   const renderMode = pack?.manifest?.renderMode || 'sprite-atlas'
   if (renderMode === 'sprite-atlas') return null
@@ -354,7 +372,8 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
       animationCount: rig?.animations && typeof rig.animations === 'object'
         ? Object.keys(rig.animations).length
         : (Array.isArray(pack?.manifest?.actions) ? pack.manifest.actions.length : 0),
-      requiresCubismCore: false
+      requiresCubismCore: false,
+      ...extractOpenRigInspectorSummary(rig)
     }
   }
 
@@ -382,7 +401,8 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
           ikCount: imported.rig.ikConstraints.length,
           animationCount: Object.keys(imported.rig.animations || {}).length,
           requiresCubismCore: false,
-          interopReport: imported.interopReport
+          interopReport: imported.interopReport,
+          ...extractOpenRigInspectorSummary(imported.rig)
         }
       } catch {
         // Fallback to raw skeleton counts below when Spine conversion encounters malformed input
@@ -402,17 +422,52 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
   if (renderMode === 'live2d-cubism') {
     const model3 = tryReadJson(model.modelJson)
     const refs = model3?.FileReferences && typeof model3.FileReferences === 'object' ? model3.FileReferences : {}
-    const motionsObj = refs.Motions && typeof refs.Motions === 'object' ? refs.Motions : {}
+    const motionsObj = refs.Motions && typeof refs.Motions === 'object' && !Array.isArray(refs.Motions) ? refs.Motions : {}
     const motionCount = Object.values(motionsObj).reduce((sum, items) => (
       sum + (Array.isArray(items) ? items.length : (items ? 1 : 0))
     ), 0)
+    const motionGroups = Object.keys(motionsObj).map((key) => String(key || '').trim()).filter(Boolean).slice(0, 32)
+    const rawExpressions = Array.isArray(refs.Expressions) ? refs.Expressions : []
+    const expressions = rawExpressions
+      .map((item) => (typeof item?.Name === 'string' ? item.Name.trim() : ''))
+      .filter(Boolean)
+      .slice(0, 32)
+    const expressionCount = rawExpressions.length
+    const hitAreaCount = Array.isArray(model3?.HitAreas)
+      ? model3.HitAreas.length
+      : (Array.isArray(model?.hitAreas) ? model.hitAreas.length : 0)
+    const hasPhysics = typeof refs.Physics === 'string' && refs.Physics.trim().length > 0
+    const hasPose = typeof refs.Pose === 'string' && refs.Pose.trim().length > 0
+    const displayInfoRel = typeof refs.DisplayInfo === 'string' ? refs.DisplayInfo.trim() : ''
+    const hasDisplayInfo = displayInfoRel.length > 0
+    const modelBaseDir = path.dirname(String(model.modelJson || ''))
+    const joinModelRel = (rel) => {
+      const normalized = String(rel || '').replace(/\\/g, '/').trim()
+      if (!normalized) return ''
+      return modelBaseDir && modelBaseDir !== '.'
+        ? path.posix.join(modelBaseDir.replace(/\\/g, '/'), normalized)
+        : normalized
+    }
+    const displayInfo = hasDisplayInfo ? tryReadJson(joinModelRel(displayInfoRel)) : null
+    const parameterCount = Array.isArray(displayInfo?.Parameters) ? displayInfo.Parameters.length : 0
+    const rawVersion = model3?.Version ?? model?.cubismVersion
+    const cubismVersion = Number.isFinite(Number(rawVersion)) && Number(rawVersion) > 0 ? Number(rawVersion) : 0
     return {
       partCount: Array.isArray(refs.Textures) ? refs.Textures.length : 0,
       boneCount: 0,
       ikCount: 0,
       animationCount: motionCount || (Array.isArray(pack?.manifest?.actions) ? pack.manifest.actions.length : 0),
       requiresCubismCore: true,
-      ...(coreAvailable !== undefined ? { coreAvailable: Boolean(coreAvailable) } : {})
+      ...(coreAvailable !== undefined ? { coreAvailable: Boolean(coreAvailable) } : {}),
+      ...(expressionCount > 0 ? { expressionCount } : {}),
+      ...(expressions.length > 0 ? { expressions } : {}),
+      ...(motionGroups.length > 0 ? { motionGroups } : {}),
+      ...(parameterCount > 0 ? { parameterCount } : {}),
+      ...(hitAreaCount > 0 ? { hitAreaCount } : {}),
+      ...(hasPhysics ? { hasPhysics: true } : {}),
+      ...(hasPose ? { hasPose: true } : {}),
+      ...(hasDisplayInfo ? { hasDisplayInfo: true } : {}),
+      ...(cubismVersion > 0 ? { cubismVersion } : {})
     }
   }
 

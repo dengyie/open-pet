@@ -10,7 +10,8 @@ const {
   parseArgs,
   resolveElectronExecutable,
   runElectronLive2dSmoke,
-  buildMockCubismCoreScript
+  buildMockCubismCoreScript,
+  buildEnrichedCommunityCubismPack
 } = require('../../scripts/smoke-electron-live2d')
 
 const REPO_ROOT = path.resolve(__dirname, '../..')
@@ -139,9 +140,14 @@ test('buildMockCubismCoreScript provides Version, Moc, Model lifecycle and param
   assert.ok(model.parameters.count >= 10)
   assert.ok(model.parameters.ids.includes('ParamAngleX'))
   assert.ok(model.parameters.ids.includes('ParamMouthOpenY'))
-  assert.ok(model.parts.count >= 2)
+  assert.ok(model.parts.count >= 4)
   assert.ok(model.drawables.count >= 3)
   assert.ok(model.drawables.ids.includes('HitAreaHead'))
+  assert.equal(model.drawables.constantFlags[0] & 0x04, 0x04, 'drawable 0 exercises double-sided flag 0x04')
+  assert.equal(model.drawables.constantFlags[1] & 0x04, 0, 'drawable 1 exercises single-sided CCW culling')
+  for (let i = 0; i < model.drawables.count; i += 1) {
+    assert.deepEqual(Array.from(model.drawables.indices[i]), [0, 3, 2, 0, 2, 1], `drawable ${i} must use CCW winding`)
+  }
 
   model.parameters.values[0] = 10
   model.update()
@@ -153,6 +159,35 @@ test('buildMockCubismCoreScript provides Version, Moc, Model lifecycle and param
   moc.release()
   assert.equal(windowObj.__cubismStubStats.modelReleased, 1)
   assert.equal(windowObj.__cubismStubStats.mocReleased, 1)
+})
+
+test('buildEnrichedCommunityCubismPack builds cdi3, 2D pendulum physics3, pose3, Bezier/InverseStepped/Model motion3, and multi-motion Wave group', (t) => {
+  const sourceDir = path.join(REPO_ROOT, 'tests', 'fixtures', 'rig-packs', 'community-live2d-cubism')
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-enriched-cubism-'))
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }))
+
+  const targetDir = buildEnrichedCommunityCubismPack(sourceDir, path.join(tmpRoot, 'pack'))
+  const model3 = JSON.parse(fs.readFileSync(path.join(targetDir, 'Mascot.model3.json'), 'utf8'))
+  const cdi3 = JSON.parse(fs.readFileSync(path.join(targetDir, 'Mascot.cdi3.json'), 'utf8'))
+  const pose3 = JSON.parse(fs.readFileSync(path.join(targetDir, 'Mascot.pose3.json'), 'utf8'))
+  const physics3 = JSON.parse(fs.readFileSync(path.join(targetDir, 'Mascot.physics3.json'), 'utf8'))
+  const idleMotion = JSON.parse(fs.readFileSync(path.join(targetDir, 'motions', 'idle.motion3.json'), 'utf8'))
+  const waveAltMotion = JSON.parse(fs.readFileSync(path.join(targetDir, 'motions', 'wave_alt.motion3.json'), 'utf8'))
+
+  assert.equal(model3.FileReferences.DisplayInfo, 'Mascot.cdi3.json')
+  assert.equal(model3.FileReferences.Pose, 'Mascot.pose3.json')
+  assert.equal(model3.FileReferences.Physics, 'Mascot.physics3.json')
+  assert.equal(model3.FileReferences.Motions.Wave.length, 2)
+
+  assert.ok(cdi3.Parameters.some((p) => p.Id === 'ParamAngleX' && p.Name === 'Head Yaw'))
+  assert.equal(pose3.Groups[0].length, 2)
+  assert.equal(physics3.PhysicsSettings[0].Vertices.length, 3)
+  assert.ok(physics3.PhysicsSettings[0].Input.some((inp) => inp.Type === 'Y'))
+
+  assert.ok(idleMotion.Curves.some((c) => c.Target === 'Parameter' && c.Segments.includes(1)))
+  assert.ok(idleMotion.Curves.some((c) => c.Target === 'Parameter' && c.Segments.includes(3)))
+  assert.ok(idleMotion.Curves.some((c) => c.Target === 'Model' && c.Id === 'Opacity'))
+  assert.ok(waveAltMotion.Curves.some((c) => c.Target === 'PartOpacity' && c.Id === 'PartArmB'))
 })
 
 test('runElectronLive2dSmoke rejects cleanly for non-existent binary and failing child without leaking temp dirs', async (t) => {
