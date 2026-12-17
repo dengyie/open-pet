@@ -3,6 +3,49 @@ const sharp = require('sharp')
 const { parseMinimalPsd, readLayeredPngDirectory } = require('./psd-layer-reader.cjs')
 const { classifyLayerRole } = require('../../../../../packages/shared/runtime/rig/auto-rigger.cjs')
 
+const computeAlphaBboxFromRgba = (rgbaData, width, height) => {
+  const w = Math.max(1, Math.round(Number(width) || 1))
+  const h = Math.max(1, Math.round(Number(height) || 1))
+  if (!rgbaData || rgbaData.length < w * h * 4) {
+    return { x: 0, y: 0, width: w, height: h }
+  }
+  let minX = w
+  let minY = h
+  let maxX = -1
+  let maxY = -1
+  for (let y = 0; y < h; y += 1) {
+    const rowOffset = y * w * 4
+    for (let x = 0; x < w; x += 1) {
+      if (rgbaData[rowOffset + x * 4 + 3] > 16) {
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) {
+    return { x: 0, y: 0, width: w, height: h }
+  }
+  const bw = maxX - minX + 1
+  const bh = maxY - minY + 1
+  if (bw < 2 && bh < 2 && (w > 4 || h > 4)) {
+    return { x: 0, y: 0, width: w, height: h }
+  }
+  return { x: minX, y: minY, width: bw, height: bh }
+}
+
+const computeAlphaBboxFromPng = async (pngBuffer, fallbackWidth = 1, fallbackHeight = 1) => {
+  const { data, info } = await sharp(pngBuffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  const metaW = info?.width || fallbackWidth
+  const metaH = info?.height || fallbackHeight
+  return {
+    width: metaW,
+    height: metaH,
+    alphaBbox: computeAlphaBboxFromRgba(data, metaW, metaH)
+  }
+}
+
 const renderSvgLayer = async ({ width, height, svgBody }) => {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${svgBody}</svg>`
   return sharp(Buffer.from(svg)).png().toBuffer()
@@ -32,6 +75,7 @@ const buildFixtureMascotLayers = async () => {
   for (let i = 0; i < specs.length; i += 1) {
     const s = specs[i]
     const pngBuffer = await renderSvgLayer({ width: s.width, height: s.height, svgBody: s.svg })
+    const { alphaBbox } = await computeAlphaBboxFromPng(pngBuffer, s.width, s.height)
     layers.push({
       id: s.id,
       name: s.id,
@@ -40,6 +84,7 @@ const buildFixtureMascotLayers = async () => {
       y: s.y,
       width: s.width,
       height: s.height,
+      alphaBbox,
       zIndex: i,
       pngBuffer
     })
@@ -114,15 +159,20 @@ const normalizeWorkerLayers = async (payload, canvasWidth, canvasHeight) => {
     } else {
       throw new Error(`Decomposed layer "${id}" is missing image bytes`)
     }
-    const meta = await sharp(pngBuffer).metadata()
+    const { width: metaWidth, height: metaHeight, alphaBbox } = await computeAlphaBboxFromPng(
+      pngBuffer,
+      entry.width ?? canvasWidth,
+      entry.height ?? canvasHeight
+    )
     layers.push({
       id,
       name: entry.name || id,
       role,
       x: Number(entry.x ?? entry.left ?? 0),
       y: Number(entry.y ?? entry.top ?? 0),
-      width: Number(entry.width ?? meta.width ?? canvasWidth),
-      height: Number(entry.height ?? meta.height ?? canvasHeight),
+      width: Number(entry.width ?? metaWidth ?? canvasWidth),
+      height: Number(entry.height ?? metaHeight ?? canvasHeight),
+      alphaBbox,
       zIndex: Number(entry.zIndex ?? i),
       opacity: Number(entry.opacity ?? 1),
       visible: entry.visible !== false,
@@ -240,22 +290,34 @@ const runPsdOrDirectoryImport = async ({ psdPath, layersDir }) => {
   }
   if (layersDir) {
     const parsed = await readLayeredPngDirectory(layersDir)
-    const layers = parsed.layers.map((l) => ({
-      id: l.id,
-      name: l.name,
-      role: l.role || classifyLayerRole(l.name || l.id),
-      x: l.left,
-      y: l.top,
-      width: l.width,
-      height: l.height,
-      zIndex: l.zIndex,
-      opacity: l.opacity,
-      visible: l.visible,
-      blendMode: normalizeBlendMode(l.blendMode),
-      ...(l.clippingBaseName ? { clippingBaseName: l.clippingBaseName } : {}),
-      ...(Array.isArray(l.clippingMask) ? { clippingMask: l.clippingMask } : {}),
-      pngBuffer: l.pngBuffer
-    }))
+    const layers = []
+    for (const l of parsed.layers) {
+      let alphaBbox = l.alphaBbox
+      if (!alphaBbox) {
+        if (Buffer.isBuffer(l.rgbaBuffer) && l.rgbaBuffer.length === l.width * l.height * 4) {
+          alphaBbox = computeAlphaBboxFromRgba(l.rgbaBuffer, l.width, l.height)
+        } else if (Buffer.isBuffer(l.pngBuffer)) {
+          alphaBbox = (await computeAlphaBboxFromPng(l.pngBuffer, l.width, l.height)).alphaBbox
+        }
+      }
+      layers.push({
+        id: l.id,
+        name: l.name,
+        role: l.role || classifyLayerRole(l.name || l.id),
+        x: l.left,
+        y: l.top,
+        width: l.width,
+        height: l.height,
+        ...(alphaBbox ? { alphaBbox } : {}),
+        zIndex: l.zIndex,
+        opacity: l.opacity,
+        visible: l.visible,
+        blendMode: normalizeBlendMode(l.blendMode),
+        ...(l.clippingBaseName ? { clippingBaseName: l.clippingBaseName } : {}),
+        ...(Array.isArray(l.clippingMask) ? { clippingMask: l.clippingMask } : {}),
+        pngBuffer: l.pngBuffer
+      })
+    }
     return {
       backend: 'psd-import',
       canvas: { width: parsed.width, height: parsed.height },
@@ -321,5 +383,7 @@ const decomposeCharacterToLayers = async ({
 
 module.exports = {
   buildFixtureMascotLayers,
-  decomposeCharacterToLayers
+  computeAlphaBboxFromRgba,
+  decomposeCharacterToLayers,
+  normalizeWorkerLayers
 }

@@ -22,8 +22,8 @@ const buildManifestActionsForRig = (rig, creationMode) => {
   const isSpine = creationMode === 'skeleton-spine'
   const animIds = Object.keys(rig.animations || {})
   const preferredOrder = isSpine
-    ? ['idle', 'walking', 'running-right', 'running-left', 'jumping', 'waving', 'speaking', 'happy', 'concerned', 'thinking', 'working', 'waiting', 'failed', 'success']
-    : ['idle', 'speaking', 'thinking', 'working', 'waiting', 'waving', 'happy', 'concerned', 'walking', 'running-right', 'running-left', 'jumping', 'failed', 'success']
+    ? ['idle', 'walking', 'running-right', 'running-left', 'jumping', 'waving', 'petted', 'dragged', 'sleepy', 'speaking', 'happy', 'concerned', 'thinking', 'working', 'waiting', 'failed', 'success']
+    : ['idle', 'speaking', 'thinking', 'working', 'waiting', 'waving', 'happy', 'concerned', 'petted', 'dragged', 'sleepy', 'walking', 'running-right', 'running-left', 'jumping', 'failed', 'success']
   const orderedIds = [
     ...preferredOrder.filter((id) => animIds.includes(id)),
     ...animIds.filter((id) => !preferredOrder.includes(id))
@@ -38,9 +38,10 @@ const buildManifestActionsForRig = (rig, creationMode) => {
       clipId,
       durationMs: Math.min(60000, Math.max(16, Number(anim.durationMs || 1500)))
     }
-    if (clipId === 'running-right') action.motion = { type: 'run', direction: 1, speed: 5 }
-    if (clipId === 'running-left') action.motion = { type: 'run', direction: -1, speed: 5 }
-    if (clipId === 'jumping') action.motion = { type: 'jump', height: 64 }
+    if (clipId === 'walking') action.motion = { type: 'run', speed: 85 }
+    if (clipId === 'running-right') action.motion = { type: 'run', direction: 1, speed: 175 }
+    if (clipId === 'running-left') action.motion = { type: 'run', direction: -1, speed: 175 }
+    if (clipId === 'jumping') action.motion = { type: 'jump', height: 76 }
     return action
   })
 
@@ -136,7 +137,8 @@ const runRigCreationPipeline = async ({
         ...(layer.blendMode ? { blendMode: layer.blendMode } : {}),
         ...(layer.clipping !== undefined ? { clipping: Boolean(layer.clipping) } : {}),
         ...(layer.clippingBaseName ? { clippingBaseName: layer.clippingBaseName } : {}),
-        ...(Array.isArray(layer.clippingMask) ? { clippingMask: layer.clippingMask } : {})
+        ...(Array.isArray(layer.clippingMask) ? { clippingMask: layer.clippingMask } : {}),
+        ...(layer.alphaBbox ? { alphaBbox: layer.alphaBbox } : {})
       })
     }
 
@@ -146,7 +148,7 @@ const runRigCreationPipeline = async ({
 
     // Stage 3: Deterministic headless QA + contact sheet + neutral preview
     assertNotAborted(signal)
-    const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 128 })
+    const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 128, layers: rigLayers })
     if (!qa.ok) {
       const failedGates = qa.gates.filter((g) => !g.ok).map((g) => `${g.id}: ${g.detail}`).join('; ')
       throw new Error(`Rig QA gates failed: ${failedGates}`)

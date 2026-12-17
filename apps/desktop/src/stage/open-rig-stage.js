@@ -378,14 +378,78 @@
     let lipDecayTs = 0
     let impulseX = 0
     let impulseY = 0
+    let targetFacing = 1
+    let facingScale = 1
+    const motionState = {
+      moving: false,
+      velocityX: 0,
+      velocityY: 0,
+      dragging: false,
+      airborne: false,
+      petting: 0,
+      landingImpact: 0
+    }
+    let pettingHoldRemainingMs = 0
+    let pendingLandingImpact = 0
     let cssWidth = 256
     let cssHeight = 256
     const parameterOverrides = new Map()
+    let autonomousMicroLifeExplicit = false
     const runtimeOptions = {
       autoBlink: true,
       physicsEnabled: true,
       lookAtEnabled: true,
-      lipSyncEnabled: true
+      lipSyncEnabled: true,
+      autonomousMicroLife: true
+    }
+
+    const snapshotRuntimeOptions = () => {
+      const snap = {
+        autoBlink: runtimeOptions.autoBlink,
+        physicsEnabled: runtimeOptions.physicsEnabled,
+        lookAtEnabled: runtimeOptions.lookAtEnabled,
+        lipSyncEnabled: runtimeOptions.lipSyncEnabled
+      }
+      if (autonomousMicroLifeExplicit) {
+        snap.autonomousMicroLife = runtimeOptions.autonomousMicroLife
+      } else {
+        Object.defineProperty(snap, 'autonomousMicroLife', {
+          value: runtimeOptions.autonomousMicroLife,
+          enumerable: false,
+          configurable: true,
+          writable: true
+        })
+      }
+      return snap
+    }
+
+    const snapshotMotionState = () => ({ ...motionState })
+
+    const resetMotionAndFacing = () => {
+      targetFacing = 1
+      facingScale = 1
+      motionState.moving = false
+      motionState.velocityX = 0
+      motionState.velocityY = 0
+      motionState.dragging = false
+      motionState.airborne = false
+      motionState.petting = 0
+      motionState.landingImpact = 0
+      pettingHoldRemainingMs = 0
+      pendingLandingImpact = 0
+    }
+
+    const advanceFacingScale = (current, target, stepSec) => {
+      if (current === target) return target
+      const alpha = 1 - Math.exp(-Math.max(0.001, stepSec) * 16)
+      let next = current + (target - current) * alpha
+      if (Math.abs(next) < 0.08) {
+        next = target < 0 ? -0.08 : 0.08
+      }
+      if (Math.abs(target - next) <= 0.01) {
+        next = target
+      }
+      return next
     }
 
     const ensureRenderer = () => {
@@ -472,6 +536,7 @@
 
       const isUnsteered =
         runtimeOptions.lookAtEnabled &&
+        runtimeOptions.autonomousMicroLife &&
         lookAtX === 0 &&
         lookAtY === 0 &&
         Math.abs(smoothLookAtX) < 0.01 &&
@@ -482,9 +547,33 @@
       const gazeX = runtimeOptions.lookAtEnabled ? Math.max(-1, Math.min(1, smoothLookAtX + saccadeX)) : 0
       const gazeY = runtimeOptions.lookAtEnabled ? Math.max(-1, Math.min(1, smoothLookAtY + saccadeY)) : 0
 
+      const motionStepMs = rawDtMs > 0
+        ? Math.min(rawDtMs, 2000)
+        : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dragging || motionState.moving) ? 16.67 : dtMs)
+      facingScale = advanceFacingScale(facingScale, targetFacing, motionStepMs / 1000)
+
+      let activePettingForStep = motionState.petting
+      if (pettingHoldRemainingMs > 0) {
+        if (motionStepMs <= pettingHoldRemainingMs) {
+          pettingHoldRemainingMs = Math.max(0, pettingHoldRemainingMs - motionStepMs)
+        } else {
+          pettingHoldRemainingMs = 0
+          motionState.petting = 0
+          activePettingForStep = 0
+        }
+      } else {
+        motionState.petting = 0
+        activePettingForStep = 0
+      }
+
+      const stepImpact = pendingLandingImpact
+      pendingLandingImpact = 0
+      motionState.landingImpact = 0
+
       const evaluated = evaluator.step({
         timeMs: elapsed,
         dtMs,
+        rawDtMs: motionStepMs,
         actionId: currentAction,
         previousActionId: prevAction,
         previousTimeMs,
@@ -498,10 +587,18 @@
         vowel: lipVowel,
         impulseX: runtimeOptions.physicsEnabled ? impulseX : 0,
         impulseY: runtimeOptions.physicsEnabled ? impulseY : 0,
+        facing: targetFacing,
+        facingScale,
+        motionState: {
+          ...motionState,
+          petting: activePettingForStep,
+          landingImpact: stepImpact
+        },
         autoBlink: runtimeOptions.autoBlink,
         physicsEnabled: runtimeOptions.physicsEnabled,
         lookAtEnabled: runtimeOptions.lookAtEnabled,
         lipSyncEnabled: runtimeOptions.lipSyncEnabled,
+        autonomousMicroLife: runtimeOptions.autonomousMicroLife,
         parameterOverrides: Object.fromEntries(parameterOverrides)
       })
       impulseX *= 0.72
@@ -562,6 +659,7 @@
       lookAtY = 0
       smoothLookAtX = 0
       smoothLookAtY = 0
+      resetMotionAndFacing()
       parameterOverrides.clear()
       actionStartedTs = Date.now()
       lastTickTs = actionStartedTs
@@ -572,7 +670,49 @@
       return { ok: true, rig, renderer: renderer?.kind || 'none' }
     }
 
-    const setAction = (actionId, { expression, fadeInMs } = {}) => {
+    const setFacing = (dir, opts = {}) => {
+      const next = Number(dir) < 0 ? -1 : 1
+      targetFacing = next
+      if (opts && opts.immediate) {
+        facingScale = next
+      }
+      return true
+    }
+
+    const setMotionState = (partial = {}) => {
+      if (!partial || typeof partial !== 'object') return false
+      if (partial.moving !== undefined) motionState.moving = Boolean(partial.moving)
+      if (partial.dragging !== undefined) motionState.dragging = Boolean(partial.dragging)
+      if (partial.airborne !== undefined) motionState.airborne = Boolean(partial.airborne)
+      if (partial.velocityX !== undefined) {
+        const vx = Number(partial.velocityX)
+        if (Number.isFinite(vx)) motionState.velocityX = Math.max(-3000, Math.min(3000, vx))
+      }
+      if (partial.velocityY !== undefined) {
+        const vy = Number(partial.velocityY)
+        if (Number.isFinite(vy)) motionState.velocityY = Math.max(-3000, Math.min(3000, vy))
+      }
+      if (partial.petting !== undefined) {
+        const pet = Number(partial.petting)
+        if (Number.isFinite(pet)) {
+          motionState.petting = Math.max(0, Math.min(1, pet))
+          pettingHoldRemainingMs = motionState.petting > 0 ? 600 : 0
+        }
+      }
+      if (partial.landingImpact !== undefined) {
+        const impact = Number(partial.landingImpact)
+        if (Number.isFinite(impact) && impact > 0) {
+          const clampedImpact = Math.max(0, Math.min(2, impact))
+          motionState.landingImpact = clampedImpact
+          pendingLandingImpact = Math.max(pendingLandingImpact, clampedImpact)
+        } else if (impact === 0) {
+          motionState.landingImpact = 0
+        }
+      }
+      return true
+    }
+
+    const setAction = (actionId, { expression, fadeInMs, facing, motionState: nextMotionState } = {}) => {
       if (!rig) return false
       const now = Date.now()
       const nextAction = actionId || currentAction
@@ -592,6 +732,8 @@
       currentAction = nextAction
       actionStartedTs = now
       if (expression) transitionExpression(expression, fadeInMs === 0 ? { fadeMs: 0 } : {}, now)
+      if (facing !== undefined) setFacing(facing)
+      if (nextMotionState && typeof nextMotionState === 'object') setMotionState(nextMotionState)
       return true
     }
 
@@ -669,16 +811,23 @@
             runtimeOptions[key] = Boolean(opts[key])
           }
         }
+        if (opts.autonomousMicroLife !== undefined) {
+          runtimeOptions.autonomousMicroLife = Boolean(opts.autonomousMicroLife)
+          autonomousMicroLifeExplicit = true
+        }
       }
-      return { ...runtimeOptions }
+      return snapshotRuntimeOptions()
     }
 
     const getInspectorState = () => ({
       rigType: rig?.rigType || '',
       currentAction,
       currentExpression,
+      facing: targetFacing,
+      facingScale,
+      motionState: snapshotMotionState(),
       parameterOverrides: Object.fromEntries(parameterOverrides),
-      runtimeOptions: { ...runtimeOptions },
+      runtimeOptions: snapshotRuntimeOptions(),
       expressions: Object.keys(rig?.expressions || {}),
       animations: Object.keys(rig?.animations || {}),
       parameterIds: Array.isArray(rig?.parameters) ? rig.parameters.map((p) => p.id) : []
@@ -692,7 +841,11 @@
       currentExpression,
       lookAtX,
       lookAtY,
-      lipSync
+      lipSync,
+      facing: targetFacing,
+      facingScale,
+      motionState: snapshotMotionState(),
+      runtimeOptions: snapshotRuntimeOptions()
     })
 
     const dispose = () => {
@@ -708,6 +861,7 @@
       rig = null
       images = {}
       parameterOverrides.clear()
+      resetMotionAndFacing()
     }
 
     return {
@@ -718,6 +872,8 @@
       setLookAt,
       setLipSync,
       setPhysicsImpulse,
+      setFacing,
+      setMotionState,
       setParameterOverride,
       clearParameterOverride,
       clearParameterOverrides,

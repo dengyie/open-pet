@@ -2,13 +2,14 @@
  * Live2D / Spine / Non-Sprite Studio Workbench Preview Card.
  *
  * awesome-ui v3.19.0 registry checked (llms.txt): no domain-specific Live2D/Spine rig workbench
- * or 2D XY gaze crosshair pad exists in the 284-component registry; mode/reset icons follow
- * UiIcon (llms.txt #0), capability & motion pills follow Tag (llms.txt #70), interactive
- * expression chips follow PromptChips (llms.txt #9), and BYO Cubism Core notice follows
- * AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
+ * or 2D XY gaze crosshair pad exists in the 284-component registry; mode/reset/motion icons
+ * follow UiIcon (llms.txt #0), facing selector follows SegmentedControl (llms.txt #265),
+ * runtime switches follow ToggleSwitch (llms.txt #67), capability & motion pills follow Tag
+ * (llms.txt #70), expression chips follow PromptChips (llms.txt #9), and BYO Cubism Core
+ * notice follows AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
  */
-import { useEffect, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import type { ActionEntry } from '@openpet/shared/src/openpet-contracts.ts'
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
+import type { ActionEntry, PetActionPlaybackOptions } from '@openpet/shared/src/openpet-contracts.ts'
 import {
   getRigCapabilityChips,
   resolveRenderModeBadge,
@@ -19,9 +20,11 @@ import {
 export interface Live2dRigPreviewCardProps {
   action: ActionEntry
   activePack?: PetPackWithV2
+  onPlayLiveAction?: (actionId: string, options?: PetActionPlaybackOptions) => void | Promise<void>
 }
 
 const GAZE_STEP = 0.2
+const GAZE_THROTTLE_MS = 80
 
 const nonEmptyText = (value: unknown): string => (
   typeof value === 'string' && value.trim() ? value.trim() : ''
@@ -113,7 +116,63 @@ function ResetGazeIcon({ size = 12 }: { size?: number }) {
   )
 }
 
-export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCardProps) {
+function PlayLiveIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7 4v16l13-8-13-8Z" />
+    </svg>
+  )
+}
+
+function ImpulseIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 12h4l3-7 4 14 3-7h4" />
+    </svg>
+  )
+}
+
+function BounceIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 4v11" />
+      <path d="m8 11 4 4 4-4" />
+      <path d="M4 20h16" />
+    </svg>
+  )
+}
+
+export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: Live2dRigPreviewCardProps) {
   const renderMode = activePack?.renderMode
   const renderBadge = resolveRenderModeBadge(renderMode)
   const previewSrc =
@@ -147,25 +206,99 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
   const [selectedExpression, setSelectedExpression] = useState(defaultExpression)
   const [gaze, setGaze] = useState<{ nx: number; ny: number }>({ nx: 0, ny: 0 })
   const [isDraggingGaze, setIsDraggingGaze] = useState(false)
+  const [facing, setFacing] = useState<-1 | 1>(1)
+  const [runtimeOptions, setRuntimeOptions] = useState({
+    autonomousMicroLife: true,
+    physicsEnabled: true,
+    autoBlink: true
+  })
+
+  const onPlayLiveActionRef = useRef(onPlayLiveAction)
+  onPlayLiveActionRef.current = onPlayLiveAction
+  const gazeThrottleTimerRef = useRef<number | null>(null)
+  const lastGazeDispatchAtRef = useRef(0)
+  const pendingGazeRef = useRef<{ x: number; y: number } | null>(null)
+  const lastDispatchedGazeRef = useRef<{ x: number; y: number } | null>(null)
+
+  const clearPendingGazeTimer = () => {
+    if (gazeThrottleTimerRef.current !== null) {
+      window.clearTimeout(gazeThrottleTimerRef.current)
+      gazeThrottleTimerRef.current = null
+    }
+    pendingGazeRef.current = null
+  }
 
   useEffect(() => {
     setSelectedExpression(defaultExpression)
   }, [action.id, actionExpression, activePack?.id, defaultExpression])
 
   useEffect(() => {
+    clearPendingGazeTimer()
+    lastDispatchedGazeRef.current = null
     setGaze({ nx: 0, ny: 0 })
     setIsDraggingGaze(false)
+    setFacing(1)
+    return clearPendingGazeTimer
   }, [activePack?.id])
 
   const showByoCubismNote = shouldShowByoCubismNotice(activePack)
   const simParams = computeSimulatedGazeParams(gaze.nx, gaze.ny, renderMode)
+
+  const dispatchGazeLookAt = (nx: number, ny: number, immediate = false) => {
+    const callback = onPlayLiveActionRef.current
+    if (!callback) return
+    const nextPoint = { x: roundGaze(nx), y: roundGaze(ny) }
+    if (immediate) {
+      clearPendingGazeTimer()
+      lastGazeDispatchAtRef.current = Date.now()
+      lastDispatchedGazeRef.current = nextPoint
+      void callback('', { lookAt: nextPoint })
+      return
+    }
+    const prevSent = lastDispatchedGazeRef.current
+    if (
+      prevSent
+      && prevSent.x === nextPoint.x
+      && prevSent.y === nextPoint.y
+      && !pendingGazeRef.current
+    ) {
+      return
+    }
+    const now = Date.now()
+    const elapsed = now - lastGazeDispatchAtRef.current
+    if (elapsed >= GAZE_THROTTLE_MS && gazeThrottleTimerRef.current === null) {
+      lastGazeDispatchAtRef.current = now
+      lastDispatchedGazeRef.current = nextPoint
+      void callback('', { lookAt: nextPoint })
+      return
+    }
+    pendingGazeRef.current = nextPoint
+    if (gazeThrottleTimerRef.current === null) {
+      const waitMs = Math.max(0, GAZE_THROTTLE_MS - elapsed)
+      gazeThrottleTimerRef.current = window.setTimeout(() => {
+        gazeThrottleTimerRef.current = null
+        const trailing = pendingGazeRef.current
+        pendingGazeRef.current = null
+        if (!trailing) return
+        lastGazeDispatchAtRef.current = Date.now()
+        lastDispatchedGazeRef.current = trailing
+        void onPlayLiveActionRef.current?.('', { lookAt: trailing })
+      }, waitMs)
+    }
+  }
+
+  const applyGazePoint = (nx: number, ny: number, immediate = false) => {
+    const nextGaze = { nx: roundGaze(nx), ny: roundGaze(ny) }
+    setGaze(nextGaze)
+    dispatchGazeLookAt(nextGaze.nx, nextGaze.ny, immediate)
+  }
 
   const updateGazeFromClientPoint = (clientX: number, clientY: number, rect: DOMRect) => {
     const width = Math.max(1, rect.width)
     const height = Math.max(1, rect.height)
     const nx = clamp(((clientX - rect.left) / width - 0.5) * 2, -1, 1)
     const ny = clamp(-(((clientY - rect.top) / height - 0.5) * 2), -1, 1)
-    setGaze({ nx: roundGaze(nx), ny: roundGaze(ny) })
+    applyGazePoint(nx, ny)
   }
 
   const handleGazePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -195,7 +328,7 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
     }
   }
 
-  const handleGazeClick = (event: React.MouseEvent<HTMLDivElement>) => {
+  const handleGazeClick = (event: MouseEvent<HTMLDivElement>) => {
     updateGazeFromClientPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
   }
 
@@ -203,36 +336,79 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
     switch (event.key) {
       case 'ArrowLeft':
         event.preventDefault()
-        setGaze((prev) => ({ nx: roundGaze(clamp(prev.nx - GAZE_STEP, -1, 1)), ny: prev.ny }))
+        applyGazePoint(clamp(gaze.nx - GAZE_STEP, -1, 1), gaze.ny)
         break
       case 'ArrowRight':
         event.preventDefault()
-        setGaze((prev) => ({ nx: roundGaze(clamp(prev.nx + GAZE_STEP, -1, 1)), ny: prev.ny }))
+        applyGazePoint(clamp(gaze.nx + GAZE_STEP, -1, 1), gaze.ny)
         break
       case 'ArrowUp':
         event.preventDefault()
-        setGaze((prev) => ({ nx: prev.nx, ny: roundGaze(clamp(prev.ny + GAZE_STEP, -1, 1)) }))
+        applyGazePoint(gaze.nx, clamp(gaze.ny + GAZE_STEP, -1, 1))
         break
       case 'ArrowDown':
         event.preventDefault()
-        setGaze((prev) => ({ nx: prev.nx, ny: roundGaze(clamp(prev.ny - GAZE_STEP, -1, 1)) }))
+        applyGazePoint(gaze.nx, clamp(gaze.ny - GAZE_STEP, -1, 1))
         break
       case 'Home':
         event.preventDefault()
-        setGaze({ nx: 0, ny: 0 })
+        applyGazePoint(0, 0, true)
         break
       case 'Enter':
       case ' ':
         event.preventDefault()
-        setGaze((prev) => (prev.nx === 0 && prev.ny === 0 ? { nx: 0.4, ny: 0.2 } : { nx: 0, ny: 0 }))
+        if (gaze.nx === 0 && gaze.ny === 0) {
+          applyGazePoint(0.4, 0.2, true)
+        } else {
+          applyGazePoint(0, 0, true)
+        }
         break
       default:
         break
     }
   }
 
+  const handlePlayLive = () => {
+    void onPlayLiveAction?.(action.id || '', {
+      expression: selectedExpression || undefined,
+      facing,
+      lookAt: { x: gaze.nx, y: gaze.ny },
+      runtimeOptions
+    })
+  }
+
+  const handleChangeFacing = (nextFacing: -1 | 1) => {
+    setFacing(nextFacing)
+    void onPlayLiveAction?.('', { facing: nextFacing })
+  }
+
+  const handlePhysicsShake = () => {
+    void onPlayLiveAction?.('', { physicsImpulse: { x: 24, y: -12 } })
+  }
+
+  const handlePhysicsBounce = () => {
+    void onPlayLiveAction?.('', {
+      motionState: { landingImpact: 0.9 },
+      physicsImpulse: { x: 0, y: 20 }
+    })
+  }
+
+  const handleToggleRuntimeOption = (key: keyof typeof runtimeOptions) => {
+    const nextRuntimeOptions = {
+      ...runtimeOptions,
+      [key]: !runtimeOptions[key]
+    }
+    setRuntimeOptions(nextRuntimeOptions)
+    void onPlayLiveAction?.('', { runtimeOptions: nextRuntimeOptions })
+  }
+
+  const handleSelectExpression = (exprName: string) => {
+    setSelectedExpression(exprName)
+    void onPlayLiveAction?.('', { expression: exprName })
+  }
+
   const previewTransformStyle = {
-    transform: `translate3d(${(gaze.nx * 7).toFixed(1)}px, ${(-gaze.ny * 5).toFixed(1)}px, 0) rotate(${(gaze.nx * 2.5).toFixed(1)}deg)`
+    transform: `scaleX(${facing}) translate3d(${(gaze.nx * 7 * facing).toFixed(1)}px, ${(-gaze.ny * 5).toFixed(1)}px, 0) rotate(${(gaze.nx * 2.5 * facing).toFixed(1)}deg)`
   }
 
   return (
@@ -304,6 +480,92 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
         </div>
       ) : null}
 
+      <div className="rig-workbench-section rig-motion-workbench" data-testid="rig-motion-workbench">
+        <div className="rig-workbench-section-head">
+          <span className="rig-workbench-label">实时动作与物理调试条</span>
+          <button
+            type="button"
+            className="primary rig-play-live-btn"
+            data-testid="rig-play-live-btn"
+            onClick={handlePlayLive}
+          >
+            <PlayLiveIcon size={12} />
+            <span>在桌宠播放</span>
+          </button>
+        </div>
+
+        <div className="rig-workbench-toolbar">
+          <div className="rig-facing-segmented" role="group" aria-label="角色朝向">
+            <button
+              type="button"
+              className={facing === -1 ? 'rig-facing-btn active' : 'rig-facing-btn'}
+              data-testid="rig-facing-left"
+              aria-pressed={facing === -1}
+              onClick={() => handleChangeFacing(-1)}
+            >
+              朝左
+            </button>
+            <button
+              type="button"
+              className={facing === 1 ? 'rig-facing-btn active' : 'rig-facing-btn'}
+              data-testid="rig-facing-right"
+              aria-pressed={facing === 1}
+              onClick={() => handleChangeFacing(1)}
+            >
+              朝右
+            </button>
+          </div>
+
+          <div className="rig-physics-actions" role="group" aria-label="物理脉冲触发">
+            <button
+              type="button"
+              className="ghost rig-workbench-btn"
+              data-testid="rig-physics-shake"
+              onClick={handlePhysicsShake}
+            >
+              <ImpulseIcon size={12} />
+              <span>轻晃</span>
+            </button>
+            <button
+              type="button"
+              className="ghost rig-workbench-btn"
+              data-testid="rig-physics-bounce"
+              onClick={handlePhysicsBounce}
+            >
+              <BounceIcon size={12} />
+              <span>落地弹跳</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="rig-toggle-group" role="group" aria-label="实时运行开关">
+          {([
+            ['autonomousMicroLife', '自然微动作', 'rig-toggle-autonomous-micro-life'],
+            ['physicsEnabled', '物理', 'rig-toggle-physics-enabled'],
+            ['autoBlink', '自动眨眼', 'rig-toggle-auto-blink']
+          ] as const).map(([key, label, testId]) => {
+            const checked = runtimeOptions[key]
+            return (
+              <button
+                key={key}
+                type="button"
+                className={checked ? 'rig-toggle-pill active' : 'rig-toggle-pill'}
+                data-testid={testId}
+                role="switch"
+                aria-checked={checked}
+                aria-label={label}
+                onClick={() => handleToggleRuntimeOption(key)}
+              >
+                <span>{label}</span>
+                <span className={checked ? 'rig-toggle-switch on' : 'rig-toggle-switch'} aria-hidden="true">
+                  <span />
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
       {expressions.length > 0 ? (
         <div className="rig-workbench-section">
           <div className="rig-workbench-section-head">
@@ -321,7 +583,7 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
                   type="button"
                   className={isSelected ? 'rig-chip active' : 'rig-chip'}
                   aria-pressed={isSelected}
-                  onClick={() => setSelectedExpression(exprName)}
+                  onClick={() => handleSelectExpression(exprName)}
                 >
                   {exprName}
                 </button>
@@ -357,7 +619,7 @@ export function Live2dRigPreviewCard({ action, activePack }: Live2dRigPreviewCar
             type="button"
             className="ghost rig-gaze-reset-btn"
             data-testid="rig-gaze-reset"
-            onClick={() => setGaze({ nx: 0, ny: 0 })}
+            onClick={() => applyGazePoint(0, 0, true)}
           >
             <ResetGazeIcon size={12} />
             <span>重置视角</span>

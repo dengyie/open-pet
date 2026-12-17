@@ -1,4 +1,5 @@
 const { IPC } = require('../shared/ipc-channels')
+const { sanitizePetActionPreviewOptions } = require('../services/pet-service')
 
 const registerPetRuntimeIpc = ({
   ipcMainService,
@@ -41,13 +42,18 @@ const registerPetRuntimeIpc = ({
     return getMovementState(win)
   })
 
-  ipcMainService.handle(IPC.PET_PLAY_ACTION, (_event, payload = {}) => ({
-    ok: true,
-    ...petService.playAction({
-      actionId: payload?.actionId,
-      source: 'control-center:create-preview'
-    })
-  }))
+  ipcMainService.handle(IPC.PET_PLAY_ACTION, (_event, payload = {}) => {
+    const safePayload = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}
+    const actionId = typeof safePayload.actionId === 'string' ? safePayload.actionId.trim() : ''
+    return {
+      ok: true,
+      ...petService.playAction({
+        actionId,
+        ...sanitizePetActionPreviewOptions(safePayload),
+        source: 'control-center:create-preview'
+      })
+    }
+  })
 
   ipcMainService.on(IPC.PET_SET_VIEWPORT, (event, viewport) => {
     const win = browserWindowService.fromWebContents(event.sender)

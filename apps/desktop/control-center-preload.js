@@ -48,7 +48,7 @@ contextBridge.exposeInMainWorld('controlCenterAPI', {
   saveImGatewayWecomCredentials: (credentials) => ipcRenderer.invoke(IPC.PLUGINS_SAVE_IM_GATEWAY_WECOM_CREDENTIALS, credentials),
   clearImGatewayWecomCredentials: () => ipcRenderer.invoke(IPC.PLUGINS_CLEAR_IM_GATEWAY_WECOM_CREDENTIALS),
   pickCreatorReferenceImage: () => ipcRenderer.invoke(IPC.CREATOR_PICK_REFERENCE_IMAGE),
-  playPetAction: (actionId) => ipcRenderer.invoke(IPC.PET_PLAY_ACTION, { actionId }),
+  playPetAction: (actionId, options) => ipcRenderer.invoke(IPC.PET_PLAY_ACTION, { ...(options && typeof options === 'object' && !Array.isArray(options) ? options : {}), actionId }),
   getCompanionDiagnostics: () => ipcRenderer.invoke(IPC.COMPANION_GET_DIAGNOSTICS),
   requestCompanionAudioLease: (payload) => ipcRenderer.invoke(IPC.COMPANION_AUDIO_LEASE_REQUEST, payload),
   releaseCompanionAudioLease: (payload) => ipcRenderer.invoke(IPC.COMPANION_AUDIO_LEASE_RELEASE, payload),

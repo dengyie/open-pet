@@ -330,6 +330,10 @@
       part.id,
       Boolean(part.deformers?.some((def) => def.parameterId === 'ParamCheek'))
     ]))
+    const partIsBlush = new Map((rig.parts || []).map((part) => [
+      part.id,
+      Boolean(part.deformers?.some((def) => def.parameterId === 'ParamCheek') || /blush|cheek/i.test(String(part.id || '')))
+    ]))
     const partMeshes = (rig.parts || []).map((part) => ({
       part,
       mesh: part.mesh || createQuadMeshForPart(part)
@@ -346,6 +350,14 @@
       createPhysicsChainState(chain)
     ]))
 
+    const motionDynamics = {
+      squashDisp: 0,
+      squashVel: 0,
+      dragTiltDeg: 0,
+      dragElongation: 0,
+      pettingLevel: 0
+    }
+
     const reset = () => {
       for (const state of physicsState.values()) {
         state.angle = 0
@@ -357,6 +369,11 @@
           seg.swayX = 0
         }
       }
+      motionDynamics.squashDisp = 0
+      motionDynamics.squashVel = 0
+      motionDynamics.dragTiltDeg = 0
+      motionDynamics.dragElongation = 0
+      motionDynamics.pettingLevel = 0
     }
 
     const resolveClipTime = (anim, tMs) => {
@@ -381,6 +398,7 @@
     const step = ({
       timeMs = 0,
       dtMs = 16.67,
+      rawDtMs = null,
       actionId = '',
       previousActionId = '',
       previousTimeMs = 0,
@@ -394,14 +412,85 @@
       vowel = 'neutral',
       impulseX = 0,
       impulseY = 0,
+      facing = 1,
+      facingScale = null,
+      motionState = null,
       autoBlink = true,
       physicsEnabled = true,
       lookAtEnabled = true,
       lipSyncEnabled = true,
+      autonomousMicroLife = true,
       parameterOverrides = {}
     } = {}) => {
       const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0
       const safeDt = clamp((Number.isFinite(dtMs) ? dtMs : 16.67) / 1000, 0.001, 0.033)
+      const effectiveDtMs = rawDtMs != null && Number.isFinite(Number(rawDtMs)) && Number(rawDtMs) > 0
+        ? Math.min(2000, Number(rawDtMs))
+        : (Number.isFinite(dtMs) ? clamp(dtMs, 1, 2000) : 16.67)
+      const effectiveDtSec = effectiveDtMs / 1000
+
+      const resolvedFacing = Number(facing) < 0 ? -1 : 1
+      let resolvedFacingScale = facingScale != null && Number.isFinite(Number(facingScale))
+        ? Number(facingScale)
+        : resolvedFacing
+      if (Math.abs(resolvedFacingScale) < 0.08) {
+        resolvedFacingScale = resolvedFacingScale < 0 ? -0.08 : (resolvedFacing < 0 && facingScale == null ? -0.08 : 0.08)
+      }
+      resolvedFacingScale = clamp(resolvedFacingScale, -1, 1)
+      const facingSign = resolvedFacingScale < 0 ? -1 : 1
+
+      const mState = motionState && typeof motionState === 'object' ? motionState : {}
+      const isMoving = Boolean(mState.moving)
+      const isDragging = Boolean(mState.dragging)
+      const isAirborne = Boolean(mState.airborne)
+      const velX = Number.isFinite(Number(mState.velocityX)) ? clamp(Number(mState.velocityX), -3000, 3000) : 0
+      const velY = Number.isFinite(Number(mState.velocityY)) ? clamp(Number(mState.velocityY), -3000, 3000) : 0
+      const targetPetting = Number.isFinite(Number(mState.petting)) ? clamp(Number(mState.petting), 0, 1) : 0
+      const rawImpact = Number.isFinite(Number(mState.landingImpact)) ? clamp(Number(mState.landingImpact), 0, 2) : 0
+
+      if (rawImpact > 0) {
+        motionDynamics.squashDisp = clamp(motionDynamics.squashDisp - rawImpact * 0.04, -0.14, 0.14)
+        motionDynamics.squashVel = clamp(motionDynamics.squashVel - rawImpact * 2.55, -8, 8)
+      }
+      if (motionDynamics.squashDisp !== 0 || motionDynamics.squashVel !== 0) {
+        const subSteps = Math.max(1, Math.min(120, Math.ceil(effectiveDtMs / 16.67)))
+        const subDt = effectiveDtSec / subSteps
+        const springK = 220
+        const springDamp = 10
+        for (let s = 0; s < subSteps; s += 1) {
+          const acc = -springK * motionDynamics.squashDisp - springDamp * motionDynamics.squashVel
+          motionDynamics.squashVel += acc * subDt
+          motionDynamics.squashDisp += motionDynamics.squashVel * subDt
+        }
+        motionDynamics.squashDisp = clamp(motionDynamics.squashDisp, -0.14, 0.14)
+        if (Math.abs(motionDynamics.squashDisp) < 0.001 && Math.abs(motionDynamics.squashVel) < 0.01) {
+          motionDynamics.squashDisp = 0
+          motionDynamics.squashVel = 0
+        }
+      }
+
+      const targetDragTilt = isDragging ? clamp(-18 * Math.tanh(velX / 90), -18, 18) : 0
+      const targetDragElong = isDragging ? 1 : 0
+      const dragAlpha = 1 - Math.exp(-effectiveDtSec * 16)
+      motionDynamics.dragTiltDeg += (targetDragTilt - motionDynamics.dragTiltDeg) * dragAlpha
+      motionDynamics.dragElongation += (targetDragElong - motionDynamics.dragElongation) * dragAlpha
+      if (!isDragging && Math.abs(motionDynamics.dragTiltDeg) < 0.02) motionDynamics.dragTiltDeg = 0
+      if (!isDragging && motionDynamics.dragElongation < 0.002) motionDynamics.dragElongation = 0
+
+      if (targetPetting > 0) {
+        const petAlpha = 1 - Math.exp(-effectiveDtSec * 18)
+        motionDynamics.pettingLevel += (targetPetting - motionDynamics.pettingLevel) * petAlpha
+      } else {
+        motionDynamics.pettingLevel *= Math.exp(-effectiveDtSec * 5)
+        if (motionDynamics.pettingLevel < 0.004) motionDynamics.pettingLevel = 0
+      }
+      const petLevel = clamp(motionDynamics.pettingLevel, 0, 1)
+
+      const squashScaleY = clamp(1 + motionDynamics.squashDisp, 0.82, 1.18)
+      const squashScaleX = clamp(1 - motionDynamics.squashDisp * (0.10 / 0.14), 0.88, 1.12)
+      const dragScaleY = 1 + 0.04 * motionDynamics.dragElongation
+      const dragScaleX = 1 - 0.015 * motionDynamics.dragElongation
+
       const params = {}
       for (const p of rig.parameters || []) params[p.id] = p.default
 
@@ -540,6 +629,72 @@
         }
       }
 
+      // Locomotion velocity lean
+      const localMoveVelX = isMoving ? velX * facingSign : 0
+      if (isMoving && Math.abs(localMoveVelX) > 1) {
+        const leanBody = clamp(5 * Math.tanh(localMoveVelX / 120), -6, 6)
+        const leanHead = clamp(4 * Math.tanh(localMoveVelX / 140), -5, 5)
+        if (Object.hasOwn(params, 'ParamBodyAngleX') && !overrideKeys.has('ParamBodyAngleX') && !clipDrivenParams.has('ParamBodyAngleX')) {
+          const def = paramById.get('ParamBodyAngleX')
+          params.ParamBodyAngleX = clamp((Number(params.ParamBodyAngleX) || 0) + leanBody, def ? def.min : -10, def ? def.max : 10)
+        }
+        if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX') && !clipDrivenParams.has('ParamAngleX')) {
+          const def = paramById.get('ParamAngleX')
+          params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + leanHead, def ? def.min : -30, def ? def.max : 30)
+        }
+      }
+
+      // Head-petting expression elevation (respecting explicit parameterOverrides)
+      if (petLevel > 0) {
+        if (Object.hasOwn(params, 'ParamEyeLSmile') && !overrideKeys.has('ParamEyeLSmile')) {
+          params.ParamEyeLSmile = clamp(Math.max(Number(params.ParamEyeLSmile) || 0, petLevel * 0.9), 0, 1)
+        }
+        if (Object.hasOwn(params, 'ParamEyeRSmile') && !overrideKeys.has('ParamEyeRSmile')) {
+          params.ParamEyeRSmile = clamp(Math.max(Number(params.ParamEyeRSmile) || 0, petLevel * 0.9), 0, 1)
+        }
+        if (Object.hasOwn(params, 'ParamCheek') && !overrideKeys.has('ParamCheek')) {
+          params.ParamCheek = clamp(Math.max(Number(params.ParamCheek) || 0, petLevel * 0.9), 0, 1)
+        }
+        if (Object.hasOwn(params, 'ParamAngleZ') && !overrideKeys.has('ParamAngleZ') && !clipDrivenParams.has('ParamAngleZ')) {
+          const def = paramById.get('ParamAngleZ')
+          const petTilt = (Math.sin(safeTimeMs * 0.0045) * 5 + 3.5) * petLevel
+          params.ParamAngleZ = clamp((Number(params.ParamAngleZ) || 0) + petTilt, def ? def.min : -15, def ? def.max : 15)
+        }
+        if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY')) {
+          const def = paramById.get('ParamAngleY')
+          params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + 2.5 * petLevel, def ? def.min : -25, def ? def.max : 25)
+        }
+      }
+
+      // Organic autonomous idle micro-life (head tilt waves)
+      const isUnsteeredGaze = Math.abs(Number(lookAtX) || 0) < 0.08 && Math.abs(Number(lookAtY) || 0) < 0.08
+      const isIdleMicroLifeActive =
+        autonomousMicroLife !== false &&
+        String(actionId || '').toLowerCase() === 'idle' &&
+        !isDragging &&
+        !isMoving &&
+        !isAirborne &&
+        activeLipLevel === 0 &&
+        isUnsteeredGaze
+      if (isIdleMicroLifeActive) {
+        const tSec = safeTimeMs / 1000
+        if (lookAtEnabled !== false) {
+          if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX') && !clipDrivenParams.has('ParamAngleX') && !exprDrivenParams.has('ParamAngleX')) {
+            const def = paramById.get('ParamAngleX')
+            params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + 2.2 * Math.sin(tSec * 0.37), def ? def.min : -30, def ? def.max : 30)
+          }
+          if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY') && !exprDrivenParams.has('ParamAngleY')) {
+            const def = paramById.get('ParamAngleY')
+            params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + 1.6 * Math.sin(tSec * 0.42), def ? def.min : -25, def ? def.max : 25)
+          }
+        }
+        if (Object.hasOwn(params, 'ParamAngleZ') && !overrideKeys.has('ParamAngleZ') && !clipDrivenParams.has('ParamAngleZ') && !exprDrivenParams.has('ParamAngleZ')) {
+          const def = paramById.get('ParamAngleZ')
+          const headTiltWave = 3.2 * Math.sin(tSec * 0.55) + 1.4 * Math.sin(tSec * 1.35)
+          params.ParamAngleZ = clamp((Number(params.ParamAngleZ) || 0) + headTiltWave, def ? def.min : -15, def ? def.max : 15)
+        }
+      }
+
       // 2.5D head-to-body follow-through when not explicitly driven by clip/expression/override
       if (
         Object.hasOwn(params, 'ParamBodyAngleX') &&
@@ -561,7 +716,8 @@
         const bodyZDef = paramById.get('ParamBodyAngleZ')
         const minZ = bodyZDef ? bodyZDef.min : -10
         const maxZ = bodyZDef ? bodyZDef.max : 10
-        params.ParamBodyAngleZ = clamp((Number(params.ParamAngleZ) || 0) * 0.35, minZ, maxZ)
+        const microWeightShift = isIdleMicroLifeActive ? 1.8 * Math.sin((safeTimeMs / 1000) * 0.48) : 0
+        params.ParamBodyAngleZ = clamp((Number(params.ParamAngleZ) || 0) * 0.35 + microWeightShift, minZ, maxZ)
       }
 
       // Micro-expression coupling (eye smile squint & gentle mouth warmth)
@@ -644,9 +800,23 @@
             rootTargetInput += (Number(params[inp.id]) || 0) * (Number(inp.weight) || 0)
           }
           rootTargetInput += clamp(Number(impulseX) || 0, -30, 30) * 0.45
+          const localDragVelX = isDragging ? velX * facingSign : 0
+          const dragChainTarget = isDragging ? -18 * Math.tanh(localDragVelX / 110) : 0
+          const moveChainTarget = isMoving ? -16 * Math.tanh(localMoveVelX / 140) : 0
+          const tSecPhys = safeTimeMs / 1000
+          const isEarOrTail = /ear|tail/i.test(String(chain.id || ''))
+          const microTwitch = isIdleMicroLifeActive && isEarOrTail
+            ? Math.pow(Math.max(0, Math.sin(tSecPhys * 1.15) * Math.sin(tSecPhys * 2.9)), 6) * 8.5
+            : 0
+          const pettingEarSway = petLevel > 0 && /ear/i.test(String(chain.id || ''))
+            ? Math.sin(tSecPhys * 9) * 8 * petLevel
+            : 0
+          rootTargetInput += dragChainTarget + moveChainTarget + microTwitch + pettingEarSway
           if (windScale !== 0) {
             rootTargetInput += windScale * Math.sin(safeTimeMs * 0.0023) * 4
           }
+          const landingVertPulse = rawImpact > 0 ? rawImpact * 14 : 0
+          const dragVertPulse = isDragging ? clamp(-velY * 0.05, -10, 10) : 0
 
           let angleSum = 0
           for (let sIdx = 0; sIdx < st.segments.length; sIdx += 1) {
@@ -655,7 +825,7 @@
               ? rootTargetInput
               : st.segments[sIdx - 1].angle * 0.85 + st.segments[sIdx - 1].velocity * 0.02
             const segStiffness = stiffness * (1 + sIdx * 0.15) * Math.max(0.25, Math.abs(gravity))
-            const accel = -segStiffness * (seg.angle - segTarget) - damping * 14 * seg.velocity + (Number(impulseY) || 0) * 0.1
+            const accel = -segStiffness * (seg.angle - segTarget) - damping * 14 * seg.velocity + (Number(impulseY) || 0) * 0.1 + landingVertPulse + dragVertPulse
             seg.velocity = clamp(seg.velocity + accel * safeDt, -720, 720)
             seg.angle = clamp(seg.angle + seg.velocity * safeDt, -maxDeg, maxDeg)
             if (!Number.isFinite(seg.angle) || !Number.isFinite(seg.velocity)) {
@@ -687,6 +857,12 @@
       }
 
       // Pose bones local
+      const hasRootBone = boneById.has('root')
+      const hasTorsoBone = boneById.has('torso')
+      const hasPelvisBone = boneById.has('pelvis')
+      const dragTiltTargetBoneId = hasRootBone ? 'root' : (hasTorsoBone ? 'torso' : '')
+      const strideBobBoneId = hasPelvisBone ? 'pelvis' : (hasTorsoBone ? 'torso' : '')
+      const strideBobIntensity = isMoving ? clamp(Math.abs(velX) / 80, 0.25, 1) : 0
       const boneLocalPose = new Map()
       for (const bone of boneOrder) {
         const track = anim?.bones?.[bone.id]
@@ -712,7 +888,11 @@
           syMul = lerp(prevSy, nextSy, fadeAlpha)
         }
 
-        const rotOffset = rotTrack + (boneExtraRotation.get(bone.id) || 0)
+        const dragBoneTilt = bone.id === dragTiltTargetBoneId ? motionDynamics.dragTiltDeg * facingSign : 0
+        const rotOffset = rotTrack + (boneExtraRotation.get(bone.id) || 0) + dragBoneTilt
+        if (isMoving && bone.id === strideBobBoneId && !track?.translate) {
+          tyOffset -= Math.abs(Math.sin(safeTimeMs * 0.011)) * 2.5 * strideBobIntensity
+        }
         if (
           rig.rigType === 'live2d-open' &&
           bone.id === 'torso' &&
@@ -784,6 +964,30 @@
       }
 
       // Evaluate parts & build sorted drawList
+      const cw = Math.max(1, Number(rig.canvas?.width) || 256)
+      const ch = Math.max(1, Number(rig.canvas?.height) || 256)
+      const stageCx = cw * 0.5
+      const stageBottomY = ch
+      const stageScaleX = resolvedFacingScale * squashScaleX * dragScaleX
+      const stageScaleY = squashScaleY * dragScaleY
+      const fallbackTiltRad = (!dragTiltTargetBoneId ? motionDynamics.dragTiltDeg : 0) * DEG_TO_RAD
+      const cosTilt = Math.cos(fallbackTiltRad)
+      const sinTilt = Math.sin(fallbackTiltRad)
+      const applyStagePostTransform = (vx, vy) => {
+        const sx = (vx - stageCx) * stageScaleX
+        const sy = (vy - stageBottomY) * stageScaleY
+        if (fallbackTiltRad === 0) {
+          return [stageCx + sx, stageBottomY + sy]
+        }
+        const tiltPivotY = ch * 0.5 - stageBottomY
+        const dx = sx
+        const dy = sy - tiltPivotY
+        return [
+          stageCx + (dx * cosTilt - dy * sinTilt),
+          stageBottomY + tiltPivotY + (dx * sinTilt + dy * cosTilt)
+        ]
+      }
+
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
@@ -801,8 +1005,13 @@
             : part.opacity
           opacity = clamp(lerp(prevOpacity, nextOpacity, exprAlpha), 0, 1)
         }
-        if (partCheekDeformer.get(part.id) && (Number(params.ParamCheek) || 0) > 0) {
-          opacity = clamp(Math.max(opacity, clamp(Number(params.ParamCheek) || 0, 0, 1)), 0, 1)
+        const effectiveCheek = overrideKeys.has('ParamCheek')
+          ? clamp(Number(params.ParamCheek) || 0, 0, 1)
+          : clamp(Math.max(Number(params.ParamCheek) || 0, petLevel * 0.9), 0, 1)
+        if ((partCheekDeformer.get(part.id) || partIsBlush.get(part.id)) && effectiveCheek > 0) {
+          if (partCheekDeformer.get(part.id) || petLevel > 0) {
+            opacity = clamp(Math.max(opacity, effectiveCheek), 0, 1)
+          }
         }
         if (!part.visible || opacity <= 0) continue
 
@@ -897,12 +1106,15 @@
               wy = by
             }
           }
-          outVertices[vi * 2] = wx
-          outVertices[vi * 2 + 1] = wy
-          if (wx < minX) minX = wx
-          if (wy < minY) minY = wy
-          if (wx > maxX) maxX = wx
-          if (wy > maxY) maxY = wy
+          const [finalX, finalY] = (stageScaleX === 1 && stageScaleY === 1 && fallbackTiltRad === 0)
+            ? [wx, wy]
+            : applyStagePostTransform(wx, wy)
+          outVertices[vi * 2] = finalX
+          outVertices[vi * 2 + 1] = finalY
+          if (finalX < minX) minX = finalX
+          if (finalY < minY) minY = finalY
+          if (finalX > maxX) maxX = finalX
+          if (finalY > maxY) maxY = finalY
         }
 
         drawList.push({
@@ -921,13 +1133,45 @@
       drawList.sort((a, b) => a.zIndex - b.zIndex)
 
       const hitAreasWorld = (rig.hitAreas || []).map((area) => {
-        if (area.boneId && bonesWorld[area.boneId]) {
-          const m = bonesWorld[area.boneId].matrix
-          const inv = bindInvWorld.get(area.boneId)
-          const [p0x, p0y] = transformPoint(mulMat2D(m, inv), area.x, area.y)
+        const hasBone = Boolean(area.boneId && bonesWorld[area.boneId])
+        const boneXform = hasBone ? mulMat2D(bonesWorld[area.boneId].matrix, bindInvWorld.get(area.boneId)) : null
+        const needsStageTransform = stageScaleX !== 1 || stageScaleY !== 1 || fallbackTiltRad !== 0
+        if (!hasBone && !needsStageTransform) {
+          return { ...area }
+        }
+        if (hasBone && !needsStageTransform) {
+          const [p0x, p0y] = transformPoint(boneXform, area.x, area.y)
           return { ...area, x: p0x, y: p0y }
         }
-        return { ...area }
+        const x0 = Number(area.x) || 0
+        const y0 = Number(area.y) || 0
+        const w = Math.max(0, Number(area.width) || 0)
+        const h = Math.max(0, Number(area.height) || 0)
+        const corners = [
+          [x0, y0],
+          [x0 + w, y0],
+          [x0 + w, y0 + h],
+          [x0, y0 + h]
+        ]
+        let aMinX = Infinity
+        let aMinY = Infinity
+        let aMaxX = -Infinity
+        let aMaxY = -Infinity
+        for (const [cx0, cy0] of corners) {
+          const [bx, by] = boneXform ? transformPoint(boneXform, cx0, cy0) : [cx0, cy0]
+          const [sx, sy] = applyStagePostTransform(bx, by)
+          if (sx < aMinX) aMinX = sx
+          if (sy < aMinY) aMinY = sy
+          if (sx > aMaxX) aMaxX = sx
+          if (sy > aMaxY) aMaxY = sy
+        }
+        return {
+          ...area,
+          x: aMinX,
+          y: aMinY,
+          width: Math.max(1, aMaxX - aMinX),
+          height: Math.max(1, aMaxY - aMinY)
+        }
       })
 
       lastEval = {
@@ -937,6 +1181,15 @@
         physicsState: resolvedPhysics,
         drawList,
         hitAreasWorld,
+        motionTransform: {
+          facing: resolvedFacing,
+          facingScale: resolvedFacingScale,
+          squashScaleX,
+          squashScaleY,
+          dragTiltDeg: motionDynamics.dragTiltDeg,
+          dragElongation: motionDynamics.dragElongation,
+          petting: petLevel
+        },
         bounds: Number.isFinite(minX)
           ? { left: minX, top: minY, right: maxX, bottom: maxY }
           : { left: 0, top: 0, right: rig.canvas.width, bottom: rig.canvas.height }

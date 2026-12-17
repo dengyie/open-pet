@@ -108,6 +108,15 @@
 
       applyStageLayout(loadConfig, scale)
       await activeAdapter.load(loadConfig)
+      if (loadConfig?.runtimeOptions && typeof loadConfig.runtimeOptions === 'object') {
+        activeAdapter?.setRuntimeOptions?.(loadConfig.runtimeOptions)
+      }
+      if (loadConfig?.facing !== undefined) {
+        activeAdapter?.setFacing?.(loadConfig.facing)
+      }
+      if (loadConfig?.motionState && typeof loadConfig.motionState === 'object') {
+        activeAdapter?.setMotionState?.(loadConfig.motionState)
+      }
       return { mode: nextMode, state: activeAdapter.getState?.() || null }
     }
 
@@ -133,6 +142,10 @@
       setScale,
       setAction(actionId, opts) {
         if (activeMode === 'sprite-atlas') return false
+        if (opts && typeof opts === 'object') {
+          if (opts.facing !== undefined) activeAdapter?.setFacing?.(opts.facing)
+          if (opts.motionState && typeof opts.motionState === 'object') activeAdapter?.setMotionState?.(opts.motionState)
+        }
         return Boolean(activeAdapter?.setAction?.(actionId, opts))
       },
       setExpression(expr, opts) {
@@ -146,6 +159,12 @@
       },
       setPhysicsImpulse(vx, vy) {
         if (activeMode !== 'sprite-atlas') activeAdapter?.setPhysicsImpulse?.(vx, vy)
+      },
+      setFacing(...args) {
+        return forwardAdapterMethod('setFacing', ...args)
+      },
+      setMotionState(...args) {
+        return forwardAdapterMethod('setMotionState', ...args)
       },
       setParameterOverride(...args) {
         return forwardAdapterMethod('setParameterOverride', ...args)

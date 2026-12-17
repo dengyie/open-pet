@@ -1242,3 +1242,306 @@ test('buildRigSummary and ActionService expose enriched inspector metadata acros
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('PetStageController forwards setFacing, setMotionState, setAction({ facing, motionState }), and configure({ runtimeOptions, facing, motionState }) safely', async () => {
+  const calls = {
+    facing: [],
+    motionState: [],
+    actions: [],
+    runtimeOptions: []
+  }
+
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      getState: () => ({ loaded: true }),
+      dispose: () => {}
+    }),
+    cubismStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setAction: (id, opts) => { calls.actions.push({ id, opts }); return true },
+      setFacing: (...args) => { calls.facing.push(args); return true },
+      setMotionState: (...args) => { calls.motionState.push(args); return true },
+      setRuntimeOptions: (...args) => { calls.runtimeOptions.push(args); return { autonomousMicroLife: false } },
+      getState: () => ({ loaded: true, facing: -1 }),
+      dispose: () => {}
+    })
+  })
+
+  // Guarded in sprite-atlas mode
+  assert.equal(controller.setFacing(-1), false)
+  assert.equal(controller.setMotionState({ dragging: true }), false)
+
+  // Guarded when adapter omits optional methods
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    model: { entryUrl: 'file:///open/rig.json', baseUrl: 'file:///open/', canvasWidth: 256, canvasHeight: 256 }
+  }, 0.5)
+  assert.equal(controller.setFacing(-1), false)
+  assert.equal(controller.setMotionState({ moving: true }), false)
+
+  // Full forwarding on configure, direct methods, and setAction
+  await controller.configure({
+    renderMode: 'live2d-cubism',
+    defaultAction: 'idle',
+    facing: -1,
+    motionState: { moving: true, velocityX: -120 },
+    runtimeOptions: { autonomousMicroLife: false },
+    model: { modelJsonUrl: 'file:///l2d/Hiyori.model3.json', canvasWidth: 256, canvasHeight: 256 }
+  }, 0.5)
+  assert.deepEqual(calls.runtimeOptions, [[{ autonomousMicroLife: false }]])
+  assert.deepEqual(calls.facing, [[-1]])
+  assert.deepEqual(calls.motionState, [[{ moving: true, velocityX: -120 }]])
+
+  assert.equal(controller.setFacing(1), true)
+  assert.equal(controller.setMotionState({ petting: 0.9 }), true)
+  assert.equal(controller.setAction('walking', { facing: -1, motionState: { moving: true, velocityX: -180 } }), true)
+  assert.deepEqual(calls.facing.slice(1), [[1], [-1]])
+  assert.deepEqual(calls.motionState.slice(1), [[{ petting: 0.9 }], [{ moving: true, velocityX: -180 }]])
+
+  // Re-guarded when switching back to sprite-atlas
+  await controller.configure({ renderMode: 'sprite-atlas', defaultAction: 'idle', actions: [] }, 0.5)
+  assert.equal(controller.setFacing(1), false)
+  assert.equal(controller.setMotionState({ petting: 1 }), false)
+  controller.dispose()
+})
+
+test('RigEvaluator and OpenRigStage support smooth setFacing, mirrored hitTest, drag dangle, landing squash-stretch, velocity physics, petting, and autonomousMicroLife', async () => {
+  const { createRigEvaluator } = require('../../apps/desktop/src/stage/rig-evaluator.js')
+
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 78, y: 140, width: 100, height: 100 },
+      { id: 'face', image: 'layers/face.png', x: 78, y: 40, width: 100, height: 100 },
+      { id: 'blush', image: 'layers/blush.png', x: 92, y: 96, width: 72, height: 22 },
+      { id: 'eye_l', image: 'layers/eye_l.png', x: 96, y: 78, width: 22, height: 18 },
+      { id: 'eye_r', image: 'layers/eye_r.png', x: 138, y: 78, width: 22, height: 18 },
+      { id: 'ear_l', image: 'layers/ear_l.png', x: 70, y: 18, width: 26, height: 36 },
+      { id: 'front_hair', image: 'layers/front_hair.png', x: 70, y: 26, width: 116, height: 54 },
+      { id: 'tail', image: 'layers/tail.png', x: 24, y: 168, width: 56, height: 56 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  // Add an off-center right hitArea ahead of generic head to test hitArea rect mirroring rigorously
+  rig.hitAreas.unshift({ id: 'cheek_right', x: 146, y: 92, width: 28, height: 24, partIds: ['face', 'blush'] })
+
+  // 1. Direct RigEvaluator tests: mirroring, hitTest, landing squash-stretch, drag dangle, velocity physics, petting, autonomousMicroLife
+  const evaluator = createRigEvaluator(rig)
+  const rightFaceEval = evaluator.step({ timeMs: 0, actionId: 'idle', facing: 1 })
+  const rightFaceHit = evaluator.hitTest(160, 102)
+  assert.equal(rightFaceHit.hit, true)
+  assert.equal(rightFaceHit.areaId, 'cheek_right')
+  assert.equal(evaluator.hitTest(96, 102).areaId, 'head')
+
+  evaluator.reset()
+  const leftFaceEval = evaluator.step({ timeMs: 0, actionId: 'idle', facing: -1 })
+  const rightFaceX = rightFaceEval.drawList.find((d) => d.id === 'face').vertices[0]
+  const leftFaceX = leftFaceEval.drawList.find((d) => d.id === 'face').vertices[0]
+  assert.ok(Math.abs((rightFaceX + leftFaceX) - 256) < 1e-4, 'facing -1 mirrors vertices around cw * 0.5')
+  const rightTailX = rightFaceEval.drawList.find((d) => d.id === 'tail').vertices[0]
+  const leftTailX = leftFaceEval.drawList.find((d) => d.id === 'tail').vertices[0]
+  assert.ok(Math.abs((rightTailX + leftTailX) - 256) < 1e-4, 'facing -1 mirrors physics-driven parts around cw * 0.5')
+  // Mirrored cheek_right [146, 174] around 128 becomes [82, 110]
+  const mirroredHit = evaluator.hitTest(96, 102)
+  assert.equal(mirroredHit.hit, true)
+  assert.equal(mirroredHit.areaId, 'cheek_right')
+  assert.notEqual(evaluator.hitTest(160, 102).areaId, 'cheek_right')
+
+  // 2. OpenRigStage WebGL2 integration: smooth facing, CULL_FACE disabled, motionState dynamics & inspector exposure
+  const glCalls = []
+  const glCanvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? {
+      VERTEX_SHADER: 1,
+      FRAGMENT_SHADER: 2,
+      COMPILE_STATUS: 3,
+      LINK_STATUS: 4,
+      TEXTURE_2D: 5,
+      TEXTURE0: 6,
+      TEXTURE_WRAP_S: 7,
+      TEXTURE_WRAP_T: 8,
+      TEXTURE_MIN_FILTER: 9,
+      TEXTURE_MAG_FILTER: 10,
+      CLAMP_TO_EDGE: 11,
+      LINEAR: 12,
+      RGBA: 13,
+      UNSIGNED_BYTE: 14,
+      UNPACK_FLIP_Y_WEBGL: 0x9240,
+      ARRAY_BUFFER: 15,
+      ELEMENT_ARRAY_BUFFER: 16,
+      DYNAMIC_DRAW: 17,
+      FLOAT: 18,
+      UNSIGNED_SHORT: 19,
+      TRIANGLES: 20,
+      COLOR_BUFFER_BIT: 21,
+      STENCIL_BUFFER_BIT: 22,
+      BLEND: 23,
+      STENCIL_TEST: 24,
+      CULL_FACE: 0x0B44,
+      ALWAYS: 25,
+      EQUAL: 26,
+      KEEP: 27,
+      REPLACE: 28,
+      FUNC_ADD: 29,
+      SRC_ALPHA: 30,
+      ONE_MINUS_SRC_ALPHA: 31,
+      ONE: 32,
+      DST_COLOR: 33,
+      ONE_MINUS_SRC_COLOR: 34,
+      isContextLost: () => false,
+      createShader: () => ({}),
+      shaderSource: () => {},
+      compileShader: () => {},
+      getShaderParameter: () => true,
+      deleteShader: () => {},
+      createProgram: () => ({}),
+      attachShader: () => {},
+      linkProgram: () => {},
+      getProgramParameter: () => true,
+      deleteProgram: () => {},
+      getAttribLocation: () => 0,
+      getUniformLocation: () => ({}),
+      createBuffer: () => ({}),
+      deleteBuffer: () => {},
+      createTexture: () => ({}),
+      deleteTexture: () => {},
+      bindTexture: () => {},
+      pixelStorei: () => {},
+      texParameteri: () => {},
+      texImage2D: () => {},
+      viewport: () => {},
+      clearColor: () => {},
+      clearStencil: () => {},
+      clear: () => {},
+      enable: (cap) => glCalls.push(['enable', cap]),
+      disable: (cap) => glCalls.push(['disable', cap]),
+      colorMask: () => {},
+      stencilFunc: () => {},
+      stencilOp: () => {},
+      blendEquation: () => {},
+      blendFuncSeparate: () => {},
+      useProgram: () => {},
+      uniform1f: () => {},
+      uniform2f: () => {},
+      activeTexture: () => {},
+      bindBuffer: () => {},
+      bufferData: () => {},
+      enableVertexAttribArray: () => {},
+      vertexAttribPointer: () => {},
+      drawElements: () => {}
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+
+  const stage = createOpenRigStage({
+    canvas: glCanvas,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 80, height: 80 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig/rig.json', baseUrl: 'file:///rig/' } })
+  assert.equal(stage.getState().facing, 1)
+  assert.equal(stage.getState().facingScale, 1)
+  assert.equal(stage.getState().runtimeOptions.autonomousMicroLife, true)
+  assert.equal(stage.getInspectorState().runtimeOptions.autonomousMicroLife, true)
+  assert.ok(glCalls.some((c) => c[0] === 'disable' && c[1] === 0x0B44))
+
+  const t0 = Date.now()
+
+  // Autonomous idle micro-life varies head tilt & toggles off cleanly
+  const idle1 = stage.renderNow(t0 + 1200)
+  const idle2 = stage.renderNow(t0 + 2600)
+  assert.notEqual(idle1.parameters.ParamAngleZ, idle2.parameters.ParamAngleZ)
+  stage.setRuntimeOptions({ autonomousMicroLife: false })
+  assert.equal(stage.getInspectorState().runtimeOptions.autonomousMicroLife, false)
+  const idleOff = stage.renderNow(t0 + 2800)
+  assert.equal(idleOff.parameters.ParamAngleZ, 0)
+
+  // Smooth facing interpolation never lands near zero and mirrors hitTest
+  stage.setFacing(-1)
+  for (let i = 1; i <= 30; i += 1) {
+    stage.renderNow(t0 + 2800 + i * 16)
+    assert.ok(Math.abs(stage.getState().facingScale) >= 0.08)
+  }
+  assert.equal(stage.getState().facingScale, -1)
+  assert.equal(stage.hitTest(96, 102).areaId, 'cheek_right')
+  stage.setFacing(1, { immediate: true })
+  stage.renderNow(t0 + 3400)
+
+  // Drag dangle: tilts opposite velocityX within ±18° & elongates vertically ~+4%
+  const baseBounds = stage.renderNow(t0 + 3500).bounds
+  const baseHeight = baseBounds.bottom - baseBounds.top
+  stage.setMotionState({ dragging: true, velocityX: 250 })
+  let dragStep = null
+  for (let i = 1; i <= 15; i += 1) {
+    dragStep = stage.renderNow(t0 + 3500 + i * 16)
+  }
+  assert.ok(dragStep.motionTransform.dragTiltDeg < -8 && dragStep.motionTransform.dragTiltDeg >= -18.01)
+  assert.ok(dragStep.motionTransform.dragElongation > 0.8)
+  assert.ok(Math.abs(dragStep.physicsState.hair_front.angle) > 1)
+  stage.setMotionState({ dragging: false, velocityX: 0 })
+  stage.renderNow(t0 + 5000)
+
+  // Landing impact squash-stretch spring: height compresses ~-14%, width widens ~+10%, settles back
+  stage.setMotionState({ landingImpact: 1 })
+  let minHeightRatio = 1
+  let maxScaleX = 1
+  for (let i = 1; i <= 12; i += 1) {
+    const s = stage.renderNow(t0 + 5000 + i * 16)
+    minHeightRatio = Math.min(minHeightRatio, (s.bounds.bottom - s.bounds.top) / baseHeight)
+    maxScaleX = Math.max(maxScaleX, s.motionTransform.squashScaleX)
+  }
+  assert.ok(minHeightRatio < 0.91 && minHeightRatio >= 0.84, `expected landing height squash ~0.86, got ${minHeightRatio}`)
+  assert.ok(maxScaleX > 1.07 && maxScaleX <= 1.11, `expected landing width stretch ~1.10, got ${maxScaleX}`)
+  const settled = stage.renderNow(t0 + 7000)
+  assert.ok(Math.abs(settled.motionTransform.squashScaleY - 1) < 1e-3)
+  assert.ok(Math.abs(settled.motionTransform.squashScaleX - 1) < 1e-3)
+
+  // Velocity-coupled locomotion: hair/tail trails behind direction of travel (right AND mirrored left)
+  stage.setMotionState({ moving: true, velocityX: 220 })
+  let moveStep = null
+  for (let i = 1; i <= 15; i += 1) {
+    moveStep = stage.renderNow(t0 + 7000 + i * 16)
+  }
+  assert.ok(moveStep.physicsState.tail.swayX < -1, `moving right should trail tail negative X, got ${moveStep.physicsState.tail.swayX}`)
+  stage.setFacing(-1, { immediate: true })
+  stage.setMotionState({ moving: true, velocityX: -220 })
+  let moveLeftStep = null
+  for (let i = 1; i <= 25; i += 1) {
+    moveLeftStep = stage.renderNow(t0 + 7300 + i * 16)
+  }
+  assert.ok(moveLeftStep.physicsState.tail.swayX < -1, `facing left + moving left keeps rig-space trail negative so mirrored screen trail sweeps right (+X), got ${moveLeftStep.physicsState.tail.swayX}`)
+  stage.setFacing(1, { immediate: true })
+  stage.setMotionState({ moving: false, velocityX: 0 })
+  stage.renderNow(t0 + 8200)
+
+  // Petting: elevates smile/cheek/blush opacity, respects parameterOverrides, decays when unrefreshed
+  stage.setMotionState({ petting: 1 })
+  stage.renderNow(t0 + 8250)
+  const petStep = stage.renderNow(t0 + 8400)
+  assert.ok(petStep.parameters.ParamEyeLSmile > 0.6 && petStep.parameters.ParamEyeRSmile > 0.6)
+  assert.ok(petStep.parameters.ParamCheek > 0.6)
+  assert.ok(petStep.drawList.find((d) => d.id === 'blush').opacity > 0.6)
+
+  stage.setParameterOverride('ParamCheek', 0.05)
+  const overriddenPet = stage.renderNow(t0 + 8450)
+  assert.equal(overriddenPet.parameters.ParamCheek, 0.05)
+  assert.equal(overriddenPet.drawList.find((d) => d.id === 'blush').opacity, 0.25)
+  stage.clearParameterOverrides()
+
+  const decayedPet = stage.renderNow(t0 + 10400)
+  assert.ok(decayedPet.motionTransform.petting < 0.05)
+  assert.ok(decayedPet.parameters.ParamEyeLSmile < 0.05)
+  assert.ok(decayedPet.parameters.ParamCheek <= 0.16)
+  assert.ok(decayedPet.drawList.find((d) => d.id === 'blush').opacity <= 0.26)
+
+  stage.dispose()
+})

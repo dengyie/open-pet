@@ -155,6 +155,7 @@ import type {
   CreatorWorkflowResult,
   HatchPetAgentConfigView,
   ImageGenerationConfigViewState,
+  PetActionPlaybackOptions,
   PetActionPlaybackResult,
   PetChatBubbleViewState,
   PetChatStateViewState,
@@ -1107,11 +1108,31 @@ export const demoControlCenterAPI: DemoControlCenterApi = {
       animations: cloneActionsConfig(demoState.actionsConfig)
     }
   },
-  playPetAction: async (actionId: string): Promise<PetActionPlaybackResult> => ({
-    ok: true,
-    actionId,
-    source: 'demo-control-center'
-  }),
+  playPetAction: async (
+    actionId: string,
+    options?: PetActionPlaybackOptions
+  ): Promise<PetActionPlaybackResult> => {
+    const g = globalThis as typeof globalThis & {
+      __openpetDemoActionPlaybacks?: Array<{
+        actionId: string
+        options?: PetActionPlaybackOptions
+        timestamp: number
+      }>
+    }
+    if (!Array.isArray(g.__openpetDemoActionPlaybacks)) {
+      g.__openpetDemoActionPlaybacks = []
+    }
+    g.__openpetDemoActionPlaybacks.push({
+      actionId,
+      ...(options ? { options } : {}),
+      timestamp: Date.now()
+    })
+    return {
+      ok: true,
+      actionId,
+      source: 'demo'
+    }
+  },
   getCompanionDiagnostics: async (): Promise<CompanionDiagnosticsViewState> => ({
     attention: null,
     focusedSessionKey: demoState.settings.companion.focusedSessionKey || undefined,

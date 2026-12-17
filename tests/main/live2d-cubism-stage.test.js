@@ -1626,3 +1626,483 @@ test('Live2DCubismStage rAF loop normalizes DOMHighResTimeStamp to Date.now() so
     Date.now = origDateNow
   }
 })
+
+test('Live2DCubismStage setFacing(-1/+1) flips WebGL2 frontFace(CW), restores CCW & disables CULL_FACE, mirrors hitTest, and avoids zero width', async () => {
+  const glCalls = []
+  let cullFaceEnabled = false
+  let lastFrontFace = 0x0901
+  const stageTransforms = []
+
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    CULL_FACE: 0x0b44,
+    CW: 0x0900,
+    CCW: 0x0901,
+    BACK: 0x0405,
+    STENCIL_TEST: 0x0b90,
+    ALWAYS: 0x0207,
+    EQUAL: 0x0202,
+    NOTEQUAL: 0x0205,
+    KEEP: 0x1e00,
+    REPLACE: 0x1e01,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    DST_COLOR: 0x0306,
+    isContextLost: () => false,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => glCalls.push(['deleteProgram']),
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: (cap) => {
+      if (cap === 0x0b44) cullFaceEnabled = true
+      glCalls.push(['enable', cap])
+    },
+    disable: (cap) => {
+      if (cap === 0x0b44) cullFaceEnabled = false
+      glCalls.push(['disable', cap])
+    },
+    frontFace: (mode) => {
+      lastFrontFace = mode
+      glCalls.push(['frontFace', mode])
+    },
+    cullFace: (mode) => glCalls.push(['cullFace', mode]),
+    colorMask: () => {},
+    stencilFunc: () => {},
+    stencilOp: () => {},
+    blendFuncSeparate: () => {},
+    useProgram: () => {},
+    uniform1f: () => {},
+    uniform4f: (loc, x, y, z, w) => {
+      glCalls.push(['uniform4f', loc?.name, x, y, z, w])
+      if (loc?.name === 'u_stageTransform') stageTransforms.push([x, y, z, w])
+    },
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: (_m, count) => glCalls.push(['drawElements', count])
+  }
+
+  const canvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? gl : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+
+  const core = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: { fromArrayBuffer: () => ({ release() {} }) },
+    Model: {
+      fromMoc: () => ({
+        canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+        parameters: {
+          count: 1,
+          ids: ['ParamAngleX'],
+          values: new Float32Array([0]),
+          defaultValues: new Float32Array([0]),
+          minimumValues: new Float32Array([-30]),
+          maximumValues: new Float32Array([30])
+        },
+        drawables: {
+          count: 2,
+          ids: ['HitAreaHeadRight', 'HitAreaBodyDouble'],
+          constantFlags: new Uint8Array([0, 0x04]),
+          dynamicFlags: new Uint8Array([1, 1]),
+          textureIndices: new Int32Array([0, 0]),
+          renderOrders: new Int32Array([10, 0]),
+          opacities: new Float32Array([1, 1]),
+          maskCounts: new Int32Array([0, 0]),
+          masks: [new Int32Array([]), new Int32Array([])],
+          vertexPositions: [
+            // Off-center right quad: model x in [0.1, 0.7], y in [0.1, 0.7]
+            new Float32Array([0.1, 0.7, 0.7, 0.7, 0.7, 0.1, 0.1, 0.1]),
+            // Centered body quad: model x in [-0.4, 0.4], y in [-0.85, -0.05]
+            new Float32Array([-0.4, -0.05, 0.4, -0.05, 0.4, -0.85, -0.4, -0.85])
+          ],
+          vertexUvs: [
+            new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+            new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])
+          ],
+          indices: [
+            new Uint16Array([0, 1, 2, 0, 2, 3]),
+            new Uint16Array([0, 1, 2, 0, 2, 3])
+          ]
+        },
+        update() {},
+        release() {}
+      })
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async () => ({
+      Version: 4,
+      FileReferences: { Moc: 'M.moc3', Textures: ['t0.png'] },
+      HitAreas: [{ Id: 'HitAreaHeadRight', Name: 'Head' }, { Id: 'HitAreaBodyDouble', Name: 'Body' }]
+    }),
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({ model: { modelJsonUrl: 'file:///flip/M.model3.json', baseUrl: 'file:///flip/' } })
+  assert.equal(stage.getState().facing, 1)
+  assert.equal(stage.getState().facingScale, 1)
+  assert.equal(stage.hitTest(180, 76).areaId, 'Head')
+  assert.equal(stage.hitTest(76, 76).hit, false)
+
+  // Turn left smoothly across ticks without ever collapsing inside (-0.08, 0.08)
+  const t0 = Date.now()
+  stage.setFacing(-1)
+  assert.equal(stage.getInspectorState().facing, -1)
+  for (let i = 1; i <= 30; i += 1) {
+    glCalls.length = 0
+    stage.renderNow(t0 + i * 16)
+    const fs = stage.getState().facingScale
+    assert.ok(Math.abs(fs) >= 0.08, `facingScale must never enter degenerate deadzone, got ${fs}`)
+    assert.equal(cullFaceEnabled, false, 'CULL_FACE must be disabled at end of every frame')
+    assert.equal(lastFrontFace, gl.CCW, 'frontFace must be restored to CCW at end of every frame')
+  }
+
+  assert.equal(stage.getState().facingScale, -1)
+  assert.equal(stageTransforms.at(-1)[0], -1)
+
+  // Render one more left-facing frame and verify CW was set for single-sided drawable during draw
+  glCalls.length = 0
+  stage.renderNow(t0 + 600)
+  const drawIndices = glCalls.map((c, idx) => (c[0] === 'drawElements' ? idx : -1)).filter((idx) => idx >= 0)
+  assert.equal(drawIndices.length, 2)
+  const singleSidedDrawIdx = drawIndices[1]
+  const cwBeforeSingleSidedDraw = glCalls.slice(0, singleSidedDrawIdx + 1).some((c) => c[0] === 'frontFace' && c[1] === gl.CW)
+  assert.equal(cwBeforeSingleSidedDraw, true, 'single-sided drawable must use gl.frontFace(gl.CW) when facingScale < 0')
+  assert.equal(lastFrontFace, gl.CCW, 'render() restores gl.CCW before returning')
+  assert.equal(cullFaceEnabled, false, 'render() disables gl.CULL_FACE before returning')
+
+  // HitTest is mirrored cleanly around canvas center X (128)
+  assert.equal(stage.hitTest(76, 76).areaId, 'Head', 'mirrored left click hits HitAreaHeadRight')
+  assert.equal(stage.hitTest(180, 76).hit, false, 'old unmirrored right side misses when facing left')
+
+  // Turn back right and verify CCW restoration
+  stage.setFacing(1, { immediate: true })
+  glCalls.length = 0
+  stage.renderNow(t0 + 700)
+  assert.equal(stage.getState().facingScale, 1)
+  assert.ok(!glCalls.some((c) => c[0] === 'frontFace' && c[1] === gl.CW))
+  assert.equal(stage.hitTest(180, 76).areaId, 'Head')
+
+  stage.dispose()
+  assert.equal(cullFaceEnabled, false)
+  assert.equal(lastFrontFace, gl.CCW)
+})
+
+test('Live2DCubismStage setMotionState drives drag dangle, landing squash-stretch, locomotion physics, petting params, and autonomousMicroLife', async () => {
+  const glCalls = []
+  const stageTransforms = []
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    CULL_FACE: 0x0b44,
+    CW: 0x0900,
+    CCW: 0x0901,
+    BACK: 0x0405,
+    STENCIL_TEST: 0x0b90,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    DST_COLOR: 0x0306,
+    isContextLost: () => false,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: () => {},
+    disable: () => {},
+    frontFace: () => {},
+    cullFace: () => {},
+    colorMask: () => {},
+    stencilFunc: () => {},
+    stencilOp: () => {},
+    blendFuncSeparate: () => {},
+    useProgram: () => {},
+    uniform1f: () => {},
+    uniform4f: (loc, x, y, z, w) => {
+      glCalls.push([loc?.name, x, y, z, w])
+      if (loc?.name === 'u_stageTransform') stageTransforms.push([x, y, z, w])
+    },
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: () => {}
+  }
+
+  const canvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? gl : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+
+  const paramIds = [
+    'ParamAngleX',
+    'ParamAngleY',
+    'ParamAngleZ',
+    'ParamEyeLOpen',
+    'ParamEyeROpen',
+    'ParamEyeLSmile',
+    'ParamEyeRSmile',
+    'ParamEyeBallX',
+    'ParamEyeBallY',
+    'ParamCheek',
+    'ParamBodyAngleX',
+    'ParamBodyAngleZ',
+    'ParamHairFront',
+    'ParamBreath'
+  ]
+  let lastModel = null
+  const core = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: { fromArrayBuffer: () => ({ release() {} }) },
+    Model: {
+      fromMoc: () => {
+        const defaultValues = new Float32Array(paramIds.length)
+        defaultValues[3] = 1
+        defaultValues[4] = 1
+        const minimumValues = new Float32Array(paramIds.map((id) => (
+          id.includes('Eye') && !id.includes('Ball') || id === 'ParamCheek' || id === 'ParamBreath' ? 0 : -30
+        )))
+        const maximumValues = new Float32Array(paramIds.map((id) => (
+          id.includes('Eye') && !id.includes('Ball') || id === 'ParamCheek' || id === 'ParamBreath' ? 1 : 30
+        )))
+        lastModel = {
+          canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+          parameters: {
+            count: paramIds.length,
+            ids: paramIds,
+            values: new Float32Array(defaultValues),
+            defaultValues,
+            minimumValues,
+            maximumValues
+          },
+          drawables: {
+            count: 1,
+            ids: ['Body'],
+            constantFlags: new Uint8Array([0]),
+            dynamicFlags: new Uint8Array([1]),
+            textureIndices: new Int32Array([0]),
+            renderOrders: new Int32Array([0]),
+            opacities: new Float32Array([1]),
+            maskCounts: new Int32Array([0]),
+            masks: [new Int32Array([])],
+            vertexPositions: [new Float32Array([-0.5, 0.8, 0.5, 0.8, 0.5, -0.9, -0.5, -0.9])],
+            vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+            indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+          },
+          update() {},
+          release() {}
+        }
+        return lastModel
+      }
+    }
+  }
+
+  const fixtures = {
+    'file:///dyn/M.model3.json': {
+      Version: 4,
+      FileReferences: { Moc: 'M.moc3', Textures: ['t0.png'], Physics: 'M.physics3.json' }
+    },
+    'file:///dyn/M.physics3.json': {
+      Version: 3,
+      Meta: { Fps: 60, EffectiveForces: { Gravity: { X: 0, Y: -1 }, Wind: { X: 0, Y: 0 } } },
+      PhysicsSettings: [{
+        Id: 'Hair',
+        Input: [{ Source: { Target: 'Parameter', Id: 'ParamAngleX' }, Weight: 100, Type: 'X', Reflect: false }],
+        Output: [{ Destination: { Target: 'Parameter', Id: 'ParamHairFront' }, VertexIndex: 1, Scale: 6, Weight: 100, Type: 'Angle', Reflect: false }],
+        Vertices: [
+          { Position: { X: 0, Y: 0 }, Mobility: 1, Delay: 0.7, Acceleration: 1.4 },
+          { Position: { X: 0, Y: -10 }, Mobility: 1, Delay: 0.7, Acceleration: 1.4 }
+        ]
+      }]
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => fixtures[url],
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///dyn/M.model3.json', baseUrl: 'file:///dyn/' } })
+  const p = (id) => lastModel.parameters.values[paramIds.indexOf(id)]
+  assert.equal(stage.getState().runtimeOptions.autonomousMicroLife, true)
+  assert.equal(stage.getInspectorState().runtimeOptions.autonomousMicroLife, true)
+
+  const t0 = Date.now()
+
+  // 1. Autonomous idle micro-life produces smooth head tilt variation and toggles cleanly off
+  stage.renderNow(t0 + 1200)
+  const microA = p('ParamAngleZ')
+  stage.renderNow(t0 + 2600)
+  const microB = p('ParamAngleZ')
+  assert.notEqual(microA, microB, 'autonomousMicroLife should vary idle ParamAngleZ smoothly')
+  assert.ok(Math.abs(microA) > 0.1 || Math.abs(microB) > 0.1)
+
+  const updatedOpts = stage.setRuntimeOptions({ autonomousMicroLife: false })
+  assert.equal(updatedOpts.autonomousMicroLife, false)
+  assert.equal(stage.getInspectorState().runtimeOptions.autonomousMicroLife, false)
+  stage.renderNow(t0 + 2800)
+  assert.equal(p('ParamAngleZ'), 0, 'disabling autonomousMicroLife stops idle micro-tilt')
+  assert.equal(p('ParamEyeBallX'), 0, 'disabling autonomousMicroLife stops idle micro-saccades')
+
+  // 2. Drag dangle: tilt opposite velocityX (clamped ±18 deg) + ~4% vertical elongation + hair deflection
+  stage.setMotionState({ dragging: true, velocityX: 240 })
+  for (let i = 1; i <= 15; i += 1) stage.renderNow(t0 + 2800 + i * 16)
+  const dragTf = stageTransforms.at(-1)
+  const dragDeg = (dragTf[3] * 180) / Math.PI
+  assert.ok(dragDeg < -8 && dragDeg >= -18.01, `dragging right tilts negative within ±18°, got ${dragDeg}`)
+  assert.ok(dragTf[1] > 1.02 && dragTf[1] <= 1.045, `dragging elongates Y ~+4%, got ${dragTf[1]}`)
+  assert.ok(Math.abs(p('ParamHairFront')) > 0.2, 'dragging injects velocity into hair physics')
+  stage.setMotionState({ dragging: false, velocityX: 0 })
+  stage.renderNow(t0 + 4200)
+
+  // 3. Landing squash-stretch spring: height compresses ~-14% and width widens ~+10%, then settles to 1.0
+  stage.setMotionState({ landingImpact: 1 })
+  let minSy = 1
+  let maxSx = 1
+  for (let i = 1; i <= 12; i += 1) {
+    stage.renderNow(t0 + 4200 + i * 16)
+    const tf = stageTransforms.at(-1)
+    minSy = Math.min(minSy, tf[1])
+    maxSx = Math.max(maxSx, tf[0])
+    assert.ok(Math.abs(tf[2] - (-0.9 * 128)) < 1e-3, 'squash-stretch anchors near bottom of model bounds')
+  }
+  assert.ok(minSy < 0.90 && minSy >= 0.85, `expected landing compression near 0.86, got ${minSy}`)
+  assert.ok(maxSx > 1.07 && maxSx <= 1.11, `expected landing width expansion near 1.10, got ${maxSx}`)
+  stage.renderNow(t0 + 6200)
+  const settledTf = stageTransforms.at(-1)
+  assert.ok(Math.abs(settledTf[0] - 1) < 1e-3 && Math.abs(settledTf[1] - 1) < 1e-3, 'spring settles back to (1, 1)')
+
+  // 4. Locomotion velocity physics
+  stage.setMotionState({ moving: true, velocityX: 200 })
+  for (let i = 1; i <= 15; i += 1) stage.renderNow(t0 + 6200 + i * 16)
+  const moveHair = p('ParamHairFront')
+  assert.ok(Math.abs(moveHair) > 0.2, `moving velocity must drive hair physics, got ${moveHair}`)
+  assert.ok(p('ParamBodyAngleX') > 1, 'moving right leans ParamBodyAngleX forward')
+  stage.setMotionState({ moving: false, velocityX: 0 })
+
+  // 5. Petting elevates ParamEyeLSmile/ParamEyeRSmile/ParamCheek, decays when unrefreshed, respects overrides
+  stage.setMotionState({ petting: 1 })
+  stage.renderNow(t0 + 6500)
+  stage.renderNow(t0 + 6600)
+  assert.ok(p('ParamEyeLSmile') > 0.5 && p('ParamEyeRSmile') > 0.5, 'petting raises eye smile parameters')
+  assert.ok(p('ParamCheek') > 0.5, 'petting raises ParamCheek')
+
+  stage.setParameterOverride('ParamCheek', 0.12)
+  stage.renderNow(t0 + 6650)
+  assert.ok(Math.abs(p('ParamCheek') - 0.12) < 1e-5, 'parameterOverride stays authoritative over petting')
+  stage.clearParameterOverrides()
+
+  stage.renderNow(t0 + 8600)
+  assert.ok(p('ParamEyeLSmile') < 0.05 && p('ParamCheek') < 0.05, 'petting smoothly decays when not refreshed')
+
+  stage.dispose()
+})

@@ -8,7 +8,7 @@ const { spawnSync, spawn } = require('node:child_process')
 const sharp = require('sharp')
 
 const { parseMinimalPsd, writeMinimalPsd } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/psd-layer-reader.cjs')
-const { decomposeCharacterToLayers } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/decompose-backends.cjs')
+const { buildFixtureMascotLayers, decomposeCharacterToLayers, normalizeWorkerLayers } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/decompose-backends.cjs')
 const { runRigCreationPipeline } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/rig-creator-orchestrator.cjs')
 const { buildLive2DOpenRig } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
 const { validateRigDocument } = require('../../packages/shared/runtime/rig/rig-schema.cjs')
@@ -515,5 +515,84 @@ test('parseMinimalPsd decodes ZIP (2) & ZIP-with-prediction (3), lsct folder vis
     assert.deepEqual(emittedRig.parts.find((p) => p.id === 'face_glow').clippingMask, [faceId])
     assert.equal(emittedRig.parts.find((p) => p.id === 'pupil_l').blendMode, 'add')
     assert.deepEqual(emittedRig.parts.find((p) => p.id === 'pupil_l').clippingMask, [eyeLId])
+  })
+})
+
+test('decompose-backends computes alphaBbox and orchestrator emits motion speeds, interaction clips, and QA metrics', async () => {
+  // 1) alphaBbox for opaque sub-region and transparent fallback
+  const subOpaquePng = await sharp({
+    create: { width: 64, height: 64, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } }
+  }).composite([{
+    input: await sharp({ create: { width: 20, height: 24, channels: 4, background: { r: 255, g: 120, b: 90, alpha: 1 } } }).png().toBuffer(),
+    left: 12,
+    top: 8
+  }]).png().toBuffer()
+  const emptyPng = await sharp({
+    create: { width: 48, height: 48, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } }
+  }).png().toBuffer()
+
+  const normalized = await normalizeWorkerLayers({
+    layers: [
+      { id: 'face', x: 50, y: 40, pngBuffer: subOpaquePng },
+      { id: 'accessory', x: 10, y: 10, pngBuffer: emptyPng }
+    ]
+  }, 256, 256)
+  assert.deepEqual(normalized[0].alphaBbox, { x: 12, y: 8, width: 20, height: 24 })
+  assert.deepEqual(normalized[1].alphaBbox, { x: 0, y: 0, width: 48, height: 48 })
+
+  const fixture = await buildFixtureMascotLayers()
+  for (const layer of fixture.layers) {
+    assert.ok(layer.alphaBbox && layer.alphaBbox.width > 0 && layer.alphaBbox.height > 0, `fixture ${layer.id} missing alphaBbox`)
+  }
+
+  await withTempDir(async (root) => {
+    // 2) layersDir backend also computes alphaBbox
+    const layersDir = path.join(root, 'layered-pngs')
+    fs.mkdirSync(layersDir, { recursive: true })
+    fs.writeFileSync(path.join(layersDir, 'body.png'), await sharp({ create: { width: 96, height: 110, channels: 4, background: { r: 70, g: 120, b: 190, alpha: 1 } } }).png().toBuffer())
+    fs.writeFileSync(path.join(layersDir, 'face.png'), subOpaquePng)
+    fs.writeFileSync(path.join(layersDir, 'layers.json'), JSON.stringify({
+      canvas: { width: 256, height: 256 },
+      layers: [
+        { id: 'body', name: 'body', file: 'body.png', x: 80, y: 110, zIndex: 0 },
+        { id: 'face', name: 'face', file: 'face.png', x: 96, y: 40, zIndex: 1 }
+      ]
+    }))
+    const dirDecomposed = await decomposeCharacterToLayers({ backend: 'psd-import', layersDir })
+    assert.deepEqual(dirDecomposed.layers[1].alphaBbox, { x: 12, y: 8, width: 20, height: 24 })
+
+    // 3) Orchestrator emits realistic motion speeds, interaction clips, and QA metrics without leaking proportionClass into rig.json
+    const spineOut = path.join(root, 'spine-wave19')
+    const res = await runRigCreationPipeline({
+      creationMode: 'skeleton-spine',
+      decomposeBackend: 'fixture',
+      outputDir: spineOut,
+      petId: 'wave19-spine',
+      displayName: 'Wave 19 Spine'
+    })
+    assert.equal(res.ok, true)
+
+    const actionById = new Map(res.manifest.actions.map((a) => [a.id, a]))
+    assert.deepEqual(actionById.get('walking')?.motion, { type: 'run', speed: 85 })
+    assert.deepEqual(actionById.get('running-right')?.motion, { type: 'run', direction: 1, speed: 175 })
+    assert.deepEqual(actionById.get('running-left')?.motion, { type: 'run', direction: -1, speed: 175 })
+    assert.deepEqual(actionById.get('jumping')?.motion, { type: 'jump', height: 76 })
+    for (const interactionId of ['petted', 'dragged', 'sleepy']) {
+      assert.ok(actionById.has(interactionId), `missing manifest action ${interactionId}`)
+    }
+
+    const rigJson = JSON.parse(fs.readFileSync(path.join(spineOut, 'rig.json'), 'utf-8'))
+    assert.equal(validateRigDocument(rigJson).ok, true)
+    assert.equal(Object.hasOwn(rigJson, 'proportionClass'), false)
+    assert.ok(rigJson.parts.some((p) => Math.abs(p.pivotY - 0.5) > 1e-4))
+
+    const qaReport = JSON.parse(fs.readFileSync(path.join(spineOut, 'qa', 'report.json'), 'utf-8'))
+    assert.equal(qaReport.ok, true)
+    assert.ok(['chibi', 'standard', 'tall'].includes(qaReport.metrics.proportionClass))
+    assert.ok(qaReport.metrics.pivotsConfigured > 0)
+    assert.ok(Number.isFinite(qaReport.metrics.locomotionDiff) && qaReport.metrics.locomotionDiff > 0)
+
+    const loaded = loadPetPackFromDirectory(spineOut)
+    validatePackModelAssets(loaded)
   })
 })
