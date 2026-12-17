@@ -8,7 +8,7 @@ const { spawnSync, spawn } = require('node:child_process')
 const sharp = require('sharp')
 
 const { parseMinimalPsd, writeMinimalPsd } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/psd-layer-reader.cjs')
-const { buildFixtureMascotLayers, decomposeCharacterToLayers, normalizeWorkerLayers } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/decompose-backends.cjs')
+const { buildFixtureMascotLayers, computeAlphaOccupancyGrid, decomposeCharacterToLayers, normalizeWorkerLayers } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/decompose-backends.cjs')
 const { runRigCreationPipeline } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/rig-creator-orchestrator.cjs')
 const { buildLive2DOpenRig } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
 const { validateRigDocument } = require('../../packages/shared/runtime/rig/rig-schema.cjs')
@@ -74,7 +74,7 @@ test('writeMinimalPsd and parseMinimalPsd round-trip layered RGBA PSDs cleanly',
   assert.equal(parsed.layers[0].rgbaBuffer[0], 240)
 })
 
-test('runRigCreationPipeline builds valid live2d-open and skeleton-spine Pet Pack v2 packages with passing 10-gate QA', async () => {
+test('runRigCreationPipeline builds valid live2d-open and skeleton-spine Pet Pack v2 packages with passing 12-gate QA', async () => {
   await withTempDir(async (root) => {
     const l2dOut = path.join(root, 'live2d-pet')
     const l2dRes = await runRigCreationPipeline({
@@ -242,7 +242,7 @@ test('Creator Studio full lifecycle create-run -> run-step -> approve-run -> imp
     assert.equal(stepped.run.status, 'ready_for_review')
     assert.equal(stepped.run.reviewStatus, 'pending')
     assert.equal(stepped.run.rigQa.ok, true)
-    assert.equal(stepped.run.rigQa.gates.length, 10)
+    assert.equal(stepped.run.rigQa.gates.length, 12)
     assert.equal(fs.existsSync(stepped.run.artifacts.petJson), true)
     assert.equal(fs.existsSync(stepped.run.artifacts.rigJson), true)
     assert.equal(fs.existsSync(stepped.run.artifacts.previewPng), true)
@@ -518,8 +518,8 @@ test('parseMinimalPsd decodes ZIP (2) & ZIP-with-prediction (3), lsct folder vis
   })
 })
 
-test('decompose-backends computes alphaBbox and orchestrator emits motion speeds, interaction clips, and QA metrics', async () => {
-  // 1) alphaBbox for opaque sub-region and transparent fallback
+test('decompose-backends computes alphaBbox & alphaGrid and orchestrator emits motion speeds, sit/peek clips, and 12-gate QA metrics', async () => {
+  // 1) alphaBbox & alphaGrid for opaque sub-region and transparent fallback
   const subOpaquePng = await sharp({
     create: { width: 64, height: 64, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } }
   }).composite([{
@@ -538,15 +538,26 @@ test('decompose-backends computes alphaBbox and orchestrator emits motion speeds
     ]
   }, 256, 256)
   assert.deepEqual(normalized[0].alphaBbox, { x: 12, y: 8, width: 20, height: 24 })
+  assert.equal(normalized[0].alphaGrid.cols, 8)
+  assert.equal(normalized[0].alphaGrid.rows, 8)
+  assert.equal(normalized[0].alphaGrid.cells.length, 64)
+  assert.ok(normalized[0].alphaGrid.cells.some((c) => c === 0), 'sub-region alphaGrid should contain empty cells')
+  assert.ok(normalized[0].alphaGrid.cells.some((c) => c === 1), 'sub-region alphaGrid should contain occupied cells')
   assert.deepEqual(normalized[1].alphaBbox, { x: 0, y: 0, width: 48, height: 48 })
+  assert.equal(normalized[1].alphaGrid.cells.every((c) => c === 1), true, 'transparent fallback grid must be all 1s')
+
+  const undersizedGrid = computeAlphaOccupancyGrid(Buffer.alloc(4), 16, 16, 6, 6)
+  assert.equal(undersizedGrid.cells.length, 36)
+  assert.equal(undersizedGrid.cells.every((c) => c === 1), true)
 
   const fixture = await buildFixtureMascotLayers()
   for (const layer of fixture.layers) {
     assert.ok(layer.alphaBbox && layer.alphaBbox.width > 0 && layer.alphaBbox.height > 0, `fixture ${layer.id} missing alphaBbox`)
+    assert.ok(layer.alphaGrid && layer.alphaGrid.cells.length === 64, `fixture ${layer.id} missing alphaGrid`)
   }
 
   await withTempDir(async (root) => {
-    // 2) layersDir backend also computes alphaBbox
+    // 2) layersDir backend also computes alphaBbox and alphaGrid
     const layersDir = path.join(root, 'layered-pngs')
     fs.mkdirSync(layersDir, { recursive: true })
     fs.writeFileSync(path.join(layersDir, 'body.png'), await sharp({ create: { width: 96, height: 110, channels: 4, background: { r: 70, g: 120, b: 190, alpha: 1 } } }).png().toBuffer())
@@ -560,6 +571,8 @@ test('decompose-backends computes alphaBbox and orchestrator emits motion speeds
     }))
     const dirDecomposed = await decomposeCharacterToLayers({ backend: 'psd-import', layersDir })
     assert.deepEqual(dirDecomposed.layers[1].alphaBbox, { x: 12, y: 8, width: 20, height: 24 })
+    assert.equal(dirDecomposed.layers[1].alphaGrid.cells.length, 64)
+    assert.ok(dirDecomposed.layers[1].alphaGrid.cells.some((c) => c === 0))
 
     // 3) Orchestrator emits realistic motion speeds, interaction clips, and QA metrics without leaking proportionClass into rig.json
     const spineOut = path.join(root, 'spine-wave19')
@@ -577,7 +590,7 @@ test('decompose-backends computes alphaBbox and orchestrator emits motion speeds
     assert.deepEqual(actionById.get('running-right')?.motion, { type: 'run', direction: 1, speed: 175 })
     assert.deepEqual(actionById.get('running-left')?.motion, { type: 'run', direction: -1, speed: 175 })
     assert.deepEqual(actionById.get('jumping')?.motion, { type: 'jump', height: 76 })
-    for (const interactionId of ['petted', 'dragged', 'sleepy']) {
+    for (const interactionId of ['sit', 'peek', 'petted', 'dragged', 'sleepy']) {
       assert.ok(actionById.has(interactionId), `missing manifest action ${interactionId}`)
     }
 
@@ -585,14 +598,14 @@ test('decompose-backends computes alphaBbox and orchestrator emits motion speeds
     assert.equal(validateRigDocument(rigJson).ok, true)
     assert.equal(Object.hasOwn(rigJson, 'proportionClass'), false)
     assert.ok(rigJson.parts.some((p) => Math.abs(p.pivotY - 0.5) > 1e-4))
-    for (const clipId of ['dizzy', 'curious', 'stretch', 'nod']) {
-      assert.ok(rigJson.animations[clipId], `missing Wave 20 animation ${clipId}`)
+    for (const clipId of ['dizzy', 'curious', 'stretch', 'nod', 'sit', 'peek']) {
+      assert.ok(rigJson.animations[clipId], `missing animation ${clipId}`)
     }
     assert.ok(Array.isArray(rigJson.hitAreas.find((h) => h.id === 'head')?.partIds))
 
     const qaReport = JSON.parse(fs.readFileSync(path.join(spineOut, 'qa', 'report.json'), 'utf-8'))
     assert.equal(qaReport.ok, true)
-    assert.equal(qaReport.gates.length, 10)
+    assert.equal(qaReport.gates.length, 12)
     assert.ok(['chibi', 'standard', 'tall'].includes(qaReport.metrics.proportionClass))
     assert.ok(qaReport.metrics.pivotsConfigured > 0)
     assert.ok(Number.isFinite(qaReport.metrics.locomotionDiff) && qaReport.metrics.locomotionDiff > 0)
@@ -600,6 +613,9 @@ test('decompose-backends computes alphaBbox and orchestrator emits motion speeds
     assert.ok(Number.isFinite(qaReport.metrics.transitionMaxCentroidJump))
     assert.ok(Number.isFinite(qaReport.metrics.impulsePeakAngle) && qaReport.metrics.impulsePeakAngle > 0.05)
     assert.ok(Number.isFinite(qaReport.metrics.impulseSettleRatio))
+    assert.ok(Number.isFinite(qaReport.metrics.contourUtilization) && qaReport.metrics.contourUtilization > 0 && qaReport.metrics.contourUtilization < 1)
+    assert.equal(qaReport.metrics.layeredBlendFinite, true)
+    assert.ok(Number.isFinite(qaReport.metrics.layeredDiff) && qaReport.metrics.layeredDiff > 0)
 
     const loaded = loadPetPackFromDirectory(spineOut)
     validatePackModelAssets(loaded)

@@ -340,10 +340,54 @@
       return { setting, state, normPos, normAngle }
     })
 
-    const evaluate = (model, paramIndexById, dtSec, impulseX = 0, impulseY = 0) => {
+    const getDebugVectors = () => {
+      const vectors = []
+      for (const { setting, state } of chains) {
+        if (state.length < 2) continue
+        let maxAngle = 0
+        for (let vi = 1; vi < state.length; vi += 1) {
+          if (Math.abs(state[vi].angleRad) > Math.abs(maxAngle)) {
+            maxAngle = state[vi].angleRad
+          }
+        }
+        if (Math.abs(maxAngle) <= 0.08) continue
+        const segs = []
+        for (let vi = 1; vi < state.length; vi += 1) {
+          const parent = state[vi - 1]
+          const cur = state[vi]
+          const len = Math.max(1e-4, cur.radius || 1)
+          segs.push({
+            dx: (cur.x - parent.x) / len,
+            dy: (cur.y - parent.y) / len,
+            angleRad: cur.angleRad
+          })
+        }
+        vectors.push({ id: setting?.Id || 'chain', angleRad: maxAngle, segments: segs })
+      }
+      return vectors
+    }
+
+    const evaluate = (model, paramIndexById, dtSec, impulseX = 0, impulseY = 0, tuning = null, timeMs = 0) => {
       const safeDt = clamp(toFinite(dtSec, 1 / fps), 0.001, 0.05)
       const safeImpulseX = clamp(toFinite(impulseX, 0), -30, 30)
       const safeImpulseY = clamp(toFinite(impulseY, 0), -30, 30)
+      const safeTimeMs = toFinite(timeMs, 0)
+      const rawTuning = tuning && typeof tuning === 'object' ? tuning : {}
+      const stiffnessScale = rawTuning.stiffnessScale != null && Number.isFinite(Number(rawTuning.stiffnessScale))
+        ? clamp(Number(rawTuning.stiffnessScale), 0.25, 3)
+        : 1
+      const dampingScale = rawTuning.dampingScale != null && Number.isFinite(Number(rawTuning.dampingScale))
+        ? clamp(Number(rawTuning.dampingScale), 0.25, 3)
+        : 1
+      const gravityScale = rawTuning.gravityScale != null && Number.isFinite(Number(rawTuning.gravityScale))
+        ? clamp(Number(rawTuning.gravityScale), 0, 2.5)
+        : 1
+      const windStrength = rawTuning.windStrength != null && Number.isFinite(Number(rawTuning.windStrength))
+        ? clamp(Number(rawTuning.windStrength), -2, 2)
+        : 0
+      const effGravityScale = gravityScale === 1 ? 1 : Math.max(0.05, gravityScale)
+      const effWindX = wind.x + windStrength * (0.6 + 0.4 * Math.sin(safeTimeMs * 0.0021))
+      const effWindY = wind.y
       const params = model?.parameters
       if (!params?.values) return
 
@@ -397,13 +441,14 @@
 
             const effGx = lerp(px, gDir.x, cur.mobility) * gMag
             const effGy = lerp(py, gDir.y, cur.mobility) * gMag
-            const forceScale = cur.accel * cur.radius * 90
-            const forceX = (effGx + wind.x * cur.mobility) * forceScale + safeImpulseX * cur.radius * 24 * cur.mobility
-            const forceY = (effGy + wind.y * cur.mobility) * forceScale + safeImpulseY * cur.radius * 24 * cur.mobility
+            const baseForceScale = cur.accel * cur.radius * 90
+            const springScale = baseForceScale * stiffnessScale * effGravityScale
+            const forceX = effGx * springScale + effWindX * cur.mobility * baseForceScale + safeImpulseX * cur.radius * 24 * cur.mobility
+            const forceY = effGy * springScale + effWindY * cur.mobility * baseForceScale + safeImpulseY * cur.radius * 24 * cur.mobility
 
             const prevX = cur.x
             const prevY = cur.y
-            const damp = Math.exp(-stepDt * (4.0 / cur.delay))
+            const damp = Math.exp(-stepDt * ((4.0 * dampingScale) / cur.delay))
             const vx = cur.vx * damp + (forceX / cur.delay) * stepDt
             const vy = cur.vy * damp + (forceY / cur.delay) * stepDt
             cur.x += vx * stepDt
@@ -472,7 +517,7 @@
       }
     }
 
-    return { evaluate }
+    return { evaluate, getDebugVectors }
   }
 
   const parseModelParameterGroups = (modelJson) => {
@@ -847,17 +892,18 @@
     }
   `
 
-  const computeCubismDebugOverlay = (model, hitAreas, stageFrame, modelOpacity = 1) => {
+  const computeCubismDebugOverlay = (model, hitAreas, stageFrame, modelOpacity = 1, physicsVectors = []) => {
     const drawables = model?.drawables
     const { cx, cy, ppu, anchorY } = stageFrame
     const boundsBoxLines = []
     const hitAreaBoxes = []
+    const physicsLines = []
     const anchorCrosshair = [
       cx - 5, cy - anchorY, cx + 5, cy - anchorY,
       cx, cy - anchorY - 5, cx, cy - anchorY + 5
     ]
     if (!drawables || !drawables.count) {
-      return { boundsBox: null, boundsBoxLines, hitAreaBoxes, anchorCrosshair }
+      return { boundsBox: null, boundsBoxLines, hitAreaBoxes, anchorCrosshair, physicsLines }
     }
     let minX = Infinity
     let minY = Infinity
@@ -926,7 +972,27 @@
         })
       }
     }
-    return { boundsBox, boundsBoxLines, hitAreaBoxes, anchorCrosshair }
+    if (Array.isArray(physicsVectors) && physicsVectors.length > 0) {
+      const originX = boundsBox ? boundsBox.x + boundsBox.width * 0.5 : cx
+      const originY = boundsBox ? boundsBox.y + boundsBox.height * 0.25 : cy
+      const facingDir = stageFrame.scaleX < 0 ? -1 : 1
+      for (let vIdx = 0; vIdx < physicsVectors.length; vIdx += 1) {
+        const vec = physicsVectors[vIdx]
+        if (!vec || !Array.isArray(vec.segments) || !vec.segments.length) continue
+        let vx = originX + (vIdx - (physicsVectors.length - 1) * 0.5) * 8
+        let vy = originY
+        for (const seg of vec.segments) {
+          const nx = vx + (Number(seg.dx) || 0) * 16 * facingDir
+          const ny = vy - (Number(seg.dy) || 0) * 16
+          if ([vx, vy, nx, ny].every(Number.isFinite)) {
+            physicsLines.push(vx, vy, nx, ny)
+          }
+          vx = nx
+          vy = ny
+        }
+      }
+    }
+    return { boundsBox, boundsBoxLines, hitAreaBoxes, anchorCrosshair, physicsLines }
   }
 
   const createCubismWebGl2Renderer = (canvas) => {
@@ -1231,11 +1297,12 @@
         debugResourcesWanted = true
         if (initDebugResources() && debugProgram && debugBuf && debugPosLoc >= 0) {
           const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null)
-          const { boundsBoxLines, hitAreaBoxes, anchorCrosshair } = computeCubismDebugOverlay(
+          const { boundsBoxLines, hitAreaBoxes, anchorCrosshair, physicsLines } = computeCubismDebugOverlay(
             model,
             renderOpts?.hitAreas || [],
             stageFrame,
-            modelOpacity
+            modelOpacity,
+            renderOpts?.physicsVectors || []
           )
           const hitLines = []
           for (const box of hitAreaBoxes) hitLines.push(...box.lines)
@@ -1258,6 +1325,7 @@
           gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
           drawLineBatch(boundsBoxLines, 0.0, 0.9, 1.0, 0.95)
           drawLineBatch(anchorCrosshair, 1.0, 0.72, 0.0, 0.95)
+          drawLineBatch(physicsLines, 0.88, 0.3, 0.95, 0.95)
           drawLineBatch(hitLines, 0.15, 0.9, 0.45, 0.95)
           gl.useProgram(program)
           gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -1422,11 +1490,12 @@
       }
 
       if (renderOpts?.debugOverlay === true) {
-        const { boundsBox, hitAreaBoxes, anchorCrosshair } = computeCubismDebugOverlay(
+        const { boundsBox, hitAreaBoxes, anchorCrosshair, physicsLines } = computeCubismDebugOverlay(
           model,
           renderOpts?.hitAreas || [],
           stageFrame,
-          modelOpacity
+          modelOpacity,
+          renderOpts?.physicsVectors || []
         )
         ctx.save()
         ctx.globalCompositeOperation = 'source-over'
@@ -1450,6 +1519,15 @@
           ctx.strokeStyle = 'rgba(255, 184, 0, 0.95)'
           ctx.beginPath()
           ctx.arc?.(((anchorCrosshair[0] + anchorCrosshair[2]) * 0.5) * sx, anchorCrosshair[1] * sy, 3.5, 0, Math.PI * 2)
+          ctx.stroke?.()
+        }
+        if (physicsLines.length >= 4) {
+          ctx.strokeStyle = 'rgba(225, 76, 242, 0.95)'
+          ctx.beginPath()
+          for (let i = 0; i < physicsLines.length; i += 4) {
+            ctx.moveTo(physicsLines[i] * sx, physicsLines[i + 1] * sy)
+            ctx.lineTo(physicsLines[i + 2] * sx, physicsLines[i + 3] * sy)
+          }
           ctx.stroke?.()
         }
         if (hitAreaBoxes.length > 0) {
@@ -1610,6 +1688,9 @@
     let lookAtY = 0
     let smoothLookAtX = 0
     let smoothLookAtY = 0
+    let smoothHeadLookAtX = 0
+    let smoothHeadLookAtY = 0
+    let smoothBodyLookAtX = 0
     let lipSync = 0
     let lipVowel = 'neutral'
     let lipDecayTs = 0
@@ -1617,6 +1698,9 @@
     let impulseY = 0
     let targetFacing = 1
     let facingScale = 1
+    const VALID_POSTURES = new Set(['standing', 'sitting', 'sleeping', 'peeking'])
+    const VALID_EDGE_SIDES = new Set(['left', 'right', 'bottom', ''])
+    const isValidFinite = (val) => val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && Number.isFinite(Number(val))
     const motionState = {
       moving: false,
       velocityX: 0,
@@ -1625,7 +1709,17 @@
       airborne: false,
       petting: 0,
       dizzy: 0,
-      landingImpact: 0
+      landingImpact: 0,
+      posture: 'standing',
+      edgeSide: '',
+      moodEnergy: 0
+    }
+    const overlayActions = new Map()
+    const physicsTuning = {
+      stiffnessScale: 1,
+      dampingScale: 1,
+      gravityScale: 1,
+      windStrength: 0
     }
     let pettingHoldRemainingMs = 0
     let dizzyHoldRemainingMs = 0
@@ -1708,6 +1802,42 @@
       return snap
     }
 
+    const snapshotPhysicsTuning = () => ({ ...physicsTuning })
+
+    const resetPhysicsTuning = () => {
+      physicsTuning.stiffnessScale = 1
+      physicsTuning.dampingScale = 1
+      physicsTuning.gravityScale = 1
+      physicsTuning.windStrength = 0
+      return snapshotPhysicsTuning()
+    }
+
+    const setPhysicsTuning = (partial = {}) => {
+      if (partial && typeof partial === 'object') {
+        if (isValidFinite(partial.stiffnessScale)) {
+          physicsTuning.stiffnessScale = clamp(Number(partial.stiffnessScale), 0.25, 3)
+        }
+        if (isValidFinite(partial.dampingScale)) {
+          physicsTuning.dampingScale = clamp(Number(partial.dampingScale), 0.25, 3)
+        }
+        if (isValidFinite(partial.gravityScale)) {
+          physicsTuning.gravityScale = clamp(Number(partial.gravityScale), 0, 2.5)
+        }
+        if (isValidFinite(partial.windStrength)) {
+          physicsTuning.windStrength = clamp(Number(partial.windStrength), -2, 2)
+        }
+      }
+      return snapshotPhysicsTuning()
+    }
+
+    const snapshotOverlayActions = () => Array.from(overlayActions.values()).map((entry) => ({
+      actionId: entry.actionId,
+      weight: entry.hasEvaluated ? entry.currentWeight : entry.targetWeight,
+      blendMode: entry.blendMode,
+      boneMask: entry.boneMask ? entry.boneMask.slice() : null,
+      paramMask: entry.paramMask ? entry.paramMask.slice() : null
+    }))
+
     const snapshotMotionState = () => ({ ...motionState })
 
     const resetMotionAndFacing = () => {
@@ -1721,6 +1851,9 @@
       motionState.petting = 0
       motionState.dizzy = 0
       motionState.landingImpact = 0
+      motionState.posture = 'standing'
+      motionState.edgeSide = ''
+      motionState.moodEnergy = 0
       pettingHoldRemainingMs = 0
       dizzyHoldRemainingMs = 0
       pendingLandingImpact = 0
@@ -1749,15 +1882,21 @@
       const airborneStretch = (motionState.airborne && !motionState.dragging)
         ? 1 + clamp(-motionState.velocityY / 1800, -0.06, 0.08)
         : 1
-      const squashScaleY = clamp(clamp(1 + motionDynamics.squashDisp, 0.82, 1.18) * airborneStretch, 0.78, 1.24)
-      const squashScaleX = clamp(clamp(1 - motionDynamics.squashDisp * (0.10 / 0.14), 0.88, 1.12) / airborneStretch, 0.82, 1.18)
+      const postureScaleY = motionState.posture === 'sitting' ? 0.96 : 1
+      const postureScaleX = motionState.posture === 'sitting' ? 1.03 : 1
+      const squashScaleY = clamp(clamp(1 + motionDynamics.squashDisp, 0.82, 1.18) * airborneStretch, 0.78, 1.24) * postureScaleY
+      const squashScaleX = clamp(clamp(1 - motionDynamics.squashDisp * (0.10 / 0.14), 0.88, 1.12) / airborneStretch, 0.82, 1.18) * postureScaleX
       const dragScaleY = 1 + 0.04 * motionDynamics.dragElongation
       const dragScaleX = 1 - 0.015 * motionDynamics.dragElongation
       const safeFacingScale = Math.abs(facingScale) < 0.08 ? (facingScale < 0 ? -0.08 : 0.08) : facingScale
+      const peekInward = motionState.posture === 'peeking'
+        ? (motionState.edgeSide === 'left' ? 1 : motionState.edgeSide === 'right' ? -1 : (safeFacingScale < 0 ? -1 : 1))
+        : 0
+      const peekTiltDeg = peekInward * 6
       return {
         scaleX: safeFacingScale * squashScaleX * dragScaleX,
         scaleY: squashScaleY * dragScaleY,
-        tiltRad: (motionDynamics.dragTiltDeg * Math.PI) / 180,
+        tiltRad: ((motionDynamics.dragTiltDeg + peekTiltDeg) * Math.PI) / 180,
         modelBottomY: baseModelBottomY
       }
     }
@@ -1799,7 +1938,16 @@
       modelLayout = null
       displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
       parameterOverrides.clear()
+      overlayActions.clear()
+      resetPhysicsTuning()
       baseModelBottomY = null
+      lookAtX = 0
+      lookAtY = 0
+      smoothLookAtX = 0
+      smoothLookAtY = 0
+      smoothHeadLookAtX = 0
+      smoothHeadLookAtY = 0
+      smoothBodyLookAtX = 0
       resetMotionAndFacing()
       currentMotionGroupKey = ''
       currentMotionIndex = 0
@@ -2005,8 +2153,12 @@
       }
 
       // Ambient breath & EyeBlink parameter group
-      setParam('ParamBreath', 0.5 + 0.5 * Math.sin((nowTs / 1000) * 1.9))
-      if (runtimeOptions.autoBlink) {
+      const breathRate = motionState.posture === 'sleeping' ? 0.95 : 1.9
+      setParam('ParamBreath', 0.5 + 0.5 * Math.sin((nowTs / 1000) * breathRate))
+      if (motionState.posture === 'sleeping') {
+        setParam('ParamEyeLOpen', 0.08)
+        setParam('ParamEyeROpen', 0.08)
+      } else if (runtimeOptions.autoBlink) {
         const blink = computeAutoBlink(nowTs)
         for (const pid of eyeBlinkParamIds) {
           setParam(pid, blink)
@@ -2134,31 +2286,48 @@
       // Pose runtime (.pose3.json mutually-exclusive part opacity transitions)
       poseRuntime?.evaluate(model, rawDtMs / 1000)
 
-      // Exponential look-at damping + subtle idle micro-saccade
+      // Hierarchical exponential look-at damping (eye 22, head 11, body 5) + subtle idle micro-saccade
       const tSecNow = nowTs / 1000
       const isIdleUnsteered =
         String(currentAction || '').toLowerCase() === 'idle' &&
         lookAtX === 0 &&
         lookAtY === 0 &&
         Math.abs(smoothLookAtX) < 0.01 &&
-        Math.abs(smoothLookAtY) < 0.01
+        Math.abs(smoothLookAtY) < 0.01 &&
+        Math.abs(smoothHeadLookAtX) < 0.01 &&
+        Math.abs(smoothHeadLookAtY) < 0.01
 
       if (runtimeOptions.lookAtEnabled) {
-        const lookAlpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 20) : 0
-        smoothLookAtX += (lookAtX - smoothLookAtX) * lookAlpha
-        smoothLookAtY += (lookAtY - smoothLookAtY) * lookAlpha
+        const lookDtSec = rawDtMs / 1000
+        const eyeAlpha = rawDtMs > 0 ? 1 - Math.exp(-lookDtSec * 22) : 0
+        const headAlpha = rawDtMs > 0 ? 1 - Math.exp(-lookDtSec * 11) : 0
+        const bodyAlpha = rawDtMs > 0 ? 1 - Math.exp(-lookDtSec * 5) : 0
+        smoothLookAtX += (lookAtX - smoothLookAtX) * eyeAlpha
+        smoothLookAtY += (lookAtY - smoothLookAtY) * eyeAlpha
+        smoothHeadLookAtX += (lookAtX - smoothHeadLookAtX) * headAlpha
+        smoothHeadLookAtY += (lookAtY - smoothHeadLookAtY) * headAlpha
+        smoothBodyLookAtX += (lookAtX - smoothBodyLookAtX) * bodyAlpha
         if (Math.abs(lookAtX - smoothLookAtX) <= 0.008) smoothLookAtX = lookAtX
         if (Math.abs(lookAtY - smoothLookAtY) <= 0.008) smoothLookAtY = lookAtY
+        if (Math.abs(lookAtX - smoothHeadLookAtX) <= 0.008) smoothHeadLookAtX = lookAtX
+        if (Math.abs(lookAtY - smoothHeadLookAtY) <= 0.008) smoothHeadLookAtY = lookAtY
+        if (Math.abs(lookAtX - smoothBodyLookAtX) <= 0.008) smoothBodyLookAtX = lookAtX
 
-        const saccadeEnabled = runtimeOptions.autonomousMicroLife && isIdleUnsteered
+        const saccadeEnabled = runtimeOptions.autonomousMicroLife && motionState.posture !== 'sleeping' && isIdleUnsteered
         const saccadeX = saccadeEnabled ? (0.04 * Math.sin(tSecNow * 1.1) + 0.015 * Math.sin(tSecNow * 2.7)) : 0
         const saccadeY = saccadeEnabled ? (0.025 * Math.sin(tSecNow * 0.75) + 0.01 * Math.cos(tSecNow * 2.1)) : 0
         const gazeX = clamp(smoothLookAtX + saccadeX, -1, 1)
         const gazeY = clamp(smoothLookAtY + saccadeY, -1, 1)
+        const headGazeX = clamp(smoothHeadLookAtX + saccadeX, -1, 1)
+        const headGazeY = clamp(smoothHeadLookAtY + saccadeY, -1, 1)
+        const bodyGazeX = clamp(smoothBodyLookAtX, -1, 1)
 
-        setParam('ParamAngleX', gazeX * 30, 'Add')
-        setParam('ParamAngleY', gazeY * 22, 'Add')
-        setParam('ParamAngleZ', gazeX * 8, 'Add')
+        setParam('ParamAngleX', headGazeX * 30, 'Add')
+        setParam('ParamAngleY', headGazeY * 22, 'Add')
+        setParam('ParamAngleZ', headGazeX * 8, 'Add')
+        if (!motionDrivenParams.has('ParamBodyAngleX') && Math.abs(bodyGazeX) > 1e-6) {
+          setParam('ParamBodyAngleX', bodyGazeX * 7.5, 'Add')
+        }
         setParam('ParamEyeBallX', gazeX)
         setParam('ParamEyeBallY', gazeY)
       }
@@ -2230,6 +2399,79 @@
         for (const [pid, entry] of nextEntries.entries()) {
           exprDrivenParams.add(pid)
           setParam(pid, entry.value, entry.blend)
+        }
+      }
+
+      // Layered secondary overlay actions (symmetric .motion3 / .exp3 / procedural blend)
+      for (const [ovKey, entry] of overlayActions.entries()) {
+        const ovElapsed = Math.max(0, nowTs - entry.startedTs)
+        if (entry.resolvedDurationMs != null && ovElapsed >= entry.resolvedDurationMs) {
+          overlayActions.delete(ovKey)
+          continue
+        }
+        const fadeInGain = entry.fadeInMs > 0 ? clamp(ovElapsed / entry.fadeInMs, 0, 1) : 1
+        let fadeOutGain = 1
+        if (entry.resolvedDurationMs != null && entry.fadeOutMs > 0 && ovElapsed >= entry.resolvedDurationMs - entry.fadeOutMs) {
+          fadeOutGain = clamp((entry.resolvedDurationMs - ovElapsed) / entry.fadeOutMs, 0, 1)
+        }
+        const w = clamp(entry.targetWeight * fadeInGain * fadeOutGain, 0, 1)
+        entry.currentWeight = w
+        entry.hasEvaluated = true
+        if (w <= 0) continue
+
+        const paramMaskSet = entry.paramMask && entry.paramMask.length > 0 ? new Set(entry.paramMask) : null
+        const applyOverlayParam = (pid, oVal) => {
+          if (paramMaskSet && !paramMaskSet.has(pid)) return
+          const idx = paramIndexById.get(pid)
+          if (idx == null || !params?.values) return
+          const curVal = toFinite(params.values[idx], 0)
+          const defVal = params.defaultValues ? toFinite(params.defaultValues[idx], 0) : 0
+          if (entry.blendMode === 'additive') {
+            setParam(pid, curVal + (oVal - defVal) * w, 'Overwrite')
+          } else {
+            setParam(pid, lerp(curVal, oVal, w), 'Overwrite')
+          }
+          motionDrivenParams.add(pid)
+        }
+
+        const ovList = entry.groupKey ? motions.get(entry.groupKey) : null
+        const ovMotion = Array.isArray(ovList) && ovList.length > 0 ? ovList[0] : null
+        if (ovMotion) {
+          const ovDurSec = Math.max(0.01, Number(ovMotion.Meta?.Duration) || 1)
+          const ovLoop = ovMotion.Meta?.Loop !== false
+          const ovTSec = ovLoop ? ((ovElapsed / 1000) % ovDurSec) : clamp(ovElapsed / 1000, 0, ovDurSec)
+          const ovSample = sampleMotionCurvesAt(ovMotion, ovTSec)
+          for (const [pid, oVal] of ovSample.paramTargets.entries()) {
+            applyOverlayParam(pid, oVal)
+          }
+        } else {
+          const ovExpr = resolveExpressionDef(entry.actionId)
+          if (ovExpr) {
+            const ovEntries = normalizeExpressionEntries(ovExpr)
+            for (const [pid, expEntry] of ovEntries.entries()) {
+              const idx = paramIndexById.get(pid)
+              if (idx == null || !params?.values) continue
+              const curVal = toFinite(params.values[idx], 0)
+              const targetVal = evaluateExpressionEntry(curVal, expEntry, 1)
+              applyOverlayParam(pid, targetVal)
+            }
+          } else {
+            const lowerOv = entry.actionId.toLowerCase()
+            if (lowerOv === 'nod') {
+              const phase = ((ovElapsed % 900) / 900) * Math.PI * 2
+              applyOverlayParam('ParamAngleY', 10 * Math.sin(phase))
+            } else if (lowerOv === 'waving' || lowerOv === 'wave') {
+              const wave = Math.sin(ovElapsed * 0.008)
+              applyOverlayParam('ParamAngleZ', 9 * wave)
+              applyOverlayParam('ParamBodyAngleZ', 4.5 * wave)
+            } else if (lowerOv === 'curious') {
+              applyOverlayParam('ParamAngleZ', 10)
+              applyOverlayParam('ParamAngleX', 6)
+            } else if (lowerOv === 'happy') {
+              applyOverlayParam('ParamMouthForm', 0.65)
+              applyOverlayParam('ParamAngleY', 6 * Math.sin(ovElapsed * 0.008))
+            }
+          }
         }
       }
 
@@ -2388,12 +2630,89 @@
         }
       }
 
+      const moodEnergy = clamp(toFinite(motionState.moodEnergy, 0), -1, 1)
+      const posMood = moodEnergy > 0 ? moodEnergy : 0
+      const negMood = moodEnergy < 0 ? -moodEnergy : 0
+      const inwardEdgeSign = motionState.edgeSide === 'left' ? 1 : (motionState.edgeSide === 'right' ? -1 : 0)
+
+      if (motionState.posture === 'sitting') {
+        if (!isOverridden('ParamBodyAngleY') && !motionDrivenParams.has('ParamBodyAngleY')) {
+          setParam('ParamBodyAngleY', -4, 'Add')
+        }
+      } else if (motionState.posture === 'sleeping') {
+        if (!isOverridden('ParamAngleY') && !motionDrivenParams.has('ParamAngleY')) {
+          setParam('ParamAngleY', -10 + 2.5 * Math.sin(tSecNow * 0.95), 'Add')
+        }
+        if (!isOverridden('ParamBodyAngleY') && !motionDrivenParams.has('ParamBodyAngleY')) {
+          const sleepBreathOffset = getParamVal('ParamBreath') - 0.5
+          setParam('ParamBodyAngleY', sleepBreathOffset * 2.2, 'Add')
+        }
+      } else if (motionState.posture === 'peeking') {
+        const peekInward = inwardEdgeSign !== 0 ? inwardEdgeSign : facingSign
+        const peekDir = peekInward * facingSign
+        if (motionState.edgeSide === 'bottom') {
+          if (!isOverridden('ParamAngleY') && !motionDrivenParams.has('ParamAngleY')) {
+            setParam('ParamAngleY', 6, 'Add')
+          }
+          if (runtimeOptions.lookAtEnabled && !isOverridden('ParamEyeBallY')) {
+            setParam('ParamEyeBallY', clamp(getParamVal('ParamEyeBallY') + 0.2 * (1 - Math.abs(lookAtY)), -1, 1))
+          }
+        } else {
+          if (!isOverridden('ParamAngleZ') && !motionDrivenParams.has('ParamAngleZ')) {
+            setParam('ParamAngleZ', peekDir * 8, 'Add')
+          }
+          if (!isOverridden('ParamBodyAngleZ') && !motionDrivenParams.has('ParamBodyAngleZ')) {
+            setParam('ParamBodyAngleZ', peekDir * 5, 'Add')
+          }
+          if (!isOverridden('ParamAngleX') && !motionDrivenParams.has('ParamAngleX')) {
+            setParam('ParamAngleX', peekDir * 7, 'Add')
+          }
+          if (runtimeOptions.lookAtEnabled && !isOverridden('ParamEyeBallX')) {
+            setParam('ParamEyeBallX', clamp(getParamVal('ParamEyeBallX') + peekDir * 0.25 * (1 - Math.abs(lookAtX)), -1, 1))
+          }
+        }
+      } else if (motionState.edgeSide) {
+        if (inwardEdgeSign !== 0) {
+          const restDir = inwardEdgeSign * facingSign
+          if (!isOverridden('ParamAngleX') && !motionDrivenParams.has('ParamAngleX')) {
+            setParam('ParamAngleX', restDir * 4, 'Add')
+          }
+          if (!isOverridden('ParamBodyAngleZ') && !motionDrivenParams.has('ParamBodyAngleZ')) {
+            setParam('ParamBodyAngleZ', restDir * 2.5, 'Add')
+          }
+          if (runtimeOptions.lookAtEnabled && !isOverridden('ParamEyeBallX')) {
+            setParam('ParamEyeBallX', clamp(getParamVal('ParamEyeBallX') + restDir * 0.18 * (1 - Math.abs(lookAtX)), -1, 1))
+          }
+        } else if (motionState.edgeSide === 'bottom') {
+          if (!isOverridden('ParamAngleY') && !motionDrivenParams.has('ParamAngleY')) {
+            setParam('ParamAngleY', 3, 'Add')
+          }
+          if (runtimeOptions.lookAtEnabled && !isOverridden('ParamEyeBallY')) {
+            setParam('ParamEyeBallY', clamp(getParamVal('ParamEyeBallY') + 0.15 * (1 - Math.abs(lookAtY)), -1, 1))
+          }
+        }
+      }
+
+      if (posMood > 0) {
+        if (!isOverridden('ParamMouthForm') && activeMouth === 0) {
+          setParam('ParamMouthForm', posMood * 0.28, 'Add')
+        }
+        if (!isOverridden('ParamCheek')) {
+          setParam('ParamCheek', clamp(Math.max(getParamVal('ParamCheek'), posMood * 0.35), 0, 1))
+        }
+      } else if (negMood > 0) {
+        if (!isOverridden('ParamMouthForm') && activeMouth === 0) {
+          setParam('ParamMouthForm', -negMood * 0.15, 'Add')
+        }
+      }
+
       const smoothstep01 = (v) => {
         const c = clamp(v, 0, 1)
         return c * c * (3 - 2 * c)
       }
       const isIdleMicroLifeActive =
         runtimeOptions.autonomousMicroLife !== false &&
+        motionState.posture !== 'sleeping' &&
         isIdleUnsteered &&
         !motionState.dragging &&
         !motionState.moving &&
@@ -2401,6 +2720,7 @@
         activeMouth === 0 &&
         dizzyLevel < 0.05 &&
         elapsedMs > 0
+      const idleMoodAmp = 1 - negMood * 0.4
       if (isIdleMicroLifeActive) {
         const tIdleSec = elapsedMs / 1000
         const curiousCycle = Math.floor(tIdleSec / 6.8)
@@ -2428,20 +2748,20 @@
         }
         if (runtimeOptions.lookAtEnabled) {
           if (!isOverridden('ParamAngleX') && !motionDrivenParams.has('ParamAngleX') && !exprDrivenParams.has('ParamAngleX')) {
-            setParam('ParamAngleX', 2.2 * Math.sin(tIdleSec * 0.37) + curiousDir * 1.8 * curiousEnvelope, 'Add')
+            setParam('ParamAngleX', (2.2 * Math.sin(tIdleSec * 0.37) + curiousDir * 1.8 * curiousEnvelope) * idleMoodAmp, 'Add')
           }
           if (!isOverridden('ParamAngleY') && !motionDrivenParams.has('ParamAngleY') && !exprDrivenParams.has('ParamAngleY')) {
-            setParam('ParamAngleY', 1.6 * Math.sin(tIdleSec * 0.42) + 1.2 * curiousEnvelope, 'Add')
+            setParam('ParamAngleY', (1.6 * Math.sin(tIdleSec * 0.42) + 1.2 * curiousEnvelope) * idleMoodAmp, 'Add')
           }
         }
         if (!isOverridden('ParamAngleZ') && !motionDrivenParams.has('ParamAngleZ') && !exprDrivenParams.has('ParamAngleZ')) {
-          setParam('ParamAngleZ', 3.0 * Math.sin(tIdleSec * 0.55) + 1.2 * Math.sin(tIdleSec * 1.35) + curiousDir * 4.2 * curiousEnvelope, 'Add')
+          setParam('ParamAngleZ', (3.0 * Math.sin(tIdleSec * 0.55) + 1.2 * Math.sin(tIdleSec * 1.35) + curiousDir * 4.2 * curiousEnvelope) * idleMoodAmp, 'Add')
         }
         if (!isOverridden('ParamBodyAngleX') && !motionDrivenParams.has('ParamBodyAngleX') && !exprDrivenParams.has('ParamBodyAngleX')) {
-          setParam('ParamBodyAngleX', 1.2 * Math.sin(tIdleSec * 0.33), 'Add')
+          setParam('ParamBodyAngleX', 1.2 * Math.sin(tIdleSec * 0.33) * idleMoodAmp, 'Add')
         }
         if (!isOverridden('ParamBodyAngleZ') && !motionDrivenParams.has('ParamBodyAngleZ') && !exprDrivenParams.has('ParamBodyAngleZ')) {
-          setParam('ParamBodyAngleZ', 1.5 * Math.sin(tIdleSec * 0.48) + 0.9 * Math.sin(tIdleSec * 0.23), 'Add')
+          setParam('ParamBodyAngleZ', (1.5 * Math.sin(tIdleSec * 0.48) + 0.9 * Math.sin(tIdleSec * 0.23)) * idleMoodAmp, 'Add')
         }
       }
 
@@ -2450,23 +2770,28 @@
 
       // Physics evaluation
       if (runtimeOptions.physicsEnabled) {
+        const moodMotionGain = posMood > 0 ? (1 + posMood * 0.35) : (1 - negMood * 0.45)
         const localDragVelX = motionState.dragging ? motionState.velocityX * facingSign : 0
-        const dragPhysX = motionState.dragging ? -18 * Math.tanh(localDragVelX / 110) : 0
-        const movePhysX = motionState.moving ? -16 * Math.tanh(localMoveVelX / 140) : 0
+        const dragPhysX = motionState.dragging ? -18 * Math.tanh(localDragVelX / 110) * moodMotionGain : 0
+        const movePhysX = motionState.moving ? -16 * Math.tanh(localMoveVelX / 140) * moodMotionGain : 0
         const petPhysX = petLevel > 0 ? Math.sin(tSecNow * 8.5) * 4 * petLevel : 0
         const microPhysX = isIdleMicroLifeActive
-          ? Math.pow(Math.max(0, Math.sin((elapsedMs / 1000) * 1.15) * Math.sin((elapsedMs / 1000) * 2.9)), 6) * 2.5
+          ? Math.pow(Math.max(0, Math.sin((elapsedMs / 1000) * 1.15) * Math.sin((elapsedMs / 1000) * 2.9)), 6) * 2.5 * moodMotionGain
           : 0
+        const happyMoodPhysX = posMood > 0 && motionState.posture !== 'sleeping' ? posMood * Math.sin(tSecNow * 4.2) * 2.2 : 0
         const dizzyPhysX = dizzyLevel > 0 ? Math.sin(tSecNow * 9.5) * 18 * dizzyLevel : 0
         const dizzyPhysY = dizzyLevel > 0 ? Math.cos(tSecNow * 9.5) * 8 * dizzyLevel : 0
-        const airbornePhysY = (motionState.airborne && !motionState.dragging) ? clamp(-motionState.velocityY * 0.05, -12, 12) : 0
-        const combinedImpX = clamp(impulseX + dragPhysX + movePhysX + petPhysX + microPhysX + dizzyPhysX, -30, 30)
+        const airbornePhysY = (motionState.airborne && !motionState.dragging) ? clamp(-motionState.velocityY * 0.05, -12, 12) * moodMotionGain : 0
+        const combinedImpX = clamp((impulseX * moodMotionGain) + dragPhysX + movePhysX + petPhysX + microPhysX + happyMoodPhysX + dizzyPhysX, -30, 30)
         const combinedImpY = clamp(
-          impulseY + (stepImpact > 0 ? stepImpact * 16 : 0) + (motionState.dragging ? clamp(-motionState.velocityY * 0.06, -12, 12) : 0) + airbornePhysY + dizzyPhysY,
+          (impulseY * moodMotionGain) + (stepImpact > 0 ? stepImpact * 16 * moodMotionGain : 0) + (motionState.dragging ? clamp(-motionState.velocityY * 0.06, -12, 12) * moodMotionGain : 0) + airbornePhysY + dizzyPhysY,
           -30,
           30
         )
-        physicsRuntime?.evaluate(model, paramIndexById, dtMs / 1000, combinedImpX, combinedImpY)
+        const stepTuning = negMood > 0
+          ? { ...physicsTuning, dampingScale: clamp(physicsTuning.dampingScale * (1 + negMood * 0.35), 0.25, 3) }
+          : physicsTuning
+        physicsRuntime?.evaluate(model, paramIndexById, dtMs / 1000, combinedImpX, combinedImpY, stepTuning, nowTs)
       }
       impulseX *= 0.72
       impulseY *= 0.72
@@ -2483,7 +2808,8 @@
         layout: modelLayout,
         motionTransform: getCurrentMotionTransform(),
         debugOverlay: runtimeOptions.debugOverlay,
-        hitAreas
+        hitAreas,
+        physicsVectors: runtimeOptions.physicsEnabled ? (physicsRuntime?.getDebugVectors?.() || []) : []
       })
       return true
     }
@@ -2506,6 +2832,9 @@
       lookAtY = 0
       smoothLookAtX = 0
       smoothLookAtY = 0
+      smoothHeadLookAtX = 0
+      smoothHeadLookAtY = 0
+      smoothBodyLookAtX = 0
 
       let core = getCubismCore()
       const coreUrl = config?.model?.cubismCoreUrl || config?.cubismCoreUrl || ''
@@ -2862,6 +3191,89 @@
           motionState.landingImpact = 0
         }
       }
+      if (partial.posture !== undefined) {
+        const rawPosture = typeof partial.posture === 'string' ? partial.posture.trim().toLowerCase() : ''
+        if (VALID_POSTURES.has(rawPosture)) motionState.posture = rawPosture
+      }
+      if (partial.edgeSide !== undefined) {
+        if (partial.edgeSide === null || partial.edgeSide === '') {
+          motionState.edgeSide = ''
+        } else if (typeof partial.edgeSide === 'string') {
+          const rawEdge = partial.edgeSide.trim().toLowerCase()
+          if (VALID_EDGE_SIDES.has(rawEdge)) motionState.edgeSide = rawEdge
+        }
+      }
+      if (partial.moodEnergy !== undefined && isValidFinite(partial.moodEnergy)) {
+        motionState.moodEnergy = clamp(Number(partial.moodEnergy), -1, 1)
+      }
+      return true
+    }
+
+    const setOverlayAction = (actionId, {
+      weight = 1,
+      blendMode = 'override',
+      fadeInMs = 140,
+      fadeOutMs = 180,
+      durationMs = null,
+      boneMask = null,
+      paramMask = null
+    } = {}) => {
+      if (!currentConfig || typeof actionId !== 'string') return false
+      const id = actionId.trim()
+      if (!id) return false
+      const rawWeight = weight === undefined || weight === null ? 1 : Number(weight)
+      if (!Number.isFinite(rawWeight) || rawWeight <= 0) {
+        overlayActions.delete(id)
+        return true
+      }
+      const targetWeight = clamp(rawWeight, 0, 1)
+      const resolvedBlendMode = blendMode === 'additive' ? 'additive' : 'override'
+      const resolvedFadeIn = isValidFinite(fadeInMs) ? Math.max(0, Number(fadeInMs)) : 140
+      const resolvedFadeOut = isValidFinite(fadeOutMs) ? Math.max(0, Number(fadeOutMs)) : 180
+      const groupKey = resolveMotionGroupKey(id)
+      const groupList = groupKey ? motions.get(groupKey) : null
+      const matchedMotion = Array.isArray(groupList) && groupList.length > 0 ? groupList[0] : null
+      let resolvedDurationMs = null
+      if (isValidFinite(durationMs) && Number(durationMs) > 0) {
+        resolvedDurationMs = Number(durationMs)
+      } else if (matchedMotion && matchedMotion.Meta?.Loop === false) {
+        resolvedDurationMs = Math.max(10, (Number(matchedMotion.Meta?.Duration) || 1) * 1000)
+      }
+      const resolvedBoneMask = Array.isArray(boneMask) && boneMask.length > 0
+        ? boneMask.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+        : null
+      const resolvedParamMask = Array.isArray(paramMask) && paramMask.length > 0
+        ? paramMask.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+        : null
+      overlayActions.set(id, {
+        actionId: id,
+        groupKey,
+        targetWeight,
+        currentWeight: targetWeight,
+        hasEvaluated: false,
+        blendMode: resolvedBlendMode,
+        fadeInMs: resolvedFadeIn,
+        fadeOutMs: resolvedFadeOut,
+        resolvedDurationMs,
+        boneMask: resolvedBoneMask && resolvedBoneMask.length > 0 ? resolvedBoneMask : null,
+        paramMask: resolvedParamMask && resolvedParamMask.length > 0 ? resolvedParamMask : null,
+        startedTs: Date.now()
+      })
+      return true
+    }
+
+    const clearOverlayAction = (actionId) => {
+      if (actionId === undefined || actionId === null || actionId === '') {
+        overlayActions.clear()
+        return true
+      }
+      if (typeof actionId !== 'string') return false
+      const id = actionId.trim()
+      if (!id) {
+        overlayActions.clear()
+        return true
+      }
+      overlayActions.delete(id)
       return true
     }
 
@@ -2878,6 +3290,8 @@
       facing: targetFacing,
       facingScale,
       motionState: snapshotMotionState(),
+      overlayActions: snapshotOverlayActions(),
+      physicsTuning: snapshotPhysicsTuning(),
       runtimeOptions: snapshotRuntimeOptions()
     })
 
@@ -2984,6 +3398,10 @@
         impulseX = clamp(Number(vx) || 0, -30, 30)
         impulseY = clamp(Number(vy) || 0, -30, 30)
       },
+      setOverlayAction,
+      clearOverlayAction,
+      setPhysicsTuning,
+      resetPhysicsTuning,
       setFacing,
       setMotionState,
       setParameterOverride(paramId, value) {

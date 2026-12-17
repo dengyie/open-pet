@@ -2091,3 +2091,513 @@ test('OpenRigStage handles onMotionEvent, dizzy hold, WebGL2/Canvas2D debugOverl
   assert.deepEqual(forwardedMotionEvents, [{ value: 'cubism_user_event' }])
   controller.dispose()
 })
+
+test('RigEvaluator supports multi-track overlayTracks (override, additive, boneMask, paramMask, overrides precedence), physicsTuning, hierarchical gaze, and posture/edgeSide/moodEnergy', () => {
+  const { createRigEvaluator } = require('../../apps/desktop/src/stage/rig-evaluator.js')
+  const spineRig = buildSkeletonSpineRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 80, y: 120, width: 96, height: 80 },
+      { id: 'face', image: 'layers/face.png', x: 88, y: 40, width: 80, height: 76 },
+      { id: 'arm_l', image: 'layers/arm_l.png', x: 52, y: 122, width: 28, height: 64 },
+      { id: 'arm_r', image: 'layers/arm_r.png', x: 176, y: 122, width: 28, height: 64 },
+      { id: 'leg_l', image: 'layers/leg_l.png', x: 88, y: 196, width: 28, height: 52 },
+      { id: 'leg_r', image: 'layers/leg_r.png', x: 140, y: 196, width: 28, height: 52 },
+      { id: 'ear_l', image: 'layers/ear_l.png', x: 76, y: 16, width: 24, height: 32 },
+      { id: 'tail', image: 'layers/tail.png', x: 28, y: 164, width: 48, height: 48 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+
+  // Custom overlay clip testing boneMask, paramMask, translate, scale, shear, and parameter blending
+  spineRig.animations.waveUpper = {
+    durationMs: 1000,
+    loop: false,
+    boneMask: ['arm_r', 'head'],
+    paramMask: ['ParamMouthForm', 'ParamAngleZ'],
+    bones: {
+      arm_r: {
+        rotate: [{ timeMs: 0, angle: -90 }, { timeMs: 1000, angle: -90 }]
+      },
+      head: {
+        rotate: [{ timeMs: 0, angle: 10 }, { timeMs: 1000, angle: 10 }],
+        translate: [{ timeMs: 0, x: 4, y: -2 }, { timeMs: 1000, x: 4, y: -2 }],
+        scale: [{ timeMs: 0, x: 1.1, y: 0.9 }, { timeMs: 1000, x: 1.1, y: 0.9 }],
+        shear: [{ timeMs: 0, x: 5, y: 0 }, { timeMs: 1000, x: 5, y: 0 }]
+      },
+      thigh_l: {
+        rotate: [{ timeMs: 0, angle: 99 }, { timeMs: 1000, angle: 99 }]
+      }
+    },
+    parameters: {
+      ParamMouthForm: [{ timeMs: 0, value: 0.7 }, { timeMs: 1000, value: 0.7 }],
+      ParamAngleZ: [{ timeMs: 0, value: 12 }, { timeMs: 1000, value: 12 }],
+      ParamBrowLY: [{ timeMs: 0, value: -0.9 }, { timeMs: 1000, value: -0.9 }]
+    }
+  }
+
+  const ev = createRigEvaluator(spineRig)
+
+  // 1. Omitting/empty overlayTracks matches Wave 20 deterministically
+  const baseWalk = ev.step({ timeMs: 240, actionId: 'walking', physicsEnabled: false, autoBlink: false })
+  const emptyOverlayWalk = ev.step({ timeMs: 240, actionId: 'walking', overlayTracks: [], physicsEnabled: false, autoBlink: false })
+  assert.deepEqual(baseWalk.parameters, emptyOverlayWalk.parameters)
+  assert.deepEqual(baseWalk.bonesWorld.arm_r.matrix, emptyOverlayWalk.bonesWorld.arm_r.matrix)
+  assert.deepEqual(baseWalk.bonesWorld.thigh_l.matrix, emptyOverlayWalk.bonesWorld.thigh_l.matrix)
+
+  // 2. Simultaneous walking + waveUpper (override + anim.boneMask/paramMask) + expression + lipSync
+  const walkAndWave = ev.step({
+    timeMs: 240,
+    actionId: 'walking',
+    expression: 'shy',
+    lipSync: 0.6,
+    vowel: 'a',
+    overlayTracks: [{ actionId: 'waveUpper', timeMs: 240, weight: 1, blendMode: 'override' }],
+    physicsEnabled: false,
+    autoBlink: false
+  })
+  // Lower body thigh_l/shin_l is NOT in boneMask -> unaffected by waveUpper's 99deg leg track!
+  assert.deepEqual(walkAndWave.bonesWorld.thigh_l.matrix, baseWalk.bonesWorld.thigh_l.matrix)
+  // Upper body arm_r IS in boneMask -> rotated -90deg instead of walking's 0deg!
+  assert.notDeepEqual(walkAndWave.bonesWorld.arm_r.matrix, baseWalk.bonesWorld.arm_r.matrix)
+  // ParamAngleZ IS in paramMask -> 12 (overrides shy's 6); ParamBrowLY is NOT in paramMask -> retains 0 (not -0.9); ParamCheek keeps shy's 0.95
+  assert.equal(walkAndWave.parameters.ParamAngleZ, 12)
+  assert.equal(walkAndWave.parameters.ParamBrowLY, 0)
+  assert.equal(walkAndWave.parameters.ParamCheek, 0.95)
+  // LipSync remains active
+  assert.ok(walkAndWave.parameters.ParamMouthOpenY > 0.4)
+
+  // 3. Additive overlay + track-level mask override + parameterOverrides precedence
+  const addWalk = ev.step({
+    timeMs: 240,
+    actionId: 'walking',
+    overlayTracks: [{
+      actionId: 'waveUpper',
+      timeMs: 240,
+      weight: 0.5,
+      blendMode: 'additive',
+      boneMask: ['head'],
+      paramMask: ['ParamMouthForm', 'ParamAngleZ']
+    }],
+    parameterOverrides: { ParamAngleZ: -7.5 },
+    physicsEnabled: false,
+    autoBlink: false
+  })
+  // arm_r excluded by track.boneMask=['head'] -> matches baseWalk
+  assert.deepEqual(addWalk.bonesWorld.arm_r.matrix, baseWalk.bonesWorld.arm_r.matrix)
+  // head included -> differs from baseWalk
+  assert.notDeepEqual(addWalk.bonesWorld.head.matrix, baseWalk.bonesWorld.head.matrix)
+  // explicit parameterOverrides win over overlayTracks
+  assert.equal(addWalk.parameters.ParamAngleZ, -7.5)
+  // ParamMouthForm additive: default(0) + (0.7 - 0) * 0.5 = 0.35
+  assert.ok(Math.abs(addWalk.parameters.ParamMouthForm - 0.35) < 1e-5)
+
+  // 4. Direct deterministic lookAt (single-step timeMs=0, lookAtX/Y omitted head/body) & explicit headLookAt/bodyLookAt
+  const directGaze = ev.step({ timeMs: 0, actionId: 'idle', lookAtX: 0.8, lookAtY: -0.5, physicsEnabled: false })
+  assert.equal(directGaze.parameters.ParamEyeBallX, 0.8)
+  assert.equal(directGaze.parameters.ParamEyeBallY, -0.5)
+  assert.ok(Math.abs(directGaze.parameters.ParamAngleX - 0.8 * 24) < 1e-4)
+
+  const splitGaze = ev.step({
+    timeMs: 0,
+    actionId: 'idle',
+    lookAtX: 0.9,
+    lookAtY: 0,
+    headLookAtX: 0.4,
+    headLookAtY: 0,
+    bodyLookAtX: 0.15,
+    physicsEnabled: false,
+    autonomousMicroLife: false
+  })
+  assert.equal(splitGaze.parameters.ParamEyeBallX, 0.9)
+  assert.ok(Math.abs(splitGaze.parameters.ParamAngleX - 0.4 * 24) < 1e-4)
+  assert.ok(Math.abs(splitGaze.parameters.ParamBodyAngleX - 0.15 * 6) < 1e-4)
+
+  // 5. PhysicsTuning stability (gravityScale=0, high stiffness, windStrength +/-)
+  ev.reset()
+  for (let i = 0; i < 20; i += 1) {
+    const posWind = ev.step({
+      timeMs: i * 16.67,
+      dtMs: 16.67,
+      actionId: 'idle',
+      physicsTuning: { stiffnessScale: 2.5, dampingScale: 0.35, gravityScale: 0, windStrength: 1.8 }
+    })
+    assert.ok(Number.isFinite(posWind.physicsState.tail_spring.angle))
+    assert.ok(Number.isFinite(posWind.physicsState.tail_spring.swayX))
+  }
+  const posWindRes = ev.step({
+    timeMs: 350,
+    dtMs: 16.67,
+    actionId: 'idle',
+    physicsTuning: { stiffnessScale: 1, dampingScale: 0.6, gravityScale: 0, windStrength: 1.8 }
+  })
+  assert.ok(posWindRes.physicsState.tail_spring.angle > 1, `positive wind should deflect tail positively even at gravityScale=0, got ${posWindRes.physicsState.tail_spring.angle}`)
+
+  ev.reset()
+  for (let i = 0; i < 20; i += 1) {
+    ev.step({
+      timeMs: i * 16.67,
+      dtMs: 16.67,
+      actionId: 'idle',
+      physicsTuning: { stiffnessScale: 1, dampingScale: 0.6, gravityScale: 1.5, windStrength: -1.8 }
+    })
+  }
+  const negWindRes = ev.step({
+    timeMs: 350,
+    dtMs: 16.67,
+    actionId: 'idle',
+    physicsTuning: { stiffnessScale: 1, dampingScale: 0.6, gravityScale: 1.5, windStrength: -1.8 }
+  })
+  assert.ok(negWindRes.physicsState.tail_spring.angle < -2, `negative wind should deflect tail negatively, got ${negWindRes.physicsState.tail_spring.angle}`)
+
+  // 6. Postures (sitting, sleeping, peeking), edgeSide, and moodEnergy
+  const standEval = ev.step({ timeMs: 0, actionId: 'idle', physicsEnabled: false, autonomousMicroLife: false })
+  const sitEval = ev.step({ timeMs: 0, actionId: 'idle', motionState: { posture: 'sitting' }, physicsEnabled: false, autonomousMicroLife: false })
+  assert.ok(sitEval.bonesWorld.pelvis.y > standEval.bonesWorld.pelvis.y + 8, 'sitting lowers pelvis Y (~+12)')
+  assert.notDeepEqual(sitEval.bonesWorld.thigh_l.matrix, standEval.bonesWorld.thigh_l.matrix, 'sitting folds untracked thigh_l')
+  assert.equal(sitEval.motionTransform.posture, 'sitting')
+
+  const sleepEval = ev.step({
+    timeMs: 1000,
+    actionId: 'idle',
+    motionState: { posture: 'sleeping' },
+    physicsEnabled: false
+  })
+  assert.equal(sleepEval.parameters.ParamEyeLOpen, 0.08)
+  assert.equal(sleepEval.parameters.ParamEyeROpen, 0.08)
+  assert.ok(sleepEval.parameters.ParamAngleY < -5, 'sleeping lowers head pitch ParamAngleY')
+  assert.equal(sleepEval.motionTransform.posture, 'sleeping')
+  const sleepOverride = ev.step({
+    timeMs: 1000,
+    actionId: 'idle',
+    motionState: { posture: 'sleeping' },
+    parameterOverrides: { ParamEyeLOpen: 0.95 },
+    physicsEnabled: false
+  })
+  assert.equal(sleepOverride.parameters.ParamEyeLOpen, 0.95, 'parameterOverrides win over sleeping eye closure')
+
+  const peekLeft = ev.step({
+    timeMs: 0,
+    actionId: 'idle',
+    motionState: { posture: 'peeking', edgeSide: 'left' },
+    physicsEnabled: false,
+    autonomousMicroLife: false
+  })
+  const peekRight = ev.step({
+    timeMs: 0,
+    actionId: 'idle',
+    motionState: { posture: 'peeking', edgeSide: 'right' },
+    physicsEnabled: false,
+    autonomousMicroLife: false
+  })
+  assert.ok(peekLeft.parameters.ParamAngleZ > 3 && peekLeft.bonesWorld.torso.stageX > standEval.bonesWorld.torso.stageX)
+  assert.ok(peekRight.parameters.ParamAngleZ < -3 && peekRight.bonesWorld.torso.stageX < standEval.bonesWorld.torso.stageX)
+  assert.equal(peekLeft.motionTransform.edgeSide, 'left')
+
+  const warmMood = ev.step({
+    timeMs: 400,
+    actionId: 'idle',
+    motionState: { moodEnergy: 1 },
+    physicsEnabled: false,
+    autonomousMicroLife: false
+  })
+  assert.ok(warmMood.parameters.ParamMouthForm > 0.2)
+  assert.ok(warmMood.parameters.ParamCheek > 0.3)
+  assert.equal(warmMood.motionTransform.moodEnergy, 1)
+
+  const warmOverride = ev.step({
+    timeMs: 400,
+    actionId: 'idle',
+    motionState: { moodEnergy: 1 },
+    parameterOverrides: { ParamMouthForm: -0.5, ParamCheek: 0 },
+    physicsEnabled: false
+  })
+  assert.equal(warmOverride.parameters.ParamMouthForm, -0.5)
+  assert.equal(warmOverride.parameters.ParamCheek, 0)
+
+  // Negative moodEnergy dampens sway/velocity vs neutral moodEnergy=0
+  ev.reset()
+  let neutralPeak = 0
+  for (let i = 0; i < 10; i += 1) {
+    const s = ev.step({ timeMs: i * 16.67, dtMs: 16.67, actionId: 'idle', impulseX: i === 0 ? 25 : 0, motionState: { moodEnergy: 0 } })
+    neutralPeak = Math.max(neutralPeak, Math.abs(s.physicsState.tail_spring.angle))
+  }
+  ev.reset()
+  let lowMoodPeak = 0
+  for (let i = 0; i < 10; i += 1) {
+    const s = ev.step({ timeMs: i * 16.67, dtMs: 16.67, actionId: 'idle', impulseX: i === 0 ? 25 : 0, motionState: { moodEnergy: -1 } })
+    lowMoodPeak = Math.max(lowMoodPeak, Math.abs(s.physicsState.tail_spring.angle))
+  }
+  assert.ok(lowMoodPeak < neutralPeak, `negative moodEnergy should dampen peak sway (${lowMoodPeak} < ${neutralPeak})`)
+})
+
+test('OpenRigStage & PetStageController support overlayActions fade/expiry, physicsTuning, hierarchical gaze, posture/edgeSide/moodEnergy, and upgraded debugOverlay', async () => {
+  const rig = buildSkeletonSpineRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 80, y: 120, width: 96, height: 80 },
+      { id: 'face', image: 'layers/face.png', x: 88, y: 40, width: 80, height: 76 },
+      { id: 'arm_r', image: 'layers/arm_r.png', x: 176, y: 122, width: 28, height: 64 },
+      { id: 'tail', image: 'layers/tail.png', x: 28, y: 164, width: 48, height: 48 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+
+  const glCalls = []
+  let programCount = 0
+  const glCanvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? {
+      VERTEX_SHADER: 1,
+      FRAGMENT_SHADER: 2,
+      COMPILE_STATUS: 3,
+      LINK_STATUS: 4,
+      TEXTURE_2D: 5,
+      TEXTURE0: 6,
+      TEXTURE_WRAP_S: 7,
+      TEXTURE_WRAP_T: 8,
+      TEXTURE_MIN_FILTER: 9,
+      TEXTURE_MAG_FILTER: 10,
+      CLAMP_TO_EDGE: 11,
+      LINEAR: 12,
+      RGBA: 13,
+      UNSIGNED_BYTE: 14,
+      UNPACK_FLIP_Y_WEBGL: 0x9240,
+      ARRAY_BUFFER: 15,
+      ELEMENT_ARRAY_BUFFER: 16,
+      DYNAMIC_DRAW: 17,
+      FLOAT: 18,
+      UNSIGNED_SHORT: 19,
+      LINES: 0x0001,
+      TRIANGLES: 20,
+      COLOR_BUFFER_BIT: 21,
+      STENCIL_BUFFER_BIT: 22,
+      BLEND: 23,
+      STENCIL_TEST: 24,
+      CULL_FACE: 0x0B44,
+      ALWAYS: 25,
+      EQUAL: 26,
+      KEEP: 27,
+      REPLACE: 28,
+      FUNC_ADD: 29,
+      SRC_ALPHA: 30,
+      ONE_MINUS_SRC_ALPHA: 31,
+      ONE: 32,
+      DST_COLOR: 33,
+      ONE_MINUS_SRC_COLOR: 34,
+      getError: () => 0,
+      isContextLost: () => false,
+      createShader: () => ({}),
+      shaderSource: () => {},
+      compileShader: () => {},
+      getShaderParameter: () => true,
+      deleteShader: () => {},
+      createProgram: () => ({ id: ++programCount }),
+      attachShader: () => {},
+      linkProgram: () => {},
+      getProgramParameter: () => true,
+      deleteProgram: () => {},
+      getAttribLocation: () => 0,
+      getUniformLocation: (_p, name) => ({ name }),
+      createBuffer: () => ({}),
+      deleteBuffer: () => {},
+      createTexture: () => ({}),
+      deleteTexture: () => {},
+      bindTexture: () => {},
+      pixelStorei: () => {},
+      texParameteri: () => {},
+      texImage2D: () => {},
+      viewport: () => {},
+      clearColor: () => {},
+      clearStencil: () => {},
+      clear: () => {},
+      enable: () => {},
+      disable: () => {},
+      colorMask: () => {},
+      stencilFunc: () => {},
+      stencilOp: () => {},
+      blendEquation: () => {},
+      blendFuncSeparate: () => {},
+      useProgram: () => {},
+      uniform1f: () => {},
+      uniform2f: () => {},
+      uniform4f: (loc, r, g, b, a) => glCalls.push(['uniform4f', loc?.name, r, g, b, a]),
+      activeTexture: () => {},
+      bindBuffer: () => {},
+      bufferData: () => {},
+      enableVertexAttribArray: () => {},
+      disableVertexAttribArray: () => {},
+      vertexAttribPointer: () => {},
+      drawElements: () => {},
+      drawArrays: (mode, first, count) => glCalls.push(['drawArrays', mode, first, count])
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+
+  const stage = createOpenRigStage({
+    canvas: glCanvas,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 96, height: 96 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig/rig.json', baseUrl: 'file:///rig/' } })
+  // Lazy program invariant: only 1 shader program compiled when debugOverlay === false
+  assert.equal(programCount, 1)
+
+  // Default state exposures
+  assert.deepEqual(stage.getState().overlayActions, [])
+  assert.deepEqual(stage.getInspectorState().physicsTuning, { stiffnessScale: 1, dampingScale: 1, gravityScale: 1, windStrength: 0 })
+  assert.equal(stage.getState().motionState.posture, 'standing')
+  assert.equal(stage.getState().motionState.edgeSide, '')
+  assert.equal(stage.getState().motionState.moodEnergy, 0)
+
+  // Hierarchical gaze follow (eye > head > body on rawDtMs > 0)
+  const t0 = Date.now()
+  stage.renderNow(t0)
+  stage.setLookAt(1, 0)
+  const g1 = stage.renderNow(t0 + 25)
+  const eyeNorm = g1.parameters.ParamEyeBallX
+  const headNorm = g1.parameters.ParamAngleX / 24
+  const bodyNorm = g1.parameters.ParamBodyAngleX / 6
+  assert.ok(eyeNorm > headNorm && headNorm > bodyNorm && bodyNorm > 0, `expected eye(${eyeNorm}) > head(${headNorm}) > body(${bodyNorm}) > 0`)
+
+  // Overlay action fade-in, fade-out & one-shot auto-expiry
+  stage.setLookAt(0, 0)
+  stage.renderNow(t0 + 1000)
+  const tOv = Date.now()
+  assert.equal(stage.setOverlayAction('nod', { weight: 0.8, blendMode: 'additive', fadeInMs: 200, fadeOutMs: 200, durationMs: 800, boneMask: ['head'] }), true)
+  stage.renderNow(tOv + 100)
+  const midIn = stage.getInspectorState().overlayActions
+  assert.equal(midIn.length, 1)
+  assert.ok(Math.abs(midIn[0].weight - 0.4) < 0.05, `expected fadeIn mid-weight ~0.4, got ${midIn[0].weight}`)
+  stage.renderNow(tOv + 700)
+  const midOut = stage.getState().overlayActions
+  assert.equal(midOut.length, 1)
+  assert.ok(Math.abs(midOut[0].weight - 0.4) < 0.05, `expected fadeOut mid-weight ~0.4, got ${midOut[0].weight}`)
+  stage.renderNow(tOv + 900)
+  assert.equal(stage.getInspectorState().overlayActions.length, 0, 'one-shot overlay auto-expires past durationMs')
+
+  // Manual clearOverlayAction
+  assert.equal(stage.setOverlayAction('waving', { weight: 1, durationMs: 2000 }), true)
+  assert.equal(stage.getState().overlayActions.length, 1)
+  assert.equal(stage.clearOverlayAction('waving'), true)
+  assert.equal(stage.getState().overlayActions.length, 0)
+
+  // Physics tuning clamping & reset + wind deflection
+  const tuned = stage.setPhysicsTuning({ stiffnessScale: 9, dampingScale: 0.1, gravityScale: 0, windStrength: 1.5 })
+  assert.deepEqual(tuned, { stiffnessScale: 3, dampingScale: 0.25, gravityScale: 0, windStrength: 1.5 })
+  let windStep = null
+  for (let i = 1; i <= 15; i += 1) {
+    windStep = stage.renderNow(tOv + 1000 + i * 16)
+  }
+  assert.ok(Math.abs(windStep.physicsState.tail_spring.angle) > 1, 'windStrength deflects tail physics')
+
+  // Upgraded WebGL2 debugOverlay draws bounds, bones, joints, magenta physics vectors, and hitAreas cleanly
+  stage.setRuntimeOptions({ debugOverlay: true })
+  glCalls.length = 0
+  stage.renderNow(tOv + 1300)
+  assert.equal(programCount, 2, 'enabling debugOverlay lazily compiles 2nd shader program')
+  const lineDraws = glCalls.filter((c) => c[0] === 'drawArrays' && c[1] === 0x0001)
+  assert.ok(lineDraws.length >= 4, `expected >= 4 gl.LINES batches (bounds, bones, joints, physics, hitAreas), got ${lineDraws.length}`)
+  // Magenta physics vector color (0.88, 0.3, 0.95) emitted
+  assert.ok(glCalls.some((c) => c[0] === 'uniform4f' && c[1] === 'u_color' && Math.abs(c[2] - 0.88) < 1e-3 && Math.abs(c[4] - 0.95) < 1e-3))
+
+  // Reset physics tuning & motionState
+  stage.resetPhysicsTuning()
+  assert.deepEqual(stage.getState().physicsTuning, { stiffnessScale: 1, dampingScale: 1, gravityScale: 1, windStrength: 0 })
+  stage.setMotionState({ posture: 'peeking', edgeSide: 'left', moodEnergy: 0.75 })
+  assert.equal(stage.getInspectorState().motionState.posture, 'peeking')
+  assert.equal(stage.getInspectorState().motionState.edgeSide, 'left')
+  assert.equal(stage.getInspectorState().motionState.moodEnergy, 0.75)
+
+  // Dispose clears overlays, physicsTuning, and motionState
+  stage.dispose()
+  assert.deepEqual(stage.getState().overlayActions, [])
+  assert.deepEqual(stage.getState().physicsTuning, { stiffnessScale: 1, dampingScale: 1, gravityScale: 1, windStrength: 0 })
+  assert.equal(stage.getState().motionState.posture, 'standing')
+
+  // Canvas2D upgraded debugOverlay draws boundsBox + magenta physicsLines alongside bones/joints/hitAreas
+  const { buildDebugOverlayLines } = require('../../apps/desktop/src/stage/open-rig-stage.js')
+  const debugLines = buildDebugOverlayLines(windStep)
+  assert.ok(debugLines.boundsBox && debugLines.boundsBoxLines.length === 16)
+  assert.ok(debugLines.physicsLines.length >= 4)
+
+  const c2dStrokes = []
+  let currentStrokeStyle = ''
+  const canvas2dDebug = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === '2d' ? {
+      clearRect: () => {},
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      closePath: () => {},
+      clip: () => {},
+      transform: () => {},
+      drawImage: () => {},
+      arc: () => {},
+      stroke: () => c2dStrokes.push(['stroke', currentStrokeStyle]),
+      strokeRect: () => c2dStrokes.push(['strokeRect', currentStrokeStyle]),
+      setLineDash: () => {},
+      set strokeStyle(v) { currentStrokeStyle = v },
+      get strokeStyle() { return currentStrokeStyle },
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over'
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+  const stage2d = createOpenRigStage({
+    canvas: canvas2dDebug,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 96, height: 96 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage2d.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig/rig.json', baseUrl: 'file:///rig/' } })
+  stage2d.setRuntimeOptions({ debugOverlay: true })
+  stage2d.setPhysicsTuning({ windStrength: 1.5 })
+  stage2d.renderNow(Date.now() + 20)
+  assert.ok(c2dStrokes.some((s) => s[0] === 'strokeRect' && s[1].includes('90, 184, 255')), 'Canvas2D debugOverlay strokes character boundsBox')
+  assert.ok(c2dStrokes.some((s) => s[0] === 'stroke' && s[1].includes('225, 76, 242')), 'Canvas2D debugOverlay strokes magenta physics vectors')
+  stage2d.dispose()
+
+  // PetStageController forwarding for setOverlayAction, clearOverlayAction, setPhysicsTuning, resetPhysicsTuning
+  const fwdCalls = { setOverlay: [], clearOverlay: [], setPhys: [], resetPhys: 0 }
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setOverlayAction: (...a) => { fwdCalls.setOverlay.push(a); return true },
+      clearOverlayAction: (...a) => { fwdCalls.clearOverlay.push(a); return true },
+      setPhysicsTuning: (...a) => { fwdCalls.setPhys.push(a); return a[0] },
+      resetPhysicsTuning: () => { fwdCalls.resetPhys += 1; return { stiffnessScale: 1, dampingScale: 1, gravityScale: 1, windStrength: 0 } },
+      getState: () => ({ loaded: true }),
+      dispose: () => {}
+    })
+  })
+  assert.equal(controller.setOverlayAction('nod'), false)
+  assert.equal(controller.setPhysicsTuning({ windStrength: 1 }), false)
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    physicsTuning: { windStrength: 0.8 },
+    model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///', canvasWidth: 256, canvasHeight: 256 }
+  }, 0.5)
+  assert.deepEqual(fwdCalls.setPhys[0], [{ windStrength: 0.8 }])
+  assert.equal(controller.setOverlayAction('waving', { weight: 0.6 }), true)
+  assert.equal(controller.clearOverlayAction('waving'), true)
+  assert.deepEqual(controller.setPhysicsTuning({ stiffnessScale: 2 }), { stiffnessScale: 2 })
+  assert.deepEqual(controller.resetPhysicsTuning(), { stiffnessScale: 1, dampingScale: 1, gravityScale: 1, windStrength: 0 })
+  assert.equal(fwdCalls.setOverlay.length, 1)
+  assert.equal(fwdCalls.clearOverlay.length, 1)
+  assert.equal(fwdCalls.resetPhys, 1)
+  controller.dispose()
+})

@@ -347,6 +347,37 @@ const extractOpenRigInspectorSummary = (rig) => {
   }
 }
 
+const sanitizeQaText = (value, maxLength) => String(typeof value === 'string' ? value : '')
+  .slice(0, 1024)
+  .replace(/file:\/\/\/?[^\s,;"')\]}]+/gi, '[redacted-path]')
+  .replace(/[A-Za-z]:[\\/][^\s,;"')\]}]*/g, '[redacted-path]')
+  .replace(/\\\\[^\s,;"')\]}]+/g, '[redacted-path]')
+  .replace(/(^|[\s(:="'\[])\/(?:Users|home|opt|var|tmp|private|etc|usr|Volumes|root|srv|mnt|media|app|workspace)(?:\/[^\s,;"')\]}]*)?/gi, '$1[redacted-path]')
+  .replace(/(^|[\s(:="'\[])(?:\/[A-Za-z0-9._-]+){2,}\/?/g, '$1[redacted-path]')
+  .replace(/\\+/g, ' ')
+  .trim()
+  .slice(0, maxLength)
+
+const buildRigQaSummary = (report) => {
+  if (!report || typeof report !== 'object' || Array.isArray(report)) return null
+  if (!Array.isArray(report.gates) || report.gates.length === 0) return null
+  const gates = report.gates
+    .filter((gate) => gate && typeof gate === 'object' && !Array.isArray(gate))
+    .slice(0, 24)
+    .map((gate) => ({
+      id: sanitizeQaText(typeof gate.id === 'string' || typeof gate.id === 'number' ? String(gate.id) : '', 64),
+      ok: Boolean(gate.ok),
+      detail: typeof gate.detail === 'string' ? sanitizeQaText(gate.detail, 160) : ''
+    }))
+  if (gates.length === 0) return null
+  return {
+    ok: Boolean(report.ok),
+    passedCount: gates.filter((gate) => gate.ok).length,
+    totalCount: gates.length,
+    gates
+  }
+}
+
 const buildRigSummary = (pack, { coreAvailable } = {}) => {
   const renderMode = pack?.manifest?.renderMode || 'sprite-atlas'
   if (renderMode === 'sprite-atlas') return null
@@ -363,9 +394,12 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
     }
   }
 
+  const qaSummary = buildRigQaSummary(tryReadJson('qa/report.json'))
+  const withQaSummary = (summary) => (qaSummary ? { ...summary, qaSummary } : summary)
+
   if (renderMode === 'live2d-open' || (renderMode === 'skeleton-spine' && (model.format || 'openpet-rig-v1') === 'openpet-rig-v1')) {
     const rig = tryReadJson(model.entry)
-    return {
+    return withQaSummary({
       partCount: Array.isArray(rig?.parts) ? rig.parts.length : 0,
       boneCount: Array.isArray(rig?.bones) ? rig.bones.length : 0,
       ikCount: Array.isArray(rig?.ikConstraints) ? rig.ikConstraints.length : 0,
@@ -374,7 +408,7 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
         : (Array.isArray(pack?.manifest?.actions) ? pack.manifest.actions.length : 0),
       requiresCubismCore: false,
       ...extractOpenRigInspectorSummary(rig)
-    }
+    })
   }
 
   if (renderMode === 'skeleton-spine' && model.format === 'spine-json') {
@@ -395,7 +429,7 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
           atlasText,
           atlasDirRelative: atlasDir === '.' ? '' : atlasDir
         })
-        return {
+        return withQaSummary({
           partCount: imported.rig.parts.length,
           boneCount: imported.rig.bones.length,
           ikCount: imported.rig.ikConstraints.length,
@@ -403,12 +437,12 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
           requiresCubismCore: false,
           interopReport: imported.interopReport,
           ...extractOpenRigInspectorSummary(imported.rig)
-        }
+        })
       } catch {
         // Fallback to raw skeleton counts below when Spine conversion encounters malformed input
       }
     }
-    return {
+    return withQaSummary({
       partCount: Array.isArray(skel?.slots) ? skel.slots.length : 0,
       boneCount: Array.isArray(skel?.bones) ? skel.bones.length : 0,
       ikCount: Array.isArray(skel?.ik) ? skel.ik.length : 0,
@@ -416,7 +450,7 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
         ? Object.keys(skel.animations).length
         : (Array.isArray(pack?.manifest?.actions) ? pack.manifest.actions.length : 0),
       requiresCubismCore: false
-    }
+    })
   }
 
   if (renderMode === 'live2d-cubism') {
@@ -452,7 +486,7 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
     const parameterCount = Array.isArray(displayInfo?.Parameters) ? displayInfo.Parameters.length : 0
     const rawVersion = model3?.Version ?? model?.cubismVersion
     const cubismVersion = Number.isFinite(Number(rawVersion)) && Number(rawVersion) > 0 ? Number(rawVersion) : 0
-    return {
+    return withQaSummary({
       partCount: Array.isArray(refs.Textures) ? refs.Textures.length : 0,
       boneCount: 0,
       ikCount: 0,
@@ -468,16 +502,16 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
       ...(hasPose ? { hasPose: true } : {}),
       ...(hasDisplayInfo ? { hasDisplayInfo: true } : {}),
       ...(cubismVersion > 0 ? { cubismVersion } : {})
-    }
+    })
   }
 
-  return {
+  return withQaSummary({
     partCount: 0,
     boneCount: 0,
     ikCount: 0,
     animationCount: Array.isArray(pack?.manifest?.actions) ? pack.manifest.actions.length : 0,
     requiresCubismCore: false
-  }
+  })
 }
 
 const createPackSummary = (pack, { active = false, installedAt = '', updatedAt = '', coreAvailable } = {}) => {

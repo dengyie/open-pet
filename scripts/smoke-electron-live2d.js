@@ -1259,11 +1259,140 @@ const run = async () => {
     'Expected IPC.PET_PLAY_ACTION debugOverlay=false, got ' + JSON.stringify(ipcOverlayOffInspector && ipcOverlayOffInspector.runtimeOptions)
   )
 
+  // Wave 21: IPC.PET_PLAY_ACTION simultaneous walking + overlayAction (waving / nod), clearOverlayAction, physicsTuning, and posture
+  const overlayWalkWaveResult = await playActionIpcHandler(null, {
+    actionId: '',
+    motionState: { moving: true, velocityX: 140, velocityY: 0 },
+    overlayAction: { actionId: 'waving', weight: 0.9, blendMode: 'override' }
+  })
+  assertCondition(overlayWalkWaveResult && overlayWalkWaveResult.ok === true, 'Expected IPC.PET_PLAY_ACTION walking+waving overlay ok=true')
+  await waitFrames(3)
+  const overlayWalkWaveSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(overlayWalkWaveSample.glError === 0, 'Expected walking+waving overlay glError === 0, got ' + overlayWalkWaveSample.glError)
+  assertCondition(overlayWalkWaveSample.nonEmptyPixels > 50, 'Expected walking+waving overlay nonEmptyPixels > 50, got ' + overlayWalkWaveSample.nonEmptyPixels)
+  const overlayWalkWaveInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(
+      overlayWalkWaveInspector
+      && overlayWalkWaveInspector.motionState
+      && overlayWalkWaveInspector.motionState.moving === true
+      && Array.isArray(overlayWalkWaveInspector.overlayActions)
+      && overlayWalkWaveInspector.overlayActions.some((item) => item && item.actionId === 'waving')
+    ),
+    'Expected simultaneous walking + waving overlayAction in inspector, got ' + JSON.stringify(overlayWalkWaveInspector)
+  )
+
+  const overlayNodResult = await playActionIpcHandler(null, {
+    actionId: '',
+    overlayAction: { actionId: 'nod', weight: 0.85, blendMode: 'additive' }
+  })
+  assertCondition(overlayNodResult && overlayNodResult.ok === true, 'Expected IPC.PET_PLAY_ACTION nod overlay ok=true')
+  await waitFrames(3)
+  const overlayNodSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(overlayNodSample.glError === 0, 'Expected nod overlay glError === 0, got ' + overlayNodSample.glError)
+  assertCondition(overlayNodSample.nonEmptyPixels > 50, 'Expected nod overlay nonEmptyPixels > 50, got ' + overlayNodSample.nonEmptyPixels)
+  const overlayNodInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(
+      overlayNodInspector
+      && Array.isArray(overlayNodInspector.overlayActions)
+      && overlayNodInspector.overlayActions.some((item) => item && item.actionId === 'nod' && item.blendMode === 'additive')
+    ),
+    'Expected additive nod overlayAction in inspector, got ' + JSON.stringify(overlayNodInspector && overlayNodInspector.overlayActions)
+  )
+
+  const clearOverlayResult = await playActionIpcHandler(null, {
+    actionId: '',
+    clearOverlayAction: true,
+    motionState: { moving: false, velocityX: 0, velocityY: 0 }
+  })
+  assertCondition(clearOverlayResult && clearOverlayResult.ok === true, 'Expected IPC.PET_PLAY_ACTION clearOverlayAction ok=true')
+  await waitFrames(2)
+  const clearOverlayInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(
+      clearOverlayInspector
+      && Array.isArray(clearOverlayInspector.overlayActions)
+      && clearOverlayInspector.overlayActions.length === 0
+      && clearOverlayInspector.motionState
+      && clearOverlayInspector.motionState.moving === false
+    ),
+    'Expected clearOverlayAction=true to clear overlayActions, got ' + JSON.stringify(clearOverlayInspector && clearOverlayInspector.overlayActions)
+  )
+
+  const physicsTuningResult = await playActionIpcHandler(null, {
+    actionId: '',
+    physicsTuning: { stiffnessScale: 1.5, dampingScale: 0.7, windStrength: 0.8 }
+  })
+  assertCondition(physicsTuningResult && physicsTuningResult.ok === true, 'Expected IPC.PET_PLAY_ACTION physicsTuning ok=true')
+  await waitFrames(2)
+  const physicsTuningSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(physicsTuningSample.glError === 0, 'Expected physicsTuning glError === 0, got ' + physicsTuningSample.glError)
+  assertCondition(physicsTuningSample.nonEmptyPixels > 50, 'Expected physicsTuning nonEmptyPixels > 50, got ' + physicsTuningSample.nonEmptyPixels)
+  const physicsTuningInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(
+      physicsTuningInspector
+      && physicsTuningInspector.physicsTuning
+      && Math.abs(Number(physicsTuningInspector.physicsTuning.stiffnessScale) - 1.5) < 1e-6
+      && Math.abs(Number(physicsTuningInspector.physicsTuning.dampingScale) - 0.7) < 1e-6
+      && Math.abs(Number(physicsTuningInspector.physicsTuning.windStrength) - 0.8) < 1e-6
+    ),
+    'Expected inspector.physicsTuning to match applied scales, got ' + JSON.stringify(physicsTuningInspector && physicsTuningInspector.physicsTuning)
+  )
+
+  const physicsResetResult = await playActionIpcHandler(null, {
+    actionId: '',
+    physicsTuning: { reset: true }
+  })
+  assertCondition(physicsResetResult && physicsResetResult.ok === true, 'Expected IPC.PET_PLAY_ACTION physicsTuning reset ok=true')
+  await waitFrames(2)
+  const physicsResetInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(
+      physicsResetInspector
+      && physicsResetInspector.physicsTuning
+      && physicsResetInspector.physicsTuning.stiffnessScale === 1
+      && physicsResetInspector.physicsTuning.dampingScale === 1
+      && physicsResetInspector.physicsTuning.windStrength === 0
+    ),
+    'Expected physicsTuning.reset=true to restore defaults, got ' + JSON.stringify(physicsResetInspector && physicsResetInspector.physicsTuning)
+  )
+
+  const postureSittingResult = await playActionIpcHandler(null, {
+    actionId: '',
+    motionState: { posture: 'sitting' }
+  })
+  assertCondition(postureSittingResult && postureSittingResult.ok === true, 'Expected IPC.PET_PLAY_ACTION posture=sitting ok=true')
+  await waitFrames(3)
+  const postureSittingSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(postureSittingSample.glError === 0, 'Expected posture=sitting glError === 0, got ' + postureSittingSample.glError)
+  assertCondition(postureSittingSample.nonEmptyPixels > 50, 'Expected posture=sitting nonEmptyPixels > 50, got ' + postureSittingSample.nonEmptyPixels)
+  const postureSittingInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(postureSittingInspector && postureSittingInspector.motionState && postureSittingInspector.motionState.posture === 'sitting'),
+    'Expected inspector.motionState.posture=sitting, got ' + JSON.stringify(postureSittingInspector && postureSittingInspector.motionState)
+  )
+
+  const postureStandingResult = await playActionIpcHandler(null, {
+    actionId: '',
+    motionState: { posture: 'standing' }
+  })
+  assertCondition(postureStandingResult && postureStandingResult.ok === true, 'Expected IPC.PET_PLAY_ACTION posture=standing ok=true')
+  await waitFrames(2)
+  const postureStandingInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(postureStandingInspector && postureStandingInspector.motionState && postureStandingInspector.motionState.posture === 'standing'),
+    'Expected inspector.motionState.posture=standing, got ' + JSON.stringify(postureStandingInspector && postureStandingInspector.motionState)
+  )
+
   const livePreviewReset = await playActionIpcHandler(null, {
     actionId: '',
     facing: 1,
     lookAt: { x: 0, y: 0 },
-    motionState: { dizzy: 0 },
+    clearOverlayAction: true,
+    physicsTuning: { reset: true },
+    motionState: { dizzy: 0, moving: false, posture: 'standing' },
     runtimeOptions: { autonomousMicroLife: true, debugOverlay: false }
   })
   assertCondition(livePreviewReset && livePreviewReset.ok === true, 'Expected live preview reset IPC handler ok=true')
@@ -1441,7 +1570,16 @@ const run = async () => {
         parameterOverridesApplied: paramOverrideInspector.parameterOverrides,
         parameterOverridesReset: resetOverridesInspector.parameterOverrides,
         debugOverlayEnabled: ipcOverlayOnInspector.runtimeOptions.debugOverlay,
-        debugOverlayRestored: ipcOverlayOffInspector.runtimeOptions.debugOverlay
+        debugOverlayRestored: ipcOverlayOffInspector.runtimeOptions.debugOverlay,
+        overlayWalkMoving: Boolean(overlayWalkWaveInspector.motionState && overlayWalkWaveInspector.motionState.moving),
+        overlayActionsApplied: overlayNodInspector.overlayActions,
+        overlayActionsCleared: clearOverlayInspector.overlayActions,
+        overlayGlError: overlayWalkWaveSample.glError,
+        overlayNonEmptyPixels: overlayWalkWaveSample.nonEmptyPixels,
+        physicsTuningApplied: physicsTuningInspector.physicsTuning,
+        physicsTuningReset: physicsResetInspector.physicsTuning,
+        postureApplied: postureSittingInspector.motionState.posture,
+        postureRestored: postureStandingInspector.motionState.posture
       },
       roundTrip: {
         live2dOpen: {

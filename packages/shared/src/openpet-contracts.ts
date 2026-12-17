@@ -1072,6 +1072,12 @@ export interface PetPackRigSummary {
   hasPose?: boolean
   hasDisplayInfo?: boolean
   cubismVersion?: number
+  qaSummary?: {
+    ok: boolean
+    passedCount: number
+    totalCount: number
+    gates: Array<{ id: string; ok: boolean; detail?: string }>
+  } | null
 }
 
 export interface PetPackSummary {
@@ -2524,6 +2530,25 @@ export interface PetActionPlaybackOptions {
     airborne?: boolean
     velocityX?: number
     velocityY?: number
+    posture?: 'standing' | 'sitting' | 'sleeping' | 'peeking'
+    edgeSide?: 'left' | 'right' | 'bottom' | ''
+    moodEnergy?: number
+  }
+  overlayAction?: {
+    actionId: string
+    weight?: number
+    blendMode?: 'override' | 'additive'
+    durationMs?: number
+    boneMask?: string[]
+    paramMask?: string[]
+  } | null
+  clearOverlayAction?: boolean | string
+  physicsTuning?: {
+    stiffnessScale?: number
+    dampingScale?: number
+    gravityScale?: number
+    windStrength?: number
+    reset?: boolean
   }
   parameterOverrides?: Record<string, number>
   resetOverrides?: boolean

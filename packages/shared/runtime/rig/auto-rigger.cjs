@@ -40,6 +40,7 @@ const classifyLayerRole = (rawName = '') => {
   if (/side.?hair|hair.?side|sidelock|side.?lock|鬓角|鬢角|鬓发|側髪|侧发|横髪|もみあげ/.test(n)) {
     if (side) return `hair_side_${side}`
   }
+  if (/ponytail|twintail|双马尾|双馬尾|马尾|馬尾|ツインテ/.test(n)) return 'ponytail'
   if (/back.?hair|hair.?back|后发|后脑|後髪|後ろ髪|後腦/.test(n)) return 'back_hair'
   if (/front.?hair|bang|ahoge|前发|刘海|瀏海|呆毛|前髪|前髮|アホ毛/.test(n)) return 'front_hair'
   if (/blush|cheek|shy|腮红|腮紅|脸红|臉紅|红晕|紅暈|チーク|頬/.test(n)) return 'blush'
@@ -50,6 +51,9 @@ const classifyLayerRole = (rawName = '') => {
   if (/tail|尾巴|尻尾|しっぽ/.test(n)) return 'tail'
   if (/(?:^|[^a-zA-Z])wings?(?:$|[^a-z]|[LR](?:$|[^a-zA-Z]))|feather|翅膀|羽翼|羽毛|翼|はね/.test(raw) || /feather|翅膀|羽翼|羽毛|翼|はね/.test(n)) return 'wing'
   if (/ribbon|bowtie|蝴蝶结|蝴蝶結|丝带|絲帶|缎带|緞帶|リボン/.test(n) || /(?:^|[^a-z])bow(?:$|[^a-z])/.test(n)) return 'ribbon'
+  if (/skirt|裙|スカート/.test(n)) return 'skirt'
+  if (/cape|cloak|披风|斗篷|マント/.test(n)) return 'cape'
+  if (/scarf|围巾|マフラー/.test(n)) return 'scarf'
   if (/(?:^|[^a-z])(?:hats?|cap|beret|crown|headwear)(?:$|[^a-z])|帽子|头饰|頭飾|髪飾|発飾|ぼうし|ハット/.test(n)) return 'hat'
   if (/ear.*(l|left)/.test(n) || /(l|left).*ear/.test(n)) return 'ear_l'
   if (/ear.*(r|right)/.test(n) || /(r|right).*ear/.test(n)) return 'ear_r'
@@ -96,14 +100,18 @@ const normalizePartBlendMode = (blendMode) => {
 
 const DEPTH_PARALLAX_BY_ROLE = {
   back_hair: -0.45,
+  ponytail: -0.42,
+  cape: -0.38,
   tail: -0.35,
   wing: -0.3,
   body: 0.15,
+  skirt: 0.18,
   leg_l: 0.1,
   leg_r: 0.1,
   arm_l: 0.25,
   arm_r: 0.25,
   neck: 0.2,
+  scarf: 0.95,
   ribbon: 1.12,
   head: 0.55,
   face: 0.7,
@@ -134,6 +142,7 @@ const DEPTH_PARALLAX_BY_ROLE = {
 
 const HEAD_ATTACHED_ROLES = new Set([
   'back_hair',
+  'ponytail',
   'front_hair',
   'hair_side_l',
   'hair_side_r',
@@ -173,10 +182,14 @@ const JOINT_DENSE_ROLES = new Set(['face', 'body', 'arm_l', 'arm_r', 'leg_l', 'l
 const PENDULUM_DENSE_ROLES = new Set([
   'front_hair',
   'back_hair',
+  'ponytail',
   'hair_side_l',
   'hair_side_r',
   'tail',
   'ribbon',
+  'skirt',
+  'cape',
+  'scarf',
   'ear_l',
   'ear_r',
   'wing'
@@ -211,6 +224,8 @@ const mapDensityCoord = (t, densityProfile, axis) => {
   return t
 }
 
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
+
 const createSubdividedGridMesh = ({
   x,
   y,
@@ -219,19 +234,58 @@ const createSubdividedGridMesh = ({
   cols = 4,
   rows = 4,
   boneWeightsFn = null,
-  densityProfile = 'uniform'
+  densityProfile = 'uniform',
+  alphaBbox = null,
+  alphaGrid = null
 }) => {
+  const fullW = Math.max(1e-6, Number(width) || 1)
+  const fullH = Math.max(1e-6, Number(height) || 1)
+  let gx = x
+  let gy = y
+  let gw = width
+  let gh = height
+  let fittedToAlphaBbox = false
+
+  if (
+    alphaBbox &&
+    typeof alphaBbox === 'object' &&
+    Number.isFinite(Number(alphaBbox.x)) &&
+    Number.isFinite(Number(alphaBbox.y)) &&
+    Number(alphaBbox.width) > 0 &&
+    Number(alphaBbox.height) > 0
+  ) {
+    const abx0 = Math.max(0, Math.min(fullW, Number(alphaBbox.x)))
+    const aby0 = Math.max(0, Math.min(fullH, Number(alphaBbox.y)))
+    const abx1 = Math.max(abx0, Math.min(fullW, Number(alphaBbox.x) + Number(alphaBbox.width)))
+    const aby1 = Math.max(aby0, Math.min(fullH, Number(alphaBbox.y) + Number(alphaBbox.height)))
+    const isTighter = abx1 > abx0 && aby1 > aby0 && (abx0 > 0 || aby0 > 0 || abx1 < fullW || aby1 < fullH)
+    if (isTighter) {
+      const pad = 2
+      const bx0 = Math.max(0, Math.min(fullW, abx0 - pad))
+      const by0 = Math.max(0, Math.min(fullH, aby0 - pad))
+      const bx1 = Math.max(bx0 + 1e-3, Math.min(fullW, abx1 + pad))
+      const by1 = Math.max(by0 + 1e-3, Math.min(fullH, aby1 + pad))
+      gx = x + bx0
+      gy = y + by0
+      gw = bx1 - bx0
+      gh = by1 - by0
+      fittedToAlphaBbox = true
+    }
+  }
+
   const vertices = []
   const uvs = []
   const triangles = []
   const boneWeights = boneWeightsFn ? [] : null
 
   for (let r = 0; r <= rows; r += 1) {
-    const v = mapDensityCoord(r / rows, densityProfile, 'v')
+    const ty = mapDensityCoord(r / rows, densityProfile, 'v')
     for (let c = 0; c <= cols; c += 1) {
-      const u = mapDensityCoord(c / cols, densityProfile, 'u')
-      const vx = x + u * width
-      const vy = y + v * height
+      const tx = mapDensityCoord(c / cols, densityProfile, 'u')
+      const vx = gx + tx * gw
+      const vy = gy + ty * gh
+      const u = fittedToAlphaBbox ? clamp01((vx - x) / fullW) : tx
+      const v = fittedToAlphaBbox ? clamp01((vy - y) / fullH) : ty
       vertices.push(vx, vy)
       uvs.push(u, v)
       if (boneWeights) boneWeights.push(boneWeightsFn(vx, vy, u, v))
@@ -246,6 +300,70 @@ const createSubdividedGridMesh = ({
       const i2 = i0 + stride + 1
       const i3 = i0 + stride
       triangles.push(i0, i1, i2, i0, i2, i3)
+    }
+  }
+
+  if (
+    alphaGrid &&
+    typeof alphaGrid === 'object' &&
+    Number.isInteger(alphaGrid.cols) &&
+    alphaGrid.cols >= 2 &&
+    Number.isInteger(alphaGrid.rows) &&
+    alphaGrid.rows >= 2 &&
+    Array.isArray(alphaGrid.cells) &&
+    alphaGrid.cells.length === alphaGrid.cols * alphaGrid.rows
+  ) {
+    const gCols = alphaGrid.cols
+    const gRows = alphaGrid.rows
+    const gCells = alphaGrid.cells
+    const isCellOccupied = (u, v) => {
+      const col = Math.min(gCols - 1, Math.max(0, Math.floor(clamp01(u) * gCols)))
+      const row = Math.min(gRows - 1, Math.max(0, Math.floor(clamp01(v) * gRows)))
+      return Number(gCells[row * gCols + col]) > 0
+    }
+    const keptTriangles = []
+    for (let t = 0; t < triangles.length; t += 3) {
+      const i0 = triangles[t]
+      const i1 = triangles[t + 1]
+      const i2 = triangles[t + 2]
+      const u0 = uvs[i0 * 2]
+      const v0 = uvs[i0 * 2 + 1]
+      const u1 = uvs[i1 * 2]
+      const v1 = uvs[i1 * 2 + 1]
+      const u2 = uvs[i2 * 2]
+      const v2 = uvs[i2 * 2 + 1]
+      const uc = (u0 + u1 + u2) / 3
+      const vc = (v0 + v1 + v2) / 3
+      if (isCellOccupied(u0, v0) || isCellOccupied(u1, v1) || isCellOccupied(u2, v2) || isCellOccupied(uc, vc)) {
+        keptTriangles.push(i0, i1, i2)
+      }
+    }
+    if (keptTriangles.length >= 6 && keptTriangles.length < triangles.length) {
+      const remap = new Int32Array(vertices.length / 2).fill(-1)
+      const compactedVertices = []
+      const compactedUvs = []
+      const compactedWeights = boneWeights ? [] : null
+      const remappedTriangles = new Array(keptTriangles.length)
+      let nextIdx = 0
+      for (let k = 0; k < keptTriangles.length; k += 1) {
+        const oldIdx = keptTriangles[k]
+        let newIdx = remap[oldIdx]
+        if (newIdx === -1) {
+          newIdx = nextIdx
+          nextIdx += 1
+          remap[oldIdx] = newIdx
+          compactedVertices.push(vertices[oldIdx * 2], vertices[oldIdx * 2 + 1])
+          compactedUvs.push(uvs[oldIdx * 2], uvs[oldIdx * 2 + 1])
+          if (compactedWeights) compactedWeights.push(boneWeights[oldIdx])
+        }
+        remappedTriangles[k] = newIdx
+      }
+      return {
+        vertices: compactedVertices,
+        uvs: compactedUvs,
+        triangles: remappedTriangles,
+        ...(compactedWeights ? { boneWeights: compactedWeights } : {})
+      }
     }
   }
 
@@ -548,9 +666,13 @@ const resolveDefaultLandmarks = (canvasWidth, canvasHeight, landmarks = {}) => {
 const ROLE_PIVOT_PRESETS = {
   front_hair: { pivotX: 0.5, pivotY: 0.14 },
   back_hair: { pivotX: 0.5, pivotY: 0.15 },
+  ponytail: { pivotX: 0.5, pivotY: 0.15 },
   hair_side_l: { pivotX: 0.5, pivotY: 0.12 },
   hair_side_r: { pivotX: 0.5, pivotY: 0.12 },
   ribbon: { pivotX: 0.5, pivotY: 0.2 },
+  skirt: { pivotX: 0.5, pivotY: 0.12 },
+  cape: { pivotX: 0.5, pivotY: 0.14 },
+  scarf: { pivotX: 0.5, pivotY: 0.18 },
   arm_l: { pivotX: 0.5, pivotY: 0.14 },
   arm_r: { pivotX: 0.5, pivotY: 0.14 },
   leg_l: { pivotX: 0.5, pivotY: 0.14 },
@@ -587,9 +709,13 @@ const WARP_GRID_ROLES = new Set([
   'face',
   'front_hair',
   'back_hair',
+  'ponytail',
   'hair_side_l',
   'hair_side_r',
   'body',
+  'skirt',
+  'cape',
+  'scarf',
   'ear_l',
   'ear_r',
   'tail',
@@ -756,6 +882,54 @@ const resolveWarpGridDeltaFns = (role, paramId, sign) => {
       dyFn: (u, v) => sign * (u - 0.5) * v * 3.2
     }
   }
+  if (role === 'ponytail') {
+    if (paramId === 'ParamAngleX') {
+      return {
+        dxFn: (_u, v) => sign * (-1.5 - v * 5),
+        dyFn: (u, v) => sign * (u - 0.5) * v * 2
+      }
+    }
+    if (paramId === 'ParamHairBack') {
+      return {
+        dxFn: (_u, v) => sign * v * v * 14,
+        dyFn: (_u, v) => -Math.abs(sign) * v * 2.5
+      }
+    }
+  }
+  if (role === 'skirt' && paramId === 'ParamBodyAngleX') {
+    return {
+      dxFn: (_u, v) => sign * (1.5 + v * v * 7),
+      dyFn: (u, v) => sign * (u - 0.5) * v * 2.5
+    }
+  }
+  if (role === 'cape') {
+    if (paramId === 'ParamHairBack') {
+      return {
+        dxFn: (_u, v) => sign * v * v * 12,
+        dyFn: (_u, v) => -Math.abs(sign) * v * 2
+      }
+    }
+    if (paramId === 'ParamBodyAngleX') {
+      return {
+        dxFn: (_u, v) => sign * (2 + v * v * 8),
+        dyFn: (u, v) => sign * (u - 0.5) * v * 3
+      }
+    }
+  }
+  if (role === 'scarf') {
+    if (paramId === 'ParamHairFront') {
+      return {
+        dxFn: (_u, v) => sign * v * v * 9,
+        dyFn: (u, v) => sign * (u - 0.5) * v * 2.5
+      }
+    }
+    if (paramId === 'ParamBodyAngleX') {
+      return {
+        dxFn: (_u, v) => sign * (1.5 + v * 5),
+        dyFn: (u, v) => sign * (u - 0.5) * v * 2
+      }
+    }
+  }
   return null
 }
 
@@ -767,6 +941,20 @@ const buildWarpGridForRoleParam = (role, paramId, sign, bounds) => {
     return createWarpGrid({ cols: 3, rows: 3, bounds })
   }
   return createWarpGrid({ cols: 3, rows: 3, bounds, ...deltaFns })
+}
+
+const buildTriPointWarpDeformer = (role, paramId, bounds, { minVal, maxVal, offsetX = 0, rotation = 0 }) => {
+  const warpNeg = buildWarpGridForRoleParam(role, paramId, -1, bounds)
+  const warpZero = buildWarpGridForRoleParam(role, paramId, 0, bounds)
+  const warpPos = buildWarpGridForRoleParam(role, paramId, 1, bounds)
+  return {
+    parameterId: paramId,
+    points: [
+      { value: minVal, ...(offsetX ? { offsetX: -offsetX } : {}), ...(rotation ? { rotation: -rotation } : {}), ...(warpNeg ? { warpGrid: warpNeg } : {}) },
+      { value: 0, ...(offsetX ? { offsetX: 0 } : {}), ...(rotation ? { rotation: 0 } : {}), ...(warpZero ? { warpGrid: warpZero } : {}) },
+      { value: maxVal, ...(offsetX ? { offsetX } : {}), ...(rotation ? { rotation } : {}), ...(warpPos ? { warpGrid: warpPos } : {}) }
+    ]
+  }
 }
 
 const buildDeformersForRole = (role, bounds = null) => {
@@ -812,18 +1000,8 @@ const buildDeformersForRole = (role, bounds = null) => {
       ]
     })
   }
-  if (role === 'back_hair') {
-    const hairBackNeg = buildWarpGridForRoleParam(role, 'ParamHairBack', -1, bounds)
-    const hairBackZero = buildWarpGridForRoleParam(role, 'ParamHairBack', 0, bounds)
-    const hairBackPos = buildWarpGridForRoleParam(role, 'ParamHairBack', 1, bounds)
-    deformers.push({
-      parameterId: 'ParamHairBack',
-      points: [
-        { value: -1, offsetX: -6, rotation: -4, ...(hairBackNeg ? { warpGrid: hairBackNeg } : {}) },
-        { value: 0, offsetX: 0, rotation: 0, ...(hairBackZero ? { warpGrid: hairBackZero } : {}) },
-        { value: 1, offsetX: 6, rotation: 4, ...(hairBackPos ? { warpGrid: hairBackPos } : {}) }
-      ]
-    })
+  if (role === 'back_hair' || role === 'ponytail') {
+    deformers.push(buildTriPointWarpDeformer(role, 'ParamHairBack', bounds, { minVal: -1, maxVal: 1, offsetX: 6, rotation: 4 }))
   }
 
   if (HEAD_ATTACHED_ROLES.has(role)) {
@@ -1109,6 +1287,39 @@ const buildDeformersForRole = (role, bounds = null) => {
       }
     )
   }
+  if (role === 'skirt') {
+    deformers.push(
+      buildTriPointWarpDeformer(role, 'ParamBodyAngleX', bounds, { minVal: -10, maxVal: 10, offsetX: 4, rotation: 5 }),
+      {
+        parameterId: 'ParamBodyAngleZ',
+        points: [
+          { value: -10, rotation: -6 },
+          { value: 0, rotation: 0 },
+          { value: 10, rotation: 6 }
+        ]
+      }
+    )
+  }
+  if (role === 'cape') {
+    deformers.push(
+      buildTriPointWarpDeformer(role, 'ParamHairBack', bounds, { minVal: -1, maxVal: 1, offsetX: 6, rotation: 5 }),
+      buildTriPointWarpDeformer(role, 'ParamBodyAngleX', bounds, { minVal: -10, maxVal: 10, offsetX: 5, rotation: 6 }),
+      {
+        parameterId: 'ParamBodyAngleZ',
+        points: [
+          { value: -10, rotation: -6 },
+          { value: 0, rotation: 0 },
+          { value: 10, rotation: 6 }
+        ]
+      }
+    )
+  }
+  if (role === 'scarf') {
+    deformers.push(
+      buildTriPointWarpDeformer(role, 'ParamHairFront', bounds, { minVal: -1, maxVal: 1, offsetX: 4, rotation: 4 }),
+      buildTriPointWarpDeformer(role, 'ParamBodyAngleX', bounds, { minVal: -10, maxVal: 10, offsetX: 3.5, rotation: 4 })
+    )
+  }
   return deformers
 }
 
@@ -1178,11 +1389,15 @@ const resolveLayerClippingMask = ({ layer, id, role, eyeMasks, lookup, validPart
 const PHYSICS_CHAIN_CONFIG_BY_ROLE = {
   front_hair: { id: 'hair_front', segments: 3, stiffness: 28, damping: 0.32, maxAngleDeg: 22, gravity: 1, windScale: 0.65, inputParams: [{ id: 'ParamAngleX', weight: 0.4 }, { id: 'ParamAngleZ', weight: 0.7 }, { id: 'ParamHairFront', weight: 0.8 }] },
   back_hair: { id: 'hair_back', segments: 4, stiffness: 18, damping: 0.3, maxAngleDeg: 24, gravity: 1.1, windScale: 0.85, inputParams: [{ id: 'ParamAngleX', weight: 0.55 }, { id: 'ParamAngleZ', weight: 0.7 }, { id: 'ParamHairBack', weight: 0.8 }] },
+  ponytail: { id: 'ponytail', segments: 3, stiffness: 19, damping: 0.3, maxAngleDeg: 25, gravity: 1.05, windScale: 0.85, inputParams: [{ id: 'ParamAngleX', weight: 0.5 }, { id: 'ParamAngleZ', weight: 0.7 }, { id: 'ParamHairBack', weight: 0.8 }] },
   hair_side_l: { id: 'hair_side_l', segments: 3, stiffness: 24, damping: 0.32, maxAngleDeg: 20, gravity: 1, windScale: 0.75, inputParams: [{ id: 'ParamAngleX', weight: 0.45 }, { id: 'ParamAngleZ', weight: 0.65 }, { id: 'ParamHairFront', weight: 0.7 }] },
   hair_side_r: { id: 'hair_side_r', segments: 3, stiffness: 24, damping: 0.32, maxAngleDeg: 20, gravity: 1, windScale: 0.75, inputParams: [{ id: 'ParamAngleX', weight: 0.45 }, { id: 'ParamAngleZ', weight: 0.65 }, { id: 'ParamHairFront', weight: 0.7 }] },
   ear_l: { id: 'ear_l', segments: 2, stiffness: 26, damping: 0.35, maxAngleDeg: 18, gravity: 0.8, windScale: 0.35, inputParams: [{ id: 'ParamAngleX', weight: 0.35 }, { id: 'ParamAngleZ', weight: 0.65 }] },
   ear_r: { id: 'ear_r', segments: 2, stiffness: 26, damping: 0.35, maxAngleDeg: 18, gravity: 0.8, windScale: 0.35, inputParams: [{ id: 'ParamAngleX', weight: 0.35 }, { id: 'ParamAngleZ', weight: 0.65 }] },
   ribbon: { id: 'ribbon', segments: 2, stiffness: 22, damping: 0.3, maxAngleDeg: 22, gravity: 0.9, windScale: 0.65, inputParams: [{ id: 'ParamAngleX', weight: 0.35 }, { id: 'ParamBodyAngleX', weight: 0.5 }, { id: 'ParamBodyAngleZ', weight: 0.5 }] },
+  skirt: { id: 'skirt', segments: 3, stiffness: 20, damping: 0.34, maxAngleDeg: 22, gravity: 1.05, windScale: 0.75, inputParams: [{ id: 'ParamBodyAngleX', weight: 0.55 }, { id: 'ParamBodyAngleZ', weight: 0.6 }] },
+  cape: { id: 'cape', segments: 3, stiffness: 17, damping: 0.32, maxAngleDeg: 26, gravity: 1.1, windScale: 0.9, inputParams: [{ id: 'ParamBodyAngleX', weight: 0.6 }, { id: 'ParamBodyAngleZ', weight: 0.55 }, { id: 'ParamHairBack', weight: 0.6 }] },
+  scarf: { id: 'scarf', segments: 3, stiffness: 22, damping: 0.32, maxAngleDeg: 24, gravity: 0.95, windScale: 0.8, inputParams: [{ id: 'ParamAngleX', weight: 0.4 }, { id: 'ParamBodyAngleX', weight: 0.5 }, { id: 'ParamHairFront', weight: 0.6 }] },
   wing: { id: 'wing', segments: 3, stiffness: 20, damping: 0.34, maxAngleDeg: 24, gravity: 0.7, windScale: 0.55, inputParams: [{ id: 'ParamBodyAngleX', weight: 0.55 }, { id: 'ParamBodyAngleZ', weight: 0.5 }, { id: 'ParamBreath', weight: 0.3 }] },
   tail: { id: 'tail', segments: 3, stiffness: 20, damping: 0.3, maxAngleDeg: 28, gravity: 1, windScale: 0.7, inputParams: [{ id: 'ParamAngleX', weight: 0.4 }, { id: 'ParamBodyAngleX', weight: 0.6 }] }
 }
@@ -1217,7 +1432,22 @@ const CURVE_APEX = [0.35, 0.05, 0.65, 0.95]
 const CURVE_SETTLE = [0.22, 1, 0.36, 1]
 const CURVE_CRISP = [0.25, 0.9, 0.35, 1]
 
-const buildCompanionMotionClips = (bonesByClip = {}) => ({
+const filterMaskBySet = (ids, allowedSet = null) => {
+  const out = []
+  const seen = new Set()
+  for (const id of ids) {
+    if (typeof id !== 'string' || !id || seen.has(id)) continue
+    if (allowedSet && !allowedSet.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
+const buildCompanionMotionClips = (bonesByClip = {}, existingBoneIds = null) => {
+  const curiousMask = filterMaskBySet(['neck', 'head'], existingBoneIds)
+  const nodMask = filterMaskBySet(['neck', 'head'], existingBoneIds)
+  return {
   dizzy: {
     durationMs: 1400,
     loop: true,
@@ -1291,6 +1521,8 @@ const buildCompanionMotionClips = (bonesByClip = {}) => ({
     fadeInMs: 140,
     fadeOutMs: 180,
     interpolation: 'ease-in-out',
+    layer: 'overlay',
+    ...(curiousMask.length > 0 ? { boneMask: curiousMask } : {}),
     ...(bonesByClip.curious ? { bones: bonesByClip.curious } : {}),
     parameters: {
       ParamAngleZ: [
@@ -1377,6 +1609,8 @@ const buildCompanionMotionClips = (bonesByClip = {}) => ({
     fadeInMs: 120,
     fadeOutMs: 150,
     interpolation: 'ease-in-out',
+    layer: 'additive',
+    ...(nodMask.length > 0 ? { boneMask: nodMask } : {}),
     ...(bonesByClip.nod ? { bones: bonesByClip.nod } : {}),
     parameters: {
       ParamAngleY: [
@@ -1400,7 +1634,8 @@ const buildCompanionMotionClips = (bonesByClip = {}) => ({
       ]
     }
   }
-})
+  }
+}
 
 const buildAutoHitAreas = ({ parts, roleById, lm, width, height, headRect, bodyRect }) => {
   const headPartIds = []
@@ -1448,6 +1683,7 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     { id: 'torso', parentId: 'root', x: 0, y: -(height * 0.9 - lm.torsoCenter.y), rotation: 0, scaleX: 1, scaleY: 1, length: Math.max(20, lm.torsoCenter.y - lm.neck.y) },
     { id: 'head', parentId: 'torso', x: lm.headCenter.x - lm.torsoCenter.x, y: lm.headCenter.y - lm.torsoCenter.y, rotation: 0, scaleX: 1, scaleY: 1, length: 60 }
   ]
+  const boneIds = new Set(bones.map((b) => b.id))
 
   const eyeMasks = resolveRoleMaskTargets(layers)
   const { lookup: partLookup, validPartIds } = buildPartIdLookup(layers)
@@ -1493,6 +1729,8 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
         cols,
         rows,
         densityProfile: resolveDensityProfileForRole(role),
+        alphaBbox: layer.alphaBbox || null,
+        alphaGrid: layer.alphaGrid || null,
         boneWeightsFn: () => [{ boneId: parentBoneId, weight: 1 }]
       }),
       deformers: buildDeformersForRole(role, { x: lx, y: ly, width: lw, height: lh })
@@ -1518,7 +1756,8 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     question: withBlushOpacity({ parameters: { ParamAngleZ: 10, ParamBrowLY: 0.5, ParamBrowRY: -0.15, ParamMouthForm: -0.15 } }, 0.15),
     concerned: withBlushOpacity({ parameters: { ParamAngleY: -8, ParamBrowLY: -0.5, ParamBrowRY: -0.5, ParamMouthForm: -0.7 } }, 0.1),
     dizzy: withBlushOpacity({ parameters: { ParamAngleZ: -10, ParamAngleY: -4, ParamEyeLOpen: 0.72, ParamEyeROpen: 0.55, ParamEyeBallX: 0.65, ParamEyeBallY: 0.55, ParamBrowLY: 0.35, ParamBrowRY: -0.35, ParamMouthOpenY: 0.35, ParamMouthForm: -0.45, ParamCheek: 0.45 } }, 0.45),
-    curious: withBlushOpacity({ parameters: { ParamAngleX: 8, ParamAngleY: 5, ParamAngleZ: 12, ParamBrowLY: 0.6, ParamBrowRY: -0.1, ParamEyeLOpen: 1, ParamEyeROpen: 0.92, ParamEyeBallX: 0.35, ParamEyeBallY: 0.25, ParamMouthForm: 0.2, ParamMouthOpenY: 0.12 } }, 0.2)
+    curious: withBlushOpacity({ parameters: { ParamAngleX: 8, ParamAngleY: 5, ParamAngleZ: 12, ParamBrowLY: 0.6, ParamBrowRY: -0.1, ParamEyeLOpen: 1, ParamEyeROpen: 0.92, ParamEyeBallX: 0.35, ParamEyeBallY: 0.25, ParamMouthForm: 0.2, ParamMouthOpenY: 0.12 } }, 0.2),
+    peek: withBlushOpacity({ parameters: { ParamAngleX: 10, ParamAngleZ: 9, ParamEyeBallX: 0.45, ParamBrowLY: 0.35, ParamMouthForm: 0.35 } }, 0.2)
   }
 
   const animations = {
@@ -1538,6 +1777,8 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       fadeInMs: 120,
       fadeOutMs: 160,
       interpolation: 'ease-in-out',
+      layer: 'overlay',
+      paramMask: ['ParamMouthOpenY', 'ParamMouthForm'],
       parameters: {
         ParamMouthOpenY: [{ timeMs: 0, value: 0.15 }, { timeMs: 300, value: 0.85 }, { timeMs: 600, value: 0.35 }, { timeMs: 900, value: 0.95 }, { timeMs: 1200, value: 0.15 }],
         ParamMouthForm: [{ timeMs: 0, value: 0.1 }, { timeMs: 400, value: 0.5 }, { timeMs: 800, value: -0.4 }, { timeMs: 1200, value: 0.1 }],
@@ -1581,6 +1822,8 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       fadeInMs: 140,
       fadeOutMs: 180,
       interpolation: 'ease-in-out',
+      layer: 'overlay',
+      boneMask: filterMaskBySet(['arm_r', 'forearm_r', 'head'], boneIds),
       parameters: {
         ParamAngleZ: [
           { timeMs: 0, value: 0, curveHandles: CURVE_TAKEOFF },
@@ -1591,6 +1834,105 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
         ParamMouthForm: [
           { timeMs: 0, value: 0.8, curveHandles: CURVE_SETTLE },
           { timeMs: 1200, value: 0.8 }
+        ]
+      }
+    },
+    sit: {
+      durationMs: 2400,
+      loop: true,
+      fadeInMs: 220,
+      fadeOutMs: 240,
+      interpolation: 'ease-in-out',
+      bones: {
+        torso: {
+          translate: [
+            { timeMs: 0, x: 0, y: 12, curveHandles: CURVE_SETTLE },
+            { timeMs: 1200, x: 0, y: 14, curveHandles: CURVE_APEX },
+            { timeMs: 2400, x: 0, y: 12 }
+          ],
+          scale: [
+            { timeMs: 0, x: 1.03, y: 0.96, curveHandles: CURVE_SETTLE },
+            { timeMs: 1200, x: 1.04, y: 0.95, curveHandles: CURVE_APEX },
+            { timeMs: 2400, x: 1.03, y: 0.96 }
+          ]
+        },
+        head: {
+          rotate: [
+            { timeMs: 0, angle: -2, curveHandles: CURVE_APEX },
+            { timeMs: 1200, angle: 3, curveHandles: CURVE_APEX },
+            { timeMs: 2400, angle: -2 }
+          ]
+        }
+      },
+      parameters: {
+        ParamBreath: [
+          { timeMs: 0, value: 0.15, curveHandles: CURVE_APEX },
+          { timeMs: 1200, value: 0.85, curveHandles: CURVE_APEX },
+          { timeMs: 2400, value: 0.15 }
+        ],
+        ParamBodyAngleX: [
+          { timeMs: 0, value: -1.5, curveHandles: CURVE_APEX },
+          { timeMs: 1200, value: 1.5, curveHandles: CURVE_APEX },
+          { timeMs: 2400, value: -1.5 }
+        ],
+        ParamAngleY: [
+          { timeMs: 0, value: -2, curveHandles: CURVE_APEX },
+          { timeMs: 1200, value: 2, curveHandles: CURVE_APEX },
+          { timeMs: 2400, value: -2 }
+        ]
+      }
+    },
+    peek: {
+      durationMs: 1800,
+      loop: true,
+      fadeInMs: 160,
+      fadeOutMs: 200,
+      interpolation: 'ease-in-out',
+      bones: {
+        torso: {
+          translate: [
+            { timeMs: 0, x: 6, y: 2, curveHandles: CURVE_CRISP },
+            { timeMs: 900, x: 10, y: 0, curveHandles: CURVE_APEX },
+            { timeMs: 1800, x: 6, y: 2 }
+          ],
+          rotate: [
+            { timeMs: 0, angle: 5, curveHandles: CURVE_CRISP },
+            { timeMs: 900, angle: 8, curveHandles: CURVE_APEX },
+            { timeMs: 1800, angle: 5 }
+          ]
+        },
+        head: {
+          rotate: [
+            { timeMs: 0, angle: 8, curveHandles: CURVE_CRISP },
+            { timeMs: 900, angle: 12, curveHandles: CURVE_APEX },
+            { timeMs: 1800, angle: 8 }
+          ]
+        }
+      },
+      parameters: {
+        ParamAngleX: [
+          { timeMs: 0, value: 8, curveHandles: CURVE_CRISP },
+          { timeMs: 900, value: 14, curveHandles: CURVE_APEX },
+          { timeMs: 1800, value: 8 }
+        ],
+        ParamAngleZ: [
+          { timeMs: 0, value: 7, curveHandles: CURVE_CRISP },
+          { timeMs: 900, value: 11, curveHandles: CURVE_APEX },
+          { timeMs: 1800, value: 7 }
+        ],
+        ParamBodyAngleZ: [
+          { timeMs: 0, value: 4, curveHandles: CURVE_CRISP },
+          { timeMs: 900, value: 6, curveHandles: CURVE_APEX },
+          { timeMs: 1800, value: 4 }
+        ],
+        ParamEyeBallX: [
+          { timeMs: 0, value: 0.35, curveHandles: CURVE_CRISP },
+          { timeMs: 900, value: 0.55, curveHandles: CURVE_APEX },
+          { timeMs: 1800, value: 0.35 }
+        ],
+        ParamMouthForm: [
+          { timeMs: 0, value: 0.25, curveHandles: CURVE_CRISP },
+          { timeMs: 1800, value: 0.25 }
         ]
       }
     },
@@ -1962,7 +2304,7 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       nod: {
         head: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 12, curveHandles: CURVE_SETTLE }, { timeMs: 360, angle: -2, curveHandles: CURVE_CRISP }, { timeMs: 560, angle: 11, curveHandles: CURVE_SETTLE }, { timeMs: 900, angle: 0 }] }
       }
-    })
+    }, boneIds)
   }
 
   return normalizeRigDocument({
@@ -2043,22 +2385,54 @@ const pointToSegmentDistance = (px, py, ax, ay, bx, by) => {
   return Math.hypot(px - (ax + t * abx), py - (ay + t * aby))
 }
 
-const computeCapsuleBoneWeights = (vx, vy, boneA, boneB, boneSegments) => {
-  const segA = boneSegments[boneA] || { ax: vx, ay: vy, bx: vx, by: vy }
-  const segB = boneSegments[boneB] || { ax: vx, ay: vy, bx: vx, by: vy }
-  const distA = pointToSegmentDistance(vx, vy, segA.ax, segA.ay, segA.bx, segA.by)
-  const distB = pointToSegmentDistance(vx, vy, segB.ax, segB.ay, segB.bx, segB.by)
-  const wA = 1 / Math.pow(distA + 10, 2)
-  const wB = 1 / Math.pow(distB + 10, 2)
-  const sum = wA + wB
-  if (!Number.isFinite(sum) || sum <= 1e-9) {
-    return [{ boneId: boneA, weight: 0.5 }, { boneId: boneB, weight: 0.5 }]
+/**
+ * Computes normalized multi-bone capsule skinning weights up to `maxInfluences` sorted descending.
+ * @param {number} vx
+ * @param {number} vy
+ * @param {string[]} boneList
+ * @param {Record<string, { ax: number, ay: number, bx: number, by: number }>} boneSegments
+ * @param {{ falloffPower?: number, softness?: number, maxInfluences?: number }} [options]
+ * @returns {Array<{ boneId: string, weight: number }>}
+ */
+const computeMultiCapsuleBoneWeights = (
+  vx,
+  vy,
+  boneList = [],
+  boneSegments = {},
+  { falloffPower = 2, softness = 14, maxInfluences = 3 } = {}
+) => {
+  const uniqueBones = []
+  const seen = new Set()
+  for (const bid of Array.isArray(boneList) ? boneList : []) {
+    if (typeof bid !== 'string' || !bid || seen.has(bid)) continue
+    seen.add(bid)
+    uniqueBones.push(bid)
   }
-  return [
-    { boneId: boneA, weight: wA / sum },
-    { boneId: boneB, weight: wB / sum }
-  ]
+  if (uniqueBones.length === 0) return []
+  const presentBones = uniqueBones.filter((bid) => Boolean(boneSegments && boneSegments[bid]))
+  const activeBones = presentBones.length > 0 ? presentBones : uniqueBones
+  const safePower = Number.isFinite(Number(falloffPower)) && Number(falloffPower) > 0 ? Number(falloffPower) : 2
+  const safeSoftness = Number.isFinite(Number(softness)) && Number(softness) >= 1e-3 ? Number(softness) : 14
+  const limit = Math.max(1, Math.floor(Number(maxInfluences) || 3))
+
+  const scored = activeBones.map((boneId) => {
+    const seg = boneSegments?.[boneId]
+    const dist = seg ? pointToSegmentDistance(vx, vy, seg.ax, seg.ay, seg.bx, seg.by) : 0
+    const weight = 1 / Math.pow(dist + safeSoftness, safePower)
+    return { boneId, weight: Number.isFinite(weight) ? weight : 0 }
+  })
+  scored.sort((a, b) => b.weight - a.weight)
+  const top = scored.slice(0, limit)
+  const sum = top.reduce((acc, entry) => acc + entry.weight, 0)
+  if (!Number.isFinite(sum) || sum <= 1e-9) {
+    const eq = 1 / top.length
+    return top.map((entry) => ({ boneId: entry.boneId, weight: eq }))
+  }
+  return top.map((entry) => ({ boneId: entry.boneId, weight: entry.weight / sum }))
 }
+
+const computeCapsuleBoneWeights = (vx, vy, boneA, boneB, boneSegments) =>
+  computeMultiCapsuleBoneWeights(vx, vy, [boneA, boneB], boneSegments, { falloffPower: 2, softness: 10, maxInfluences: 2 })
 
 const pickSpineBonesForRole = (role) => {
   if (role === 'arm_l') return ['arm_l', 'forearm_l']
@@ -2066,6 +2440,11 @@ const pickSpineBonesForRole = (role) => {
   if (role === 'leg_l') return ['thigh_l', 'shin_l']
   if (role === 'leg_r') return ['thigh_r', 'shin_r']
   if (role === 'tail') return ['tail_0', 'tail_1']
+  if (role === 'neck') return ['neck', 'torso', 'head']
+  if (role === 'skirt') return ['pelvis', 'thigh_l', 'thigh_r']
+  if (role === 'cape') return ['torso', 'pelvis']
+  if (role === 'scarf') return ['neck', 'torso']
+  if (role === 'body' || role === 'torso') return ['torso', 'pelvis', 'neck']
   if (HEAD_ATTACHED_ROLES.has(role)) {
     return ['head', 'neck']
   }
@@ -2165,6 +2544,7 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     { id: 'tail_1', parentId: 'tail_0', x: tail0Len, y: 0, rotation: -20, scaleX: 1, scaleY: 1, length: tail1Len }
   ]
 
+  const boneIds = new Set(bones.map((b) => b.id))
   const boneSegments = buildBoneSegments(bones)
 
   const eyeMasks = resolveRoleMaskTargets(layers)
@@ -2174,7 +2554,8 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     'eye_l', 'pupil_l', 'eye_highlight_l', 'eyelid_l', 'eyelash_l',
     'eye_r', 'pupil_r', 'eye_highlight_r', 'eyelid_r', 'eyelash_r',
     'mouth', 'mouth_inside', 'blush',
-    'face', 'front_hair', 'back_hair', 'hair_side_l', 'hair_side_r', 'body',
+    'face', 'front_hair', 'back_hair', 'ponytail', 'hair_side_l', 'hair_side_r', 'body',
+    'skirt', 'cape', 'scarf',
     'ear_l', 'ear_r', 'tail', 'wing', 'ribbon'
   ])
   const parts = layers.map((layer, index) => {
@@ -2185,10 +2566,11 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     const ly = Number(layer.y ?? 0)
     const lw = Math.max(4, Number(layer.width ?? width))
     const lh = Math.max(4, Number(layer.height ?? height))
-    const [bA, bB] = pickSpineBonesForRole(role)
+    const spineBones = pickSpineBonesForRole(role)
+    const bA = spineBones[0] || 'torso'
     const pivot = resolveRolePivot(role, { layer: { x: lx, y: ly, width: lw, height: lh }, landmarks: lm })
 
-    const cols = ['body', 'face', 'head', 'arm_l', 'arm_r', 'leg_l', 'leg_r', 'tail', 'front_hair', 'back_hair'].includes(role) ? 4 : 2
+    const cols = ['body', 'face', 'head', 'arm_l', 'arm_r', 'leg_l', 'leg_r', 'tail', 'front_hair', 'back_hair', 'ponytail', 'skirt', 'cape', 'scarf'].includes(role) ? 4 : 2
     const rows = cols
     const clippingMask = resolveLayerClippingMask({ layer, id, role, eyeMasks, lookup: partLookup, validPartIds })
     return {
@@ -2215,7 +2597,9 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
         cols,
         rows,
         densityProfile: resolveDensityProfileForRole(role),
-        boneWeightsFn: (vx, vy) => computeCapsuleBoneWeights(vx, vy, bA, bB, boneSegments)
+        alphaBbox: layer.alphaBbox || null,
+        alphaGrid: layer.alphaGrid || null,
+        boneWeightsFn: (vx, vy) => computeMultiCapsuleBoneWeights(vx, vy, spineBones, boneSegments)
       }),
       deformers: deformerRoles.has(role)
         ? buildDeformersForRole(role, { x: lx, y: ly, width: lw, height: lh })
@@ -2252,6 +2636,8 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       fadeInMs: 120,
       fadeOutMs: 160,
       interpolation: 'ease-in-out',
+      layer: 'overlay',
+      paramMask: ['ParamMouthOpenY', 'ParamMouthForm'],
       parameters: {
         ParamMouthOpenY: [{ timeMs: 0, value: 0.15 }, { timeMs: 300, value: 0.85 }, { timeMs: 600, value: 0.35 }, { timeMs: 900, value: 0.95 }, { timeMs: 1200, value: 0.15 }],
         ParamMouthForm: [{ timeMs: 0, value: 0.1 }, { timeMs: 400, value: 0.5 }, { timeMs: 800, value: -0.4 }, { timeMs: 1200, value: 0.1 }]
@@ -2664,6 +3050,8 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       fadeInMs: 140,
       fadeOutMs: 180,
       interpolation: 'ease-in-out',
+      layer: 'overlay',
+      boneMask: filterMaskBySet(['arm_r', 'forearm_r', 'head'], boneIds),
       bones: {
         arm_r: {
           rotate: [
@@ -2681,6 +3069,150 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
             { timeMs: 1100, angle: 0 }
           ]
         }
+      }
+    },
+    sit: {
+      durationMs: 2400,
+      loop: true,
+      fadeInMs: 220,
+      fadeOutMs: 240,
+      interpolation: 'ease-in-out',
+      bones: {
+        pelvis: {
+          translate: [
+            { timeMs: 0, x: 0, y: 12, curveHandles: CURVE_SETTLE },
+            { timeMs: 1200, x: 0, y: 14, curveHandles: CURVE_APEX },
+            { timeMs: 2400, x: 0, y: 12 }
+          ]
+        },
+        torso: {
+          rotate: [
+            { timeMs: 0, angle: 4, curveHandles: CURVE_APEX },
+            { timeMs: 1200, angle: 6, curveHandles: CURVE_APEX },
+            { timeMs: 2400, angle: 4 }
+          ]
+        },
+        head: {
+          rotate: [
+            { timeMs: 0, angle: -3, curveHandles: CURVE_APEX },
+            { timeMs: 1200, angle: 2, curveHandles: CURVE_APEX },
+            { timeMs: 2400, angle: -3 }
+          ]
+        },
+        thigh_l: { rotate: [{ timeMs: 0, angle: -24, curveHandles: CURVE_SETTLE }, { timeMs: 2400, angle: -24 }] },
+        shin_l: { rotate: [{ timeMs: 0, angle: -34, curveHandles: CURVE_SETTLE }, { timeMs: 2400, angle: -34 }] },
+        thigh_r: { rotate: [{ timeMs: 0, angle: 24, curveHandles: CURVE_SETTLE }, { timeMs: 2400, angle: 24 }] },
+        shin_r: { rotate: [{ timeMs: 0, angle: 34, curveHandles: CURVE_SETTLE }, { timeMs: 2400, angle: 34 }] },
+        arm_l: {
+          rotate: [
+            { timeMs: 0, angle: -10, curveHandles: CURVE_APEX },
+            { timeMs: 1200, angle: -6, curveHandles: CURVE_APEX },
+            { timeMs: 2400, angle: -10 }
+          ]
+        },
+        arm_r: {
+          rotate: [
+            { timeMs: 0, angle: 10, curveHandles: CURVE_APEX },
+            { timeMs: 1200, angle: 6, curveHandles: CURVE_APEX },
+            { timeMs: 2400, angle: 10 }
+          ]
+        },
+        tail_0: {
+          rotate: [
+            { timeMs: 0, angle: -8, curveHandles: CURVE_APEX },
+            { timeMs: 1200, angle: 8, curveHandles: CURVE_APEX },
+            { timeMs: 2400, angle: -8 }
+          ]
+        }
+      },
+      parameters: {
+        ParamBreath: [
+          { timeMs: 0, value: 0.15, curveHandles: CURVE_APEX },
+          { timeMs: 1200, value: 0.85, curveHandles: CURVE_APEX },
+          { timeMs: 2400, value: 0.15 }
+        ],
+        ParamAngleY: [
+          { timeMs: 0, value: -2, curveHandles: CURVE_APEX },
+          { timeMs: 1200, value: 2, curveHandles: CURVE_APEX },
+          { timeMs: 2400, value: -2 }
+        ]
+      }
+    },
+    peek: {
+      durationMs: 1800,
+      loop: true,
+      fadeInMs: 160,
+      fadeOutMs: 200,
+      interpolation: 'ease-in-out',
+      bones: {
+        pelvis: {
+          translate: [
+            { timeMs: 0, x: 6, y: 2, curveHandles: CURVE_CRISP },
+            { timeMs: 900, x: 10, y: 0, curveHandles: CURVE_APEX },
+            { timeMs: 1800, x: 6, y: 2 }
+          ],
+          rotate: [
+            { timeMs: 0, angle: 4, curveHandles: CURVE_CRISP },
+            { timeMs: 900, angle: 7, curveHandles: CURVE_APEX },
+            { timeMs: 1800, angle: 4 }
+          ]
+        },
+        torso: {
+          rotate: [
+            { timeMs: 0, angle: 6, curveHandles: CURVE_CRISP },
+            { timeMs: 900, angle: 9, curveHandles: CURVE_APEX },
+            { timeMs: 1800, angle: 6 }
+          ]
+        },
+        neck: {
+          rotate: [
+            { timeMs: 0, angle: 4, curveHandles: CURVE_CRISP },
+            { timeMs: 900, angle: 6, curveHandles: CURVE_APEX },
+            { timeMs: 1800, angle: 4 }
+          ]
+        },
+        head: {
+          rotate: [
+            { timeMs: 0, angle: 8, curveHandles: CURVE_CRISP },
+            { timeMs: 900, angle: 12, curveHandles: CURVE_APEX },
+            { timeMs: 1800, angle: 8 }
+          ]
+        },
+        arm_r: {
+          rotate: [
+            { timeMs: 0, angle: 28, curveHandles: CURVE_CRISP },
+            { timeMs: 900, angle: 36, curveHandles: CURVE_APEX },
+            { timeMs: 1800, angle: 28 }
+          ]
+        },
+        tail_0: {
+          rotate: [
+            { timeMs: 0, angle: -10, curveHandles: CURVE_APEX },
+            { timeMs: 900, angle: 10, curveHandles: CURVE_APEX },
+            { timeMs: 1800, angle: -10 }
+          ]
+        }
+      },
+      parameters: {
+        ParamAngleX: [
+          { timeMs: 0, value: 8, curveHandles: CURVE_CRISP },
+          { timeMs: 900, value: 14, curveHandles: CURVE_APEX },
+          { timeMs: 1800, value: 8 }
+        ],
+        ParamAngleZ: [
+          { timeMs: 0, value: 7, curveHandles: CURVE_CRISP },
+          { timeMs: 900, value: 11, curveHandles: CURVE_APEX },
+          { timeMs: 1800, value: 7 }
+        ],
+        ParamEyeBallX: [
+          { timeMs: 0, value: 0.35, curveHandles: CURVE_CRISP },
+          { timeMs: 900, value: 0.55, curveHandles: CURVE_APEX },
+          { timeMs: 1800, value: 0.35 }
+        ],
+        ParamMouthForm: [
+          { timeMs: 0, value: 0.25, curveHandles: CURVE_CRISP },
+          { timeMs: 1800, value: 0.25 }
+        ]
       }
     },
     happy: {
@@ -2801,7 +3333,7 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
         neck: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 5, curveHandles: CURVE_SETTLE }, { timeMs: 360, angle: -1, curveHandles: CURVE_CRISP }, { timeMs: 560, angle: 4, curveHandles: CURVE_SETTLE }, { timeMs: 900, angle: 0 }] },
         head: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 12, curveHandles: CURVE_SETTLE }, { timeMs: 360, angle: -2, curveHandles: CURVE_CRISP }, { timeMs: 560, angle: 11, curveHandles: CURVE_SETTLE }, { timeMs: 900, angle: 0 }] }
       }
-    })
+    }, boneIds)
   }
 
   return normalizeRigDocument({
@@ -2826,7 +3358,8 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       question: { parameters: { ParamAngleZ: 8, ParamBrowLY: 0.45 } },
       concerned: { parameters: { ParamMouthForm: -0.7, ParamBrowLY: -0.45, ParamBrowRY: -0.45 } },
       dizzy: { parameters: { ParamAngleZ: -10, ParamAngleY: -4, ParamEyeLOpen: 0.72, ParamEyeROpen: 0.55, ParamEyeBallX: 0.65, ParamEyeBallY: 0.55, ParamBrowLY: 0.35, ParamBrowRY: -0.35, ParamMouthOpenY: 0.35, ParamMouthForm: -0.45, ParamCheek: 0.45 } },
-      curious: { parameters: { ParamAngleX: 8, ParamAngleY: 5, ParamAngleZ: 12, ParamBrowLY: 0.6, ParamBrowRY: -0.1, ParamEyeLOpen: 1, ParamEyeROpen: 0.92, ParamEyeBallX: 0.35, ParamEyeBallY: 0.25, ParamMouthForm: 0.2, ParamMouthOpenY: 0.12 } }
+      curious: { parameters: { ParamAngleX: 8, ParamAngleY: 5, ParamAngleZ: 12, ParamBrowLY: 0.6, ParamBrowRY: -0.1, ParamEyeLOpen: 1, ParamEyeROpen: 0.92, ParamEyeBallX: 0.35, ParamEyeBallY: 0.25, ParamMouthForm: 0.2, ParamMouthOpenY: 0.12 } },
+      peek: { parameters: { ParamAngleX: 10, ParamAngleZ: 9, ParamEyeBallX: 0.45, ParamBrowLY: 0.35, ParamMouthForm: 0.35 } }
     },
     animations,
     hitAreas: buildAutoHitAreas({
@@ -2846,6 +3379,7 @@ module.exports = {
   buildLive2DOpenRig,
   buildSkeletonSpineRig,
   classifyLayerRole,
+  computeMultiCapsuleBoneWeights,
   createSubdividedGridMesh,
   inferLandmarksFromLayers,
   resolveRolePivot

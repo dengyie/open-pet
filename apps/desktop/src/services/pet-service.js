@@ -23,8 +23,14 @@ const PET_ACTION_RUNTIME_OPTION_KEYS = [
   'debugOverlay'
 ]
 const MAX_PARAMETER_OVERRIDE_ENTRIES = 32
+const MAX_OVERLAY_MASK_ENTRIES = 32
+const MOTION_POSTURES = new Set(['standing', 'sitting', 'sleeping', 'peeking'])
+const MOTION_EDGE_SIDES = new Set(['left', 'right', 'bottom', ''])
+const OVERLAY_BLEND_MODES = new Set(['override', 'additive'])
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const isPlainObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value))
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
 
 const toFiniteScalar = (value) => {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean' || typeof value === 'object') {
@@ -38,54 +44,141 @@ const clampNumber = (value, min, max) => Math.max(min, Math.min(max, value))
 
 const sanitizeBoundedVector = (raw, min, max) => {
   if (!isPlainObject(raw)) return null
-  const x = toFiniteScalar(raw.x)
-  const y = toFiniteScalar(raw.y)
+  const x = hasOwn(raw, 'x') ? toFiniteScalar(raw.x) : null
+  const y = hasOwn(raw, 'y') ? toFiniteScalar(raw.y) : null
   if (x === null || y === null) return null
   return { x: clampNumber(x, min, max), y: clampNumber(y, min, max) }
+}
+
+const sanitizeMaskList = (rawList) => {
+  if (!Array.isArray(rawList)) return []
+  const out = []
+  for (const rawEntry of rawList) {
+    if (out.length >= MAX_OVERLAY_MASK_ENTRIES) break
+    if (typeof rawEntry !== 'string') continue
+    const entry = normalizeText(rawEntry).slice(0, 128)
+    if (!entry || FORBIDDEN_OBJECT_KEYS.has(entry)) continue
+    out.push(entry)
+  }
+  return out
+}
+
+const sanitizeMotionState = (raw) => {
+  if (!isPlainObject(raw)) return null
+  const motionState = {}
+  const landingImpact = hasOwn(raw, 'landingImpact') ? toFiniteScalar(raw.landingImpact) : null
+  if (landingImpact !== null) motionState.landingImpact = clampNumber(landingImpact, 0, 1)
+  const petting = hasOwn(raw, 'petting') ? toFiniteScalar(raw.petting) : null
+  if (petting !== null) motionState.petting = clampNumber(petting, 0, 1)
+  const dizzy = hasOwn(raw, 'dizzy') ? toFiniteScalar(raw.dizzy) : null
+  if (dizzy !== null) motionState.dizzy = clampNumber(dizzy, 0, 1)
+  if (hasOwn(raw, 'moving') && typeof raw.moving === 'boolean') {
+    motionState.moving = raw.moving
+  }
+  if (hasOwn(raw, 'airborne') && typeof raw.airborne === 'boolean') {
+    motionState.airborne = raw.airborne
+  }
+  const velocityX = hasOwn(raw, 'velocityX') ? toFiniteScalar(raw.velocityX) : null
+  if (velocityX !== null) motionState.velocityX = clampNumber(velocityX, -3000, 3000)
+  const velocityY = hasOwn(raw, 'velocityY') ? toFiniteScalar(raw.velocityY) : null
+  if (velocityY !== null) motionState.velocityY = clampNumber(velocityY, -3000, 3000)
+  if (hasOwn(raw, 'posture') && typeof raw.posture === 'string' && MOTION_POSTURES.has(raw.posture)) {
+    motionState.posture = raw.posture
+  }
+  if (hasOwn(raw, 'edgeSide') && typeof raw.edgeSide === 'string' && MOTION_EDGE_SIDES.has(raw.edgeSide)) {
+    motionState.edgeSide = raw.edgeSide
+  }
+  const moodEnergy = hasOwn(raw, 'moodEnergy') ? toFiniteScalar(raw.moodEnergy) : null
+  if (moodEnergy !== null) motionState.moodEnergy = clampNumber(moodEnergy, -1, 1)
+  return Object.keys(motionState).length > 0 ? motionState : null
+}
+
+const sanitizeOverlayAction = (raw) => {
+  if (!isPlainObject(raw)) return null
+  const actionId = hasOwn(raw, 'actionId') && typeof raw.actionId === 'string'
+    ? normalizeText(raw.actionId).slice(0, 128)
+    : ''
+  if (!actionId || FORBIDDEN_OBJECT_KEYS.has(actionId)) return null
+  const overlayAction = { actionId }
+  const weight = hasOwn(raw, 'weight') ? toFiniteScalar(raw.weight) : null
+  if (weight !== null) overlayAction.weight = clampNumber(weight, 0, 1)
+  if (hasOwn(raw, 'blendMode') && typeof raw.blendMode === 'string' && OVERLAY_BLEND_MODES.has(raw.blendMode)) {
+    overlayAction.blendMode = raw.blendMode
+  }
+  const durationMs = hasOwn(raw, 'durationMs') ? toFiniteScalar(raw.durationMs) : null
+  if (durationMs !== null) overlayAction.durationMs = clampNumber(durationMs, 50, 30000)
+  if (hasOwn(raw, 'boneMask')) {
+    const boneMask = sanitizeMaskList(raw.boneMask)
+    if (boneMask.length > 0) overlayAction.boneMask = boneMask
+  }
+  if (hasOwn(raw, 'paramMask')) {
+    const paramMask = sanitizeMaskList(raw.paramMask)
+    if (paramMask.length > 0) overlayAction.paramMask = paramMask
+  }
+  return overlayAction
+}
+
+const sanitizePhysicsTuning = (raw) => {
+  if (!isPlainObject(raw)) return null
+  const physicsTuning = {}
+  if (hasOwn(raw, 'reset') && raw.reset === true) {
+    physicsTuning.reset = true
+  }
+  const stiffnessScale = hasOwn(raw, 'stiffnessScale') ? toFiniteScalar(raw.stiffnessScale) : null
+  if (stiffnessScale !== null) physicsTuning.stiffnessScale = clampNumber(stiffnessScale, 0.25, 3)
+  const dampingScale = hasOwn(raw, 'dampingScale') ? toFiniteScalar(raw.dampingScale) : null
+  if (dampingScale !== null) physicsTuning.dampingScale = clampNumber(dampingScale, 0.25, 3)
+  const gravityScale = hasOwn(raw, 'gravityScale') ? toFiniteScalar(raw.gravityScale) : null
+  if (gravityScale !== null) physicsTuning.gravityScale = clampNumber(gravityScale, 0, 2.5)
+  const windStrength = hasOwn(raw, 'windStrength') ? toFiniteScalar(raw.windStrength) : null
+  if (windStrength !== null) physicsTuning.windStrength = clampNumber(windStrength, -2, 2)
+  return Object.keys(physicsTuning).length > 0 ? physicsTuning : null
 }
 
 const sanitizePetActionPreviewOptions = (input = {}) => {
   if (!isPlainObject(input)) return {}
   const out = {}
-  if (typeof input.expression === 'string') {
+  if (hasOwn(input, 'expression') && typeof input.expression === 'string') {
     const expr = normalizeText(input.expression).slice(0, 128)
     if (expr) out.expression = expr
   }
-  const lookAt = sanitizeBoundedVector(input.lookAt, -1, 1)
+  const lookAt = hasOwn(input, 'lookAt') ? sanitizeBoundedVector(input.lookAt, -1, 1) : null
   if (lookAt) out.lookAt = lookAt
-  const facingNum = toFiniteScalar(input.facing)
+  const facingNum = hasOwn(input, 'facing') ? toFiniteScalar(input.facing) : null
   if (facingNum !== null && facingNum !== 0) {
     out.facing = facingNum < 0 ? -1 : 1
   }
-  const physicsImpulse = sanitizeBoundedVector(input.physicsImpulse, -30, 30)
+  const physicsImpulse = hasOwn(input, 'physicsImpulse') ? sanitizeBoundedVector(input.physicsImpulse, -30, 30) : null
   if (physicsImpulse) out.physicsImpulse = physicsImpulse
-  if (isPlainObject(input.motionState)) {
-    const motionState = {}
-    const landingImpact = toFiniteScalar(input.motionState.landingImpact)
-    if (landingImpact !== null) motionState.landingImpact = clampNumber(landingImpact, 0, 1)
-    const petting = toFiniteScalar(input.motionState.petting)
-    if (petting !== null) motionState.petting = clampNumber(petting, 0, 1)
-    const dizzy = toFiniteScalar(input.motionState.dizzy)
-    if (dizzy !== null) motionState.dizzy = clampNumber(dizzy, 0, 1)
-    if (typeof input.motionState.moving === 'boolean') {
-      motionState.moving = input.motionState.moving
+  const motionState = hasOwn(input, 'motionState') ? sanitizeMotionState(input.motionState) : null
+  if (motionState) out.motionState = motionState
+  if (hasOwn(input, 'overlayAction')) {
+    if (input.overlayAction === null) {
+      out.overlayAction = null
+    } else {
+      const overlayAction = sanitizeOverlayAction(input.overlayAction)
+      if (overlayAction) out.overlayAction = overlayAction
     }
-    if (typeof input.motionState.airborne === 'boolean') {
-      motionState.airborne = input.motionState.airborne
-    }
-    const velocityX = toFiniteScalar(input.motionState.velocityX)
-    if (velocityX !== null) motionState.velocityX = clampNumber(velocityX, -3000, 3000)
-    const velocityY = toFiniteScalar(input.motionState.velocityY)
-    if (velocityY !== null) motionState.velocityY = clampNumber(velocityY, -3000, 3000)
-    if (Object.keys(motionState).length > 0) out.motionState = motionState
   }
-  if (isPlainObject(input.parameterOverrides)) {
+  if (hasOwn(input, 'clearOverlayAction')) {
+    if (input.clearOverlayAction === true) {
+      out.clearOverlayAction = true
+    } else if (typeof input.clearOverlayAction === 'string') {
+      const cleared = normalizeText(input.clearOverlayAction).slice(0, 128)
+      if (cleared && !FORBIDDEN_OBJECT_KEYS.has(cleared)) {
+        out.clearOverlayAction = cleared
+      }
+    }
+  }
+  const physicsTuning = hasOwn(input, 'physicsTuning') ? sanitizePhysicsTuning(input.physicsTuning) : null
+  if (physicsTuning) out.physicsTuning = physicsTuning
+  if (hasOwn(input, 'parameterOverrides') && isPlainObject(input.parameterOverrides)) {
     const parameterOverrides = {}
     let count = 0
     for (const [rawKey, rawValue] of Object.entries(input.parameterOverrides)) {
       if (count >= MAX_PARAMETER_OVERRIDE_ENTRIES) break
       const key = typeof rawKey === 'string' ? rawKey.trim().slice(0, 128) : ''
-      if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+      if (!key || FORBIDDEN_OBJECT_KEYS.has(key)) continue
       const num = toFiniteScalar(rawValue)
       if (num === null) continue
       parameterOverrides[key] = num
@@ -93,13 +186,13 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
     }
     if (count > 0) out.parameterOverrides = parameterOverrides
   }
-  if (input.resetOverrides === true) {
+  if (hasOwn(input, 'resetOverrides') && input.resetOverrides === true) {
     out.resetOverrides = true
   }
-  if (isPlainObject(input.runtimeOptions)) {
+  if (hasOwn(input, 'runtimeOptions') && isPlainObject(input.runtimeOptions)) {
     const runtimeOptions = {}
     for (const key of PET_ACTION_RUNTIME_OPTION_KEYS) {
-      if (typeof input.runtimeOptions[key] === 'boolean') {
+      if (hasOwn(input.runtimeOptions, key) && typeof input.runtimeOptions[key] === 'boolean') {
         runtimeOptions[key] = input.runtimeOptions[key]
       }
     }

@@ -551,6 +551,130 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null
     })
   }
 
+  // Gate 11: Mesh contour efficiency (finite coords, bounded UVs, non-degenerate triangles, utilization)
+  const visibleParts = normalizedRig.parts.filter((p) => p.visible !== false)
+  let totalMeshArea = 0
+  let totalQuadArea = 0
+  const contourBadParts = []
+  for (const part of visibleParts) {
+    const quadArea = Math.max(1, Number(part.width) * Number(part.height))
+    totalQuadArea += quadArea
+    const mesh = part.mesh
+    if (!mesh) {
+      totalMeshArea += quadArea
+      continue
+    }
+    const verts = mesh.vertices || []
+    const uvs = mesh.uvs || []
+    const tris = mesh.triangles || []
+    const coordsFinite = verts.every(Number.isFinite) && uvs.every(Number.isFinite)
+    const uvsBounded = uvs.every((val) => val >= -1e-4 && val <= 1 + 1e-4)
+    let partMeshArea = 0
+    let trisValid = tris.length >= 3 && tris.length % 3 === 0
+    for (let t = 0; t < tris.length; t += 3) {
+      const i0 = tris[t]
+      const i1 = tris[t + 1]
+      const i2 = tris[t + 2]
+      const ax = verts[i0 * 2]
+      const ay = verts[i0 * 2 + 1]
+      const bx = verts[i1 * 2]
+      const by = verts[i1 * 2 + 1]
+      const cx = verts[i2 * 2]
+      const cy = verts[i2 * 2 + 1]
+      const triArea = 0.5 * Math.abs(edgeFn(ax, ay, bx, by, cx, cy))
+      if (!Number.isFinite(triArea) || triArea <= 1e-4) {
+        trisValid = false
+        break
+      }
+      partMeshArea += triArea
+    }
+    if (!coordsFinite || !uvsBounded || !trisValid || partMeshArea <= 0) {
+      contourBadParts.push(part.id)
+    }
+    totalMeshArea += partMeshArea
+  }
+  const contourUtilization = totalQuadArea > 0 ? totalMeshArea / totalQuadArea : 0
+  const meshContourOk = Boolean(
+    visibleParts.length > 0 &&
+    contourBadParts.length === 0 &&
+    Number.isFinite(contourUtilization) &&
+    contourUtilization > 0 &&
+    contourUtilization <= 1.05
+  )
+  gates.push({
+    id: 'mesh-contour-efficiency',
+    ok: meshContourOk,
+    detail: `utilization=${(contourUtilization * 100).toFixed(1)}% badParts=${contourBadParts.length}`
+  })
+
+  // Gate 12: Layered overlayTracks + physicsTuning blend stability
+  const animKeys = Object.keys(normalizedRig.animations || {})
+  const baseClip = normalizedRig.animations.walking
+    ? 'walking'
+    : (normalizedRig.animations.idle ? 'idle' : (animKeys[0] || 'idle'))
+  const overlayClip = normalizedRig.animations.waving
+    ? 'waving'
+    : (normalizedRig.animations.nod ? 'nod' : (animKeys.find((k) => k !== baseClip) || animKeys[0] || ''))
+  const layeredEvaluator = createRigEvaluator(normalizedRig)
+  const baseLayeredEval = layeredEvaluator.step({
+    timeMs: 250,
+    dtMs: 16.67,
+    actionId: baseClip,
+    autoBlink: false
+  })
+  layeredEvaluator.reset()
+  const layeredEval = layeredEvaluator.step({
+    timeMs: 250,
+    dtMs: 16.67,
+    actionId: baseClip,
+    overlayTracks: overlayClip
+      ? [{ actionId: overlayClip, timeMs: 250, weight: 0.85, blendMode: 'override' }]
+      : [],
+    physicsTuning: { stiffnessScale: 1.2, dampingScale: 0.8, gravityScale: 1, windStrength: 0.5 },
+    impulseX: 12,
+    impulseY: -4,
+    autoBlink: false
+  })
+  let layeredBlendFinite = Array.isArray(layeredEval?.drawList) && layeredEval.drawList.length > 0
+  for (const item of layeredEval?.drawList || []) {
+    for (let i = 0; i < item.vertices.length; i += 1) {
+      if (!Number.isFinite(item.vertices[i])) layeredBlendFinite = false
+    }
+  }
+  for (const bw of Object.values(layeredEval?.bonesWorld || {})) {
+    if (!Number.isFinite(bw.x) || !Number.isFinite(bw.y) || !Array.isArray(bw.matrix) || bw.matrix.some((v) => !Number.isFinite(v))) {
+      layeredBlendFinite = false
+    }
+  }
+  for (const pState of Object.values(layeredEval?.physicsState || {})) {
+    if (!Number.isFinite(pState.angle)) layeredBlendFinite = false
+  }
+  const baseLayeredRgba = rasterizeEvaluatedFrame({ evaluated: baseLayeredEval, decodedParts, width: sampleSize, height: sampleSize })
+  const layeredRgba = rasterizeEvaluatedFrame({ evaluated: layeredEval, decodedParts, width: sampleSize, height: sampleSize })
+  const layeredPixelDiff = computeNormalizedPixelDiff(baseLayeredRgba, layeredRgba)
+  let layeredMaxVertDelta = 0
+  const baseDrawById = new Map((baseLayeredEval?.drawList || []).map((entry) => [entry.id, entry]))
+  for (const item of layeredEval?.drawList || []) {
+    const baseItem = baseDrawById.get(item.id)
+    if (!baseItem || baseItem.vertices.length !== item.vertices.length) continue
+    for (let i = 0; i < item.vertices.length; i += 2) {
+      const delta = Math.hypot(item.vertices[i] - baseItem.vertices[i], item.vertices[i + 1] - baseItem.vertices[i + 1])
+      if (Number.isFinite(delta)) layeredMaxVertDelta = Math.max(layeredMaxVertDelta, delta)
+    }
+  }
+  const layeredDiff = Math.max(
+    layeredPixelDiff,
+    layeredMaxVertDelta / Math.max(1, normalizedRig.canvas.width)
+  )
+  const hasDistinctOverlay = Boolean(overlayClip && overlayClip !== baseClip)
+  const layeredObservableOk = !hasDistinctOverlay || layeredPixelDiff >= 0.0005 || layeredMaxVertDelta >= 0.25
+  const layeredBlendOk = Boolean(layeredBlendFinite && Number.isFinite(layeredDiff) && layeredObservableOk)
+  gates.push({
+    id: 'layered-blend-stability',
+    ok: layeredBlendOk,
+    detail: `base=${baseClip} overlay=${overlayClip || 'none'} diff=${(layeredDiff * 100).toFixed(2)}% maxVertPx=${layeredMaxVertDelta.toFixed(2)} finite=${layeredBlendFinite}`
+  })
+
   // Build 3x2 contact sheet PNG
   const cols = 3
   const rows = 2
@@ -612,7 +736,10 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null
       facingMirrorOk,
       transitionMaxCentroidJump,
       impulsePeakAngle,
-      impulseSettleRatio
+      impulseSettleRatio,
+      contourUtilization,
+      layeredBlendFinite,
+      layeredDiff
     },
     contactSheetPng
   }

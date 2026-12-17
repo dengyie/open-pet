@@ -29,6 +29,38 @@
     return a + (b - a) * Math.min(1, Math.max(0, (elapsed - start) / durations[frame]))
   }
   const horizontalSpeedOf = motion => motion.speed || (motion.type === 'walk' ? 85 : 180)
+  const clampNumber = (value, min, max) => Math.max(min, Math.min(max, value))
+  const computeThrowGlideStep = ({ vx = 0, vy = 0, dtMs = 33, gravity = 980, drag = 4.2, maxSpeed = 1400 } = {}) => {
+    const safeMaxSpeed = Number.isFinite(Number(maxSpeed)) && Number(maxSpeed) > 0 ? Number(maxSpeed) : 1400
+    const safeGravity = Number.isFinite(Number(gravity)) ? Number(gravity) : 980
+    const safeDrag = Number.isFinite(Number(drag)) && Number(drag) >= 0 ? Number(drag) : 4.2
+    const rawDtMs = Number.isFinite(Number(dtMs)) ? Number(dtMs) : 0
+    const dtSec = Math.min(0.1, Math.max(0, rawDtMs / 1000))
+
+    let curVx = Number.isFinite(Number(vx)) ? Number(vx) : 0
+    let curVy = Number.isFinite(Number(vy)) ? Number(vy) : 0
+    const curSpeed = Math.hypot(curVx, curVy)
+    if (curSpeed > safeMaxSpeed && curSpeed > 0) {
+      const ratio = safeMaxSpeed / curSpeed
+      curVx *= ratio
+      curVy *= ratio
+    }
+
+    const damping = Math.exp(-safeDrag * dtSec)
+    let nextVx = curVx * damping
+    let nextVy = (curVy + safeGravity * dtSec) * damping
+    const nextSpeed = Math.hypot(nextVx, nextVy)
+    if (nextSpeed > safeMaxSpeed && nextSpeed > 0) {
+      const ratio = safeMaxSpeed / nextSpeed
+      nextVx *= ratio
+      nextVy *= ratio
+    }
+
+    const maxStep = safeMaxSpeed * 0.1
+    const dx = clampNumber(((curVx + nextVx) * 0.5) * dtSec, -maxStep, maxStep)
+    const dy = clampNumber(((curVy + nextVy) * 0.5) * dtSec, -maxStep, maxStep)
+    return { dx, dy, nextVx, nextVy }
+  }
   const createActionMotionController = ({ getBounds, moveBy, now = Date.now, schedule = setTimeout, cancel = clearTimeout,
     onTurn = () => {}, onTick = () => {}, onComplete = () => {}, onError = () => {}, runDurationMs = () => 15000 } = {}) => {
     let generation = 0, current = null, timer = null, pending = Promise.resolve()
@@ -105,7 +137,77 @@
       if (!c || token !== generation) return
       const at = now(), elapsed = at - c.startedAt
       try {
-        if (c.motion.type === 'jump') {
+        if (c.motion.type === 'throw') {
+          const dtMs = Math.min(100, Math.max(0, at - c.previousAt))
+          const step = computeThrowGlideStep({ vx: c.vx, vy: c.vy, dtMs })
+          c.vx = step.nextVx
+          c.vy = step.nextVy
+          if (Math.abs(c.vx) > 1) c.direction = c.vx < 0 ? -1 : 1
+          const result = await move({ x: step.dx * c.scale, y: step.dy * c.scale })
+          if (token !== generation) return
+          const progress = Math.min(1, Math.max(0, elapsed / Math.max(1, c.duration)))
+          let bounced = false
+          if (result?.hitX) {
+            c.vx = -c.vx * 0.5
+            c.direction = Math.abs(c.vx) > 0.01 ? (c.vx < 0 ? -1 : 1) : -c.direction
+            bounced = true
+            onTurn(c.direction)
+            onTick({
+              actionId: 'throw',
+              type: 'throw',
+              phase: 'bounce',
+              progress,
+              direction: c.direction,
+              vx: c.vx,
+              vy: c.vy,
+              airborne: true,
+              landed: false,
+              landingImpact: 0.4
+            })
+          }
+          if (result?.hitY && c.vy > 0) {
+            c.vy = 0
+          }
+          if (!bounced) {
+            onTick({
+              actionId: 'throw',
+              type: 'throw',
+              phase: 'glide',
+              progress,
+              direction: c.direction,
+              vx: c.vx,
+              vy: c.vy,
+              airborne: true,
+              landed: false,
+              landingImpact: 0
+            })
+          }
+          c.previousAt = at
+          const speed = Math.hypot(c.vx, c.vy)
+          if ((speed < 45 && elapsed >= 120) || elapsed >= c.duration) {
+            generation += 1
+            if (timer !== null) cancel(timer)
+            timer = null
+            current = null
+            const landingImpact = Math.min(1, Math.max(0.25, 0.35 + c.initialSpeed / 1400))
+            onTick({
+              actionId: 'throw',
+              type: 'throw',
+              phase: 'landed',
+              progress: 1,
+              direction: c.direction,
+              vx: 0,
+              vy: 0,
+              airborne: false,
+              landed: true,
+              landingImpact
+            })
+            onComplete('throw')
+            return
+          }
+          timer = schedule(() => tick(token), 33)
+          return
+        } else if (c.motion.type === 'jump') {
           const targetY = c.originY - (c.motion.height || 120) * c.scale * jumpHeightAt(c.action, c.motion, elapsed)
           const dy = targetY - c.y
           const dtMs = Math.max(1, at - c.previousAt)
@@ -177,7 +279,44 @@
       if (motion.type === 'jump') emitJumpTick(c, 0, 0)
       timer = schedule(() => tick(token), 33)
     }
-    return { start, stop, isActive: () => Boolean(current), snapshot: () => current ? { actionId: current.action.id, type: current.motion.type } : null }
+    const startThrowGlide = async ({ vx = 0, vy = 0, scale = 1, maxDurationMs = 650 } = {}) => {
+      const stopping = stop({ restore: false }), token = generation
+      await stopping
+      if (token !== generation) return
+      const safeScale = Number.isFinite(Number(scale)) && Number(scale) > 0 ? Number(scale) : 1
+      const safeMaxDuration = Number.isFinite(Number(maxDurationMs)) && Number(maxDurationMs) > 0
+        ? Math.min(5000, Number(maxDurationMs))
+        : 650
+      const clamped = computeThrowGlideStep({ vx, vy, dtMs: 0 })
+      const startAt = now()
+      const c = {
+        action: { id: 'throw' },
+        motion: { type: 'throw' },
+        scale: safeScale,
+        startedAt: startAt,
+        previousAt: startAt,
+        direction: clamped.nextVx < 0 ? -1 : 1,
+        vx: clamped.nextVx,
+        vy: clamped.nextVy,
+        initialSpeed: Math.hypot(clamped.nextVx, clamped.nextVy),
+        duration: safeMaxDuration
+      }
+      current = c
+      onTick({
+        actionId: 'throw',
+        type: 'throw',
+        phase: 'glide',
+        progress: 0,
+        direction: c.direction,
+        vx: c.vx,
+        vy: c.vy,
+        airborne: true,
+        landed: false,
+        landingImpact: 0
+      })
+      timer = schedule(() => tick(token), 33)
+    }
+    return { start, startThrowGlide, stop, isActive: () => Boolean(current), snapshot: () => current ? { actionId: current.action.id, type: current.motion.type } : null }
   }
-  return { createActionMotionController, resolveMotion, jumpHeightAt }
+  return { createActionMotionController, resolveMotion, jumpHeightAt, computeThrowGlideStep }
 })

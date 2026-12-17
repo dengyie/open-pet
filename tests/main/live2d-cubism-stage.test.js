@@ -2441,3 +2441,308 @@ test('Live2DCubismStage supports motionState.dizzy spiral hold/decay, airborne s
   assert.ok(c2dOps.some((op) => op[0] === 'setLineDash' && Array.isArray(op[1]) && op[1].length > 0), 'Canvas2D debugOverlay uses dashed lines for HitAreas')
   stage2d.dispose()
 })
+
+test('Live2DCubismStage supports overlayActions, physicsTuning, hierarchical gaze, posture/edgeSide/moodEnergy, and physics debugOverlay vectors', async () => {
+  const glCalls = []
+  let programCount = 0
+  const stageTransforms = []
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    LINES: 0x0001,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    CULL_FACE: 0x0b44,
+    CW: 0x0900,
+    CCW: 0x0901,
+    BACK: 0x0405,
+    STENCIL_TEST: 0x0b90,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    DST_COLOR: 0x0306,
+    getError: () => 0,
+    isContextLost: () => false,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({ id: ++programCount }),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: () => {},
+    disable: () => {},
+    frontFace: () => {},
+    cullFace: () => {},
+    colorMask: () => {},
+    stencilFunc: () => {},
+    stencilOp: () => {},
+    blendFuncSeparate: () => {},
+    useProgram: () => {},
+    uniform1f: () => {},
+    uniform2f: () => {},
+    uniform4f: (loc, x, y, z, w) => {
+      glCalls.push(['uniform4f', loc?.name, x, y, z, w])
+      if (loc?.name === 'u_stageTransform') stageTransforms.push([x, y, z, w])
+    },
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    disableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: () => {},
+    drawArrays: (mode, first, count) => glCalls.push(['drawArrays', mode, first, count])
+  }
+
+  const canvasGl = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? gl : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+
+  const paramIds = [
+    'ParamAngleX',
+    'ParamAngleY',
+    'ParamAngleZ',
+    'ParamEyeLOpen',
+    'ParamEyeROpen',
+    'ParamEyeBallX',
+    'ParamEyeBallY',
+    'ParamMouthOpenY',
+    'ParamMouthForm',
+    'ParamCheek',
+    'ParamBodyAngleX',
+    'ParamBodyAngleY',
+    'ParamBodyAngleZ',
+    'ParamHairFront',
+    'ParamBreath'
+  ]
+  let lastModel = null
+  const core = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: { fromArrayBuffer: () => ({ release() {} }) },
+    Model: {
+      fromMoc: () => {
+        const defaultValues = new Float32Array(paramIds.length)
+        defaultValues[3] = 1
+        defaultValues[4] = 1
+        const minimumValues = new Float32Array(paramIds.map((id) => (
+          id.includes('Eye') && !id.includes('Ball') || id.includes('MouthOpen') || id === 'ParamCheek' || id === 'ParamBreath' ? 0 : -30
+        )))
+        const maximumValues = new Float32Array(paramIds.map((id) => (
+          id.includes('Eye') && !id.includes('Ball') || id.includes('MouthOpen') || id === 'ParamCheek' || id === 'ParamBreath' ? 1 : 30
+        )))
+        lastModel = {
+          canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+          parameters: {
+            count: paramIds.length,
+            ids: paramIds,
+            values: new Float32Array(defaultValues),
+            defaultValues,
+            minimumValues,
+            maximumValues
+          },
+          drawables: {
+            count: 1,
+            ids: ['HitAreaHead'],
+            constantFlags: new Uint8Array([0]),
+            dynamicFlags: new Uint8Array([1]),
+            textureIndices: new Int32Array([0]),
+            renderOrders: new Int32Array([0]),
+            opacities: new Float32Array([1]),
+            maskCounts: new Int32Array([0]),
+            masks: [new Int32Array([])],
+            vertexPositions: [new Float32Array([-0.4, 0.8, 0.4, 0.8, 0.4, -0.8, -0.4, -0.8])],
+            vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+            indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+          },
+          update() {},
+          release() {}
+        }
+        return lastModel
+      }
+    }
+  }
+
+  const fixtures = {
+    'file:///w21/M.model3.json': {
+      Version: 4,
+      FileReferences: {
+        Moc: 'M.moc3',
+        Textures: ['t0.png'],
+        Physics: 'M.physics3.json',
+        Motions: {
+          Idle: [{ File: 'motions/idle.motion3.json' }],
+          Wave: [{ File: 'motions/wave.motion3.json' }]
+        }
+      },
+      HitAreas: [{ Id: 'HitAreaHead', Name: 'Head' }]
+    },
+    'file:///w21/motions/idle.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 2.0, Loop: true, FadeInTime: 0 },
+      Curves: [{ Target: 'Parameter', Id: 'ParamBodyAngleX', Segments: [0, 0, 0, 2.0, 0] }]
+    },
+    'file:///w21/motions/wave.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 0.6, Loop: false, FadeInTime: 0 },
+      Curves: [
+        { Target: 'Parameter', Id: 'ParamAngleZ', Segments: [0, 10, 0, 0.6, 10] },
+        { Target: 'Parameter', Id: 'ParamMouthForm', Segments: [0, 0.8, 0, 0.6, 0.8] }
+      ]
+    },
+    'file:///w21/M.physics3.json': {
+      Version: 3,
+      Meta: { Fps: 60, EffectiveForces: { Gravity: { X: 0, Y: -1 }, Wind: { X: 0, Y: 0 } } },
+      PhysicsSettings: [{
+        Id: 'Hair',
+        Input: [{ Source: { Target: 'Parameter', Id: 'ParamAngleX' }, Weight: 100, Type: 'X', Reflect: false }],
+        Output: [{ Destination: { Target: 'Parameter', Id: 'ParamHairFront' }, VertexIndex: 1, Scale: 8, Weight: 100, Type: 'Angle', Reflect: false }],
+        Vertices: [
+          { Position: { X: 0, Y: 0 }, Mobility: 1, Delay: 0.8, Acceleration: 1.4 },
+          { Position: { X: 0, Y: -10 }, Mobility: 1, Delay: 0.8, Acceleration: 1.4 }
+        ]
+      }]
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas: canvasGl,
+    getCubismCore: () => core,
+    fetchJson: async (url) => fixtures[url],
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({ defaultAction: 'Idle', model: { modelJsonUrl: 'file:///w21/M.model3.json', baseUrl: 'file:///w21/' } })
+  const p = (id) => lastModel.parameters.values[paramIds.indexOf(id)]
+  assert.equal(programCount, 1, 'lazy debugOverlay leaves program count at 1')
+
+  // 1. Hierarchical gaze (eye > head > body when advancing rawDtMs > 0)
+  // Note: Idle in fixture drives ParamBodyAngleX=0 so test on non-driven action 'None' or check ParamAngleX vs ParamEyeBallX
+  stage.setAction('None', { fadeInMs: 0 })
+  stage.setRuntimeOptions({ autonomousMicroLife: false, autoBlink: false })
+  const t0 = Date.now()
+  stage.renderNow(t0)
+  stage.setLookAt(1, 0)
+  stage.renderNow(t0 + 25)
+  const eyeNorm = p('ParamEyeBallX')
+  const headNorm = p('ParamAngleX') / 30
+  const bodyNorm = p('ParamBodyAngleX') / 7.5
+  assert.ok(eyeNorm > headNorm && headNorm > bodyNorm && bodyNorm > 0, `expected Cubism hierarchical gaze eye(${eyeNorm}) > head(${headNorm}) > body(${bodyNorm}) > 0`)
+
+  // 2. Symmetrical setOverlayAction (Wave .motion3 + paramMask + fade + auto-expire + clearOverlayAction)
+  stage.setLookAt(0, 0)
+  stage.renderNow(t0 + 800)
+  const tOv = Date.now()
+  assert.equal(stage.setOverlayAction('Wave', { weight: 1, blendMode: 'additive', fadeInMs: 100, fadeOutMs: 100, paramMask: ['ParamAngleZ'] }), true)
+  stage.renderNow(tOv + 50)
+  assert.equal(stage.getInspectorState().overlayActions.length, 1)
+  assert.ok(Math.abs(p('ParamAngleZ') - 5) < 0.5, `Wave additive paramMask mid-fadeIn expected ~5, got ${p('ParamAngleZ')}`)
+  assert.equal(p('ParamMouthForm'), 0, 'ParamMouthForm excluded by paramMask stays 0')
+
+  stage.setParameterOverride('ParamAngleZ', -3)
+  stage.renderNow(tOv + 200)
+  assert.equal(p('ParamAngleZ'), -3, 'explicit parameterOverrides win over overlay action')
+  stage.clearParameterOverrides()
+
+  stage.renderNow(tOv + 700)
+  assert.equal(stage.getState().overlayActions.length, 0, 'non-looping Wave overlay expires past 0.6s duration')
+
+  // Procedural fallback overlay ('nod') + clearOverlayAction
+  assert.equal(stage.setOverlayAction('nod', { weight: 0.8, fadeInMs: 0 }), true)
+  stage.renderNow(tOv + 900)
+  assert.equal(stage.getState().overlayActions.length, 1)
+  assert.equal(stage.clearOverlayAction('nod'), true)
+  assert.equal(stage.getState().overlayActions.length, 0)
+
+  // 3. PhysicsTuning clamping, finite zero-gravity stability, wind deflection & debugOverlay physics vectors
+  const clampedTuning = stage.setPhysicsTuning({ stiffnessScale: 10, dampingScale: 0.01, gravityScale: 0, windStrength: 1.8 })
+  assert.deepEqual(clampedTuning, { stiffnessScale: 3, dampingScale: 0.25, gravityScale: 0, windStrength: 1.8 })
+  for (let i = 1; i <= 20; i += 1) {
+    stage.renderNow(tOv + 1000 + i * 16)
+  }
+  assert.ok(p('ParamHairFront') > 0.5 && Number.isFinite(p('ParamHairFront')), `windStrength=1.8 should deflect ParamHairFront positively, got ${p('ParamHairFront')}`)
+
+  stage.setRuntimeOptions({ debugOverlay: true })
+  glCalls.length = 0
+  stage.renderNow(tOv + 1350)
+  assert.equal(programCount, 2)
+  assert.ok(glCalls.some((c) => c[0] === 'uniform4f' && c[1] === 'u_color' && Math.abs(c[2] - 0.88) < 1e-3 && Math.abs(c[4] - 0.95) < 1e-3), 'debugOverlay draws magenta physics sway vector when hair physics deflects')
+
+  stage.resetPhysicsTuning()
+  assert.deepEqual(stage.getInspectorState().physicsTuning, { stiffnessScale: 1, dampingScale: 1, gravityScale: 1, windStrength: 0 })
+
+  // 4. Posture (sitting, sleeping, peeking), edgeSide, moodEnergy + parameterOverrides precedence
+  stage.setRuntimeOptions({ debugOverlay: false })
+  stage.setMotionState({ posture: 'sitting' })
+  stage.renderNow(tOv + 1400)
+  assert.ok(Math.abs(stageTransforms.at(-1)[1] - 0.96) < 1e-4, 'sitting applies 0.96 vertical settle')
+
+  stage.setMotionState({ posture: 'sleeping' })
+  stage.renderNow(tOv + 1450)
+  assert.ok(Math.abs(p('ParamEyeLOpen') - 0.08) < 1e-5)
+  assert.ok(Math.abs(p('ParamEyeROpen') - 0.08) < 1e-5)
+  assert.ok(p('ParamAngleY') < -5)
+  stage.setParameterOverride('ParamEyeLOpen', 0.85)
+  stage.renderNow(tOv + 1500)
+  assert.ok(Math.abs(p('ParamEyeLOpen') - 0.85) < 1e-5, 'parameterOverrides win over sleeping eye closure')
+  stage.clearParameterOverrides()
+
+  stage.setMotionState({ posture: 'peeking', edgeSide: 'left', moodEnergy: 1 })
+  stage.renderNow(tOv + 1550)
+  assert.ok(p('ParamAngleZ') > 3 && p('ParamMouthForm') > 0.2 && p('ParamCheek') > 0.3)
+  assert.equal(stage.getInspectorState().motionState.posture, 'peeking')
+  assert.equal(stage.getInspectorState().motionState.edgeSide, 'left')
+  assert.equal(stage.getInspectorState().motionState.moodEnergy, 1)
+
+  // Dispose clears overlays, physicsTuning, and extended motionState
+  stage.dispose()
+  assert.deepEqual(stage.getState().overlayActions, [])
+  assert.deepEqual(stage.getState().physicsTuning, { stiffnessScale: 1, dampingScale: 1, gravityScale: 1, windStrength: 0 })
+  assert.equal(stage.getState().motionState.posture, 'standing')
+  assert.equal(stage.getState().motionState.edgeSide, '')
+  assert.equal(stage.getState().motionState.moodEnergy, 0)
+})

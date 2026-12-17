@@ -120,6 +120,9 @@
       if (loadConfig?.motionState && typeof loadConfig.motionState === 'object') {
         activeAdapter?.setMotionState?.(loadConfig.motionState)
       }
+      if (loadConfig?.physicsTuning && typeof loadConfig.physicsTuning === 'object') {
+        activeAdapter?.setPhysicsTuning?.(loadConfig.physicsTuning)
+      }
       return { mode: nextMode, state: activeAdapter.getState?.() || null }
     }
 
@@ -168,6 +171,18 @@
       },
       setMotionState(...args) {
         return forwardAdapterMethod('setMotionState', ...args)
+      },
+      setOverlayAction(...args) {
+        return forwardAdapterMethod('setOverlayAction', ...args)
+      },
+      clearOverlayAction(...args) {
+        return forwardAdapterMethod('clearOverlayAction', ...args)
+      },
+      setPhysicsTuning(...args) {
+        return forwardAdapterMethod('setPhysicsTuning', ...args)
+      },
+      resetPhysicsTuning(...args) {
+        return forwardAdapterMethod('resetPhysicsTuning', ...args)
       },
       setParameterOverride(...args) {
         return forwardAdapterMethod('setParameterOverride', ...args)

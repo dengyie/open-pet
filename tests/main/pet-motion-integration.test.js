@@ -221,7 +221,11 @@ const createRendererMotionHarness = async ({
     physicsImpulses: [],
     parameterOverrides: [],
     clearOverridesCount: 0,
-    runtimeOptions: []
+    runtimeOptions: [],
+    overlayActions: [],
+    clearedOverlays: [],
+    physicsTunings: [],
+    resetPhysicsTuningCount: 0
   }
   let clock = 1000
   let nextTimerId = 1
@@ -229,7 +233,9 @@ const createRendererMotionHarness = async ({
   const intervals = []
   const moves = []
   const logs = []
+  const windowListeners = {}
   let nextHitX = false
+  let currentMovementState = movementState
   const position = { x: 200, y: 300 }
   const elements = {}
   const style = () => ({ setProperty() {} })
@@ -260,6 +266,10 @@ const createRendererMotionHarness = async ({
     setParameterOverride: (k, v) => { stageCalls.parameterOverrides.push([k, v]); return true },
     clearParameterOverrides: () => { stageCalls.clearOverridesCount += 1; return true },
     setRuntimeOptions: (opts) => { stageCalls.runtimeOptions.push(opts); return opts },
+    setOverlayAction: (actionId, opts) => { stageCalls.overlayActions.push({ actionId, opts }); return true },
+    clearOverlayAction: (actionId) => { stageCalls.clearedOverlays.push(actionId ?? true); return true },
+    setPhysicsTuning: (opts) => { stageCalls.physicsTunings.push(opts); return true },
+    resetPhysicsTuning: () => { stageCalls.resetPhysicsTuningCount += 1; return true },
     hitTest: () => currentHit,
     getState: () => ({ loaded: true }),
     dispose() {}
@@ -271,6 +281,29 @@ const createRendererMotionHarness = async ({
     openRigStageFactory: () => adapterStub,
     cubismStageFactory: () => adapterStub
   })
+  const wrappedStageController = {
+    ...stageController,
+    setOverlayAction: (...args) => (
+      typeof stageController.setOverlayAction === 'function'
+        ? stageController.setOverlayAction(...args)
+        : adapterStub.setOverlayAction(...args)
+    ),
+    clearOverlayAction: (...args) => (
+      typeof stageController.clearOverlayAction === 'function'
+        ? stageController.clearOverlayAction(...args)
+        : adapterStub.clearOverlayAction(...args)
+    ),
+    setPhysicsTuning: (...args) => (
+      typeof stageController.setPhysicsTuning === 'function'
+        ? stageController.setPhysicsTuning(...args)
+        : adapterStub.setPhysicsTuning(...args)
+    ),
+    resetPhysicsTuning: (...args) => (
+      typeof stageController.resetPhysicsTuning === 'function'
+        ? stageController.resetPhysicsTuning(...args)
+        : adapterStub.resetPhysicsTuning(...args)
+    )
+  }
 
   const DateProxy = class extends Date {
     static now() { return clock }
@@ -298,14 +331,15 @@ const createRendererMotionHarness = async ({
       },
       clearInterval: (id) => { const item = intervals[id - 1]; if (item) item.cleared = true },
       setInterval: (cb, delay) => { intervals.push({ cb, delay, cleared: false }); return intervals.length },
-      addEventListener() {},
+      addEventListener: (name, cb) => { (windowListeners[name] ||= []).push(cb) },
       OpenPetActionMotion: {
         createActionMotionController: (opts) => createActionMotionController({ ...opts, now: () => clock }),
         resolveMotion,
-        jumpHeightAt
+        jumpHeightAt,
+        computeThrowGlideStep: require('../../apps/desktop/src/shared/pet-action-motion').computeThrowGlideStep
       },
       OpenPetPetStage: {
-        createPetStageController: () => stageController
+        createPetStageController: () => wrappedStageController
       },
       petAPI: {
         getAnimations: async () => ({
@@ -321,7 +355,7 @@ const createRendererMotionHarness = async ({
           model: { entryUrl: 'file:///rig.json', canvasWidth: 256, canvasHeight: 256 }
         }),
         getBounds: async () => ({ ...position, width: 256, height: 256 }),
-        getMovementState: async () => movementState,
+        getMovementState: async () => currentMovementState,
         moveBy: async (delta) => {
           moves.push(delta)
           position.x += delta.x
@@ -336,9 +370,9 @@ const createRendererMotionHarness = async ({
         setMousePassthrough() {},
         recordAppLog: (entry) => logs.push(entry),
         onSettingsChanged() {},
-        onPetSay() {},
+        onPetSay: (cb) => { apiCallbacks.say = cb },
         onPetAction: (cb) => { apiCallbacks.action = cb },
-        onAnimationsChanged() {},
+        onAnimationsChanged: (cb) => { apiCallbacks.animationsChanged = cb },
         onPetMenuCommand: (cb) => { apiCallbacks.menuCommand = cb }
       }
     }
@@ -366,9 +400,11 @@ const createRendererMotionHarness = async ({
     intervals,
     moves,
     logs,
+    windowListeners,
     position,
     setClock: (v) => { clock = v },
     setHit: (hit) => { currentHit = hit },
+    setMovementState: (ms) => { currentMovementState = ms },
     triggerHitX: () => { nextHitX = true },
     runTimersByDelay
   }
@@ -442,10 +478,10 @@ test('renderer wires ActionMotionController walk/jump onTick and non-sprite togg
 test('renderer wires drag-dangle velocity, landing spring impact, head-petting reversals, and live preview dispatch', async () => {
   const h = await createRendererMotionHarness()
 
-  // 1) Drag dangle velocity & release landing spring
+  // 1) Drag dangle velocity & release landing spring (slow drag < 420 lands immediately)
   await h.elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 11, clientX: 100, clientY: 100, screenX: 200, screenY: 200 })
   await new Promise((resolve) => setImmediate(resolve))
-  h.setClock(1050)
+  h.setClock(1120)
   h.elements.pet.listeners.pointermove[1]({ pointerId: 11, clientX: 130, clientY: 140, screenX: 230, screenY: 240 })
   const dragState = h.stageCalls.motionStates.at(-1)
   assert.equal(dragState.dragging, true)
@@ -637,4 +673,287 @@ test('renderer emits directional click poke recoil impulse on non-sprite hit are
   h.elements.pet.listeners.pointerup[0]({ pointerId: 33, clientX: 128, clientY: 128, screenX: 228, screenY: 228 })
   await h.runTimersByDelay(220)
   assert.deepStrictEqual(h.stageCalls.physicsImpulses.at(-1), [0, -6])
+})
+
+test('sanitizePetActionPreviewOptions and onPetAction sanitize and forward Wave 21 posture/edge/mood/overlay/physics fields', async () => {
+  const sanitized = sanitizePetActionPreviewOptions({
+    motionState: {
+      posture: 'peeking',
+      edgeSide: 'left',
+      moodEnergy: 4.5
+    },
+    overlayAction: {
+      actionId: '  nod  ',
+      weight: 2,
+      blendMode: 'additive',
+      durationMs: 10,
+      boneMask: ['__proto__', 'head', ...Array.from({ length: 40 }, (_, i) => `b_${i}`)],
+      paramMask: ['constructor', 'ParamAngleY', 'prototype']
+    },
+    clearOverlayAction: '  nod  ',
+    physicsTuning: {
+      stiffnessScale: 10,
+      dampingScale: 0.05,
+      gravityScale: -1,
+      windStrength: 5,
+      reset: true
+    }
+  })
+
+  assert.deepEqual(sanitized.motionState, {
+    posture: 'peeking',
+    edgeSide: 'left',
+    moodEnergy: 1
+  })
+  assert.equal(sanitized.overlayAction.actionId, 'nod')
+  assert.equal(sanitized.overlayAction.weight, 1)
+  assert.equal(sanitized.overlayAction.blendMode, 'additive')
+  assert.equal(sanitized.overlayAction.durationMs, 50)
+  assert.equal(sanitized.overlayAction.boneMask.length, 32)
+  assert.equal(sanitized.overlayAction.boneMask.includes('__proto__'), false)
+  assert.deepEqual(sanitized.overlayAction.paramMask, ['ParamAngleY'])
+  assert.equal(sanitized.clearOverlayAction, 'nod')
+  assert.deepEqual(sanitized.physicsTuning, {
+    reset: true,
+    stiffnessScale: 3,
+    dampingScale: 0.25,
+    gravityScale: 0,
+    windStrength: 2
+  })
+
+  const clearedNull = sanitizePetActionPreviewOptions({
+    overlayAction: null,
+    clearOverlayAction: true,
+    motionState: { posture: 'invalid', edgeSide: '', moodEnergy: Number.NaN }
+  })
+  assert.equal(clearedNull.overlayAction, null)
+  assert.equal(clearedNull.clearOverlayAction, true)
+  assert.deepEqual(clearedNull.motionState, { edgeSide: '' })
+
+  const h = await createRendererMotionHarness()
+  h.apiCallbacks.action({
+    actionId: '',
+    clearOverlayAction: 'nod',
+    overlayAction: { actionId: 'nod', weight: 0.7, blendMode: 'additive', durationMs: 900 },
+    physicsTuning: { stiffnessScale: 1.5, dampingScale: 0.8, gravityScale: 1.1, windStrength: -0.5 },
+    motionState: { posture: 'sitting', edgeSide: 'right', moodEnergy: 0.5 }
+  })
+  assert.deepEqual(h.stageCalls.clearedOverlays, ['nod'])
+  assert.deepEqual(h.stageCalls.overlayActions.at(-1), {
+    actionId: 'nod',
+    opts: { actionId: 'nod', weight: 0.7, blendMode: 'additive', durationMs: 900 }
+  })
+  assert.deepEqual(h.stageCalls.physicsTunings.at(-1), {
+    stiffnessScale: 1.5,
+    dampingScale: 0.8,
+    gravityScale: 1.1,
+    windStrength: -0.5
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(h.stageCalls.motionStates.at(-1))), {
+    posture: 'sitting',
+    edgeSide: 'right',
+    moodEnergy: 0.5
+  })
+
+  h.apiCallbacks.action({
+    actionId: '',
+    clearOverlayAction: true,
+    overlayAction: null,
+    physicsTuning: { reset: true }
+  })
+  assert.equal(h.stageCalls.clearedOverlays.length, 3)
+  assert.equal(h.stageCalls.resetPhysicsTuningCount, 1)
+})
+
+test('buildRigSummary and actions-pet-packs-adapters project qaSummary cleanly and redact local filesystem paths', () => {
+  const os = require('node:os')
+  const { buildRigSummary } = require('../../apps/desktop/src/services/pet-pack/pack-validation')
+  const { createPetPackMutationResult } = require('../../packages/shared/runtime/adapters/actions-pet-packs-adapters.cjs')
+
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-qa-proj-'))
+  try {
+    fs.writeFileSync(path.join(tempRoot, 'rig.json'), JSON.stringify({
+      parts: [{ id: 'head' }],
+      bones: [{ id: 'root' }],
+      ikConstraints: [],
+      animations: { idle: {} }
+    }))
+    const basePack = {
+      rootPath: tempRoot,
+      manifest: {
+        schemaVersion: 2,
+        renderMode: 'live2d-open',
+        model: { format: 'openpet-rig-v1', entry: 'rig.json' },
+        actions: [{ id: 'idle' }]
+      }
+    }
+
+    // Without qa/report.json -> qaSummary omitted
+    const withoutQa = buildRigSummary(basePack)
+    assert.equal(Object.hasOwn(withoutQa, 'qaSummary'), false)
+    const adapterWithoutQa = createPetPackMutationResult({
+      pack: { id: 'p', displayName: 'P', version: '1.0.0', source: 'user-installed', rootPath: tempRoot, rigSummary: withoutQa }
+    }, { activePackId: 'p', packs: [] })
+    assert.equal(Object.hasOwn(adapterWithoutQa.pack.rigSummary, 'qaSummary'), false)
+
+    // With malformed qa/report.json -> qaSummary omitted
+    fs.mkdirSync(path.join(tempRoot, 'qa'), { recursive: true })
+    fs.writeFileSync(path.join(tempRoot, 'qa', 'report.json'), '{not-valid-json')
+    const malformedQa = buildRigSummary(basePack)
+    assert.equal(Object.hasOwn(malformedQa, 'qaSummary'), false)
+
+    // With qa/report.json -> up to 24 gates projected & local paths redacted
+    const gates = Array.from({ length: 28 }, (_, idx) => ({
+      id: `gate_${idx}`,
+      ok: idx % 2 === 0,
+      detail: idx === 0
+        ? 'Failed at C:\\Users\\alice\\secret\\rig.json and /opt/openpet/runner'
+        : `Gate ${idx} ok`
+    }))
+    fs.writeFileSync(path.join(tempRoot, 'qa', 'report.json'), JSON.stringify({ ok: false, gates }))
+
+    const withQa = buildRigSummary(basePack)
+    assert.equal(withQa.qaSummary.ok, false)
+    assert.equal(withQa.qaSummary.totalCount, 24)
+    assert.equal(withQa.qaSummary.passedCount, 12)
+    assert.equal(withQa.qaSummary.gates.length, 24)
+    assert.equal(withQa.qaSummary.gates[0].detail.includes('C:\\'), false)
+    assert.equal(withQa.qaSummary.gates[0].detail.includes('/opt/'), false)
+
+    const adapterWithQa = createPetPackMutationResult({
+      pack: {
+        id: 'p',
+        displayName: 'P',
+        version: '1.0.0',
+        source: 'user-installed',
+        rootPath: tempRoot,
+        rigSummary: {
+          ...withQa,
+          qaSummary: {
+            ok: false,
+            gates: [{ id: 'check', ok: false, detail: 'Leak D:\\private\\model.json and /Users/dev/x' }]
+          }
+        }
+      }
+    }, { activePackId: 'p', packs: [] })
+    assert.equal(adapterWithQa.pack.rigSummary.qaSummary.totalCount, 1)
+    assert.equal(adapterWithQa.pack.rigSummary.qaSummary.gates[0].detail.includes('D:\\'), false)
+    assert.equal(adapterWithQa.pack.rigSummary.qaSummary.gates[0].detail.includes('/Users/'), false)
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('renderer wires fast throw-glide, moodEnergy, edge peeking, walking nod overlay, and clean idle timer lifecycle', async () => {
+  const h = await createRendererMotionHarness({
+    movementState: { atRight: true },
+    actions: [
+      { id: 'idle', label: 'Idle', loop: true, clipId: 'idle' },
+      { id: 'walking', label: 'Walking', loop: true, clipId: 'walking', motion: { type: 'walk', speed: 85 } },
+      { id: 'nod', label: 'Nod', loop: false, clipId: 'nod' },
+      { id: 'curious', label: 'Curious', loop: false, clipId: 'curious' },
+      { id: 'stretch', label: 'Stretch', loop: false, clipId: 'stretch' },
+      { id: 'petted', label: 'Petted', loop: false, clipId: 'petted' }
+    ]
+  })
+
+  // Startup synced edge peeking posture
+  assert.deepEqual(JSON.parse(JSON.stringify(h.stageCalls.motionStates.find((m) => m.edgeSide === 'right'))), {
+    edgeSide: 'right',
+    posture: 'peeking'
+  })
+
+  // Fast throw (>= 420 px/s) -> starts glide, bounces on hitX, lands & syncs edge posture
+  await h.elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 41, clientX: 100, clientY: 100, screenX: 200, screenY: 200 })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(h.timers.size, 0, 'pointerdown clears idle timers')
+  h.setClock(1030)
+  h.elements.pet.listeners.pointermove[1]({ pointerId: 41, clientX: 140, clientY: 90, screenX: 260, screenY: 185 })
+  h.elements.pet.listeners.pointerup[0]({ pointerId: 41, clientX: 140, clientY: 90, screenX: 260, screenY: 185 })
+  const throwStart = h.stageCalls.motionStates.at(-1)
+  assert.equal(throwStart.dragging, false)
+  assert.equal(throwStart.airborne, true)
+  await new Promise((resolve) => setImmediate(resolve))
+
+  h.triggerHitX()
+  await h.runTimersByDelay(33, 1063)
+  assert.deepEqual(h.stageCalls.physicsImpulses.at(-1), [14, -4])
+
+  h.setMovementState({ atLeft: true })
+  await h.runTimersByDelay(33, 1800)
+  assert.deepEqual(h.stageCalls.physicsImpulses.at(-1), [0, 18])
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(JSON.parse(JSON.stringify(h.stageCalls.motionStates.at(-1))), {
+    edgeSide: 'left',
+    posture: 'peeking'
+  })
+
+  // Mood energy: petting (+0.15), click (+0.12), dizzy (-0.35)
+  h.setHit({ hit: true, areaId: 'Head', partId: 'head' })
+  for (const x of [100, 118, 102, 120, 104]) {
+    h.setClock(2000 + x)
+    h.elements.pet.listeners.pointermove[0]({ clientX: x, clientY: 40, screenX: x, screenY: 40 })
+  }
+  assert.equal(h.stageCalls.motionStates.at(-1).moodEnergy, 0.15)
+
+  await h.elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 42, clientX: 120, clientY: 120, screenX: 200, screenY: 200 })
+  await new Promise((resolve) => setImmediate(resolve))
+  h.elements.pet.listeners.pointerup[0]({ pointerId: 42, clientX: 120, clientY: 120, screenX: 200, screenY: 200 })
+  await h.runTimersByDelay(220, 2300)
+  assert.equal(vm.runInNewContext('state.moodEnergy', h.context), 0.27)
+
+  await h.elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 43, clientX: 120, clientY: 120, screenX: 200, screenY: 200 })
+  await new Promise((resolve) => setImmediate(resolve))
+  let shakeClock = 2400
+  for (const sx of [200, 250, 200, 250, 200, 250]) {
+    shakeClock += 40
+    h.setClock(shakeClock)
+    h.elements.pet.listeners.pointermove[1]({ pointerId: 43, clientX: 120, clientY: 120, screenX: sx, screenY: 200 })
+  }
+  assert.equal(h.stageCalls.motionStates.at(-1).dizzy, 1)
+  assert.equal(h.stageCalls.motionStates.at(-1).moodEnergy, -0.08)
+  h.elements.pet.listeners.pointerup[0]({ pointerId: 43, clientX: 120, clientY: 120, screenX: 250, screenY: 200 })
+  await new Promise((resolve) => setImmediate(resolve))
+  // Drain throw glide triggered by shake release if fast
+  await h.runTimersByDelay(33, shakeClock + 700)
+
+  // Walking resets edge/posture and layers nod overlay on speech without interrupting walk
+  h.apiCallbacks.menuCommand({ command: 'walk' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vm.runInNewContext('state.walking', h.context), true)
+  assert.ok(h.stageCalls.motionStates.some((m) => m.edgeSide === '' && m.posture === 'standing'))
+  h.apiCallbacks.say({ text: 'Walking chat!', durationMs: 800 })
+  assert.deepEqual(JSON.parse(JSON.stringify(h.stageCalls.overlayActions.at(-1))), {
+    actionId: 'nod',
+    opts: { weight: 0.7, blendMode: 'additive', durationMs: 900 }
+  })
+  assert.equal(vm.runInNewContext('state.walking', h.context), true)
+  h.apiCallbacks.menuCommand({ command: 'walk' })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  // Autonomous idle timers fire at 45s and 120s, and clear cleanly on blur/unload
+  h.apiCallbacks.action({ actionId: 'idle' })
+  await h.runTimersByDelay(45000)
+  assert.equal(h.stageCalls.actions.at(-1).id, 'curious')
+  assert.equal(h.stageCalls.motionStates.at(-1).posture, 'sitting')
+
+  await h.runTimersByDelay(120000)
+  assert.equal(h.stageCalls.actions.at(-1).id, 'stretch')
+  assert.equal(h.stageCalls.motionStates.at(-1).posture, 'sleeping')
+
+  h.apiCallbacks.action({ actionId: 'idle' })
+  assert.ok([...h.timers.values()].some((t) => t.delay === 45000))
+  assert.ok([...h.timers.values()].some((t) => t.delay === 120000))
+  for (const cb of h.windowListeners.blur || []) cb()
+  assert.equal([...h.timers.values()].some((t) => t.delay === 45000 || t.delay === 120000), false)
+
+  h.apiCallbacks.action({ actionId: 'idle' })
+  assert.ok([...h.timers.values()].some((t) => t.delay === 45000))
+  for (const cb of h.windowListeners.beforeunload || []) cb()
+  assert.equal([...h.timers.values()].some((t) => t.delay === 45000 || t.delay === 120000), false)
+
+  h.apiCallbacks.action({ actionId: 'idle' })
+  assert.ok([...h.timers.values()].some((t) => t.delay === 45000))
+  h.apiCallbacks.animationsChanged({ renderMode: 'sprite-atlas', defaultAction: 'idle', actions: [] })
+  assert.equal([...h.timers.values()].some((t) => t.delay === 45000 || t.delay === 120000), false)
 })
