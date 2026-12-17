@@ -3635,6 +3635,13 @@ button.creator-asset-thumb-fallback {
   font-size: var(--op-font-size-sm);
 }
 
+.rig-workbench-btn.active {
+  border-color: var(--op-color-accent-border);
+  background: var(--op-color-accent-soft);
+  color: var(--op-color-accent-text);
+  font-weight: var(--op-font-weight-semibold);
+}
+
 .rig-toggle-group {
   display: flex;
   flex-wrap: wrap;
@@ -3706,4 +3713,76 @@ button.creator-asset-thumb-fallback {
 
 .rig-toggle-switch.on > span {
   transform: translateX(10px);
+}
+
+.rig-param-studio {
+  gap: var(--op-space-2);
+}
+
+.rig-param-list {
+  display: grid;
+  gap: var(--op-space-2);
+  min-width: 0;
+}
+
+.rig-param-row {
+  display: grid;
+  gap: var(--op-space-1);
+  padding: var(--op-space-2) var(--op-space-3);
+  border: 1px solid var(--op-color-border-soft);
+  border-radius: var(--op-radius-sm);
+  background: var(--op-color-surface);
+  min-width: 0;
+}
+
+.rig-param-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--op-space-2);
+  min-width: 0;
+}
+
+.rig-param-label {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--op-space-1) var(--op-space-2);
+  font-size: var(--op-font-size-sm);
+  font-weight: var(--op-font-weight-medium);
+  color: var(--op-color-text);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.rig-param-code {
+  padding: 1px var(--op-space-1);
+  border: 1px solid var(--op-color-border-soft);
+  border-radius: var(--op-radius-xs);
+  background: var(--op-color-surface-sunken);
+  color: var(--op-color-text-faint);
+  font-family: var(--op-font-mono);
+  font-size: var(--op-font-size-xs);
+}
+
+.rig-param-value {
+  flex-shrink: 0;
+  font-family: var(--op-font-mono);
+  font-size: var(--op-font-size-sm);
+  font-weight: var(--op-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--op-color-text-strong);
+}
+
+.rig-param-slider {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--op-color-accent);
+  cursor: pointer;
+}
+
+.rig-param-slider:focus-visible {
+  outline: none;
+  box-shadow: var(--op-shadow-focus);
+  border-radius: var(--op-radius-xs);
 }

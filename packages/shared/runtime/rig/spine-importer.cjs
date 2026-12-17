@@ -8,11 +8,10 @@ const parsePair = (raw) => String(raw || '')
 
 const DEG_TO_RAD = Math.PI / 180
 
-const composeLocalMatrix = (x, y, rotationDeg, scaleX, scaleY) => {
-  const rad = rotationDeg * DEG_TO_RAD
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-  return [cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, x, y]
+const composeLocalMatrix = (x, y, rotationDeg, scaleX, scaleY, shearXDeg = 0, shearYDeg = 0) => {
+  const rx = (rotationDeg + shearXDeg) * DEG_TO_RAD
+  const ry = (rotationDeg + shearYDeg) * DEG_TO_RAD
+  return [Math.cos(rx) * scaleX, Math.sin(rx) * scaleX, -Math.sin(ry) * scaleY, Math.cos(ry) * scaleY, x, y]
 }
 
 const mulMat2D = (p, c) => [
@@ -35,7 +34,15 @@ const computeBindWorldMatrices = (bones) => {
   const visit = (bone) => {
     if (worldMap.has(bone.id)) return worldMap.get(bone.id)
     const parentM = bone.parentId && byId.has(bone.parentId) ? visit(byId.get(bone.parentId)) : [1, 0, 0, 1, 0, 0]
-    const local = composeLocalMatrix(bone.x, bone.y, bone.rotation, bone.scaleX, bone.scaleY)
+    const local = composeLocalMatrix(
+      bone.x,
+      bone.y,
+      bone.rotation,
+      bone.scaleX,
+      bone.scaleY,
+      bone.shearX || 0,
+      bone.shearY || 0
+    )
     const world = mulMat2D(parentM, local)
     worldMap.set(bone.id, world)
     return world
@@ -502,16 +509,24 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   const rawBones = Array.isArray(skeletonJson.bones) && skeletonJson.bones.length
     ? skeletonJson.bones
     : [{ name: 'root' }]
-  const bones = rawBones.map((bone, idx) => ({
-    id: String(bone.name || `bone_${idx}`),
-    parentId: bone.parent ? String(bone.parent) : null,
-    x: idx === 0 && !bone.parent ? originX + Number(bone.x || 0) : Number(bone.x || 0),
-    y: idx === 0 && !bone.parent ? originY - Number(bone.y || 0) : -Number(bone.y || 0),
-    rotation: -Number(bone.rotation || 0),
-    scaleX: Number(bone.scaleX ?? 1),
-    scaleY: Number(bone.scaleY ?? 1),
-    length: Math.max(0, Number(bone.length || 0))
-  }))
+  const bones = rawBones.map((bone, idx) => {
+    const hasShearX = bone.shearX !== undefined && bone.shearX !== null && bone.shearX !== '' && typeof bone.shearX !== 'boolean'
+    const hasShearY = bone.shearY !== undefined && bone.shearY !== null && bone.shearY !== '' && typeof bone.shearY !== 'boolean'
+    const shearX = hasShearX ? Number(bone.shearX) : 0
+    const shearY = hasShearY ? Number(bone.shearY) : 0
+    return {
+      id: String(bone.name || `bone_${idx}`),
+      parentId: bone.parent ? String(bone.parent) : null,
+      x: idx === 0 && !bone.parent ? originX + Number(bone.x || 0) : Number(bone.x || 0),
+      y: idx === 0 && !bone.parent ? originY - Number(bone.y || 0) : -Number(bone.y || 0),
+      rotation: -Number(bone.rotation || 0),
+      scaleX: Number(bone.scaleX ?? 1),
+      scaleY: Number(bone.scaleY ?? 1),
+      ...(Number.isFinite(shearX) && shearX !== 0 ? { shearX } : {}),
+      ...(Number.isFinite(shearY) && shearY !== 0 ? { shearY } : {}),
+      length: Math.max(0, Number(bone.length || 0))
+    }
+  })
   const boneSet = new Set(bones.map((b) => b.id))
   const bindWorld = computeBindWorldMatrices(bones)
 

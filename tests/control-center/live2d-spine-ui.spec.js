@@ -766,4 +766,259 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
 
     expect(pageErrors).toEqual([])
   })
+
+  test('dispatches Wave 20 petting/dizzy/walk-preview, debugOverlay switch, parameter override sliders, resetOverrides, and pack-switch resets', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript((previewUrl) => {
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 1, expression: 'happy', durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'hiyori-studio',
+          packs: [
+            {
+              id: 'hiyori-studio',
+              displayName: 'Hiyori Studio',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/hiyori-studio',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 3,
+                requiresCubismCore: true,
+                coreAvailable: true,
+                cubismVersion: 4,
+                expressionCount: 3,
+                expressions: ['normal', 'happy', 'surprised'],
+                motionGroups: ['Idle', 'Wave'],
+                parameterCount: 18,
+                hitAreaCount: 2,
+                hasPhysics: true,
+                hasPose: true,
+                hasDisplayInfo: true
+              }
+            },
+            {
+              id: 'mochi-live2d',
+              displayName: 'Mochi Live2D',
+              version: '2.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/mochi-live2d',
+              active: false,
+              renderMode: 'live2d-open',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 16,
+                boneCount: 14,
+                ikCount: 1,
+                animationCount: 2,
+                requiresCubismCore: false
+              }
+            }
+          ]
+        }
+      }))
+    }, DEMO_PNG_DATA_URL)
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+
+    const pettingBtn = page.getByTestId('rig-motion-petting')
+    const dizzyBtn = page.getByTestId('rig-motion-dizzy')
+    const walkPreviewBtn = page.getByTestId('rig-motion-walk-preview')
+    const debugOverlaySwitch = page.getByTestId('rig-toggle-debug-overlay')
+    const paramStudio = page.getByTestId('rig-param-studio')
+
+    await expect(pettingBtn).toBeVisible()
+    await expect(dizzyBtn).toBeVisible()
+    await expect(walkPreviewBtn).toHaveAttribute('aria-pressed', 'false')
+    await expect(debugOverlaySwitch).toHaveAttribute('role', 'switch')
+    await expect(debugOverlaySwitch).toHaveAttribute('aria-checked', 'false')
+    await expect(paramStudio).toBeVisible()
+
+    for (const paramId of ['ParamAngleX', 'ParamAngleY', 'ParamAngleZ', 'ParamMouthOpenY', 'ParamCheek']) {
+      await expect(page.getByTestId(`rig-param-slider-${paramId}`)).toHaveValue('0')
+    }
+
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // 1. Petting, Dizzy, Walk Preview triggers
+    await pettingBtn.click()
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      motionState: { petting: 1 },
+      expression: 'happy',
+      physicsImpulse: { x: 8, y: -4 }
+    })
+
+    await dizzyBtn.click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      motionState: { dizzy: 1 },
+      physicsImpulse: { x: 26, y: -6 }
+    })
+
+    await walkPreviewBtn.click()
+    await expect(walkPreviewBtn).toHaveAttribute('aria-pressed', 'true')
+    await expect(walkPreviewBtn).toHaveClass(/active/)
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      motionState: { moving: true, velocityX: 140, velocityY: 0 }
+    })
+
+    await page.getByTestId('rig-facing-left').click()
+    await expect(walkPreviewBtn).toHaveAttribute('aria-pressed', 'true')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      facing: -1,
+      motionState: { moving: true, velocityX: -140, velocityY: 0 }
+    })
+
+    await walkPreviewBtn.click()
+    await expect(walkPreviewBtn).toHaveAttribute('aria-pressed', 'false')
+    await expect(walkPreviewBtn).not.toHaveClass(/active/)
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      motionState: { moving: false, velocityX: 0, velocityY: 0 }
+    })
+
+    // 2. Debug overlay switch + handlePlayLive inclusion
+    await debugOverlaySwitch.click()
+    await expect(debugOverlaySwitch).toHaveAttribute('aria-checked', 'true')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      runtimeOptions: {
+        autonomousMicroLife: true,
+        physicsEnabled: true,
+        autoBlink: true,
+        debugOverlay: true
+      }
+    })
+
+    await page.getByTestId('rig-play-live-btn').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({
+      actionId: 'idle',
+      options: {
+        runtimeOptions: {
+          autonomousMicroLife: true,
+          physicsEnabled: true,
+          autoBlink: true,
+          debugOverlay: true
+        }
+      }
+    })
+
+    await debugOverlaySwitch.click()
+    await expect(debugOverlaySwitch).toHaveAttribute('aria-checked', 'false')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      runtimeOptions: {
+        autonomousMicroLife: true,
+        physicsEnabled: true,
+        autoBlink: true,
+        debugOverlay: false
+      }
+    })
+
+    // 3. Parameter Studio sliders + trailing throttle + resetOverrides
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+    const sliderAngleZ = page.getByTestId('rig-param-slider-ParamAngleZ')
+    const sliderCheek = page.getByTestId('rig-param-slider-ParamCheek')
+    await sliderAngleZ.scrollIntoViewIfNeeded()
+    await sliderAngleZ.fill('12')
+    await expect(page.getByTestId('rig-param-value-ParamAngleZ')).toHaveText('12°')
+    await sliderCheek.fill('0.65')
+    await expect(page.getByTestId('rig-param-value-ParamCheek')).toHaveText('0.65')
+    await page.waitForTimeout(140)
+
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    const dispatchedParamOverrides = playbacks.reduce(
+      (acc, entry) => Object.assign(acc, entry?.options?.parameterOverrides || {}),
+      {}
+    )
+    expect(dispatchedParamOverrides).toMatchObject({ ParamAngleZ: 12, ParamCheek: 0.65 })
+
+    // Rapid slider scrub is throttled while preserving final trailing value
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+    const sliderAngleX = page.getByTestId('rig-param-slider-ParamAngleX')
+    for (const val of ['4', '8', '14', '18']) {
+      await sliderAngleX.fill(val)
+    }
+    await page.waitForTimeout(140)
+    const rapidParamDispatches = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(rapidParamDispatches.length).toBeGreaterThanOrEqual(1)
+    expect(rapidParamDispatches.length).toBeLessThan(4)
+    expect(rapidParamDispatches.at(-1)?.actionId).toBe('')
+    expect(rapidParamDispatches.at(-1)?.options).toEqual({
+      parameterOverrides: { ParamAngleX: 18 }
+    })
+    await expect(page.getByTestId('rig-param-value-ParamAngleX')).toHaveText('18°')
+
+    await page.getByTestId('rig-param-reset').click()
+    for (const paramId of ['ParamAngleX', 'ParamAngleY', 'ParamAngleZ', 'ParamMouthOpenY', 'ParamCheek']) {
+      await expect(page.getByTestId(`rig-param-slider-${paramId}`)).toHaveValue('0')
+    }
+    await expect(page.getByTestId('rig-param-value-ParamAngleX')).toHaveText('0°')
+    await expect(page.getByTestId('rig-param-value-ParamAngleZ')).toHaveText('0°')
+    await expect(page.getByTestId('rig-param-value-ParamCheek')).toHaveText('0.00')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      resetOverrides: true
+    })
+
+    // 4. Switching active pet pack resets walkPreviewActive, debugOverlay, and slider values
+    await walkPreviewBtn.click()
+    await debugOverlaySwitch.click()
+    await page.getByTestId('rig-param-slider-ParamMouthOpenY').fill('0.5')
+    await page.waitForTimeout(120)
+    await expect(walkPreviewBtn).toHaveAttribute('aria-pressed', 'true')
+    await expect(debugOverlaySwitch).toHaveAttribute('aria-checked', 'true')
+
+    const mochiRow = page.locator('.pet-pack-row', { hasText: 'Mochi Live2D' })
+    await mochiRow.getByRole('button', { name: '启用' }).click()
+    await expect(page.getByTestId('rig-action-preview-mode')).toHaveText('Live2D')
+    await expect(walkPreviewBtn).toHaveAttribute('aria-pressed', 'false')
+    await expect(debugOverlaySwitch).toHaveAttribute('aria-checked', 'false')
+    await expect(page.getByTestId('rig-param-slider-ParamMouthOpenY')).toHaveValue('0')
+
+    expect(pageErrors).toEqual([])
+  })
 })

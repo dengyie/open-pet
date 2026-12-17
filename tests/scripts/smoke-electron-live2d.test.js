@@ -261,6 +261,67 @@ test('smoke harness includes Wave 19 left-facing, motionState, autonomousMicroLi
   })
 
   assert.match(summary, /left=410px\/515px/)
+  assert.match(summary, /overlay=skip/)
+  assert.match(summary, /live-preview=ok/)
+})
+
+test('smoke harness includes Wave 20 debugOverlay, IPC dizzy/parameterOverrides/resetOverrides, and Spine timeline/bounds checks', () => {
+  const smokeSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'smoke-electron-live2d.js'), 'utf8')
+  for (const requiredToken of [
+    'debugOverlay: true',
+    'debugOverlay: false',
+    'dizzy: 1',
+    'parameterOverrides: { ParamAngleZ: 12 }',
+    'resetOverrides: true',
+    'assertFiniteStageBounds',
+    'debugOverlayCheck',
+    'cubismDebugOverlayCheck',
+    'timelineAdvanceNonEmptyPixels'
+  ]) {
+    assert.ok(smokeSource.includes(requiredToken), `Expected smoke script to include ${requiredToken}`)
+  }
+
+  const summary = formatSummaryLine({
+    electronVersion: '42.4.0',
+    transitions: {
+      live2dOpen: {
+        nonEmptyPixels: 420,
+        glType: 'webgl2',
+        hitAreaClick: { areaId: 'head' },
+        leftFacingNonEmptyPixels: 410,
+        debugOverlayCheck: { ok: true }
+      },
+      skeletonSpineRunner: {
+        idle: { nonEmptyPixels: 300 },
+        jumping: { nonEmptyPixels: 310 }
+      },
+      communitySpine42: { nonEmptyPixels: 280 },
+      cubismCoreMissing: { nonEmptyPixels: 250 },
+      cubismCoreReady: { nonEmptyPixels: 500, cubismStats: { updates: 12 } },
+      cubismStudioEnriched: {
+        nonEmptyPixels: 520,
+        currentExpressionAfterMenu: 'happy',
+        cubismLeftFacingNonEmptyPixels: 515,
+        cubismDebugOverlayCheck: { ok: true }
+      },
+      livePreviewBridge: {
+        ok: true,
+        facing: -1,
+        lookAtX: 0.5,
+        lookAtY: -0.3,
+        autonomousMicroLife: false,
+        dizzyApplied: 1,
+        parameterOverridesApplied: { ParamAngleZ: 12 },
+        parameterOverridesReset: {},
+        debugOverlayEnabled: true,
+        debugOverlayRestored: false
+      },
+      roundTrip: { live2dOpen: { nonEmptyPixels: 425 } }
+    },
+    cubismLifecycle: { mocReleased: 2, mocCreated: 2 }
+  })
+
+  assert.match(summary, /overlay=ok/)
   assert.match(summary, /live-preview=ok/)
 })
 

@@ -12,11 +12,17 @@
 
   const createMat2D = (a = 1, b = 0, c = 0, d = 1, tx = 0, ty = 0) => [a, b, c, d, tx, ty]
 
-  const composeLocalMatrix = (x, y, rotationDeg, scaleX, scaleY) => {
-    const rad = rotationDeg * DEG_TO_RAD
-    const cos = Math.cos(rad)
-    const sin = Math.sin(rad)
-    return [cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, x, y]
+  const composeLocalMatrix = (x, y, rotationDeg, scaleX, scaleY, shearXDeg = 0, shearYDeg = 0) => {
+    const rx = (rotationDeg + shearXDeg) * DEG_TO_RAD
+    const ry = (rotationDeg + shearYDeg) * DEG_TO_RAD
+    return [
+      Math.cos(rx) * scaleX,
+      Math.sin(rx) * scaleX,
+      -Math.sin(ry) * scaleY,
+      Math.cos(ry) * scaleY,
+      x,
+      y
+    ]
   }
 
   const mulMat2D = (p, c) => [
@@ -47,12 +53,107 @@
     m[1] * x + m[3] * y + m[5]
   ]
 
-  const applyInterpolation = (t, mode = 'linear') => {
-    if (mode === 'step') return t >= 1 ? 1 : 0
-    if (mode === 'ease-in-out') {
-      return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+  const evalUnitBezier = (c1, c2, s) => {
+    const inv = 1 - s
+    return 3 * inv * inv * s * c1 + 3 * inv * s * s * c2 + s * s * s
+  }
+
+  const evalUnitBezierDeriv = (c1, c2, s) => {
+    const inv = 1 - s
+    return 3 * inv * inv * c1 + 6 * inv * s * (c2 - c1) + 3 * s * s * (1 - c2)
+  }
+
+  const solveUnitCubicBezier = (cx1, cy1, cx2, cy2, x) => {
+    const tx = Number(x)
+    if (!Number.isFinite(tx) || tx <= 0) return 0
+    if (tx >= 1) return 1
+    const c1x = clamp(Number.isFinite(Number(cx1)) ? Number(cx1) : 0, 0, 1)
+    const c2x = clamp(Number.isFinite(Number(cx2)) ? Number(cx2) : 1, 0, 1)
+    if (Math.abs(c1x - 1 / 3) <= 1e-5 && Math.abs(c2x - 2 / 3) <= 1e-5) {
+      return tx
     }
-    return t
+    let lo = 0
+    let hi = 1
+    let s = tx
+    for (let iter = 0; iter < 12; iter += 1) {
+      const bx = evalUnitBezier(c1x, c2x, s)
+      const err = bx - tx
+      if (Math.abs(err) <= 1e-6) break
+      if (err < 0) lo = Math.max(lo, s)
+      else hi = Math.min(hi, s)
+      const dbx = evalUnitBezierDeriv(c1x, c2x, s)
+      let nextS = Number.isFinite(dbx) && Math.abs(dbx) > 1e-7 ? s - err / dbx : NaN
+      if (!Number.isFinite(nextS) || nextS <= lo || nextS >= hi) {
+        nextS = 0.5 * (lo + hi)
+      }
+      s = clamp(nextS, 0, 1)
+    }
+    return clamp(s, 0, 1)
+  }
+
+  const applyInterpolation = (t, mode = 'linear', curveHandles = null, spanSec = 0, k0TimeSec = 0, y0 = 0, y1 = 1) => {
+    const u = clamp(Number(t) || 0, 0, 1)
+    if (mode === 'step') return u >= 1 ? 1 : 0
+    if (Array.isArray(curveHandles) && curveHandles.length >= 4) {
+      const rawCx1 = Number(curveHandles[0])
+      const rawCy1 = Number(curveHandles[1])
+      const rawCx2 = Number(curveHandles[2])
+      const rawCy2 = Number(curveHandles[3])
+      if ([rawCx1, rawCy1, rawCx2, rawCy2].every(Number.isFinite)) {
+        const isSpine4Abs = spanSec > 0 && (rawCx1 < 0 || rawCx1 > 1 || rawCx2 < 0 || rawCx2 > 1)
+        let cx1 = rawCx1
+        let cy1 = rawCy1
+        let cx2 = rawCx2
+        let cy2 = rawCy2
+        if (isSpine4Abs) {
+          cx1 = clamp((rawCx1 - k0TimeSec) / spanSec, 0, 1)
+          cx2 = clamp((rawCx2 - k0TimeSec) / spanSec, 0, 1)
+          const dy = y1 - y0
+          if (Math.abs(dy) > 1e-8) {
+            cy1 = (rawCy1 - y0) / dy
+            cy2 = (rawCy2 - y0) / dy
+          } else {
+            cy1 = 0
+            cy2 = 0
+          }
+        } else {
+          cx1 = clamp(rawCx1, 0, 1)
+          cx2 = clamp(rawCx2, 0, 1)
+        }
+        const s = solveUnitCubicBezier(cx1, cy1, cx2, cy2, u)
+        const inv = 1 - s
+        return 3 * inv * inv * s * cy1 + 3 * inv * s * s * cy2 + s * s * s
+      }
+    }
+    if (mode === 'ease-in') return u * u * u
+    if (mode === 'ease-out') return 1 - Math.pow(1 - u, 3)
+    if (mode === 'ease-in-out') {
+      return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2
+    }
+    return u
+  }
+
+  const evalKeyframeSegment = (k0TimeMs, k1TimeMs, y0, y1, timeMs, mode, handles) => {
+    const spanMs = k1TimeMs - k0TimeMs
+    if (spanMs <= 1e-6) return y1
+    const rawT = clamp((timeMs - k0TimeMs) / spanMs, 0, 1)
+    const spanSec = spanMs / 1000
+    const k0TimeSec = k0TimeMs / 1000
+    if (Array.isArray(handles) && handles.length >= 4 && mode !== 'step') {
+      const cx1 = Number(handles[0])
+      const cy1 = Number(handles[1])
+      const cx2 = Number(handles[2])
+      const cy2 = Number(handles[3])
+      if ([cx1, cy1, cx2, cy2].every(Number.isFinite) && Math.abs(y1 - y0) <= 1e-8 && spanSec > 0 && (cx1 < 0 || cx1 > 1 || cx2 < 0 || cx2 > 1)) {
+        const nx1 = clamp((cx1 - k0TimeSec) / spanSec, 0, 1)
+        const nx2 = clamp((cx2 - k0TimeSec) / spanSec, 0, 1)
+        const s = solveUnitCubicBezier(nx1, cy1, nx2, cy2, rawT)
+        const inv = 1 - s
+        return inv * inv * inv * y0 + 3 * inv * inv * s * cy1 + 3 * inv * s * s * cy2 + s * s * s * y1
+      }
+    }
+    const t = applyInterpolation(rawT, mode, handles, spanSec, k0TimeSec, y0, y1)
+    return lerp(y0, y1, t)
   }
 
   const sampleScalarTrack = (keyframes, timeMs, field, fallback, defaultInterpolation = 'linear') => {
@@ -64,34 +165,40 @@
       const k0 = keyframes[i]
       const k1 = keyframes[i + 1]
       if (timeMs >= k0.timeMs && timeMs <= k1.timeMs) {
-        const span = Math.max(1, k1.timeMs - k0.timeMs)
-        const rawT = clamp((timeMs - k0.timeMs) / span, 0, 1)
-        const t = applyInterpolation(rawT, k0.interpolation || defaultInterpolation)
-        return lerp(Number(k0[field] ?? fallback), Number(k1[field] ?? fallback), t)
+        return evalKeyframeSegment(
+          k0.timeMs,
+          k1.timeMs,
+          Number(k0[field] ?? fallback),
+          Number(k1[field] ?? fallback),
+          timeMs,
+          k0.interpolation || defaultInterpolation,
+          k0.curveHandles || null
+        )
       }
     }
     return fallback
   }
 
-  const sampleTranslateTrack = (keyframes, timeMs, defaultInterpolation = 'linear') => {
-    if (!Array.isArray(keyframes) || keyframes.length === 0) return [0, 0]
-    if (timeMs <= keyframes[0].timeMs) return [Number(keyframes[0].x || 0), Number(keyframes[0].y || 0)]
+  const sampleTranslateTrack = (keyframes, timeMs, defaultInterpolation = 'linear', fallbackX = 0, fallbackY = 0) => {
+    if (!Array.isArray(keyframes) || keyframes.length === 0) return [fallbackX, fallbackY]
+    if (timeMs <= keyframes[0].timeMs) return [Number(keyframes[0].x ?? fallbackX), Number(keyframes[0].y ?? fallbackY)]
     const last = keyframes[keyframes.length - 1]
-    if (timeMs >= last.timeMs) return [Number(last.x || 0), Number(last.y || 0)]
+    if (timeMs >= last.timeMs) return [Number(last.x ?? fallbackX), Number(last.y ?? fallbackY)]
     for (let i = 0; i < keyframes.length - 1; i += 1) {
       const k0 = keyframes[i]
       const k1 = keyframes[i + 1]
       if (timeMs >= k0.timeMs && timeMs <= k1.timeMs) {
-        const span = Math.max(1, k1.timeMs - k0.timeMs)
-        const rawT = clamp((timeMs - k0.timeMs) / span, 0, 1)
-        const t = applyInterpolation(rawT, k0.interpolation || defaultInterpolation)
+        const mode = k0.interpolation || defaultInterpolation
+        const handles = Array.isArray(k0.curveHandles) ? k0.curveHandles : null
+        const handlesX = handles && handles.length >= 4 ? handles.slice(0, 4) : null
+        const handlesY = handles && handles.length >= 8 ? handles.slice(4, 8) : handlesX
         return [
-          lerp(Number(k0.x || 0), Number(k1.x || 0), t),
-          lerp(Number(k0.y || 0), Number(k1.y || 0), t)
+          evalKeyframeSegment(k0.timeMs, k1.timeMs, Number(k0.x ?? fallbackX), Number(k1.x ?? fallbackX), timeMs, mode, handlesX),
+          evalKeyframeSegment(k0.timeMs, k1.timeMs, Number(k0.y ?? fallbackY), Number(k1.y ?? fallbackY), timeMs, mode, handlesY)
         ]
       }
     }
-    return [0, 0]
+    return [fallbackX, fallbackY]
   }
 
   const solveTwoBoneIk = ({ rootX, rootY, len1, len2, targetX, targetY, bendDirection = 1 }) => {
@@ -301,6 +408,160 @@
     }
   }
 
+  const applyDrawOrderOffsets = (slotOrder, offsets) => {
+    const count = slotOrder.length
+    if (!count || !Array.isArray(offsets) || offsets.length === 0) return slotOrder
+    const indexBySlot = new Map()
+    for (let i = 0; i < count; i += 1) {
+      if (!indexBySlot.has(slotOrder[i].slotKey)) indexBySlot.set(slotOrder[i].slotKey, i)
+    }
+    const moves = []
+    const seen = new Set()
+    for (const entry of offsets) {
+      if (!entry || typeof entry.slot !== 'string') continue
+      const slotIndex = indexBySlot.get(entry.slot)
+      if (slotIndex == null || seen.has(slotIndex)) continue
+      seen.add(slotIndex)
+      moves.push({ slotIndex, offset: Math.trunc(Number(entry.offset) || 0) })
+    }
+    if (moves.length === 0) return slotOrder
+    moves.sort((a, b) => a.slotIndex - b.slotIndex)
+
+    const result = new Array(count).fill(null)
+    const unchanged = []
+    let origIdx = 0
+    for (const move of moves) {
+      while (origIdx < move.slotIndex) {
+        unchanged.push(slotOrder[origIdx])
+        origIdx += 1
+      }
+      let targetIdx = clamp(origIdx + move.offset, 0, count - 1)
+      while (result[targetIdx] != null) {
+        targetIdx = (targetIdx + 1) % count
+      }
+      result[targetIdx] = slotOrder[origIdx]
+      origIdx += 1
+    }
+    while (origIdx < count) {
+      unchanged.push(slotOrder[origIdx])
+      origIdx += 1
+    }
+    let uIdx = unchanged.length
+    for (let i = count - 1; i >= 0; i -= 1) {
+      if (result[i] == null) result[i] = unchanged[--uIdx]
+    }
+    return result
+  }
+
+  const expandDeformKeyframe = (kf, len) => {
+    const out = new Float32Array(len)
+    if (!kf || !Array.isArray(kf.vertices) || kf.vertices.length === 0) return out
+    const off = Math.max(0, Math.floor(Number(kf.offset) || 0))
+    const count = Math.min(kf.vertices.length, Math.max(0, len - off))
+    for (let i = 0; i < count; i += 1) {
+      const v = Number(kf.vertices[i])
+      out[off + i] = Number.isFinite(v) ? v : 0
+    }
+    return out
+  }
+
+  const resolveDeformTrackForPart = (deformMap, part, activeSkinName = '') => {
+    if (!deformMap || typeof deformMap !== 'object') return null
+    const skinNames = []
+    if (activeSkinName && Object.hasOwn(deformMap, activeSkinName)) skinNames.push(activeSkinName)
+    if (Object.hasOwn(deformMap, 'default') && !skinNames.includes('default')) skinNames.push('default')
+    for (const k of Object.keys(deformMap)) {
+      if (!skinNames.includes(k)) skinNames.push(k)
+    }
+    const slotCandidates = []
+    if (part.slot) slotCandidates.push(part.slot)
+    if (part.id && !slotCandidates.includes(part.id)) slotCandidates.push(part.id)
+    const attachCandidates = []
+    if (part.attachment) attachCandidates.push(part.attachment)
+    if (part.id && !attachCandidates.includes(part.id)) attachCandidates.push(part.id)
+
+    for (const skinName of skinNames) {
+      const skinObj = deformMap[skinName]
+      if (!skinObj || typeof skinObj !== 'object' || Array.isArray(skinObj)) continue
+      for (const sKey of slotCandidates) {
+        const slotObj = skinObj[sKey]
+        if (!slotObj || typeof slotObj !== 'object') continue
+        if (Array.isArray(slotObj)) return slotObj
+        for (const aKey of attachCandidates) {
+          if (Array.isArray(slotObj[aKey])) return slotObj[aKey]
+        }
+        if (!part.attachment) {
+          const keys = Object.keys(slotObj)
+          if (keys.length === 1 && Array.isArray(slotObj[keys[0]])) {
+            return slotObj[keys[0]]
+          }
+        }
+      }
+    }
+    for (const sKey of slotCandidates) {
+      const slotObj = deformMap[sKey]
+      if (!slotObj || typeof slotObj !== 'object' || Array.isArray(slotObj)) continue
+      for (const aKey of attachCandidates) {
+        if (Array.isArray(slotObj[aKey])) return slotObj[aKey]
+      }
+      if (!part.attachment) {
+        const keys = Object.keys(slotObj)
+        if (keys.length === 1 && Array.isArray(slotObj[keys[0]])) {
+          return slotObj[keys[0]]
+        }
+      }
+    }
+    return null
+  }
+
+  const sampleDeformTrack = (anim, clipTimeMs, defaultInterp, part, len, activeSkinName = '') => {
+    const kfs = resolveDeformTrackForPart(anim?.deform, part, activeSkinName)
+    if (!Array.isArray(kfs) || kfs.length === 0) return null
+    const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
+    const tFirst = kfTime(kfs[0])
+    if (clipTimeMs <= tFirst) return expandDeformKeyframe(kfs[0], len)
+    const last = kfs[kfs.length - 1]
+    if (clipTimeMs >= kfTime(last)) return expandDeformKeyframe(last, len)
+    for (let i = 0; i < kfs.length - 1; i += 1) {
+      const k0 = kfs[i]
+      const k1 = kfs[i + 1]
+      const t0 = kfTime(k0)
+      const t1 = kfTime(k1)
+      if (clipTimeMs >= t0 && clipTimeMs <= t1) {
+        const spanMs = t1 - t0
+        if (spanMs <= 1e-6) return expandDeformKeyframe(k1, len)
+        const rawT = clamp((clipTimeMs - t0) / spanMs, 0, 1)
+        const u = applyInterpolation(rawT, k0.interpolation || defaultInterp, k0.curveHandles || null, spanMs / 1000, t0 / 1000, 0, 1)
+        const d0 = expandDeformKeyframe(k0, len)
+        const d1 = expandDeformKeyframe(k1, len)
+        const out = new Float32Array(len)
+        for (let k = 0; k < len; k += 1) out[k] = lerp(d0[k], d1[k], u)
+        return out
+      }
+    }
+    return null
+  }
+
+  const sampleAnimPartOpacity = (targetAnim, targetClipTimeMs, targetInterp, part, fallbackOpacity) => {
+    const map = targetAnim?.partOpacity
+    if (!map || typeof map !== 'object') return { hasTrack: false, value: fallbackOpacity }
+    let entry
+    if (Object.hasOwn(map, part.id)) entry = map[part.id]
+    else if (part.slot && Object.hasOwn(map, part.slot)) entry = map[part.slot]
+    if (entry === undefined) return { hasTrack: false, value: fallbackOpacity }
+    if (Array.isArray(entry)) {
+      if (entry.length === 0) return { hasTrack: false, value: fallbackOpacity }
+      const field = entry[0]?.value === undefined && entry[0]?.opacity !== undefined ? 'opacity' : 'value'
+      return {
+        hasTrack: true,
+        value: clamp(sampleScalarTrack(entry, targetClipTimeMs, field, fallbackOpacity, targetInterp), 0, 1)
+      }
+    }
+    const num = Number(entry)
+    if (Number.isFinite(num)) return { hasTrack: true, value: clamp(num, 0, 1) }
+    return { hasTrack: false, value: fallbackOpacity }
+  }
+
   const createRigEvaluator = (rig) => {
     const bones = Array.isArray(rig.bones) ? rig.bones : []
     const boneById = new Map(bones.map((b) => [b.id, b]))
@@ -318,7 +579,15 @@
     const bindWorld = new Map()
     const bindInvWorld = new Map()
     for (const bone of boneOrder) {
-      const local = composeLocalMatrix(bone.x, bone.y, bone.rotation, bone.scaleX, bone.scaleY)
+      const local = composeLocalMatrix(
+        bone.x || 0,
+        bone.y || 0,
+        bone.rotation || 0,
+        bone.scaleX ?? 1,
+        bone.scaleY ?? 1,
+        bone.shearX || 0,
+        bone.shearY || 0
+      )
       const parentM = bone.parentId ? bindWorld.get(bone.parentId) : createMat2D()
       const world = mulMat2D(parentM, local)
       bindWorld.set(bone.id, world)
@@ -338,6 +607,25 @@
       part,
       mesh: part.mesh || createQuadMeshForPart(part)
     }))
+    const baseSortedPartMeshes = partMeshes
+      .map((pm, idx) => ({ pm, idx }))
+      .sort((a, b) => (Number(a.pm.part.zIndex || 0) - Number(b.pm.part.zIndex || 0)) || (a.idx - b.idx))
+      .map((entry) => entry.pm)
+    const baseSlotOrder = (() => {
+      const buckets = []
+      const bySlot = new Map()
+      for (const pm of baseSortedPartMeshes) {
+        const slotKey = pm.part.slot || pm.part.id
+        let bucket = bySlot.get(slotKey)
+        if (!bucket) {
+          bucket = { slotKey, items: [] }
+          bySlot.set(slotKey, bucket)
+          buckets.push(bucket)
+        }
+        bucket.items.push(pm)
+      }
+      return buckets
+    })()
 
     const createPhysicsChainState = (chain) => {
       const segCount = Math.max(1, Math.min(8, Math.floor(Number(chain.segments) || (Array.isArray(chain.boneIds) ? chain.boneIds.length : 1))))
@@ -355,10 +643,13 @@
       squashVel: 0,
       dragTiltDeg: 0,
       dragElongation: 0,
-      pettingLevel: 0
+      pettingLevel: 0,
+      dizzyLevel: 0
     }
+    let lastEventActionId = ''
+    let lastEventClipTimeMs = null
 
-    const reset = () => {
+    const resetPhysicsState = () => {
       for (const state of physicsState.values()) {
         state.angle = 0
         state.velocity = 0
@@ -369,11 +660,18 @@
           seg.swayX = 0
         }
       }
+    }
+
+    const reset = () => {
+      resetPhysicsState()
       motionDynamics.squashDisp = 0
       motionDynamics.squashVel = 0
       motionDynamics.dragTiltDeg = 0
       motionDynamics.dragElongation = 0
       motionDynamics.pettingLevel = 0
+      motionDynamics.dizzyLevel = 0
+      lastEventActionId = ''
+      lastEventClipTimeMs = null
     }
 
     const resolveClipTime = (anim, tMs) => {
@@ -446,6 +744,7 @@
       const velX = Number.isFinite(Number(mState.velocityX)) ? clamp(Number(mState.velocityX), -3000, 3000) : 0
       const velY = Number.isFinite(Number(mState.velocityY)) ? clamp(Number(mState.velocityY), -3000, 3000) : 0
       const targetPetting = Number.isFinite(Number(mState.petting)) ? clamp(Number(mState.petting), 0, 1) : 0
+      const targetDizzy = Number.isFinite(Number(mState.dizzy)) ? clamp(Number(mState.dizzy), 0, 1) : 0
       const rawImpact = Number.isFinite(Number(mState.landingImpact)) ? clamp(Number(mState.landingImpact), 0, 2) : 0
 
       if (rawImpact > 0) {
@@ -486,8 +785,19 @@
       }
       const petLevel = clamp(motionDynamics.pettingLevel, 0, 1)
 
-      const squashScaleY = clamp(1 + motionDynamics.squashDisp, 0.82, 1.18)
-      const squashScaleX = clamp(1 - motionDynamics.squashDisp * (0.10 / 0.14), 0.88, 1.12)
+      if (targetDizzy > 0) {
+        motionDynamics.dizzyLevel = targetDizzy
+      } else {
+        motionDynamics.dizzyLevel *= Math.exp(-effectiveDtSec * 1.1)
+        if (motionDynamics.dizzyLevel < 0.004) motionDynamics.dizzyLevel = 0
+      }
+      const dizzyLevel = clamp(motionDynamics.dizzyLevel, 0, 1)
+
+      const airborneStretch = (isAirborne && !isDragging)
+        ? 1 + clamp(-velY / 1800, -0.06, 0.08)
+        : 1
+      const squashScaleY = clamp(clamp(1 + motionDynamics.squashDisp, 0.82, 1.18) * airborneStretch, 0.78, 1.24)
+      const squashScaleX = clamp(clamp(1 - motionDynamics.squashDisp * (0.10 / 0.14), 0.88, 1.12) / airborneStretch, 0.82, 1.18)
       const dragScaleY = 1 + 0.04 * motionDynamics.dragElongation
       const dragScaleX = 1 - 0.015 * motionDynamics.dragElongation
 
@@ -530,6 +840,46 @@
       const animInterp = anim?.interpolation || 'linear'
       const prevAnimInterp = prevAnim?.interpolation || 'linear'
       const clipDrivenParams = new Set()
+
+      const firedEvents = []
+      const normalizedActionId = String(actionId || '')
+      if (normalizedActionId !== lastEventActionId) {
+        lastEventActionId = normalizedActionId
+        lastEventClipTimeMs = null
+      }
+      if (anim && Array.isArray(anim.events) && anim.events.length > 0) {
+        const durMs = Math.max(1, Number(anim.durationMs) || 1)
+        const prevTime = lastEventClipTimeMs
+        const sortedEvents = anim.events
+          .filter((ev) => ev && Number.isFinite(Number(ev.timeMs)))
+          .slice()
+          .sort((a, b) => Number(a.timeMs) - Number(b.timeMs))
+        if (prevTime === null) {
+          for (const ev of sortedEvents) {
+            const evT = Number(ev.timeMs)
+            if (evT >= 0 && evT <= clipTime) firedEvents.push({ ...ev })
+          }
+        } else if (clipTime !== prevTime) {
+          if (clipTime > prevTime) {
+            for (const ev of sortedEvents) {
+              const evT = Number(ev.timeMs)
+              if (evT > prevTime && evT <= clipTime) firedEvents.push({ ...ev })
+            }
+          } else if (anim.loop) {
+            for (const ev of sortedEvents) {
+              const evT = Number(ev.timeMs)
+              if (evT > prevTime && evT <= durMs) firedEvents.push({ ...ev })
+            }
+            for (const ev of sortedEvents) {
+              const evT = Number(ev.timeMs)
+              if (evT >= 0 && evT <= clipTime) firedEvents.push({ ...ev })
+            }
+          }
+        }
+        lastEventClipTimeMs = clipTime
+      } else {
+        lastEventClipTimeMs = anim ? clipTime : null
+      }
 
       if (prevAnim?.parameters || anim?.parameters) {
         const animatedParamIds = new Set([
@@ -666,7 +1016,30 @@
         }
       }
 
-      // Organic autonomous idle micro-life (head tilt waves)
+      // Dizzy spiral head & eyeball modulation (respecting explicit parameterOverrides)
+      if (dizzyLevel > 0) {
+        const tDizzy = safeTimeMs / 1000
+        if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX')) {
+          const def = paramById.get('ParamAngleX')
+          params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + 14 * Math.sin(tDizzy * 7.5) * dizzyLevel, def ? def.min : -30, def ? def.max : 30)
+        }
+        if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY')) {
+          const def = paramById.get('ParamAngleY')
+          params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + 10 * Math.cos(tDizzy * 7.5) * dizzyLevel, def ? def.min : -25, def ? def.max : 25)
+        }
+        if (Object.hasOwn(params, 'ParamAngleZ') && !overrideKeys.has('ParamAngleZ')) {
+          const def = paramById.get('ParamAngleZ')
+          params.ParamAngleZ = clamp((Number(params.ParamAngleZ) || 0) + 9 * Math.sin(tDizzy * 5.2) * dizzyLevel, def ? def.min : -15, def ? def.max : 15)
+        }
+        if (Object.hasOwn(params, 'ParamEyeBallX') && !overrideKeys.has('ParamEyeBallX')) {
+          params.ParamEyeBallX = clamp((Number(params.ParamEyeBallX) || 0) + Math.cos(tDizzy * 8.5) * 0.85 * dizzyLevel, -1, 1)
+        }
+        if (Object.hasOwn(params, 'ParamEyeBallY') && !overrideKeys.has('ParamEyeBallY')) {
+          params.ParamEyeBallY = clamp((Number(params.ParamEyeBallY) || 0) + Math.sin(tDizzy * 8.5) * 0.85 * dizzyLevel, -1, 1)
+        }
+      }
+
+      // Organic autonomous idle micro-life (head tilt waves, curious head-tilt pulses, deep-sigh breath)
       const isUnsteeredGaze = Math.abs(Number(lookAtX) || 0) < 0.08 && Math.abs(Number(lookAtY) || 0) < 0.08
       const isIdleMicroLifeActive =
         autonomousMicroLife !== false &&
@@ -675,22 +1048,43 @@
         !isMoving &&
         !isAirborne &&
         activeLipLevel === 0 &&
-        isUnsteeredGaze
+        isUnsteeredGaze &&
+        dizzyLevel < 0.05
+      let idleSighBoost = 0
       if (isIdleMicroLifeActive) {
         const tSec = safeTimeMs / 1000
+        const curiousCycle = Math.floor(tSec / 6.8)
+        const curiousDir = curiousCycle % 2 === 0 ? 1 : -1
+        const curiousPhase = (((tSec % 6.8) + 6.8) % 6.8) / 6.8
+        let curiousEnvelope = 0
+        if (curiousPhase >= 0.35 && curiousPhase <= 0.78) {
+          const w = (curiousPhase - 0.35) / 0.43
+          if (w < 0.25) curiousEnvelope = smoothstep01(w / 0.25)
+          else if (w <= 0.65) curiousEnvelope = 1
+          else curiousEnvelope = 1 - smoothstep01((w - 0.65) / 0.35)
+        }
+        const sighPhase = (((tSec % 8.0) + 8.0) % 8.0) / 8.0
+        if (sighPhase >= 0.65 && sighPhase <= 0.95) {
+          const sw = (sighPhase - 0.65) / 0.30
+          const sBell = Math.sin(Math.PI * sw)
+          idleSighBoost = 0.35 * sBell * sBell
+        }
+        if (idleSighBoost > 0 && Object.hasOwn(params, 'ParamBreath') && !overrideKeys.has('ParamBreath') && !clipDrivenParams.has('ParamBreath') && !exprDrivenParams.has('ParamBreath')) {
+          params.ParamBreath = clamp((Number(params.ParamBreath) || 0) + idleSighBoost, 0, 1)
+        }
         if (lookAtEnabled !== false) {
           if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX') && !clipDrivenParams.has('ParamAngleX') && !exprDrivenParams.has('ParamAngleX')) {
             const def = paramById.get('ParamAngleX')
-            params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + 2.2 * Math.sin(tSec * 0.37), def ? def.min : -30, def ? def.max : 30)
+            params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + 2.2 * Math.sin(tSec * 0.37) + curiousDir * 1.8 * curiousEnvelope, def ? def.min : -30, def ? def.max : 30)
           }
           if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY') && !exprDrivenParams.has('ParamAngleY')) {
             const def = paramById.get('ParamAngleY')
-            params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + 1.6 * Math.sin(tSec * 0.42), def ? def.min : -25, def ? def.max : 25)
+            params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + 1.6 * Math.sin(tSec * 0.42) + 1.2 * curiousEnvelope, def ? def.min : -25, def ? def.max : 25)
           }
         }
         if (Object.hasOwn(params, 'ParamAngleZ') && !overrideKeys.has('ParamAngleZ') && !clipDrivenParams.has('ParamAngleZ') && !exprDrivenParams.has('ParamAngleZ')) {
           const def = paramById.get('ParamAngleZ')
-          const headTiltWave = 3.2 * Math.sin(tSec * 0.55) + 1.4 * Math.sin(tSec * 1.35)
+          const headTiltWave = 3.2 * Math.sin(tSec * 0.55) + 1.4 * Math.sin(tSec * 1.35) + curiousDir * 4.2 * curiousEnvelope
           params.ParamAngleZ = clamp((Number(params.ParamAngleZ) || 0) + headTiltWave, def ? def.min : -15, def ? def.max : 15)
         }
       }
@@ -705,7 +1099,8 @@
         const bodyXDef = paramById.get('ParamBodyAngleX')
         const minX = bodyXDef ? bodyXDef.min : -10
         const maxX = bodyXDef ? bodyXDef.max : 10
-        params.ParamBodyAngleX = clamp((Number(params.ParamAngleX) || 0) * 0.25, minX, maxX)
+        const microBodyX = isIdleMicroLifeActive ? 1.2 * Math.sin((safeTimeMs / 1000) * 0.33) : 0
+        params.ParamBodyAngleX = clamp((Number(params.ParamAngleX) || 0) * 0.25 + microBodyX, minX, maxX)
       }
       if (
         Object.hasOwn(params, 'ParamBodyAngleZ') &&
@@ -716,7 +1111,7 @@
         const bodyZDef = paramById.get('ParamBodyAngleZ')
         const minZ = bodyZDef ? bodyZDef.min : -10
         const maxZ = bodyZDef ? bodyZDef.max : 10
-        const microWeightShift = isIdleMicroLifeActive ? 1.8 * Math.sin((safeTimeMs / 1000) * 0.48) : 0
+        const microWeightShift = isIdleMicroLifeActive ? (1.8 * Math.sin((safeTimeMs / 1000) * 0.48) + 0.9 * Math.sin((safeTimeMs / 1000) * 0.23)) : 0
         params.ParamBodyAngleZ = clamp((Number(params.ParamAngleZ) || 0) * 0.35 + microWeightShift, minZ, maxZ)
       }
 
@@ -769,14 +1164,14 @@
         const bodyYDef = paramById.get('ParamBodyAngleY')
         const minY = bodyYDef ? bodyYDef.min : -10
         const maxY = bodyYDef ? bodyYDef.max : 10
-        params.ParamBodyAngleY = clamp((Number(params.ParamBodyAngleY) || 0) + breathOffset * 1.5, minY, maxY)
+        params.ParamBodyAngleY = clamp((Number(params.ParamBodyAngleY) || 0) + breathOffset * 1.5 + idleSighBoost * 1.4, minY, maxY)
       }
 
       // Multi-segment spring-damper physics chains
       const resolvedPhysics = {}
       const boneExtraRotation = new Map()
       if (physicsEnabled === false) {
-        reset()
+        resetPhysicsState()
         for (const chain of rig.physics || []) {
           const st = physicsState.get(chain.id)
           resolvedPhysics[chain.id] = {
@@ -811,12 +1206,15 @@
           const pettingEarSway = petLevel > 0 && /ear/i.test(String(chain.id || ''))
             ? Math.sin(tSecPhys * 9) * 8 * petLevel
             : 0
-          rootTargetInput += dragChainTarget + moveChainTarget + microTwitch + pettingEarSway
+          const dizzyWhipX = dizzyLevel > 0 ? Math.sin(tSecPhys * 9.5) * 18 * dizzyLevel : 0
+          const dizzyWhipY = dizzyLevel > 0 ? Math.cos(tSecPhys * 9.5) * 8 * dizzyLevel : 0
+          rootTargetInput += dragChainTarget + moveChainTarget + microTwitch + pettingEarSway + dizzyWhipX
           if (windScale !== 0) {
             rootTargetInput += windScale * Math.sin(safeTimeMs * 0.0023) * 4
           }
           const landingVertPulse = rawImpact > 0 ? rawImpact * 14 : 0
           const dragVertPulse = isDragging ? clamp(-velY * 0.05, -10, 10) : 0
+          const airborneVertPulse = (isAirborne && !isDragging) ? clamp(-velY * 0.05, -12, 12) : 0
 
           let angleSum = 0
           for (let sIdx = 0; sIdx < st.segments.length; sIdx += 1) {
@@ -825,7 +1223,7 @@
               ? rootTargetInput
               : st.segments[sIdx - 1].angle * 0.85 + st.segments[sIdx - 1].velocity * 0.02
             const segStiffness = stiffness * (1 + sIdx * 0.15) * Math.max(0.25, Math.abs(gravity))
-            const accel = -segStiffness * (seg.angle - segTarget) - damping * 14 * seg.velocity + (Number(impulseY) || 0) * 0.1 + landingVertPulse + dragVertPulse
+            const accel = -segStiffness * (seg.angle - segTarget) - damping * 14 * seg.velocity + (Number(impulseY) || 0) * 0.1 + landingVertPulse + dragVertPulse + airborneVertPulse + dizzyWhipY
             seg.velocity = clamp(seg.velocity + accel * safeDt, -720, 720)
             seg.angle = clamp(seg.angle + seg.velocity * safeDt, -maxDeg, maxDeg)
             if (!Number.isFinite(seg.angle) || !Number.isFinite(seg.velocity)) {
@@ -867,25 +1265,31 @@
       for (const bone of boneOrder) {
         const track = anim?.bones?.[bone.id]
         const nextRot = track?.rotate ? sampleScalarTrack(track.rotate, clipTime, 'angle', 0, animInterp) : 0
-        const [nextTx, nextTy] = track?.translate ? sampleTranslateTrack(track.translate, clipTime, animInterp) : [0, 0]
-        const [nextSx, nextSy] = track?.scale ? sampleTranslateTrack(track.scale, clipTime, animInterp) : [1, 1]
+        const [nextTx, nextTy] = track?.translate ? sampleTranslateTrack(track.translate, clipTime, animInterp, 0, 0) : [0, 0]
+        const [nextSx, nextSy] = track?.scale ? sampleTranslateTrack(track.scale, clipTime, animInterp, 1, 1) : [1, 1]
+        const [nextShX, nextShY] = track?.shear ? sampleTranslateTrack(track.shear, clipTime, animInterp, 0, 0) : [0, 0]
 
         let rotTrack = nextRot
         let txOffset = nextTx
         let tyOffset = nextTy
         let sxMul = nextSx
         let syMul = nextSy
+        let shXOffset = nextShX
+        let shYOffset = nextShY
 
         if (prevAnim && fadeAlpha < 1) {
           const prevTrack = prevAnim.bones?.[bone.id]
           const prevRot = prevTrack?.rotate ? sampleScalarTrack(prevTrack.rotate, prevClipTime, 'angle', 0, prevAnimInterp) : 0
-          const [prevTx, prevTy] = prevTrack?.translate ? sampleTranslateTrack(prevTrack.translate, prevClipTime, prevAnimInterp) : [0, 0]
-          const [prevSx, prevSy] = prevTrack?.scale ? sampleTranslateTrack(prevTrack.scale, prevClipTime, prevAnimInterp) : [1, 1]
+          const [prevTx, prevTy] = prevTrack?.translate ? sampleTranslateTrack(prevTrack.translate, prevClipTime, prevAnimInterp, 0, 0) : [0, 0]
+          const [prevSx, prevSy] = prevTrack?.scale ? sampleTranslateTrack(prevTrack.scale, prevClipTime, prevAnimInterp, 1, 1) : [1, 1]
+          const [prevShX, prevShY] = prevTrack?.shear ? sampleTranslateTrack(prevTrack.shear, prevClipTime, prevAnimInterp, 0, 0) : [0, 0]
           rotTrack = lerp(prevRot, nextRot, fadeAlpha)
           txOffset = lerp(prevTx, nextTx, fadeAlpha)
           tyOffset = lerp(prevTy, nextTy, fadeAlpha)
           sxMul = lerp(prevSx, nextSx, fadeAlpha)
           syMul = lerp(prevSy, nextSy, fadeAlpha)
+          shXOffset = lerp(prevShX, nextShX, fadeAlpha)
+          shYOffset = lerp(prevShY, nextShY, fadeAlpha)
         }
 
         const dragBoneTilt = bone.id === dragTiltTargetBoneId ? motionDynamics.dragTiltDeg * facingSign : 0
@@ -905,11 +1309,13 @@
           syMul *= 1 + breathOffset * 0.015
         }
         boneLocalPose.set(bone.id, {
-          x: bone.x + txOffset,
-          y: bone.y + tyOffset,
-          rotation: bone.rotation + rotOffset,
-          scaleX: bone.scaleX * sxMul,
-          scaleY: bone.scaleY * syMul
+          x: (bone.x || 0) + txOffset,
+          y: (bone.y || 0) + tyOffset,
+          rotation: (bone.rotation || 0) + rotOffset,
+          scaleX: (bone.scaleX ?? 1) * sxMul,
+          scaleY: (bone.scaleY ?? 1) * syMul,
+          shearX: (bone.shearX || 0) + shXOffset,
+          shearY: (bone.shearY || 0) + shYOffset
         })
       }
 
@@ -918,7 +1324,7 @@
       const rebuildFk = () => {
         for (const bone of boneOrder) {
           const pose = boneLocalPose.get(bone.id)
-          const local = composeLocalMatrix(pose.x, pose.y, pose.rotation, pose.scaleX, pose.scaleY)
+          const local = composeLocalMatrix(pose.x, pose.y, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
           const parentM = bone.parentId ? worldMatrices.get(bone.parentId) : createMat2D()
           worldMatrices.set(bone.id, mulMat2D(parentM, local))
         }
@@ -957,13 +1363,7 @@
         rebuildFk()
       }
 
-      const bonesWorld = {}
-      for (const bone of boneOrder) {
-        const m = worldMatrices.get(bone.id)
-        bonesWorld[bone.id] = { x: m[4], y: m[5], matrix: m }
-      }
-
-      // Evaluate parts & build sorted drawList
+      // Evaluate parts & build sorted drawList (supporting anim.drawOrder, anim.partOpacity, anim.deform)
       const cw = Math.max(1, Number(rig.canvas?.width) || 256)
       const ch = Math.max(1, Number(rig.canvas?.height) || 256)
       const stageCx = cw * 0.5
@@ -988,21 +1388,76 @@
         ]
       }
 
+      const bonesWorld = {}
+      for (const bone of boneOrder) {
+        const m = worldMatrices.get(bone.id)
+        const len = Number(bone.length) || 0
+        const [stageX, stageY] = applyStagePostTransform(m[4], m[5])
+        const [endX, endY] = len !== 0 ? transformPoint(m, len, 0) : [m[4], m[5]]
+        const [stageEndX, stageEndY] = len !== 0 ? applyStagePostTransform(endX, endY) : [stageX, stageY]
+        bonesWorld[bone.id] = {
+          x: m[4],
+          y: m[5],
+          matrix: m,
+          parentId: bone.parentId || null,
+          length: len,
+          stageX,
+          stageY,
+          stageEndX,
+          stageEndY
+        }
+      }
+
+      let activeDrawOrderKf = null
+      if (Array.isArray(anim?.drawOrder) && anim.drawOrder.length > 0) {
+        let bestTime = -Infinity
+        for (const kf of anim.drawOrder) {
+          if (!kf) continue
+          const kfT = Number(kf.timeMs ?? (kf.time != null ? Number(kf.time) * 1000 : 0))
+          if (Number.isFinite(kfT) && kfT <= clipTime && kfT >= bestTime) {
+            bestTime = kfT
+            activeDrawOrderKf = kf
+          }
+        }
+      }
+      const orderedSlotBuckets = activeDrawOrderKf
+        ? applyDrawOrderOffsets(baseSlotOrder, activeDrawOrderKf.offsets)
+        : baseSlotOrder
+      const orderedPartMeshes = activeDrawOrderKf
+        ? orderedSlotBuckets.flatMap((bucket) => bucket.items)
+        : baseSortedPartMeshes
+      const activeSkinName = rig.skin || rig.activeSkin || ''
+
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
       let maxY = -Infinity
       const drawList = []
 
-      for (const { part, mesh } of partMeshes) {
-        let opacity = exprDef?.partOpacity?.[part.id] ?? part.opacity
+      for (const { part, mesh } of orderedPartMeshes) {
+        const basePartOpacity = part.opacity ?? 1
+        const nextAnimOp = sampleAnimPartOpacity(anim, clipTime, animInterp, part, basePartOpacity)
+        let animOpacity = nextAnimOp.hasTrack ? nextAnimOp.value : basePartOpacity
+        if (prevAnim && fadeAlpha < 1) {
+          const prevAnimOp = sampleAnimPartOpacity(prevAnim, prevClipTime, prevAnimInterp, part, basePartOpacity)
+          if (nextAnimOp.hasTrack || prevAnimOp.hasTrack) {
+            animOpacity = lerp(
+              prevAnimOp.hasTrack ? prevAnimOp.value : basePartOpacity,
+              nextAnimOp.hasTrack ? nextAnimOp.value : basePartOpacity,
+              fadeAlpha
+            )
+          }
+        }
+        let opacity = exprDef?.partOpacity && Object.hasOwn(exprDef.partOpacity, part.id)
+          ? Number(exprDef.partOpacity[part.id])
+          : animOpacity
         if (isExprCrossfade) {
           const prevOpacity = prevExprDef?.partOpacity && Object.hasOwn(prevExprDef.partOpacity, part.id)
             ? Number(prevExprDef.partOpacity[part.id])
-            : part.opacity
+            : animOpacity
           const nextOpacity = exprDef?.partOpacity && Object.hasOwn(exprDef.partOpacity, part.id)
             ? Number(exprDef.partOpacity[part.id])
-            : part.opacity
+            : animOpacity
           opacity = clamp(lerp(prevOpacity, nextOpacity, exprAlpha), 0, 1)
         }
         const effectiveCheek = overrideKeys.has('ParamCheek')
@@ -1042,6 +1497,21 @@
               accumDeltas[vi * 2] += gdx
               accumDeltas[vi * 2 + 1] += gdy
             }
+          }
+        }
+
+        // Spine FFD deform timeline (skin -> slot -> attachment) before LBS
+        const nextDeform = sampleDeformTrack(anim, clipTime, animInterp, part, accumDeltas.length, activeSkinName)
+        if (prevAnim && fadeAlpha < 1) {
+          const prevDeform = sampleDeformTrack(prevAnim, prevClipTime, prevAnimInterp, part, accumDeltas.length, activeSkinName)
+          if (nextDeform || prevDeform) {
+            for (let k = 0; k < accumDeltas.length; k += 1) {
+              accumDeltas[k] += lerp(prevDeform ? prevDeform[k] : 0, nextDeform ? nextDeform[k] : 0, fadeAlpha)
+            }
+          }
+        } else if (nextDeform) {
+          for (let k = 0; k < accumDeltas.length; k += 1) {
+            accumDeltas[k] += nextDeform[k]
           }
         }
 
@@ -1130,8 +1600,7 @@
         })
       }
 
-      drawList.sort((a, b) => a.zIndex - b.zIndex)
-
+      // drawList is already ordered by base zIndex and active anim.drawOrder offsets
       const hitAreasWorld = (rig.hitAreas || []).map((area) => {
         const hasBone = Boolean(area.boneId && bonesWorld[area.boneId])
         const boneXform = hasBone ? mulMat2D(bonesWorld[area.boneId].matrix, bindInvWorld.get(area.boneId)) : null
@@ -1181,6 +1650,7 @@
         physicsState: resolvedPhysics,
         drawList,
         hitAreasWorld,
+        firedEvents,
         motionTransform: {
           facing: resolvedFacing,
           facingScale: resolvedFacingScale,
@@ -1188,7 +1658,8 @@
           squashScaleY,
           dragTiltDeg: motionDynamics.dragTiltDeg,
           dragElongation: motionDynamics.dragElongation,
-          petting: petLevel
+          petting: petLevel,
+          dizzy: dizzyLevel
         },
         bounds: Number.isFinite(minX)
           ? { left: minX, top: minY, right: maxX, bottom: maxY }
@@ -1229,6 +1700,9 @@
 
   return {
     createRigEvaluator,
-    solveTwoBoneIk
+    solveTwoBoneIk,
+    solveUnitCubicBezier,
+    applyInterpolation,
+    composeLocalMatrix
   }
 })

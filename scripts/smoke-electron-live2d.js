@@ -508,6 +508,21 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const assertCondition = (cond, message) => {
   if (!cond) throw new Error(message)
 }
+const assertFiniteStageBounds = (sample, label) => {
+  const rect = sample && sample.canvasRect
+  assertCondition(
+    Boolean(
+      rect
+      && Number.isFinite(rect.left)
+      && Number.isFinite(rect.top)
+      && Number.isFinite(rect.width)
+      && Number.isFinite(rect.height)
+      && rect.width > 0
+      && rect.height > 0
+    ),
+    label + ' expected finite non-zero canvasRect bounds, got ' + JSON.stringify(rect)
+  )
+}
 
 const writeResult = (payload) => {
   fs.mkdirSync(path.dirname(resultPath), { recursive: true })
@@ -897,6 +912,29 @@ const run = async () => {
     'Step 1 Wave 19 motion/micro-life inspector check failed: ' + JSON.stringify(openMotionCheck)
   )
 
+  // Wave 20: live2d-open debugOverlay toggle check (true -> render -> glError === 0 -> false)
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setRuntimeOptions({ debugOverlay: true });
+  \`)
+  const step1OverlayOnSample = await sampleStage({ checkGlPixels: true })
+  const openOverlayOnInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(step1OverlayOnSample.glError === 0, 'Step 1 debugOverlay=true expected glError === 0, got ' + step1OverlayOnSample.glError)
+  assertCondition(step1OverlayOnSample.nonEmptyPixels > 50, 'Step 1 debugOverlay=true expected nonEmptyPixels > 50, got ' + step1OverlayOnSample.nonEmptyPixels)
+  assertCondition(
+    Boolean(openOverlayOnInspector && openOverlayOnInspector.runtimeOptions && openOverlayOnInspector.runtimeOptions.debugOverlay === true),
+    'Step 1 expected inspector.runtimeOptions.debugOverlay=true, got ' + JSON.stringify(openOverlayOnInspector && openOverlayOnInspector.runtimeOptions)
+  )
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setRuntimeOptions({ debugOverlay: false });
+  \`)
+  const step1OverlayOffSample = await sampleStage({ checkGlPixels: true })
+  const openOverlayOffInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(step1OverlayOffSample.glError === 0, 'Step 1 debugOverlay=false expected glError === 0, got ' + step1OverlayOffSample.glError)
+  assertCondition(
+    Boolean(openOverlayOffInspector && openOverlayOffInspector.runtimeOptions && openOverlayOffInspector.runtimeOptions.debugOverlay === false),
+    'Step 1 expected inspector.runtimeOptions.debugOverlay=false, got ' + JSON.stringify(openOverlayOffInspector && openOverlayOffInspector.runtimeOptions)
+  )
+
   // 2. skeleton-spine-runner
   const s2Index = recordedLogs.length
   const runnerPack = await importAndActivateFixture('skeleton-spine-runner')
@@ -907,7 +945,9 @@ const run = async () => {
   )
   const step2Idle = await sampleStage({ checkGlPixels: true })
   assertCondition(step2Idle.glType === 'webgl2', 'Step 2 expected glType webgl2, got ' + step2Idle.glType)
+  assertCondition(step2Idle.glError === 0, 'Step 2 idle expected glError === 0, got ' + step2Idle.glError)
   assertCondition(step2Idle.nonEmptyPixels > 50, 'Step 2 idle expected nonEmptyPixels > 50, got ' + step2Idle.nonEmptyPixels)
+  assertFiniteStageBounds(step2Idle, 'Step 2 idle')
 
   const jumpIndex = recordedLogs.length
   petService.playAction({ actionId: 'jumping', source: 'manual' })
@@ -918,7 +958,23 @@ const run = async () => {
   await sleep(120)
   const step2Jump = await sampleStage({ artifactName: '02-skeleton-spine-runner.png', checkGlPixels: true })
   assertCondition(step2Jump.glType === 'webgl2', 'Step 2 jump expected glType webgl2')
+  assertCondition(step2Jump.glError === 0, 'Step 2 jump expected glError === 0, got ' + step2Jump.glError)
   assertCondition(step2Jump.nonEmptyPixels > 50, 'Step 2 jump expected nonEmptyPixels > 50, got ' + step2Jump.nonEmptyPixels)
+  assertFiniteStageBounds(step2Jump, 'Step 2 jump')
+
+  // Wave 20: Spine moving timeline check (walk acceleration / non-empty pixels / finite bounds)
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setMotionState({ moving: true, velocityX: 140, velocityY: 0 });
+  \`)
+  await sleep(140)
+  const step2Walk = await sampleStage({ checkGlPixels: true })
+  assertCondition(step2Walk.glType === 'webgl2', 'Step 2 walk expected glType webgl2')
+  assertCondition(step2Walk.glError === 0, 'Step 2 walk expected glError === 0, got ' + step2Walk.glError)
+  assertCondition(step2Walk.nonEmptyPixels > 50, 'Step 2 walk expected nonEmptyPixels > 50, got ' + step2Walk.nonEmptyPixels)
+  assertFiniteStageBounds(step2Walk, 'Step 2 walk')
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setMotionState({ moving: false, velocityX: 0, velocityY: 0 });
+  \`)
 
   // 3. community-spine-42 (inspectPackDirectory + importPack -> ActionService rigData -> WebGL2 render)
   const s3Index = recordedLogs.length
@@ -934,7 +990,14 @@ const run = async () => {
   )
   const step3Sample = await sampleStage({ artifactName: '03-community-spine-42.png', checkGlPixels: true })
   assertCondition(step3Sample.glType === 'webgl2', 'Step 3 expected glType webgl2, got ' + step3Sample.glType)
+  assertCondition(step3Sample.glError === 0, 'Step 3 expected glError === 0, got ' + step3Sample.glError)
   assertCondition(step3Sample.nonEmptyPixels > 50, 'Step 3 expected nonEmptyPixels > 50, got ' + step3Sample.nonEmptyPixels)
+  assertFiniteStageBounds(step3Sample, 'Step 3 community-spine-42')
+  await sleep(160)
+  const step3TimelineSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(step3TimelineSample.glError === 0, 'Step 3 timeline advance expected glError === 0, got ' + step3TimelineSample.glError)
+  assertCondition(step3TimelineSample.nonEmptyPixels > 50, 'Step 3 timeline advance expected nonEmptyPixels > 50, got ' + step3TimelineSample.nonEmptyPixels)
+  assertFiniteStageBounds(step3TimelineSample, 'Step 3 community-spine-42 timeline')
 
   // 4. community-live2d-cubism WITHOUT live2dcubismcore.min.js
   const s4Index = recordedLogs.length
@@ -1108,11 +1171,100 @@ const run = async () => {
     livePreviewInspector.runtimeOptions && livePreviewInspector.runtimeOptions.autonomousMicroLife === false,
     'Expected IPC.PET_PLAY_ACTION live preview runtimeOptions.autonomousMicroLife=false, got ' + JSON.stringify(livePreviewInspector.runtimeOptions)
   )
+  // Wave 20: Cubism debugOverlay toggle + IPC.PET_PLAY_ACTION dizzy, parameterOverrides, resetOverrides, debugOverlay round-trips
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setRuntimeOptions({ debugOverlay: true });
+  \`)
+  const step5bOverlayOnSample = await sampleStage({ checkGlPixels: true })
+  const inspector5bOverlayOn = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(step5bOverlayOnSample.glError === 0, 'Step 5b debugOverlay=true expected glError === 0, got ' + step5bOverlayOnSample.glError)
+  assertCondition(step5bOverlayOnSample.nonEmptyPixels > 50, 'Step 5b debugOverlay=true expected nonEmptyPixels > 50, got ' + step5bOverlayOnSample.nonEmptyPixels)
+  assertCondition(
+    Boolean(inspector5bOverlayOn && inspector5bOverlayOn.runtimeOptions && inspector5bOverlayOn.runtimeOptions.debugOverlay === true),
+    'Step 5b expected inspector.runtimeOptions.debugOverlay=true, got ' + JSON.stringify(inspector5bOverlayOn && inspector5bOverlayOn.runtimeOptions)
+  )
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setRuntimeOptions({ debugOverlay: false });
+  \`)
+  const step5bOverlayOffSample = await sampleStage({ checkGlPixels: true })
+  const inspector5bOverlayOff = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(step5bOverlayOffSample.glError === 0, 'Step 5b debugOverlay=false expected glError === 0, got ' + step5bOverlayOffSample.glError)
+  assertCondition(
+    Boolean(inspector5bOverlayOff && inspector5bOverlayOff.runtimeOptions && inspector5bOverlayOff.runtimeOptions.debugOverlay === false),
+    'Step 5b expected inspector.runtimeOptions.debugOverlay=false, got ' + JSON.stringify(inspector5bOverlayOff && inspector5bOverlayOff.runtimeOptions)
+  )
+
+  const dizzyPreviewResult = await playActionIpcHandler(null, {
+    actionId: '',
+    motionState: { dizzy: 1 },
+    physicsImpulse: { x: 26, y: -6 }
+  })
+  assertCondition(dizzyPreviewResult && dizzyPreviewResult.ok === true, 'Expected IPC.PET_PLAY_ACTION dizzy ok=true, got ' + JSON.stringify(dizzyPreviewResult))
+  await waitFrames(3)
+  const dizzyPreviewSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(dizzyPreviewSample.glError === 0, 'Expected dizzy preview glError === 0, got ' + dizzyPreviewSample.glError)
+  const dizzyInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(dizzyInspector && dizzyInspector.motionState && Number(dizzyInspector.motionState.dizzy) > 0),
+    'Expected IPC.PET_PLAY_ACTION motionState.dizzy > 0, got ' + JSON.stringify(dizzyInspector && dizzyInspector.motionState)
+  )
+
+  const paramOverrideResult = await playActionIpcHandler(null, {
+    actionId: '',
+    parameterOverrides: { ParamAngleZ: 12 }
+  })
+  assertCondition(paramOverrideResult && paramOverrideResult.ok === true, 'Expected IPC.PET_PLAY_ACTION parameterOverrides ok=true, got ' + JSON.stringify(paramOverrideResult))
+  await waitFrames(2)
+  const paramOverrideInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(paramOverrideInspector && paramOverrideInspector.parameterOverrides && paramOverrideInspector.parameterOverrides.ParamAngleZ === 12),
+    'Expected IPC.PET_PLAY_ACTION parameterOverrides.ParamAngleZ=12, got ' + JSON.stringify(paramOverrideInspector && paramOverrideInspector.parameterOverrides)
+  )
+
+  const resetOverridesResult = await playActionIpcHandler(null, {
+    actionId: '',
+    resetOverrides: true
+  })
+  assertCondition(resetOverridesResult && resetOverridesResult.ok === true, 'Expected IPC.PET_PLAY_ACTION resetOverrides ok=true, got ' + JSON.stringify(resetOverridesResult))
+  await waitFrames(2)
+  const resetOverridesInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(resetOverridesInspector && Object.keys(resetOverridesInspector.parameterOverrides || {}).length === 0),
+    'Expected IPC.PET_PLAY_ACTION resetOverrides=true to clear parameterOverrides, got ' + JSON.stringify(resetOverridesInspector && resetOverridesInspector.parameterOverrides)
+  )
+
+  const ipcOverlayOnResult = await playActionIpcHandler(null, {
+    actionId: '',
+    runtimeOptions: { debugOverlay: true }
+  })
+  assertCondition(ipcOverlayOnResult && ipcOverlayOnResult.ok === true, 'Expected IPC.PET_PLAY_ACTION debugOverlay=true ok=true')
+  const ipcOverlayOnSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(ipcOverlayOnSample.glError === 0, 'Expected IPC debugOverlay=true glError === 0, got ' + ipcOverlayOnSample.glError)
+  const ipcOverlayOnInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(ipcOverlayOnInspector && ipcOverlayOnInspector.runtimeOptions && ipcOverlayOnInspector.runtimeOptions.debugOverlay === true),
+    'Expected IPC.PET_PLAY_ACTION debugOverlay=true, got ' + JSON.stringify(ipcOverlayOnInspector && ipcOverlayOnInspector.runtimeOptions)
+  )
+
+  const ipcOverlayOffResult = await playActionIpcHandler(null, {
+    actionId: '',
+    runtimeOptions: { debugOverlay: false }
+  })
+  assertCondition(ipcOverlayOffResult && ipcOverlayOffResult.ok === true, 'Expected IPC.PET_PLAY_ACTION debugOverlay=false ok=true')
+  const ipcOverlayOffSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(ipcOverlayOffSample.glError === 0, 'Expected IPC debugOverlay=false glError === 0, got ' + ipcOverlayOffSample.glError)
+  const ipcOverlayOffInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(ipcOverlayOffInspector && ipcOverlayOffInspector.runtimeOptions && ipcOverlayOffInspector.runtimeOptions.debugOverlay === false),
+    'Expected IPC.PET_PLAY_ACTION debugOverlay=false, got ' + JSON.stringify(ipcOverlayOffInspector && ipcOverlayOffInspector.runtimeOptions)
+  )
+
   const livePreviewReset = await playActionIpcHandler(null, {
     actionId: '',
     facing: 1,
     lookAt: { x: 0, y: 0 },
-    runtimeOptions: { autonomousMicroLife: true }
+    motionState: { dizzy: 0 },
+    runtimeOptions: { autonomousMicroLife: true, debugOverlay: false }
   })
   assertCondition(livePreviewReset && livePreviewReset.ok === true, 'Expected live preview reset IPC handler ok=true')
   await waitFrames(2)
@@ -1224,17 +1376,28 @@ const run = async () => {
           autonomousMicroLifeDefault: openMotionCheck.autonomousMicroLifeDefault,
           autonomousMicroLifeDisabled: openMotionCheck.autonomousMicroLifeDisabled,
           autonomousMicroLifeRestored: openMotionCheck.autonomousMicroLifeRestored
+        },
+        debugOverlayCheck: {
+          ok: true,
+          enabledGlError: step1OverlayOnSample.glError,
+          enabledNonEmptyPixels: step1OverlayOnSample.nonEmptyPixels,
+          enabledFlag: openOverlayOnInspector.runtimeOptions.debugOverlay,
+          disabledGlError: step1OverlayOffSample.glError,
+          disabledFlag: openOverlayOffInspector.runtimeOptions.debugOverlay
         }
       },
       skeletonSpineRunner: {
         packId: runnerPack.packId,
         idle: step2Idle,
-        jumping: step2Jump
+        jumping: step2Jump,
+        walking: step2Walk
       },
       communitySpine42: {
         packId: communitySpinePack.packId,
         rigFormat: communitySpinePack.config.model.rigData.format,
         partCount: communitySpinePack.config.model.rigData.parts.length,
+        timelineAdvanceNonEmptyPixels: step3TimelineSample.nonEmptyPixels,
+        timelineAdvanceGlError: step3TimelineSample.glError,
         ...step3Sample
       },
       cubismCoreMissing: {
@@ -1257,6 +1420,14 @@ const run = async () => {
         currentExpressionAfterMenu: inspectorAfterMenu.currentExpression,
         cubismLeftFacingNonEmptyPixels: step5bLeftSample.nonEmptyPixels,
         cubismLeftFacingGlError: step5bLeftSample.glError,
+        cubismDebugOverlayCheck: {
+          ok: true,
+          enabledGlError: step5bOverlayOnSample.glError,
+          enabledNonEmptyPixels: step5bOverlayOnSample.nonEmptyPixels,
+          enabledFlag: inspector5bOverlayOn.runtimeOptions.debugOverlay,
+          disabledGlError: step5bOverlayOffSample.glError,
+          disabledFlag: inspector5bOverlayOff.runtimeOptions.debugOverlay
+        },
         ...step5bSample
       },
       livePreviewBridge: {
@@ -1265,7 +1436,12 @@ const run = async () => {
         facing: livePreviewInspector.facing,
         lookAtX: livePreviewInspector.lookAtX,
         lookAtY: livePreviewInspector.lookAtY,
-        autonomousMicroLife: livePreviewInspector.runtimeOptions.autonomousMicroLife
+        autonomousMicroLife: livePreviewInspector.runtimeOptions.autonomousMicroLife,
+        dizzyApplied: Number(dizzyInspector.motionState.dizzy),
+        parameterOverridesApplied: paramOverrideInspector.parameterOverrides,
+        parameterOverridesReset: resetOverridesInspector.parameterOverrides,
+        debugOverlayEnabled: ipcOverlayOnInspector.runtimeOptions.debugOverlay,
+        debugOverlayRestored: ipcOverlayOffInspector.runtimeOptions.debugOverlay
       },
       roundTrip: {
         live2dOpen: {
@@ -1585,6 +1761,7 @@ const formatSummaryLine = (report) => {
     `cubism-ready=${t.cubismCoreReady.nonEmptyPixels}px(updates=${t.cubismCoreReady.cubismStats?.updates || 0})`,
     `cubism-studio=${t.cubismStudioEnriched?.nonEmptyPixels || 0}px(expr=${t.cubismStudioEnriched?.currentExpressionAfterMenu || 'none'})`,
     `left=${t.live2dOpen?.leftFacingNonEmptyPixels || 0}px/${t.cubismStudioEnriched?.cubismLeftFacingNonEmptyPixels || 0}px`,
+    `overlay=${t.live2dOpen?.debugOverlayCheck?.ok && t.cubismStudioEnriched?.cubismDebugOverlayCheck?.ok ? 'ok' : 'skip'}`,
     `live-preview=${t.livePreviewBridge?.ok ? 'ok' : 'skip'}`,
     `roundtrip=${t.roundTrip.live2dOpen.nonEmptyPixels}px`,
     `released=${report.cubismLifecycle.mocReleased}/${report.cubismLifecycle.mocCreated}`

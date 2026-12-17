@@ -25,7 +25,10 @@ const EXPECTED_QA_GATES = [
   'motion-distinctness',
   'physics-stability',
   'ik-validity',
-  'hit-areas-valid'
+  'hit-areas-valid',
+  'facing-mirror-symmetry',
+  'curve-transition-smoothness',
+  'secondary-motion-response'
 ]
 
 const withTempDir = async (fn) => {
@@ -331,7 +334,7 @@ test('POST /settings/rig-worker/test /health handshake handles authenticated, 40
   }
 })
 
-test('see-through-http and hybrid-quality run end-to-end through runRigCreationPipeline and pass all 7 QA gates', async () => {
+test('see-through-http and hybrid-quality run end-to-end through runRigCreationPipeline and pass all 10 QA gates', async () => {
   const token = 'e2e-worker-token-5511'
   const worker = await startMockSeeThroughWorker({ apiToken: token, mode: 'full', vramMb: 24576 })
 
@@ -343,7 +346,7 @@ test('see-through-http and hybrid-quality run end-to-end through runRigCreationP
       }).png().toBuffer()
       fs.writeFileSync(sourceImagePath, sourcePng)
 
-      // 1. Direct see-through-http -> live2d-rig -> 7-gate QA
+      // 1. Direct see-through-http -> live2d-rig -> 10-gate QA
       const l2dOut = path.join(root, 'live2d-seethrough')
       const l2dRes = await runRigCreationPipeline({
         creationMode: 'live2d-rig',
@@ -363,13 +366,13 @@ test('see-through-http and hybrid-quality run end-to-end through runRigCreationP
       assert.equal(l2dRes.ok, true)
       assert.equal(l2dRes.renderMode, 'live2d-open')
       assert.equal(l2dRes.decomposeBackend, 'see-through-http')
-      assert.equal(l2dRes.qa.gates.length, 7)
+      assert.equal(l2dRes.qa.gates.length, 10)
       assert.deepEqual(l2dRes.qa.gates.map((g) => g.id), EXPECTED_QA_GATES)
       assert.equal(l2dRes.qa.gates.every((g) => g.ok), true)
 
       const qaReport = JSON.parse(fs.readFileSync(path.join(l2dOut, 'qa', 'report.json'), 'utf8'))
       assert.equal(qaReport.ok, true)
-      assert.equal(qaReport.gates.length, 7)
+      assert.equal(qaReport.gates.length, 10)
       assert.equal(fs.existsSync(path.join(l2dOut, 'qa', 'contact-sheet.png')), true)
       assert.equal(fs.existsSync(path.join(l2dOut, 'rig.json')), true)
       assert.equal(fs.existsSync(path.join(l2dOut, 'pet.json')), true)
@@ -379,7 +382,7 @@ test('see-through-http and hybrid-quality run end-to-end through runRigCreationP
       assert.equal(loadedL2d.manifest.renderMode, 'live2d-open')
       validatePackModelAssets(loadedL2d)
 
-      // 2. hybrid-quality (with mocked refineFacialLayers) -> skeleton-spine -> 7-gate QA
+      // 2. hybrid-quality (with mocked refineFacialLayers) -> skeleton-spine -> 10-gate QA
       const browPng = await sharp({
         create: { width: 32, height: 12, channels: 4, background: { r: 61, g: 64, b: 91, alpha: 1 } }
       }).png().toBuffer()

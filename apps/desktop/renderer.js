@@ -82,6 +82,7 @@ const state = {
   walkSpeed: 2,          // 每次移动像素数（由设置同步）
   walkDuration: 15000,   // 自动停止时长 ms（由设置同步）
   walkDurationTimer: 0,  // setTimeout id，到期后自动结束散步
+  walkRampTicks: 0,
 
   // ── 拖拽 ──
   drag: null,
@@ -352,6 +353,11 @@ const handleStageHitAreaClick = (event) => {
   const hitResult = event && Number.isFinite(Number(event.clientX)) && Number.isFinite(Number(event.clientY))
     ? petStage.hitTest(event.clientX, event.clientY, { notify: true })
     : null
+  if (event && isFiniteScalar(event.clientX)) {
+    const dxNorm = Math.max(-1, Math.min(1, ((Number(event.clientX) / Math.max(1, window.innerWidth)) - 0.5) * 2))
+    const impulseX = (-dxNorm * 16) || 0
+    petStage.setPhysicsImpulse?.(impulseX, -6)
+  }
   const areaLower = String(hitResult?.areaId || '').toLowerCase()
   const partLower = String(hitResult?.partId || '').toLowerCase()
   const reaction = hitResult?.reaction || null
@@ -937,6 +943,9 @@ const setWalkDirection = (d) => {
   if (petStage && !petStage.isSpriteMode()) {
     petStage.setFacing?.(nextDirection)
     if (state.walking) {
+      if (changed) {
+        petStage.setPhysicsImpulse?.(-nextDirection * 12, -3)
+      }
       const velocityX = nextDirection * state.walkSpeed * 25
       petStage.setMotionState?.({ moving: true, velocityX, velocityY: 0 })
       const walkAction = state.animations[directional]
@@ -969,6 +978,7 @@ const stopWalk = () => {
   const wasWalking = state.walking
   state.walking = false
   state.walkReady = false
+  state.walkRampTicks = 0
   state.walkGeneration += 1
   window.clearTimeout(state.walkDurationTimer)
   if (state.walkTimer) {
@@ -992,14 +1002,18 @@ const tickWalk = async () => {
   const generation = state.walkGeneration
   state.walkMoving = true
   try {
+    let stepX = state.walkDirection * state.walkSpeed
     if (petStage && !petStage.isSpriteMode()) {
+      const rampFactor = Math.min(1, 0.45 + state.walkRampTicks * 0.18)
+      state.walkRampTicks += 1
+      stepX *= rampFactor
       petStage.setMotionState?.({
         moving: true,
-        velocityX: state.walkDirection * state.walkSpeed * 25,
+        velocityX: state.walkDirection * state.walkSpeed * 25 * rampFactor,
         velocityY: 0
       })
     }
-    const r = await window.petAPI.moveBy({ x: state.walkDirection * state.walkSpeed, y: 0 })
+    const r = await window.petAPI.moveBy({ x: stepX, y: 0 })
     if (generation !== state.walkGeneration) return
     if (r?.hitX || Math.random() < 0.012) turnWalk()
   } catch (_) {
@@ -1020,6 +1034,7 @@ const toggleWalk = async () => {
     stopWalk()
   } else {
     state.walking = true
+    state.walkRampTicks = 0
     if (!state.walkTimer) {
       state.walkTimer = window.setInterval(tickWalk, 40)
     }
@@ -1089,7 +1104,9 @@ const onPointerDown = async (event) => {
     downPoint: { screenX: event.screenX, screenY: event.screenY },
     lastAt: Date.now(),
     vx: 0,
-    vy: 0
+    vy: 0,
+    shakeSamples: [],
+    dizzyTriggeredAt: 0
   }
   state.drag = drag
   // Publish capture synchronously so pointerup can cancel this exact gesture
@@ -1151,6 +1168,31 @@ const onPointerMove = (event) => {
     }
   } else if (petStage && !petStage.isSpriteMode()) {
     petStage.setMotionState?.({ dragging: true, airborne: true, velocityX: 0, velocityY: 0 })
+  }
+  if (petStage && !petStage.isSpriteMode() && isFiniteScalar(event.screenX)) {
+    const shakeSamples = (drag.shakeSamples || []).filter((s) => nowTs - s.ts <= 900)
+    shakeSamples.push({ x: Number(event.screenX), ts: nowTs })
+    if (shakeSamples.length > 32) shakeSamples.splice(0, shakeSamples.length - 32)
+    drag.shakeSamples = shakeSamples
+    const reversals = countPetStrokeReversals(shakeSamples, 28)
+    if (reversals >= 4 && (!drag.dizzyTriggeredAt || nowTs - drag.dizzyTriggeredAt >= 2000)) {
+      drag.dizzyTriggeredAt = nowTs
+      drag.shakeSamples = []
+      petStage.setMotionState?.({ dizzy: 1 })
+      petStage.setPhysicsImpulse?.(Math.sign(drag.vx || 1) * 24, -6)
+      if (state.animations.dizzy) {
+        window.clearTimeout(state.expressionResetTimer)
+        state.expressionResetTimer = 0
+        setAction('dizzy', { announce: false, expression: 'dizzy' })
+      } else {
+        scheduleTemporaryExpression('surprised', 1800)
+      }
+      logPetEvent('pet.gesture.drag-shake-dizzy', { reversals }, {
+        level: 'info',
+        actor: 'user',
+        message: 'Pet drag-shake dizzy triggered'
+      })
+    }
   }
   drag.lastAt = nowTs
   drag.lastMove = { screenX: event.screenX, screenY: event.screenY }
@@ -1225,6 +1267,7 @@ const applyAnimationsConfig = (config = {}) => {
   window.clearTimeout(state.expressionResetTimer)
   state.expressionResetTimer = 0
   clearHeadPettingState({ resetMotion: false })
+  state.walkRampTicks = 0
   state.renderMode = renderMode
   state.expressions = Array.isArray(model?.expressions) ? model.expressions.slice() : []
   state.defaultAction = defaultAction

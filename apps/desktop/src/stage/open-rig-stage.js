@@ -35,6 +35,74 @@
     }
   `
 
+  const LINE_VS_SOURCE = `#version 300 es
+    in vec2 a_pos;
+    uniform vec2 u_res;
+    void main() {
+      vec2 clip = (a_pos / u_res) * 2.0 - 1.0;
+      gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+    }
+  `
+
+  const LINE_FS_SOURCE = `#version 300 es
+    precision mediump float;
+    uniform vec4 u_color;
+    out vec4 outColor;
+    void main() {
+      outColor = u_color;
+    }
+  `
+
+  const buildDebugOverlayLines = (evaluated) => {
+    const boneLines = []
+    const jointCrosshairs = []
+    const jointPoints = []
+    const hitAreaBoxes = []
+    const bonesWorld = evaluated?.bonesWorld || {}
+    for (const bone of Object.values(bonesWorld)) {
+      if (!bone) continue
+      const sx = Number(bone.stageX ?? bone.x)
+      const sy = Number(bone.stageY ?? bone.y)
+      const ex = Number(bone.stageEndX ?? sx)
+      const ey = Number(bone.stageEndY ?? sy)
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue
+      jointPoints.push([sx, sy])
+      jointCrosshairs.push(sx - 4, sy, sx + 4, sy, sx, sy - 4, sx, sy + 4)
+      if (Number.isFinite(ex) && Number.isFinite(ey) && (Math.abs(ex - sx) > 0.25 || Math.abs(ey - sy) > 0.25)) {
+        boneLines.push(sx, sy, ex, ey)
+      }
+      if (bone.parentId && bonesWorld[bone.parentId]) {
+        const parent = bonesWorld[bone.parentId]
+        const px = Number(parent.stageX ?? parent.x)
+        const py = Number(parent.stageY ?? parent.y)
+        if (Number.isFinite(px) && Number.isFinite(py) && (Math.abs(sx - px) > 0.25 || Math.abs(sy - py) > 0.25)) {
+          boneLines.push(px, py, sx, sy)
+        }
+      }
+    }
+    for (const area of evaluated?.hitAreasWorld || []) {
+      if (!area) continue
+      const x = Number(area.x) || 0
+      const y = Number(area.y) || 0
+      const w = Math.max(0, Number(area.width) || 0)
+      const h = Math.max(0, Number(area.height) || 0)
+      if (w <= 0 || h <= 0) continue
+      hitAreaBoxes.push({
+        x,
+        y,
+        width: w,
+        height: h,
+        lines: [
+          x, y, x + w, y,
+          x + w, y, x + w, y + h,
+          x + w, y + h, x, y + h,
+          x, y + h, x, y
+        ]
+      })
+    }
+    return { boneLines, jointCrosshairs, jointPoints, hitAreaBoxes }
+  }
+
   const mapBlendModeToCompositeOp = (blendMode) => {
     if (blendMode === 'multiply') return 'multiply'
     if (blendMode === 'screen') return 'screen'
@@ -48,13 +116,40 @@
 
     const compile = (type, src) => {
       const sh = gl.createShader(type)
+      if (!sh) return null
       gl.shaderSource(sh, src)
       gl.compileShader(sh)
       if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-        gl.deleteShader(sh)
+        gl.deleteShader?.(sh)
         return null
       }
       return sh
+    }
+
+    const compileProgram = (vsSrc, fsSrc) => {
+      const vs = compile(gl.VERTEX_SHADER, vsSrc)
+      const fs = compile(gl.FRAGMENT_SHADER, fsSrc)
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader?.(vs)
+        if (fs) gl.deleteShader?.(fs)
+        return null
+      }
+      const nextProgram = gl.createProgram()
+      if (!nextProgram) {
+        gl.deleteShader?.(vs)
+        gl.deleteShader?.(fs)
+        return null
+      }
+      gl.attachShader(nextProgram, vs)
+      gl.attachShader(nextProgram, fs)
+      gl.linkProgram(nextProgram)
+      gl.deleteShader?.(vs)
+      gl.deleteShader?.(fs)
+      if (!gl.getProgramParameter(nextProgram, gl.LINK_STATUS)) {
+        gl.deleteProgram?.(nextProgram)
+        return null
+      }
+      return nextProgram
     }
 
     let program = null
@@ -67,23 +162,37 @@
     let posBuf = null
     let uvBuf = null
     let idxBuf = null
+    let debugProgram = null
+    let debugPosLoc = -1
+    let debugResLoc = null
+    let debugColorLoc = null
+    let debugBuf = null
+    let debugResourcesWanted = false
     let contextLost = Boolean(gl.isContextLost?.())
     const textures = new Map()
 
-    const initResources = () => {
-      const vs = compile(gl.VERTEX_SHADER, VS_SOURCE)
-      const fs = compile(gl.FRAGMENT_SHADER, FS_SOURCE)
-      if (!vs || !fs) return false
-      const nextProgram = gl.createProgram()
-      gl.attachShader(nextProgram, vs)
-      gl.attachShader(nextProgram, fs)
-      gl.linkProgram(nextProgram)
-      if (!gl.getProgramParameter(nextProgram, gl.LINK_STATUS)) {
-        gl.deleteProgram?.(nextProgram)
-        gl.deleteShader?.(vs)
-        gl.deleteShader?.(fs)
+    const initDebugResources = () => {
+      if (debugProgram && debugBuf) return true
+      const nextDebugProgram = compileProgram(LINE_VS_SOURCE, LINE_FS_SOURCE)
+      if (!nextDebugProgram) {
+        debugProgram = null
+        debugPosLoc = -1
+        debugResLoc = null
+        debugColorLoc = null
+        debugBuf = null
         return false
       }
+      debugProgram = nextDebugProgram
+      debugPosLoc = gl.getAttribLocation(debugProgram, 'a_pos')
+      debugResLoc = gl.getUniformLocation(debugProgram, 'u_res')
+      debugColorLoc = gl.getUniformLocation(debugProgram, 'u_color')
+      debugBuf = gl.createBuffer()
+      return Boolean(debugBuf)
+    }
+
+    const initResources = () => {
+      const nextProgram = compileProgram(VS_SOURCE, FS_SOURCE)
+      if (!nextProgram) return false
       program = nextProgram
       posLoc = gl.getAttribLocation(program, 'a_pos')
       uvLoc = gl.getAttribLocation(program, 'a_uv')
@@ -94,6 +203,9 @@
       posBuf = gl.createBuffer()
       uvBuf = gl.createBuffer()
       idxBuf = gl.createBuffer()
+      if (debugResourcesWanted) {
+        initDebugResources()
+      }
       return true
     }
 
@@ -107,6 +219,13 @@
       posBuf = null
       uvBuf = null
       idxBuf = null
+      if (debugBuf) gl.deleteBuffer?.(debugBuf)
+      if (debugProgram) gl.deleteProgram?.(debugProgram)
+      debugProgram = null
+      debugPosLoc = -1
+      debugResLoc = null
+      debugColorLoc = null
+      debugBuf = null
       notifyContextLost?.()
     }
 
@@ -175,7 +294,7 @@
       gl.drawElements(gl.TRIANGLES, item.triangles.length, gl.UNSIGNED_SHORT, 0)
     }
 
-    const render = (evaluated, imagesByRelPath) => {
+    const render = (evaluated, imagesByRelPath, renderOpts = {}) => {
       if (contextLost || gl.isContextLost?.() || !program) return
       gl.viewport(0, 0, canvas.width, canvas.height)
       gl.clearColor(0, 0, 0, 0)
@@ -219,6 +338,39 @@
           drawGeometry(item, tex, item.opacity ?? 1, 0.0)
         }
       }
+
+      if (renderOpts?.debugOverlay === true) {
+        debugResourcesWanted = true
+        if (initDebugResources() && debugProgram && debugBuf && debugPosLoc >= 0) {
+          const { boneLines, jointCrosshairs, hitAreaBoxes } = buildDebugOverlayLines(evaluated)
+          const hitLines = []
+          for (const box of hitAreaBoxes) hitLines.push(...box.lines)
+          const glLines = gl.LINES !== undefined ? gl.LINES : 0x0001
+          const drawLineBatch = (coords, r, g, b, a) => {
+            if (!coords.length || typeof gl.drawArrays !== 'function') return
+            if (debugColorLoc != null) gl.uniform4f?.(debugColorLoc, r, g, b, a)
+            gl.bindBuffer(gl.ARRAY_BUFFER, debugBuf)
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(coords), gl.DYNAMIC_DRAW)
+            gl.enableVertexAttribArray(debugPosLoc)
+            gl.vertexAttribPointer(debugPosLoc, 2, gl.FLOAT, false, 0, 0)
+            gl.drawArrays(glLines, 0, coords.length / 2)
+          }
+          if (uvLoc >= 0 && uvLoc !== debugPosLoc) {
+            gl.disableVertexAttribArray?.(uvLoc)
+          }
+          gl.disable(gl.STENCIL_TEST)
+          gl.useProgram(debugProgram)
+          if (debugResLoc != null) gl.uniform2f?.(debugResLoc, evaluated.canvas.width, evaluated.canvas.height)
+          gl.blendEquation?.(gl.FUNC_ADD)
+          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+          drawLineBatch(boneLines, 0.0, 0.9, 1.0, 0.95)
+          drawLineBatch(jointCrosshairs, 1.0, 0.72, 0.0, 0.95)
+          drawLineBatch(hitLines, 0.15, 0.9, 0.45, 0.95)
+          gl.useProgram(program)
+          gl.blendEquation?.(gl.FUNC_ADD)
+          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+        }
+      }
     }
 
     const dispose = () => {
@@ -230,12 +382,20 @@
         if (uvBuf) gl.deleteBuffer(uvBuf)
         if (idxBuf) gl.deleteBuffer(idxBuf)
         if (program) gl.deleteProgram(program)
+        if (debugBuf) gl.deleteBuffer?.(debugBuf)
+        if (debugProgram) gl.deleteProgram?.(debugProgram)
       }
       textures.clear()
       program = null
       posBuf = null
       uvBuf = null
       idxBuf = null
+      debugProgram = null
+      debugPosLoc = -1
+      debugResLoc = null
+      debugColorLoc = null
+      debugBuf = null
+      debugResourcesWanted = false
     }
 
     return { kind: 'webgl2', render, dispose }
@@ -245,7 +405,7 @@
     const ctx = canvas?.getContext?.('2d')
     if (!ctx) return null
 
-    const render = (evaluated, imagesByRelPath) => {
+    const render = (evaluated, imagesByRelPath, renderOpts = {}) => {
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       const sx = canvas.width / Math.max(1, evaluated.canvas.width)
       const sy = canvas.height / Math.max(1, evaluated.canvas.height)
@@ -321,6 +481,50 @@
         }
         ctx.restore()
       }
+
+      if (renderOpts?.debugOverlay === true) {
+        const { boneLines, jointPoints, hitAreaBoxes } = buildDebugOverlayLines(evaluated)
+        ctx.save()
+        ctx.globalCompositeOperation = 'source-over'
+        ctx.globalAlpha = 1
+        ctx.lineWidth = 1.5
+        if (boneLines.length >= 4) {
+          ctx.strokeStyle = 'rgba(0, 230, 255, 0.95)'
+          ctx.beginPath()
+          for (let i = 0; i < boneLines.length; i += 4) {
+            ctx.moveTo(boneLines[i] * sx, boneLines[i + 1] * sy)
+            ctx.lineTo(boneLines[i + 2] * sx, boneLines[i + 3] * sy)
+          }
+          ctx.stroke?.()
+        }
+        if (jointPoints.length > 0) {
+          ctx.strokeStyle = 'rgba(255, 184, 0, 0.95)'
+          for (const [jx, jy] of jointPoints) {
+            ctx.beginPath()
+            ctx.arc?.(jx * sx, jy * sy, 3.5, 0, Math.PI * 2)
+            ctx.stroke?.()
+          }
+        }
+        if (hitAreaBoxes.length > 0) {
+          ctx.strokeStyle = 'rgba(38, 230, 115, 0.95)'
+          ctx.setLineDash?.([4, 3])
+          for (const box of hitAreaBoxes) {
+            ctx.beginPath()
+            if (typeof ctx.strokeRect === 'function') {
+              ctx.strokeRect(box.x * sx, box.y * sy, box.width * sx, box.height * sy)
+            } else {
+              ctx.moveTo(box.x * sx, box.y * sy)
+              ctx.lineTo((box.x + box.width) * sx, box.y * sy)
+              ctx.lineTo((box.x + box.width) * sx, (box.y + box.height) * sy)
+              ctx.lineTo(box.x * sx, (box.y + box.height) * sy)
+              ctx.closePath()
+              ctx.stroke?.()
+            }
+          }
+          ctx.setLineDash?.([])
+        }
+        ctx.restore()
+      }
     }
 
     return { kind: 'canvas2d', render, dispose() {} }
@@ -348,11 +552,14 @@
     cancelScheduledFrame = (id) => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id)),
     onActionComplete = () => {},
     onHitArea = null,
+    onMotionEvent = null,
     onDiagnostic = () => {}
   } = {}) => {
     const notifyHitArea = typeof onHitArea === 'function' ? onHitArea : () => {}
+    const notifyMotionEvent = typeof onMotionEvent === 'function' ? onMotionEvent : () => {}
     let rig = null
     let evaluator = null
+    let lastEvaluated = null
     let images = {}
     let renderer = null
     let rafId = 0
@@ -387,20 +594,24 @@
       dragging: false,
       airborne: false,
       petting: 0,
+      dizzy: 0,
       landingImpact: 0
     }
     let pettingHoldRemainingMs = 0
+    let dizzyHoldRemainingMs = 0
     let pendingLandingImpact = 0
     let cssWidth = 256
     let cssHeight = 256
     const parameterOverrides = new Map()
     let autonomousMicroLifeExplicit = false
+    let debugOverlayExplicit = false
     const runtimeOptions = {
       autoBlink: true,
       physicsEnabled: true,
       lookAtEnabled: true,
       lipSyncEnabled: true,
-      autonomousMicroLife: true
+      autonomousMicroLife: true,
+      debugOverlay: false
     }
 
     const snapshotRuntimeOptions = () => {
@@ -420,6 +631,16 @@
           writable: true
         })
       }
+      if (debugOverlayExplicit) {
+        snap.debugOverlay = runtimeOptions.debugOverlay
+      } else {
+        Object.defineProperty(snap, 'debugOverlay', {
+          value: runtimeOptions.debugOverlay,
+          enumerable: false,
+          configurable: true,
+          writable: true
+        })
+      }
       return snap
     }
 
@@ -434,8 +655,10 @@
       motionState.dragging = false
       motionState.airborne = false
       motionState.petting = 0
+      motionState.dizzy = 0
       motionState.landingImpact = 0
       pettingHoldRemainingMs = 0
+      dizzyHoldRemainingMs = 0
       pendingLandingImpact = 0
     }
 
@@ -549,7 +772,7 @@
 
       const motionStepMs = rawDtMs > 0
         ? Math.min(rawDtMs, 2000)
-        : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dragging || motionState.moving) ? 16.67 : dtMs)
+        : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dizzy > 0 || motionState.dragging || motionState.moving) ? 16.67 : dtMs)
       facingScale = advanceFacingScale(facingScale, targetFacing, motionStepMs / 1000)
 
       let activePettingForStep = motionState.petting
@@ -564,6 +787,20 @@
       } else {
         motionState.petting = 0
         activePettingForStep = 0
+      }
+
+      let activeDizzyForStep = motionState.dizzy
+      if (dizzyHoldRemainingMs > 0) {
+        if (motionStepMs <= dizzyHoldRemainingMs) {
+          dizzyHoldRemainingMs = Math.max(0, dizzyHoldRemainingMs - motionStepMs)
+        } else {
+          dizzyHoldRemainingMs = 0
+          motionState.dizzy = 0
+          activeDizzyForStep = 0
+        }
+      } else {
+        motionState.dizzy = 0
+        activeDizzyForStep = 0
       }
 
       const stepImpact = pendingLandingImpact
@@ -592,6 +829,7 @@
         motionState: {
           ...motionState,
           petting: activePettingForStep,
+          dizzy: activeDizzyForStep,
           landingImpact: stepImpact
         },
         autoBlink: runtimeOptions.autoBlink,
@@ -606,7 +844,14 @@
       if (Math.abs(impulseX) < 0.05) impulseX = 0
       if (Math.abs(impulseY) < 0.05) impulseY = 0
 
-      ensureRenderer()?.render(evaluated, images)
+      lastEvaluated = evaluated
+      if (Array.isArray(evaluated?.firedEvents)) {
+        for (const ev of evaluated.firedEvents) {
+          notifyMotionEvent(ev)
+        }
+      }
+
+      ensureRenderer()?.render(evaluated, images, { debugOverlay: runtimeOptions.debugOverlay })
       return evaluated
     }
 
@@ -648,6 +893,7 @@
 
       rig = loadedRig
       images = loadedImages
+      lastEvaluated = null
       evaluator = evaluatorApi.createRigEvaluator(rig)
       currentAction = config.defaultAction || 'idle'
       prevAction = ''
@@ -697,6 +943,13 @@
         if (Number.isFinite(pet)) {
           motionState.petting = Math.max(0, Math.min(1, pet))
           pettingHoldRemainingMs = motionState.petting > 0 ? 600 : 0
+        }
+      }
+      if (partial.dizzy !== undefined) {
+        const diz = Number(partial.dizzy)
+        if (Number.isFinite(diz)) {
+          motionState.dizzy = Math.max(0, Math.min(1, diz))
+          dizzyHoldRemainingMs = motionState.dizzy > 0 ? 1800 : 0
         }
       }
       if (partial.landingImpact !== undefined) {
@@ -815,6 +1068,10 @@
           runtimeOptions.autonomousMicroLife = Boolean(opts.autonomousMicroLife)
           autonomousMicroLifeExplicit = true
         }
+        if (opts.debugOverlay !== undefined) {
+          runtimeOptions.debugOverlay = Boolean(opts.debugOverlay)
+          debugOverlayExplicit = true
+        }
       }
       return snapshotRuntimeOptions()
     }
@@ -830,7 +1087,9 @@
       runtimeOptions: snapshotRuntimeOptions(),
       expressions: Object.keys(rig?.expressions || {}),
       animations: Object.keys(rig?.animations || {}),
-      parameterIds: Array.isArray(rig?.parameters) ? rig.parameters.map((p) => p.id) : []
+      parameterIds: Array.isArray(rig?.parameters) ? rig.parameters.map((p) => p.id) : [],
+      bonesWorld: lastEvaluated?.bonesWorld ? { ...lastEvaluated.bonesWorld } : {},
+      hitAreasWorld: Array.isArray(lastEvaluated?.hitAreasWorld) ? lastEvaluated.hitAreasWorld.map((a) => ({ ...a })) : []
     })
 
     const getState = () => ({
@@ -857,6 +1116,7 @@
       }
       renderer?.dispose?.()
       renderer = null
+      lastEvaluated = null
       evaluator = null
       rig = null
       images = {}

@@ -169,16 +169,67 @@ const PRIMARY_LIVE2D_MESH_ROLES = new Set([
   'body'
 ])
 
-const createSubdividedGridMesh = ({ x, y, width, height, cols = 4, rows = 4, boneWeightsFn = null }) => {
+const JOINT_DENSE_ROLES = new Set(['face', 'body', 'arm_l', 'arm_r', 'leg_l', 'leg_r'])
+const PENDULUM_DENSE_ROLES = new Set([
+  'front_hair',
+  'back_hair',
+  'hair_side_l',
+  'hair_side_r',
+  'tail',
+  'ribbon',
+  'ear_l',
+  'ear_r',
+  'wing'
+])
+
+const resolveDensityProfileForRole = (role) => {
+  if (JOINT_DENSE_ROLES.has(role)) return 'joint-dense'
+  if (PENDULUM_DENSE_ROLES.has(role)) return 'vertical-pendulum'
+  return 'uniform'
+}
+
+const JOINT_DENSE_K = 1.4
+const JOINT_DENSE_TANH_K = Math.tanh(JOINT_DENSE_K)
+
+/**
+ * Remaps a normalized grid coordinate in [0, 1] according to the requested mesh density profile.
+ * @param {number} t
+ * @param {'uniform'|'joint-dense'|'vertical-pendulum'} densityProfile
+ * @param {'u'|'v'} axis
+ * @returns {number}
+ */
+const mapDensityCoord = (t, densityProfile, axis) => {
+  if (t <= 0) return 0
+  if (t >= 1) return 1
+  if (densityProfile === 'joint-dense') {
+    const centered = 2 * t - 1
+    return 0.5 + (0.5 * Math.atanh(JOINT_DENSE_TANH_K * centered)) / JOINT_DENSE_K
+  }
+  if (densityProfile === 'vertical-pendulum') {
+    return axis === 'v' ? 1 - Math.pow(1 - t, 1.35) : t
+  }
+  return t
+}
+
+const createSubdividedGridMesh = ({
+  x,
+  y,
+  width,
+  height,
+  cols = 4,
+  rows = 4,
+  boneWeightsFn = null,
+  densityProfile = 'uniform'
+}) => {
   const vertices = []
   const uvs = []
   const triangles = []
   const boneWeights = boneWeightsFn ? [] : null
 
   for (let r = 0; r <= rows; r += 1) {
-    const v = r / rows
+    const v = mapDensityCoord(r / rows, densityProfile, 'v')
     for (let c = 0; c <= cols; c += 1) {
-      const u = c / cols
+      const u = mapDensityCoord(c / cols, densityProfile, 'u')
       const vx = x + u * width
       const vy = y + v * height
       vertices.push(vx, vy)
@@ -532,7 +583,19 @@ const resolveRolePivot = (role, context = {}) => {
   return preset ? { ...preset } : { pivotX: 0.5, pivotY: 0.5 }
 }
 
-const WARP_GRID_ROLES = new Set(['face', 'front_hair', 'back_hair', 'hair_side_l', 'hair_side_r', 'body'])
+const WARP_GRID_ROLES = new Set([
+  'face',
+  'front_hair',
+  'back_hair',
+  'hair_side_l',
+  'hair_side_r',
+  'body',
+  'ear_l',
+  'ear_r',
+  'tail',
+  'wing',
+  'ribbon'
+])
 
 const createWarpGrid = ({ cols = 3, rows = 3, bounds, dxFn = () => 0, dyFn = () => 0 }) => {
   const deltas = []
@@ -556,140 +619,154 @@ const createWarpGrid = ({ cols = 3, rows = 3, bounds, dxFn = () => 0, dyFn = () 
   }
 }
 
-const buildWarpGridForRoleParam = (role, paramId, sign, bounds) => {
-  if (!bounds || !WARP_GRID_ROLES.has(role)) return undefined
-  if (sign === 0) {
-    return createWarpGrid({ cols: 3, rows: 3, bounds })
-  }
+const resolveWarpGridDeltaFns = (role, paramId, sign) => {
   if (role === 'face') {
     if (paramId === 'ParamAngleX') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (u, v) => sign * ((u - 0.5) * -4 + Math.sin(v * Math.PI) * 3.5),
         dyFn: (u) => sign * (u - 0.5) * 2.5
-      })
+      }
     }
     if (paramId === 'ParamAngleY') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (u, v) => sign * (u - 0.5) * (v - 0.5) * 3,
         dyFn: (_u, v) => sign * (-4 + (1 - v) * 2.5)
-      })
+      }
     }
   }
   if (role === 'front_hair') {
     if (paramId === 'ParamAngleX') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (_u, v) => sign * (2 + v * 5),
         dyFn: (u) => sign * (u - 0.5) * 2
-      })
+      }
     }
     if (paramId === 'ParamAngleY') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (u, v) => sign * (u - 0.5) * v * 2.5,
         dyFn: (_u, v) => sign * (-3 - v * 2)
-      })
+      }
     }
     if (paramId === 'ParamHairFront') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (_u, v) => sign * v * v * 11,
         dyFn: (_u, v) => -Math.abs(sign) * v * 1.5
-      })
+      }
     }
   }
   if (role === 'back_hair') {
     if (paramId === 'ParamAngleX') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (_u, v) => sign * (-1.5 - v * 4.5),
         dyFn: (u, v) => sign * (u - 0.5) * v * 2
-      })
+      }
     }
     if (paramId === 'ParamAngleY') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (u, v) => sign * (u - 0.5) * v * -3,
         dyFn: (_u, v) => sign * (2 + v * 4)
-      })
+      }
     }
     if (paramId === 'ParamHairBack') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (_u, v) => sign * v * v * 14,
         dyFn: (_u, v) => -Math.abs(sign) * v * 2
-      })
+      }
     }
   }
   if (role === 'hair_side_l' || role === 'hair_side_r') {
     const dir = role === 'hair_side_l' ? -1 : 1
     if (paramId === 'ParamAngleX') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (_u, v) => sign * (1.5 + v * 4.5),
         dyFn: (u) => sign * (u - 0.5) * 1.8
-      })
+      }
     }
     if (paramId === 'ParamAngleY') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (_u, v) => sign * dir * v * 2.5,
         dyFn: (_u, v) => sign * (-2.5 - v * 2)
-      })
+      }
     }
     if (paramId === 'ParamHairFront') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (_u, v) => sign * v * v * 10,
         dyFn: (_u, v) => -Math.abs(sign) * v * 1.5
-      })
+      }
     }
   }
   if (role === 'body') {
     if (paramId === 'ParamAngleX') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (_u, v) => sign * (1 - v) * 4.5,
         dyFn: (u, v) => sign * (u - 0.5) * (1 - v) * 1.5
-      })
+      }
     }
     if (paramId === 'ParamAngleY') {
-      return createWarpGrid({
-        cols: 3,
-        rows: 3,
-        bounds,
+      return {
         dxFn: (u, v) => sign * (u - 0.5) * (1 - v) * 2,
         dyFn: (_u, v) => sign * (1 - v) * -3.5
-      })
+      }
     }
   }
-  return undefined
+  if (role === 'ear_l' || role === 'ear_r') {
+    const dir = role === 'ear_l' ? -1 : 1
+    if (paramId === 'ParamAngleY') {
+      return {
+        dxFn: (_u, v) => sign * dir * (1 - v) * 2.5,
+        dyFn: (_u, v) => sign * (1 - v) * -4.5
+      }
+    }
+    if (paramId === 'ParamAngleZ') {
+      return {
+        dxFn: (_u, v) => sign * (1 - v) * 4.5,
+        dyFn: (u, v) => sign * dir * (u - 0.5) * (1 - v) * 2.5
+      }
+    }
+    if (paramId === 'ParamBodyAngleX') {
+      return {
+        dxFn: (_u, v) => sign * (1 - v) * -3.5,
+        dyFn: (_u, v) => sign * dir * (1 - v) * 1.8
+      }
+    }
+  }
+  if (role === 'tail' && paramId === 'ParamBodyAngleX') {
+    return {
+      dxFn: (u, v) => sign * (4 + (1 - u) * 7 + Math.sin(v * Math.PI) * 3),
+      dyFn: (u, v) => sign * ((u - 0.5) * 4 - v * 5)
+    }
+  }
+  if (role === 'wing') {
+    if (paramId === 'ParamBreath') {
+      return {
+        dxFn: (u, v) => sign * (u - 0.5) * (1 - v) * 4.5,
+        dyFn: (u, v) => sign * (-3.5 * (1 - v) - Math.sin(u * Math.PI) * 2.5)
+      }
+    }
+    if (paramId === 'ParamAngleY') {
+      return {
+        dxFn: (u) => sign * (u - 0.5) * 3.5,
+        dyFn: (_u, v) => sign * (-3 - (1 - v) * 3.5)
+      }
+    }
+  }
+  if (role === 'ribbon' && paramId === 'ParamHairFront') {
+    return {
+      dxFn: (_u, v) => sign * v * v * 8.5,
+      dyFn: (u, v) => sign * (u - 0.5) * v * 3.2
+    }
+  }
+  return null
+}
+
+const buildWarpGridForRoleParam = (role, paramId, sign, bounds) => {
+  if (!bounds || !WARP_GRID_ROLES.has(role)) return undefined
+  const deltaFns = resolveWarpGridDeltaFns(role, paramId, sign)
+  if (!deltaFns) return undefined
+  if (sign === 0) {
+    return createWarpGrid({ cols: 3, rows: 3, bounds })
+  }
+  return createWarpGrid({ cols: 3, rows: 3, bounds, ...deltaFns })
 }
 
 const buildDeformersForRole = (role, bounds = null) => {
@@ -750,12 +827,42 @@ const buildDeformersForRole = (role, bounds = null) => {
   }
 
   if (HEAD_ATTACHED_ROLES.has(role)) {
+    const angleZWarpNeg = buildWarpGridForRoleParam(role, 'ParamAngleZ', -1, bounds)
+    const angleZWarpZero = buildWarpGridForRoleParam(role, 'ParamAngleZ', 0, bounds)
+    const angleZWarpPos = buildWarpGridForRoleParam(role, 'ParamAngleZ', 1, bounds)
     deformers.push({
       parameterId: 'ParamAngleZ',
       points: [
-        { value: -15, rotation: -12 },
-        { value: 0, rotation: 0 },
-        { value: 15, rotation: 12 }
+        { value: -15, rotation: -12, ...(angleZWarpNeg ? { warpGrid: angleZWarpNeg } : {}) },
+        { value: 0, rotation: 0, ...(angleZWarpZero ? { warpGrid: angleZWarpZero } : {}) },
+        { value: 15, rotation: 12, ...(angleZWarpPos ? { warpGrid: angleZWarpPos } : {}) }
+      ]
+    })
+  }
+  if (role === 'ear_l' || role === 'ear_r') {
+    const earBodyNeg = buildWarpGridForRoleParam(role, 'ParamBodyAngleX', -1, bounds)
+    const earBodyZero = buildWarpGridForRoleParam(role, 'ParamBodyAngleX', 0, bounds)
+    const earBodyPos = buildWarpGridForRoleParam(role, 'ParamBodyAngleX', 1, bounds)
+    const dir = role === 'ear_l' ? -1 : 1
+    deformers.push({
+      parameterId: 'ParamBodyAngleX',
+      points: [
+        { value: -10, offsetX: -3, rotation: -4 * dir, ...(earBodyNeg ? { warpGrid: earBodyNeg } : {}) },
+        { value: 0, offsetX: 0, rotation: 0, ...(earBodyZero ? { warpGrid: earBodyZero } : {}) },
+        { value: 10, offsetX: 3, rotation: 4 * dir, ...(earBodyPos ? { warpGrid: earBodyPos } : {}) }
+      ]
+    })
+  }
+  if (role === 'tail') {
+    const tailBodyNeg = buildWarpGridForRoleParam(role, 'ParamBodyAngleX', -1, bounds)
+    const tailBodyZero = buildWarpGridForRoleParam(role, 'ParamBodyAngleX', 0, bounds)
+    const tailBodyPos = buildWarpGridForRoleParam(role, 'ParamBodyAngleX', 1, bounds)
+    deformers.push({
+      parameterId: 'ParamBodyAngleX',
+      points: [
+        { value: -10, offsetX: -5, rotation: -8, ...(tailBodyNeg ? { warpGrid: tailBodyNeg } : {}) },
+        { value: 0, offsetX: 0, rotation: 0, ...(tailBodyZero ? { warpGrid: tailBodyZero } : {}) },
+        { value: 10, offsetX: 5, rotation: 8, ...(tailBodyPos ? { warpGrid: tailBodyPos } : {}) }
       ]
     })
   }
@@ -959,12 +1066,14 @@ const buildDeformersForRole = (role, bounds = null) => {
     )
   }
   if (role === 'wing') {
+    const wingBreathZero = buildWarpGridForRoleParam(role, 'ParamBreath', 0, bounds)
+    const wingBreathPos = buildWarpGridForRoleParam(role, 'ParamBreath', 1, bounds)
     deformers.push(
       {
         parameterId: 'ParamBreath',
         points: [
-          { value: 0, offsetY: 0, rotation: 0 },
-          { value: 1, offsetY: -1.5, rotation: -2 }
+          { value: 0, offsetY: 0, rotation: 0, ...(wingBreathZero ? { warpGrid: wingBreathZero } : {}) },
+          { value: 1, offsetY: -1.5, rotation: -2, ...(wingBreathPos ? { warpGrid: wingBreathPos } : {}) }
         ]
       },
       {
@@ -978,7 +1087,18 @@ const buildDeformersForRole = (role, bounds = null) => {
     )
   }
   if (role === 'ribbon') {
+    const ribbonFlutterNeg = buildWarpGridForRoleParam(role, 'ParamHairFront', -1, bounds)
+    const ribbonFlutterZero = buildWarpGridForRoleParam(role, 'ParamHairFront', 0, bounds)
+    const ribbonFlutterPos = buildWarpGridForRoleParam(role, 'ParamHairFront', 1, bounds)
     deformers.push(
+      {
+        parameterId: 'ParamHairFront',
+        points: [
+          { value: -1, offsetX: -3, rotation: -5, ...(ribbonFlutterNeg ? { warpGrid: ribbonFlutterNeg } : {}) },
+          { value: 0, offsetX: 0, rotation: 0, ...(ribbonFlutterZero ? { warpGrid: ribbonFlutterZero } : {}) },
+          { value: 1, offsetX: 3, rotation: 5, ...(ribbonFlutterPos ? { warpGrid: ribbonFlutterPos } : {}) }
+        ]
+      },
       {
         parameterId: 'ParamBodyAngleZ',
         points: [
@@ -1092,6 +1212,229 @@ const buildPhysicsChainsForParts = (parts, roleById = new Map(), { skipRoles = n
   return physics
 }
 
+const CURVE_TAKEOFF = [0.18, 0.85, 0.35, 1]
+const CURVE_APEX = [0.35, 0.05, 0.65, 0.95]
+const CURVE_SETTLE = [0.22, 1, 0.36, 1]
+const CURVE_CRISP = [0.25, 0.9, 0.35, 1]
+
+const buildCompanionMotionClips = (bonesByClip = {}) => ({
+  dizzy: {
+    durationMs: 1400,
+    loop: true,
+    fadeInMs: 180,
+    fadeOutMs: 200,
+    interpolation: 'ease-in-out',
+    ...(bonesByClip.dizzy ? { bones: bonesByClip.dizzy } : {}),
+    parameters: {
+      ParamAngleX: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_APEX },
+        { timeMs: 350, value: 18, curveHandles: CURVE_APEX },
+        { timeMs: 700, value: 0, curveHandles: CURVE_APEX },
+        { timeMs: 1050, value: -18, curveHandles: CURVE_APEX },
+        { timeMs: 1400, value: 0 }
+      ],
+      ParamAngleY: [
+        { timeMs: 0, value: 12, curveHandles: CURVE_APEX },
+        { timeMs: 350, value: 0, curveHandles: CURVE_APEX },
+        { timeMs: 700, value: -12, curveHandles: CURVE_APEX },
+        { timeMs: 1050, value: 0, curveHandles: CURVE_APEX },
+        { timeMs: 1400, value: 12 }
+      ],
+      ParamAngleZ: [
+        { timeMs: 0, value: -10, curveHandles: CURVE_APEX },
+        { timeMs: 700, value: 10, curveHandles: CURVE_APEX },
+        { timeMs: 1400, value: -10 }
+      ],
+      ParamEyeLOpen: [
+        { timeMs: 0, value: 0.78, curveHandles: CURVE_APEX },
+        { timeMs: 350, value: 0.42, curveHandles: CURVE_APEX },
+        { timeMs: 700, value: 0.8, curveHandles: CURVE_APEX },
+        { timeMs: 1050, value: 0.45, curveHandles: CURVE_APEX },
+        { timeMs: 1400, value: 0.78 }
+      ],
+      ParamEyeROpen: [
+        { timeMs: 0, value: 0.45, curveHandles: CURVE_APEX },
+        { timeMs: 350, value: 0.8, curveHandles: CURVE_APEX },
+        { timeMs: 700, value: 0.42, curveHandles: CURVE_APEX },
+        { timeMs: 1050, value: 0.78, curveHandles: CURVE_APEX },
+        { timeMs: 1400, value: 0.45 }
+      ],
+      ParamEyeBallX: [
+        { timeMs: 0, value: 0.75, curveHandles: CURVE_APEX },
+        { timeMs: 350, value: 0, curveHandles: CURVE_APEX },
+        { timeMs: 700, value: -0.75, curveHandles: CURVE_APEX },
+        { timeMs: 1050, value: 0, curveHandles: CURVE_APEX },
+        { timeMs: 1400, value: 0.75 }
+      ],
+      ParamEyeBallY: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_APEX },
+        { timeMs: 350, value: 0.75, curveHandles: CURVE_APEX },
+        { timeMs: 700, value: 0, curveHandles: CURVE_APEX },
+        { timeMs: 1050, value: -0.75, curveHandles: CURVE_APEX },
+        { timeMs: 1400, value: 0 }
+      ],
+      ParamMouthOpenY: [
+        { timeMs: 0, value: 0.3, curveHandles: CURVE_APEX },
+        { timeMs: 700, value: 0.45, curveHandles: CURVE_APEX },
+        { timeMs: 1400, value: 0.3 }
+      ],
+      ParamHairFront: [
+        { timeMs: 0, value: -0.45, curveHandles: CURVE_APEX },
+        { timeMs: 700, value: 0.45, curveHandles: CURVE_APEX },
+        { timeMs: 1400, value: -0.45 }
+      ]
+    }
+  },
+  curious: {
+    durationMs: 1300,
+    loop: false,
+    fadeInMs: 140,
+    fadeOutMs: 180,
+    interpolation: 'ease-in-out',
+    ...(bonesByClip.curious ? { bones: bonesByClip.curious } : {}),
+    parameters: {
+      ParamAngleZ: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+        { timeMs: 260, value: 14, curveHandles: CURVE_APEX },
+        { timeMs: 880, value: 13, curveHandles: CURVE_SETTLE },
+        { timeMs: 1300, value: 0 }
+      ],
+      ParamAngleX: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+        { timeMs: 260, value: 10, curveHandles: CURVE_APEX },
+        { timeMs: 880, value: 10, curveHandles: CURVE_SETTLE },
+        { timeMs: 1300, value: 0 }
+      ],
+      ParamAngleY: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+        { timeMs: 260, value: 6, curveHandles: CURVE_APEX },
+        { timeMs: 880, value: 5, curveHandles: CURVE_SETTLE },
+        { timeMs: 1300, value: 0 }
+      ],
+      ParamBrowLY: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+        { timeMs: 220, value: 0.75, curveHandles: CURVE_APEX },
+        { timeMs: 880, value: 0.65, curveHandles: CURVE_SETTLE },
+        { timeMs: 1300, value: 0 }
+      ],
+      ParamBrowRY: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+        { timeMs: 220, value: 0.15, curveHandles: CURVE_APEX },
+        { timeMs: 880, value: 0.12, curveHandles: CURVE_SETTLE },
+        { timeMs: 1300, value: 0 }
+      ],
+      ParamEyeBallX: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+        { timeMs: 260, value: 0.45, curveHandles: CURVE_APEX },
+        { timeMs: 880, value: 0.4, curveHandles: CURVE_SETTLE },
+        { timeMs: 1300, value: 0 }
+      ]
+    }
+  },
+  stretch: {
+    durationMs: 1600,
+    loop: false,
+    fadeInMs: 180,
+    fadeOutMs: 220,
+    interpolation: 'ease-in-out',
+    ...(bonesByClip.stretch ? { bones: bonesByClip.stretch } : {}),
+    parameters: {
+      ParamBreath: [
+        { timeMs: 0, value: 0.1, curveHandles: CURVE_TAKEOFF },
+        { timeMs: 560, value: 1, curveHandles: CURVE_APEX },
+        { timeMs: 1080, value: 0.85, curveHandles: CURVE_SETTLE },
+        { timeMs: 1600, value: 0.15 }
+      ],
+      ParamAngleY: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_TAKEOFF },
+        { timeMs: 520, value: 12, curveHandles: CURVE_APEX },
+        { timeMs: 1020, value: 8, curveHandles: CURVE_SETTLE },
+        { timeMs: 1600, value: 0 }
+      ],
+      ParamEyeLOpen: [
+        { timeMs: 0, value: 1, curveHandles: CURVE_TAKEOFF },
+        { timeMs: 420, value: 0.25, curveHandles: CURVE_APEX },
+        { timeMs: 1020, value: 0.35, curveHandles: CURVE_SETTLE },
+        { timeMs: 1600, value: 1 }
+      ],
+      ParamEyeROpen: [
+        { timeMs: 0, value: 1, curveHandles: CURVE_TAKEOFF },
+        { timeMs: 420, value: 0.25, curveHandles: CURVE_APEX },
+        { timeMs: 1020, value: 0.35, curveHandles: CURVE_SETTLE },
+        { timeMs: 1600, value: 1 }
+      ],
+      ParamMouthOpenY: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_TAKEOFF },
+        { timeMs: 560, value: 0.45, curveHandles: CURVE_APEX },
+        { timeMs: 1120, value: 0.2, curveHandles: CURVE_SETTLE },
+        { timeMs: 1600, value: 0 }
+      ]
+    }
+  },
+  nod: {
+    durationMs: 900,
+    loop: false,
+    fadeInMs: 120,
+    fadeOutMs: 150,
+    interpolation: 'ease-in-out',
+    ...(bonesByClip.nod ? { bones: bonesByClip.nod } : {}),
+    parameters: {
+      ParamAngleY: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+        { timeMs: 180, value: -14, curveHandles: CURVE_SETTLE },
+        { timeMs: 360, value: 3, curveHandles: CURVE_CRISP },
+        { timeMs: 560, value: -12, curveHandles: CURVE_SETTLE },
+        { timeMs: 900, value: 0 }
+      ],
+      ParamMouthForm: [
+        { timeMs: 0, value: 0.2, curveHandles: CURVE_CRISP },
+        { timeMs: 450, value: 0.6, curveHandles: CURVE_SETTLE },
+        { timeMs: 900, value: 0.25 }
+      ],
+      ParamHairFront: [
+        { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+        { timeMs: 220, value: 0.3, curveHandles: CURVE_SETTLE },
+        { timeMs: 400, value: -0.15, curveHandles: CURVE_CRISP },
+        { timeMs: 600, value: 0.25, curveHandles: CURVE_SETTLE },
+        { timeMs: 900, value: 0 }
+      ]
+    }
+  }
+})
+
+const buildAutoHitAreas = ({ parts, roleById, lm, width, height, headRect, bodyRect }) => {
+  const headPartIds = []
+  const bodyPartIds = []
+  for (const part of parts) {
+    const role = roleById.get(part.id) || classifyLayerRole(part.id)
+    if (HEAD_ATTACHED_ROLES.has(role)) {
+      headPartIds.push(part.id)
+    } else {
+      bodyPartIds.push(part.id)
+    }
+  }
+  return [
+    {
+      id: 'head',
+      x: Math.round(lm.headCenter.x - width * headRect.xOffset),
+      y: Math.round(lm.headCenter.y - height * headRect.yOffset),
+      width: Math.round(width * headRect.w),
+      height: Math.round(height * headRect.h),
+      boneId: 'head',
+      ...(headPartIds.length > 0 ? { partIds: headPartIds } : {})
+    },
+    {
+      id: 'body',
+      x: Math.round(lm.torsoCenter.x - width * bodyRect.xOffset),
+      y: Math.round(lm.neck.y),
+      width: Math.round(width * bodyRect.w),
+      height: Math.round(height * bodyRect.h),
+      boneId: 'torso',
+      ...(bodyPartIds.length > 0 ? { partIds: bodyPartIds } : {})
+    }
+  ]
+}
+
 const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512, height: 512 } } = {}) => {
   if (!Array.isArray(layers) || !layers.length) {
     throw new Error('buildLive2DOpenRig requires at least one semantic layer')
@@ -1149,6 +1492,7 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
         height: lh,
         cols,
         rows,
+        densityProfile: resolveDensityProfileForRole(role),
         boneWeightsFn: () => [{ boneId: parentBoneId, weight: 1 }]
       }),
       deformers: buildDeformersForRole(role, { x: lx, y: ly, width: lw, height: lh })
@@ -1172,7 +1516,9 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     focused: withBlushOpacity({ parameters: { ParamAngleY: -4, ParamBrowLY: -0.25, ParamBrowRY: -0.25, ParamMouthForm: 0 } }, 0.1),
     busy: withBlushOpacity({ parameters: { ParamAngleX: 5, ParamAngleY: -6, ParamBrowLY: -0.15, ParamBrowRY: -0.15 } }, 0.1),
     question: withBlushOpacity({ parameters: { ParamAngleZ: 10, ParamBrowLY: 0.5, ParamBrowRY: -0.15, ParamMouthForm: -0.15 } }, 0.15),
-    concerned: withBlushOpacity({ parameters: { ParamAngleY: -8, ParamBrowLY: -0.5, ParamBrowRY: -0.5, ParamMouthForm: -0.7 } }, 0.1)
+    concerned: withBlushOpacity({ parameters: { ParamAngleY: -8, ParamBrowLY: -0.5, ParamBrowRY: -0.5, ParamMouthForm: -0.7 } }, 0.1),
+    dizzy: withBlushOpacity({ parameters: { ParamAngleZ: -10, ParamAngleY: -4, ParamEyeLOpen: 0.72, ParamEyeROpen: 0.55, ParamEyeBallX: 0.65, ParamEyeBallY: 0.55, ParamBrowLY: 0.35, ParamBrowRY: -0.35, ParamMouthOpenY: 0.35, ParamMouthForm: -0.45, ParamCheek: 0.45 } }, 0.45),
+    curious: withBlushOpacity({ parameters: { ParamAngleX: 8, ParamAngleY: 5, ParamAngleZ: 12, ParamBrowLY: 0.6, ParamBrowRY: -0.1, ParamEyeLOpen: 1, ParamEyeROpen: 0.92, ParamEyeBallX: 0.35, ParamEyeBallY: 0.25, ParamMouthForm: 0.2, ParamMouthOpenY: 0.12 } }, 0.2)
   }
 
   const animations = {
@@ -1236,8 +1582,16 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       fadeOutMs: 180,
       interpolation: 'ease-in-out',
       parameters: {
-        ParamAngleZ: [{ timeMs: 0, value: 0 }, { timeMs: 300, value: -10 }, { timeMs: 700, value: 10 }, { timeMs: 1200, value: 0 }],
-        ParamMouthForm: [{ timeMs: 0, value: 0.8 }, { timeMs: 1200, value: 0.8 }]
+        ParamAngleZ: [
+          { timeMs: 0, value: 0, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 300, value: -10, curveHandles: CURVE_APEX },
+          { timeMs: 700, value: 10, curveHandles: CURVE_SETTLE },
+          { timeMs: 1200, value: 0 }
+        ],
+        ParamMouthForm: [
+          { timeMs: 0, value: 0.8, curveHandles: CURVE_SETTLE },
+          { timeMs: 1200, value: 0.8 }
+        ]
       }
     },
     walking: {
@@ -1248,19 +1602,61 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       interpolation: 'ease-in-out',
       bones: {
         torso: {
-          translate: [{ timeMs: 0, x: 0, y: 2 }, { timeMs: 240, x: 0, y: -6 }, { timeMs: 480, x: 0, y: 2 }, { timeMs: 720, x: 0, y: -6 }, { timeMs: 960, x: 0, y: 2 }],
-          rotate: [{ timeMs: 0, angle: -3 }, { timeMs: 480, angle: 3 }, { timeMs: 960, angle: -3 }]
+          translate: [
+            { timeMs: 0, x: 0, y: 2, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 240, x: 0, y: -6, curveHandles: CURVE_SETTLE },
+            { timeMs: 480, x: 0, y: 2, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 720, x: 0, y: -6, curveHandles: CURVE_SETTLE },
+            { timeMs: 960, x: 0, y: 2 }
+          ],
+          rotate: [
+            { timeMs: 0, angle: -3, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: 3, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: -3 }
+          ]
         },
         head: {
-          rotate: [{ timeMs: 0, angle: 2 }, { timeMs: 240, angle: -2 }, { timeMs: 480, angle: -2 }, { timeMs: 720, angle: 2 }, { timeMs: 960, angle: 2 }]
+          rotate: [
+            { timeMs: 0, angle: 2, curveHandles: CURVE_APEX },
+            { timeMs: 240, angle: -2, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: -2, curveHandles: CURVE_APEX },
+            { timeMs: 720, angle: 2, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: 2 }
+          ]
         }
       },
       parameters: {
-        ParamBodyAngleX: [{ timeMs: 0, value: -5 }, { timeMs: 480, value: 5 }, { timeMs: 960, value: -5 }],
-        ParamBodyAngleZ: [{ timeMs: 0, value: -4 }, { timeMs: 480, value: 4 }, { timeMs: 960, value: -4 }],
-        ParamAngleY: [{ timeMs: 0, value: -2 }, { timeMs: 240, value: 6 }, { timeMs: 480, value: -2 }, { timeMs: 720, value: 6 }, { timeMs: 960, value: -2 }],
-        ParamHairFront: [{ timeMs: 0, value: 0.35 }, { timeMs: 240, value: -0.45 }, { timeMs: 480, value: -0.35 }, { timeMs: 720, value: 0.45 }, { timeMs: 960, value: 0.35 }],
-        ParamHairBack: [{ timeMs: 0, value: 0.45 }, { timeMs: 240, value: -0.6 }, { timeMs: 480, value: -0.45 }, { timeMs: 720, value: 0.6 }, { timeMs: 960, value: 0.45 }]
+        ParamBodyAngleX: [
+          { timeMs: 0, value: -5, curveHandles: CURVE_APEX },
+          { timeMs: 480, value: 5, curveHandles: CURVE_APEX },
+          { timeMs: 960, value: -5 }
+        ],
+        ParamBodyAngleZ: [
+          { timeMs: 0, value: -4, curveHandles: CURVE_APEX },
+          { timeMs: 480, value: 4, curveHandles: CURVE_APEX },
+          { timeMs: 960, value: -4 }
+        ],
+        ParamAngleY: [
+          { timeMs: 0, value: -2, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 240, value: 6, curveHandles: CURVE_SETTLE },
+          { timeMs: 480, value: -2, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 720, value: 6, curveHandles: CURVE_SETTLE },
+          { timeMs: 960, value: -2 }
+        ],
+        ParamHairFront: [
+          { timeMs: 0, value: 0.35, curveHandles: CURVE_APEX },
+          { timeMs: 240, value: -0.45, curveHandles: CURVE_APEX },
+          { timeMs: 480, value: -0.35, curveHandles: CURVE_APEX },
+          { timeMs: 720, value: 0.45, curveHandles: CURVE_APEX },
+          { timeMs: 960, value: 0.35 }
+        ],
+        ParamHairBack: [
+          { timeMs: 0, value: 0.45, curveHandles: CURVE_APEX },
+          { timeMs: 240, value: -0.6, curveHandles: CURVE_APEX },
+          { timeMs: 480, value: -0.45, curveHandles: CURVE_APEX },
+          { timeMs: 720, value: 0.6, curveHandles: CURVE_APEX },
+          { timeMs: 960, value: 0.45 }
+        ]
       }
     },
     'running-right': {
@@ -1271,16 +1667,46 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       interpolation: 'ease-in-out',
       bones: {
         torso: {
-          translate: [{ timeMs: 0, x: 0, y: 3 }, { timeMs: 150, x: 0, y: -8 }, { timeMs: 300, x: 0, y: 3 }, { timeMs: 450, x: 0, y: -8 }, { timeMs: 600, x: 0, y: 3 }],
-          rotate: [{ timeMs: 0, angle: 6 }, { timeMs: 300, angle: 9 }, { timeMs: 600, angle: 6 }]
+          translate: [
+            { timeMs: 0, x: 0, y: 3, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 150, x: 0, y: -8, curveHandles: CURVE_SETTLE },
+            { timeMs: 300, x: 0, y: 3, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 450, x: 0, y: -8, curveHandles: CURVE_SETTLE },
+            { timeMs: 600, x: 0, y: 3 }
+          ],
+          rotate: [
+            { timeMs: 0, angle: 6, curveHandles: CURVE_APEX },
+            { timeMs: 300, angle: 9, curveHandles: CURVE_APEX },
+            { timeMs: 600, angle: 6 }
+          ]
         }
       },
       parameters: {
-        ParamBodyAngleX: [{ timeMs: 0, value: 8 }, { timeMs: 300, value: 10 }, { timeMs: 600, value: 8 }],
-        ParamBodyAngleZ: [{ timeMs: 0, value: 5 }, { timeMs: 300, value: 8 }, { timeMs: 600, value: 5 }],
-        ParamAngleX: [{ timeMs: 0, value: 14 }, { timeMs: 300, value: 18 }, { timeMs: 600, value: 14 }],
-        ParamHairFront: [{ timeMs: 0, value: -0.75 }, { timeMs: 300, value: -0.95 }, { timeMs: 600, value: -0.75 }],
-        ParamHairBack: [{ timeMs: 0, value: -0.85 }, { timeMs: 300, value: -1 }, { timeMs: 600, value: -0.85 }]
+        ParamBodyAngleX: [
+          { timeMs: 0, value: 8, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: 10, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: 8 }
+        ],
+        ParamBodyAngleZ: [
+          { timeMs: 0, value: 5, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: 8, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: 5 }
+        ],
+        ParamAngleX: [
+          { timeMs: 0, value: 14, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: 18, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: 14 }
+        ],
+        ParamHairFront: [
+          { timeMs: 0, value: -0.75, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: -0.95, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: -0.75 }
+        ],
+        ParamHairBack: [
+          { timeMs: 0, value: -0.85, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: -1, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: -0.85 }
+        ]
       }
     },
     'running-left': {
@@ -1291,16 +1717,46 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       interpolation: 'ease-in-out',
       bones: {
         torso: {
-          translate: [{ timeMs: 0, x: 0, y: 3 }, { timeMs: 150, x: 0, y: -8 }, { timeMs: 300, x: 0, y: 3 }, { timeMs: 450, x: 0, y: -8 }, { timeMs: 600, x: 0, y: 3 }],
-          rotate: [{ timeMs: 0, angle: -6 }, { timeMs: 300, angle: -9 }, { timeMs: 600, angle: -6 }]
+          translate: [
+            { timeMs: 0, x: 0, y: 3, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 150, x: 0, y: -8, curveHandles: CURVE_SETTLE },
+            { timeMs: 300, x: 0, y: 3, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 450, x: 0, y: -8, curveHandles: CURVE_SETTLE },
+            { timeMs: 600, x: 0, y: 3 }
+          ],
+          rotate: [
+            { timeMs: 0, angle: -6, curveHandles: CURVE_APEX },
+            { timeMs: 300, angle: -9, curveHandles: CURVE_APEX },
+            { timeMs: 600, angle: -6 }
+          ]
         }
       },
       parameters: {
-        ParamBodyAngleX: [{ timeMs: 0, value: -8 }, { timeMs: 300, value: -10 }, { timeMs: 600, value: -8 }],
-        ParamBodyAngleZ: [{ timeMs: 0, value: -5 }, { timeMs: 300, value: -8 }, { timeMs: 600, value: -5 }],
-        ParamAngleX: [{ timeMs: 0, value: -14 }, { timeMs: 300, value: -18 }, { timeMs: 600, value: -14 }],
-        ParamHairFront: [{ timeMs: 0, value: 0.75 }, { timeMs: 300, value: 0.95 }, { timeMs: 600, value: 0.75 }],
-        ParamHairBack: [{ timeMs: 0, value: 0.85 }, { timeMs: 300, value: 1 }, { timeMs: 600, value: 0.85 }]
+        ParamBodyAngleX: [
+          { timeMs: 0, value: -8, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: -10, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: -8 }
+        ],
+        ParamBodyAngleZ: [
+          { timeMs: 0, value: -5, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: -8, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: -5 }
+        ],
+        ParamAngleX: [
+          { timeMs: 0, value: -14, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: -18, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: -14 }
+        ],
+        ParamHairFront: [
+          { timeMs: 0, value: 0.75, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: 0.95, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: 0.75 }
+        ],
+        ParamHairBack: [
+          { timeMs: 0, value: 0.85, curveHandles: CURVE_APEX },
+          { timeMs: 300, value: 1, curveHandles: CURVE_APEX },
+          { timeMs: 600, value: 0.85 }
+        ]
       }
     },
     jumping: {
@@ -1311,15 +1767,54 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       interpolation: 'ease-in-out',
       bones: {
         torso: {
-          translate: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 180, x: 0, y: 10 }, { timeMs: 340, x: 0, y: -16 }, { timeMs: 520, x: 0, y: -24 }, { timeMs: 820, x: 0, y: 8 }, { timeMs: 1000, x: 0, y: 0 }],
-          scale: [{ timeMs: 0, x: 1, y: 1 }, { timeMs: 180, x: 1.05, y: 0.92 }, { timeMs: 340, x: 0.95, y: 1.06 }, { timeMs: 520, x: 0.98, y: 1.02 }, { timeMs: 820, x: 1.06, y: 0.92 }, { timeMs: 1000, x: 1, y: 1 }]
+          translate: [
+            { timeMs: 0, x: 0, y: 0, curveHandles: CURVE_CRISP },
+            { timeMs: 180, x: 0, y: 10, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 340, x: 0, y: -16, curveHandles: CURVE_APEX },
+            { timeMs: 520, x: 0, y: -24, curveHandles: CURVE_APEX },
+            { timeMs: 820, x: 0, y: 8, curveHandles: CURVE_SETTLE },
+            { timeMs: 1000, x: 0, y: 0 }
+          ],
+          scale: [
+            { timeMs: 0, x: 1, y: 1, curveHandles: CURVE_CRISP },
+            { timeMs: 180, x: 1.05, y: 0.92, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 340, x: 0.95, y: 1.06, curveHandles: CURVE_APEX },
+            { timeMs: 520, x: 0.98, y: 1.02, curveHandles: CURVE_APEX },
+            { timeMs: 820, x: 1.06, y: 0.92, curveHandles: CURVE_SETTLE },
+            { timeMs: 1000, x: 1, y: 1 }
+          ]
         }
       },
       parameters: {
-        ParamAngleY: [{ timeMs: 0, value: 0 }, { timeMs: 180, value: -10 }, { timeMs: 340, value: 12 }, { timeMs: 520, value: 18 }, { timeMs: 820, value: -6 }, { timeMs: 1000, value: 0 }],
-        ParamMouthForm: [{ timeMs: 0, value: 0.3 }, { timeMs: 180, value: 0.2 }, { timeMs: 520, value: 1 }, { timeMs: 820, value: 0.4 }, { timeMs: 1000, value: 0.2 }],
-        ParamHairFront: [{ timeMs: 0, value: 0 }, { timeMs: 180, value: -0.25 }, { timeMs: 520, value: 0.55 }, { timeMs: 820, value: -0.35 }, { timeMs: 1000, value: 0 }],
-        ParamHairBack: [{ timeMs: 0, value: 0 }, { timeMs: 180, value: -0.3 }, { timeMs: 520, value: 0.85 }, { timeMs: 820, value: -0.45 }, { timeMs: 1000, value: 0 }]
+        ParamAngleY: [
+          { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+          { timeMs: 180, value: -10, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 340, value: 12, curveHandles: CURVE_APEX },
+          { timeMs: 520, value: 18, curveHandles: CURVE_APEX },
+          { timeMs: 820, value: -6, curveHandles: CURVE_SETTLE },
+          { timeMs: 1000, value: 0 }
+        ],
+        ParamMouthForm: [
+          { timeMs: 0, value: 0.3, curveHandles: CURVE_CRISP },
+          { timeMs: 180, value: 0.2, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 520, value: 1, curveHandles: CURVE_APEX },
+          { timeMs: 820, value: 0.4, curveHandles: CURVE_SETTLE },
+          { timeMs: 1000, value: 0.2 }
+        ],
+        ParamHairFront: [
+          { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+          { timeMs: 180, value: -0.25, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 520, value: 0.55, curveHandles: CURVE_APEX },
+          { timeMs: 820, value: -0.35, curveHandles: CURVE_SETTLE },
+          { timeMs: 1000, value: 0 }
+        ],
+        ParamHairBack: [
+          { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+          { timeMs: 180, value: -0.3, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 520, value: 0.85, curveHandles: CURVE_APEX },
+          { timeMs: 820, value: -0.45, curveHandles: CURVE_SETTLE },
+          { timeMs: 1000, value: 0 }
+        ]
       }
     },
     petted: {
@@ -1330,20 +1825,26 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       interpolation: 'ease-in-out',
       bones: {
         head: {
-          rotate: [{ timeMs: 0, angle: -6 }, { timeMs: 350, angle: 8 }, { timeMs: 700, angle: -8 }, { timeMs: 1050, angle: 8 }, { timeMs: 1400, angle: -6 }]
+          rotate: [
+            { timeMs: 0, angle: -6, curveHandles: CURVE_APEX },
+            { timeMs: 350, angle: 8, curveHandles: CURVE_APEX },
+            { timeMs: 700, angle: -8, curveHandles: CURVE_APEX },
+            { timeMs: 1050, angle: 8, curveHandles: CURVE_APEX },
+            { timeMs: 1400, angle: -6 }
+          ]
         }
       },
       parameters: {
-        ParamEyeLOpen: [{ timeMs: 0, value: 0.32 }, { timeMs: 700, value: 0.24 }, { timeMs: 1400, value: 0.32 }],
-        ParamEyeROpen: [{ timeMs: 0, value: 0.32 }, { timeMs: 700, value: 0.24 }, { timeMs: 1400, value: 0.32 }],
-        ParamEyeLSmile: [{ timeMs: 0, value: 0.9 }, { timeMs: 700, value: 1 }, { timeMs: 1400, value: 0.9 }],
-        ParamEyeRSmile: [{ timeMs: 0, value: 0.9 }, { timeMs: 700, value: 1 }, { timeMs: 1400, value: 0.9 }],
-        ParamMouthForm: [{ timeMs: 0, value: 0.85 }, { timeMs: 700, value: 0.95 }, { timeMs: 1400, value: 0.85 }],
-        ParamCheek: [{ timeMs: 0, value: 0.85 }, { timeMs: 700, value: 1 }, { timeMs: 1400, value: 0.85 }],
-        ParamAngleZ: [{ timeMs: 0, value: -8 }, { timeMs: 700, value: 10 }, { timeMs: 1400, value: -8 }],
-        ParamAngleY: [{ timeMs: 0, value: 5 }, { timeMs: 700, value: 9 }, { timeMs: 1400, value: 5 }],
-        ParamHairFront: [{ timeMs: 0, value: -0.35 }, { timeMs: 700, value: 0.35 }, { timeMs: 1400, value: -0.35 }],
-        ParamHairBack: [{ timeMs: 0, value: 0.3 }, { timeMs: 700, value: -0.3 }, { timeMs: 1400, value: 0.3 }]
+        ParamEyeLOpen: [{ timeMs: 0, value: 0.32, curveHandles: CURVE_APEX }, { timeMs: 700, value: 0.24, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.32 }],
+        ParamEyeROpen: [{ timeMs: 0, value: 0.32, curveHandles: CURVE_APEX }, { timeMs: 700, value: 0.24, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.32 }],
+        ParamEyeLSmile: [{ timeMs: 0, value: 0.9, curveHandles: CURVE_APEX }, { timeMs: 700, value: 1, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.9 }],
+        ParamEyeRSmile: [{ timeMs: 0, value: 0.9, curveHandles: CURVE_APEX }, { timeMs: 700, value: 1, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.9 }],
+        ParamMouthForm: [{ timeMs: 0, value: 0.85, curveHandles: CURVE_APEX }, { timeMs: 700, value: 0.95, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.85 }],
+        ParamCheek: [{ timeMs: 0, value: 0.85, curveHandles: CURVE_APEX }, { timeMs: 700, value: 1, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.85 }],
+        ParamAngleZ: [{ timeMs: 0, value: -8, curveHandles: CURVE_APEX }, { timeMs: 700, value: 10, curveHandles: CURVE_APEX }, { timeMs: 1400, value: -8 }],
+        ParamAngleY: [{ timeMs: 0, value: 5, curveHandles: CURVE_APEX }, { timeMs: 700, value: 9, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 5 }],
+        ParamHairFront: [{ timeMs: 0, value: -0.35, curveHandles: CURVE_APEX }, { timeMs: 700, value: 0.35, curveHandles: CURVE_APEX }, { timeMs: 1400, value: -0.35 }],
+        ParamHairBack: [{ timeMs: 0, value: 0.3, curveHandles: CURVE_APEX }, { timeMs: 700, value: -0.3, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.3 }]
       }
     },
     dragged: {
@@ -1400,8 +1901,12 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       fadeOutMs: 180,
       interpolation: 'ease-in-out',
       parameters: {
-        ParamMouthForm: [{ timeMs: 0, value: 1 }, { timeMs: 1200, value: 0.9 }],
-        ParamAngleY: [{ timeMs: 0, value: 8 }, { timeMs: 600, value: 14 }, { timeMs: 1200, value: 0 }]
+        ParamMouthForm: [{ timeMs: 0, value: 1, curveHandles: CURVE_SETTLE }, { timeMs: 1200, value: 0.9 }],
+        ParamAngleY: [
+          { timeMs: 0, value: 8, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 600, value: 14, curveHandles: CURVE_SETTLE },
+          { timeMs: 1200, value: 0 }
+        ]
       }
     },
     concerned: {
@@ -1437,7 +1942,27 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
         ParamMouthForm: [{ timeMs: 0, value: 0.8 }, { timeMs: 550, value: 1 }, { timeMs: 1100, value: 0.8 }],
         ParamMouthOpenY: [{ timeMs: 0, value: 0 }, { timeMs: 450, value: 0.5 }, { timeMs: 1100, value: 0 }]
       }
-    }
+    },
+    ...buildCompanionMotionClips({
+      dizzy: {
+        torso: { rotate: [{ timeMs: 0, angle: -4, curveHandles: CURVE_APEX }, { timeMs: 700, angle: 4, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: -4 }] },
+        head: { rotate: [{ timeMs: 0, angle: -10, curveHandles: CURVE_APEX }, { timeMs: 350, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 700, angle: 10, curveHandles: CURVE_APEX }, { timeMs: 1050, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: -10 }] }
+      },
+      curious: {
+        head: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 260, angle: 13, curveHandles: CURVE_APEX }, { timeMs: 880, angle: 12, curveHandles: CURVE_SETTLE }, { timeMs: 1300, angle: 0 }] }
+      },
+      stretch: {
+        torso: {
+          translate: [{ timeMs: 0, x: 0, y: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, x: 0, y: -12, curveHandles: CURVE_APEX }, { timeMs: 1020, x: 0, y: -10, curveHandles: CURVE_SETTLE }, { timeMs: 1600, x: 0, y: 0 }],
+          scale: [{ timeMs: 0, x: 1, y: 1, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, x: 0.96, y: 1.07, curveHandles: CURVE_APEX }, { timeMs: 1020, x: 0.97, y: 1.05, curveHandles: CURVE_SETTLE }, { timeMs: 1600, x: 1, y: 1 }],
+          rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, angle: -5, curveHandles: CURVE_APEX }, { timeMs: 1020, angle: 4, curveHandles: CURVE_SETTLE }, { timeMs: 1600, angle: 0 }]
+        },
+        head: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, angle: -8, curveHandles: CURVE_APEX }, { timeMs: 1020, angle: -4, curveHandles: CURVE_SETTLE }, { timeMs: 1600, angle: 0 }] }
+      },
+      nod: {
+        head: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 12, curveHandles: CURVE_SETTLE }, { timeMs: 360, angle: -2, curveHandles: CURVE_CRISP }, { timeMs: 560, angle: 11, curveHandles: CURVE_SETTLE }, { timeMs: 900, angle: 0 }] }
+      }
+    })
   }
 
   return normalizeRigDocument({
@@ -1452,10 +1977,15 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     physics,
     expressions,
     animations,
-    hitAreas: [
-      { id: 'head', x: Math.round(lm.headCenter.x - width * 0.22), y: Math.round(lm.headCenter.y - height * 0.22), width: Math.round(width * 0.44), height: Math.round(height * 0.42), boneId: 'head' },
-      { id: 'body', x: Math.round(lm.torsoCenter.x - width * 0.24), y: Math.round(lm.neck.y), width: Math.round(width * 0.48), height: Math.round(height * 0.42), boneId: 'torso' }
-    ]
+    hitAreas: buildAutoHitAreas({
+      parts,
+      roleById,
+      lm,
+      width,
+      height,
+      headRect: { xOffset: 0.22, yOffset: 0.22, w: 0.44, h: 0.42 },
+      bodyRect: { xOffset: 0.24, w: 0.48, h: 0.42 }
+    })
   })
 }
 
@@ -1644,7 +2174,8 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     'eye_l', 'pupil_l', 'eye_highlight_l', 'eyelid_l', 'eyelash_l',
     'eye_r', 'pupil_r', 'eye_highlight_r', 'eyelid_r', 'eyelash_r',
     'mouth', 'mouth_inside', 'blush',
-    'face', 'front_hair', 'back_hair', 'hair_side_l', 'hair_side_r', 'body'
+    'face', 'front_hair', 'back_hair', 'hair_side_l', 'hair_side_r', 'body',
+    'ear_l', 'ear_r', 'tail', 'wing', 'ribbon'
   ])
   const parts = layers.map((layer, index) => {
     const id = layer.id || `layer_${index}`
@@ -1683,6 +2214,7 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
         height: lh,
         cols,
         rows,
+        densityProfile: resolveDensityProfileForRole(role),
         boneWeightsFn: (vx, vy) => computeCapsuleBoneWeights(vx, vy, bA, bB, boneSegments)
       }),
       deformers: deformerRoles.has(role)
@@ -1697,7 +2229,7 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
   ]
 
   const physics = [
-    { id: 'tail_spring', boneId: 'tail_0', inputParams: [{ id: 'ParamAngleX', weight: 0.35 }], segments: 3, windScale: 0.7, stiffness: 20, damping: 0.3, maxAngleDeg: 28, gravity: 1 },
+    { id: 'tail_spring', boneId: 'tail_0', boneIds: ['tail_0', 'tail_1'], inputParams: [{ id: 'ParamAngleX', weight: 0.35 }], segments: 3, windScale: 0.7, stiffness: 20, damping: 0.3, maxAngleDeg: 28, gravity: 1 },
     ...buildPhysicsChainsForParts(parts, spineRoleById, { skipRoles: new Set(['tail']) })
   ]
 
@@ -1736,26 +2268,153 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       interpolation: 'ease-in-out',
       bones: {
         pelvis: {
-          translate: [{ timeMs: 0, x: 0, y: 2 }, { timeMs: 240, x: 0, y: -8 }, { timeMs: 480, x: 0, y: 2 }, { timeMs: 720, x: 0, y: -8 }, { timeMs: 960, x: 0, y: 2 }],
-          rotate: [{ timeMs: 0, angle: -2 }, { timeMs: 480, angle: 2 }, { timeMs: 960, angle: -2 }]
+          translate: [
+            { timeMs: 0, x: 0, y: 2, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 240, x: 0, y: -8, curveHandles: CURVE_SETTLE },
+            { timeMs: 480, x: 0, y: 2, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 720, x: 0, y: -8, curveHandles: CURVE_SETTLE },
+            { timeMs: 960, x: 0, y: 2 }
+          ],
+          rotate: [
+            { timeMs: 0, angle: -2, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: 2, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: -2 }
+          ]
         },
-        torso: { rotate: [{ timeMs: 0, angle: 3 }, { timeMs: 240, angle: 5 }, { timeMs: 480, angle: -3 }, { timeMs: 720, angle: 5 }, { timeMs: 960, angle: 3 }] },
-        head: { rotate: [{ timeMs: 0, angle: -2 }, { timeMs: 240, angle: 1 }, { timeMs: 480, angle: 2 }, { timeMs: 720, angle: 1 }, { timeMs: 960, angle: -2 }] },
-        thigh_l: { rotate: [{ timeMs: 0, angle: 26 }, { timeMs: 240, angle: 6 }, { timeMs: 480, angle: -26 }, { timeMs: 720, angle: -4 }, { timeMs: 960, angle: 26 }] },
-        shin_l: { rotate: [{ timeMs: 0, angle: -6 }, { timeMs: 240, angle: -28 }, { timeMs: 480, angle: 8 }, { timeMs: 720, angle: -18 }, { timeMs: 960, angle: -6 }] },
-        thigh_r: { rotate: [{ timeMs: 0, angle: -26 }, { timeMs: 240, angle: -4 }, { timeMs: 480, angle: 26 }, { timeMs: 720, angle: 6 }, { timeMs: 960, angle: -26 }] },
-        shin_r: { rotate: [{ timeMs: 0, angle: 8 }, { timeMs: 240, angle: -18 }, { timeMs: 480, angle: -6 }, { timeMs: 720, angle: -28 }, { timeMs: 960, angle: 8 }] },
-        arm_l: { rotate: [{ timeMs: 0, angle: -22 }, { timeMs: 240, angle: 0 }, { timeMs: 480, angle: 22 }, { timeMs: 720, angle: 0 }, { timeMs: 960, angle: -22 }] },
-        forearm_l: { rotate: [{ timeMs: 0, angle: -14 }, { timeMs: 240, angle: -24 }, { timeMs: 480, angle: 10 }, { timeMs: 720, angle: -8 }, { timeMs: 960, angle: -14 }] },
-        arm_r: { rotate: [{ timeMs: 0, angle: 22 }, { timeMs: 240, angle: 0 }, { timeMs: 480, angle: -22 }, { timeMs: 720, angle: 0 }, { timeMs: 960, angle: 22 }] },
-        forearm_r: { rotate: [{ timeMs: 0, angle: 10 }, { timeMs: 240, angle: -8 }, { timeMs: 480, angle: -14 }, { timeMs: 720, angle: -24 }, { timeMs: 960, angle: 10 }] },
-        tail_0: { rotate: [{ timeMs: 0, angle: -14 }, { timeMs: 240, angle: 8 }, { timeMs: 480, angle: 14 }, { timeMs: 720, angle: 8 }, { timeMs: 960, angle: -14 }] },
-        tail_1: { rotate: [{ timeMs: 0, angle: 12 }, { timeMs: 240, angle: -16 }, { timeMs: 480, angle: -12 }, { timeMs: 720, angle: 16 }, { timeMs: 960, angle: 12 }] }
+        torso: {
+          rotate: [
+            { timeMs: 0, angle: 3, curveHandles: CURVE_APEX },
+            { timeMs: 240, angle: 5, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: -3, curveHandles: CURVE_APEX },
+            { timeMs: 720, angle: 5, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: 3 }
+          ],
+          shear: [
+            { timeMs: 0, x: -2, y: 0, curveHandles: CURVE_APEX },
+            { timeMs: 480, x: 2, y: 0, curveHandles: CURVE_APEX },
+            { timeMs: 960, x: -2, y: 0 }
+          ]
+        },
+        head: {
+          rotate: [
+            { timeMs: 0, angle: -2, curveHandles: CURVE_APEX },
+            { timeMs: 240, angle: 1, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: 2, curveHandles: CURVE_APEX },
+            { timeMs: 720, angle: 1, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: -2 }
+          ]
+        },
+        thigh_l: {
+          rotate: [
+            { timeMs: 0, angle: 26, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 240, angle: 6, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: -26, curveHandles: CURVE_SETTLE },
+            { timeMs: 720, angle: -4, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: 26 }
+          ]
+        },
+        shin_l: {
+          rotate: [
+            { timeMs: 0, angle: -6, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 240, angle: -28, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: 8, curveHandles: CURVE_SETTLE },
+            { timeMs: 720, angle: -18, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: -6 }
+          ]
+        },
+        thigh_r: {
+          rotate: [
+            { timeMs: 0, angle: -26, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 240, angle: -4, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: 26, curveHandles: CURVE_SETTLE },
+            { timeMs: 720, angle: 6, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: -26 }
+          ]
+        },
+        shin_r: {
+          rotate: [
+            { timeMs: 0, angle: 8, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 240, angle: -18, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: -6, curveHandles: CURVE_SETTLE },
+            { timeMs: 720, angle: -28, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: 8 }
+          ]
+        },
+        arm_l: {
+          rotate: [
+            { timeMs: 0, angle: -22, curveHandles: CURVE_APEX },
+            { timeMs: 240, angle: 0, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: 22, curveHandles: CURVE_APEX },
+            { timeMs: 720, angle: 0, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: -22 }
+          ]
+        },
+        forearm_l: {
+          rotate: [
+            { timeMs: 0, angle: -14, curveHandles: CURVE_APEX },
+            { timeMs: 240, angle: -24, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: 10, curveHandles: CURVE_APEX },
+            { timeMs: 720, angle: -8, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: -14 }
+          ]
+        },
+        arm_r: {
+          rotate: [
+            { timeMs: 0, angle: 22, curveHandles: CURVE_APEX },
+            { timeMs: 240, angle: 0, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: -22, curveHandles: CURVE_APEX },
+            { timeMs: 720, angle: 0, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: 22 }
+          ]
+        },
+        forearm_r: {
+          rotate: [
+            { timeMs: 0, angle: 10, curveHandles: CURVE_APEX },
+            { timeMs: 240, angle: -8, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: -14, curveHandles: CURVE_APEX },
+            { timeMs: 720, angle: -24, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: 10 }
+          ]
+        },
+        tail_0: {
+          rotate: [
+            { timeMs: 0, angle: -14, curveHandles: CURVE_APEX },
+            { timeMs: 240, angle: 8, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: 14, curveHandles: CURVE_APEX },
+            { timeMs: 720, angle: 8, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: -14 }
+          ]
+        },
+        tail_1: {
+          rotate: [
+            { timeMs: 0, angle: 12, curveHandles: CURVE_APEX },
+            { timeMs: 240, angle: -16, curveHandles: CURVE_APEX },
+            { timeMs: 480, angle: -12, curveHandles: CURVE_APEX },
+            { timeMs: 720, angle: 16, curveHandles: CURVE_APEX },
+            { timeMs: 960, angle: 12 }
+          ]
+        }
       },
       parameters: {
-        ParamBodyAngleX: [{ timeMs: 0, value: -4 }, { timeMs: 480, value: 4 }, { timeMs: 960, value: -4 }],
-        ParamHairFront: [{ timeMs: 0, value: 0.3 }, { timeMs: 240, value: -0.45 }, { timeMs: 480, value: -0.3 }, { timeMs: 720, value: 0.45 }, { timeMs: 960, value: 0.3 }],
-        ParamHairBack: [{ timeMs: 0, value: 0.4 }, { timeMs: 240, value: -0.55 }, { timeMs: 480, value: -0.4 }, { timeMs: 720, value: 0.55 }, { timeMs: 960, value: 0.4 }]
+        ParamBodyAngleX: [
+          { timeMs: 0, value: -4, curveHandles: CURVE_APEX },
+          { timeMs: 480, value: 4, curveHandles: CURVE_APEX },
+          { timeMs: 960, value: -4 }
+        ],
+        ParamHairFront: [
+          { timeMs: 0, value: 0.3, curveHandles: CURVE_APEX },
+          { timeMs: 240, value: -0.45, curveHandles: CURVE_APEX },
+          { timeMs: 480, value: -0.3, curveHandles: CURVE_APEX },
+          { timeMs: 720, value: 0.45, curveHandles: CURVE_APEX },
+          { timeMs: 960, value: 0.3 }
+        ],
+        ParamHairBack: [
+          { timeMs: 0, value: 0.4, curveHandles: CURVE_APEX },
+          { timeMs: 240, value: -0.55, curveHandles: CURVE_APEX },
+          { timeMs: 480, value: -0.4, curveHandles: CURVE_APEX },
+          { timeMs: 720, value: 0.55, curveHandles: CURVE_APEX },
+          { timeMs: 960, value: 0.4 }
+        ]
       }
     },
     'running-right': {
@@ -1765,25 +2424,46 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       fadeOutMs: 120,
       interpolation: 'ease-in-out',
       bones: {
-        pelvis: { translate: [{ timeMs: 0, x: 0, y: 4 }, { timeMs: 150, x: 0, y: -12 }, { timeMs: 300, x: 0, y: 4 }, { timeMs: 450, x: 0, y: -12 }, { timeMs: 600, x: 0, y: 4 }] },
-        torso: { rotate: [{ timeMs: 0, angle: 12 }, { timeMs: 150, angle: 16 }, { timeMs: 300, angle: 12 }, { timeMs: 450, angle: 16 }, { timeMs: 600, angle: 12 }] },
-        head: { rotate: [{ timeMs: 0, angle: -6 }, { timeMs: 300, angle: -10 }, { timeMs: 600, angle: -6 }] },
-        thigh_l: { rotate: [{ timeMs: 0, angle: 42 }, { timeMs: 150, angle: 8 }, { timeMs: 300, angle: -44 }, { timeMs: 450, angle: 16 }, { timeMs: 600, angle: 42 }] },
-        shin_l: { rotate: [{ timeMs: 0, angle: -14 }, { timeMs: 150, angle: -48 }, { timeMs: 300, angle: 18 }, { timeMs: 450, angle: -32 }, { timeMs: 600, angle: -14 }] },
-        thigh_r: { rotate: [{ timeMs: 0, angle: -44 }, { timeMs: 150, angle: 16 }, { timeMs: 300, angle: 42 }, { timeMs: 450, angle: 8 }, { timeMs: 600, angle: -44 }] },
-        shin_r: { rotate: [{ timeMs: 0, angle: 18 }, { timeMs: 150, angle: -32 }, { timeMs: 300, angle: -14 }, { timeMs: 450, angle: -48 }, { timeMs: 600, angle: 18 }] },
-        arm_l: { rotate: [{ timeMs: 0, angle: -42 }, { timeMs: 150, angle: 0 }, { timeMs: 300, angle: 42 }, { timeMs: 450, angle: 0 }, { timeMs: 600, angle: -42 }] },
-        forearm_l: { rotate: [{ timeMs: 0, angle: -38 }, { timeMs: 150, angle: -48 }, { timeMs: 300, angle: -26 }, { timeMs: 450, angle: -42 }, { timeMs: 600, angle: -38 }] },
-        arm_r: { rotate: [{ timeMs: 0, angle: 42 }, { timeMs: 150, angle: 0 }, { timeMs: 300, angle: -42 }, { timeMs: 450, angle: 0 }, { timeMs: 600, angle: 42 }] },
-        forearm_r: { rotate: [{ timeMs: 0, angle: -26 }, { timeMs: 150, angle: -42 }, { timeMs: 300, angle: -38 }, { timeMs: 450, angle: -48 }, { timeMs: 600, angle: -26 }] },
-        tail_0: { rotate: [{ timeMs: 0, angle: -26 }, { timeMs: 150, angle: -18 }, { timeMs: 300, angle: -28 }, { timeMs: 450, angle: -18 }, { timeMs: 600, angle: -26 }] },
-        tail_1: { rotate: [{ timeMs: 0, angle: -18 }, { timeMs: 150, angle: -30 }, { timeMs: 300, angle: -16 }, { timeMs: 450, angle: -28 }, { timeMs: 600, angle: -18 }] }
+        pelvis: {
+          translate: [
+            { timeMs: 0, x: 0, y: 4, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 150, x: 0, y: -12, curveHandles: CURVE_SETTLE },
+            { timeMs: 300, x: 0, y: 4, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 450, x: 0, y: -12, curveHandles: CURVE_SETTLE },
+            { timeMs: 600, x: 0, y: 4 }
+          ]
+        },
+        torso: {
+          rotate: [
+            { timeMs: 0, angle: 12, curveHandles: CURVE_APEX },
+            { timeMs: 150, angle: 16, curveHandles: CURVE_APEX },
+            { timeMs: 300, angle: 12, curveHandles: CURVE_APEX },
+            { timeMs: 450, angle: 16, curveHandles: CURVE_APEX },
+            { timeMs: 600, angle: 12 }
+          ],
+          shear: [
+            { timeMs: 0, x: 5, y: -1, curveHandles: CURVE_SETTLE },
+            { timeMs: 300, x: 7, y: -2, curveHandles: CURVE_APEX },
+            { timeMs: 600, x: 5, y: -1 }
+          ]
+        },
+        head: { rotate: [{ timeMs: 0, angle: -6, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -10, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -6 }] },
+        thigh_l: { rotate: [{ timeMs: 0, angle: 42, curveHandles: CURVE_TAKEOFF }, { timeMs: 150, angle: 8, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -44, curveHandles: CURVE_SETTLE }, { timeMs: 450, angle: 16, curveHandles: CURVE_APEX }, { timeMs: 600, angle: 42 }] },
+        shin_l: { rotate: [{ timeMs: 0, angle: -14, curveHandles: CURVE_TAKEOFF }, { timeMs: 150, angle: -48, curveHandles: CURVE_APEX }, { timeMs: 300, angle: 18, curveHandles: CURVE_SETTLE }, { timeMs: 450, angle: -32, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -14 }] },
+        thigh_r: { rotate: [{ timeMs: 0, angle: -44, curveHandles: CURVE_TAKEOFF }, { timeMs: 150, angle: 16, curveHandles: CURVE_APEX }, { timeMs: 300, angle: 42, curveHandles: CURVE_SETTLE }, { timeMs: 450, angle: 8, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -44 }] },
+        shin_r: { rotate: [{ timeMs: 0, angle: 18, curveHandles: CURVE_TAKEOFF }, { timeMs: 150, angle: -32, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -14, curveHandles: CURVE_SETTLE }, { timeMs: 450, angle: -48, curveHandles: CURVE_APEX }, { timeMs: 600, angle: 18 }] },
+        arm_l: { rotate: [{ timeMs: 0, angle: -42, curveHandles: CURVE_APEX }, { timeMs: 150, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 300, angle: 42, curveHandles: CURVE_APEX }, { timeMs: 450, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -42 }] },
+        forearm_l: { rotate: [{ timeMs: 0, angle: -38, curveHandles: CURVE_APEX }, { timeMs: 150, angle: -48, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -26, curveHandles: CURVE_APEX }, { timeMs: 450, angle: -42, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -38 }] },
+        arm_r: { rotate: [{ timeMs: 0, angle: 42, curveHandles: CURVE_APEX }, { timeMs: 150, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -42, curveHandles: CURVE_APEX }, { timeMs: 450, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 600, angle: 42 }] },
+        forearm_r: { rotate: [{ timeMs: 0, angle: -26, curveHandles: CURVE_APEX }, { timeMs: 150, angle: -42, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -38, curveHandles: CURVE_APEX }, { timeMs: 450, angle: -48, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -26 }] },
+        tail_0: { rotate: [{ timeMs: 0, angle: -26, curveHandles: CURVE_APEX }, { timeMs: 150, angle: -18, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -28, curveHandles: CURVE_APEX }, { timeMs: 450, angle: -18, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -26 }] },
+        tail_1: { rotate: [{ timeMs: 0, angle: -18, curveHandles: CURVE_APEX }, { timeMs: 150, angle: -30, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -16, curveHandles: CURVE_APEX }, { timeMs: 450, angle: -28, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -18 }] }
       },
       parameters: {
-        ParamBodyAngleX: [{ timeMs: 0, value: 8 }, { timeMs: 300, value: 10 }, { timeMs: 600, value: 8 }],
-        ParamAngleX: [{ timeMs: 0, value: 14 }, { timeMs: 300, value: 18 }, { timeMs: 600, value: 14 }],
-        ParamHairFront: [{ timeMs: 0, value: -0.75 }, { timeMs: 300, value: -0.95 }, { timeMs: 600, value: -0.75 }],
-        ParamHairBack: [{ timeMs: 0, value: -0.85 }, { timeMs: 300, value: -1 }, { timeMs: 600, value: -0.85 }]
+        ParamBodyAngleX: [{ timeMs: 0, value: 8, curveHandles: CURVE_APEX }, { timeMs: 300, value: 10, curveHandles: CURVE_APEX }, { timeMs: 600, value: 8 }],
+        ParamAngleX: [{ timeMs: 0, value: 14, curveHandles: CURVE_APEX }, { timeMs: 300, value: 18, curveHandles: CURVE_APEX }, { timeMs: 600, value: 14 }],
+        ParamHairFront: [{ timeMs: 0, value: -0.75, curveHandles: CURVE_APEX }, { timeMs: 300, value: -0.95, curveHandles: CURVE_APEX }, { timeMs: 600, value: -0.75 }],
+        ParamHairBack: [{ timeMs: 0, value: -0.85, curveHandles: CURVE_APEX }, { timeMs: 300, value: -1, curveHandles: CURVE_APEX }, { timeMs: 600, value: -0.85 }]
       }
     },
     'running-left': {
@@ -1793,25 +2473,46 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       fadeOutMs: 120,
       interpolation: 'ease-in-out',
       bones: {
-        pelvis: { translate: [{ timeMs: 0, x: 0, y: 4 }, { timeMs: 150, x: 0, y: -12 }, { timeMs: 300, x: 0, y: 4 }, { timeMs: 450, x: 0, y: -12 }, { timeMs: 600, x: 0, y: 4 }] },
-        torso: { rotate: [{ timeMs: 0, angle: -12 }, { timeMs: 150, angle: -16 }, { timeMs: 300, angle: -12 }, { timeMs: 450, angle: -16 }, { timeMs: 600, angle: -12 }] },
-        head: { rotate: [{ timeMs: 0, angle: 6 }, { timeMs: 300, angle: 10 }, { timeMs: 600, angle: 6 }] },
-        thigh_l: { rotate: [{ timeMs: 0, angle: -44 }, { timeMs: 150, angle: 16 }, { timeMs: 300, angle: 42 }, { timeMs: 450, angle: 8 }, { timeMs: 600, angle: -44 }] },
-        shin_l: { rotate: [{ timeMs: 0, angle: 18 }, { timeMs: 150, angle: -32 }, { timeMs: 300, angle: -14 }, { timeMs: 450, angle: -48 }, { timeMs: 600, angle: 18 }] },
-        thigh_r: { rotate: [{ timeMs: 0, angle: 42 }, { timeMs: 150, angle: 8 }, { timeMs: 300, angle: -44 }, { timeMs: 450, angle: 16 }, { timeMs: 600, angle: 42 }] },
-        shin_r: { rotate: [{ timeMs: 0, angle: -14 }, { timeMs: 150, angle: -48 }, { timeMs: 300, angle: 18 }, { timeMs: 450, angle: -32 }, { timeMs: 600, angle: -14 }] },
-        arm_l: { rotate: [{ timeMs: 0, angle: 42 }, { timeMs: 150, angle: 0 }, { timeMs: 300, angle: -42 }, { timeMs: 450, angle: 0 }, { timeMs: 600, angle: 42 }] },
-        forearm_l: { rotate: [{ timeMs: 0, angle: -26 }, { timeMs: 150, angle: -42 }, { timeMs: 300, angle: -38 }, { timeMs: 450, angle: -48 }, { timeMs: 600, angle: -26 }] },
-        arm_r: { rotate: [{ timeMs: 0, angle: -42 }, { timeMs: 150, angle: 0 }, { timeMs: 300, angle: 42 }, { timeMs: 450, angle: 0 }, { timeMs: 600, angle: -42 }] },
-        forearm_r: { rotate: [{ timeMs: 0, angle: -38 }, { timeMs: 150, angle: -48 }, { timeMs: 300, angle: -26 }, { timeMs: 450, angle: -42 }, { timeMs: 600, angle: -38 }] },
-        tail_0: { rotate: [{ timeMs: 0, angle: 26 }, { timeMs: 150, angle: 18 }, { timeMs: 300, angle: 28 }, { timeMs: 450, angle: 18 }, { timeMs: 600, angle: 26 }] },
-        tail_1: { rotate: [{ timeMs: 0, angle: 18 }, { timeMs: 150, angle: 30 }, { timeMs: 300, angle: 16 }, { timeMs: 450, angle: 28 }, { timeMs: 600, angle: 18 }] }
+        pelvis: {
+          translate: [
+            { timeMs: 0, x: 0, y: 4, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 150, x: 0, y: -12, curveHandles: CURVE_SETTLE },
+            { timeMs: 300, x: 0, y: 4, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 450, x: 0, y: -12, curveHandles: CURVE_SETTLE },
+            { timeMs: 600, x: 0, y: 4 }
+          ]
+        },
+        torso: {
+          rotate: [
+            { timeMs: 0, angle: -12, curveHandles: CURVE_APEX },
+            { timeMs: 150, angle: -16, curveHandles: CURVE_APEX },
+            { timeMs: 300, angle: -12, curveHandles: CURVE_APEX },
+            { timeMs: 450, angle: -16, curveHandles: CURVE_APEX },
+            { timeMs: 600, angle: -12 }
+          ],
+          shear: [
+            { timeMs: 0, x: -5, y: -1, curveHandles: CURVE_SETTLE },
+            { timeMs: 300, x: -7, y: -2, curveHandles: CURVE_APEX },
+            { timeMs: 600, x: -5, y: -1 }
+          ]
+        },
+        head: { rotate: [{ timeMs: 0, angle: 6, curveHandles: CURVE_APEX }, { timeMs: 300, angle: 10, curveHandles: CURVE_APEX }, { timeMs: 600, angle: 6 }] },
+        thigh_l: { rotate: [{ timeMs: 0, angle: -44, curveHandles: CURVE_TAKEOFF }, { timeMs: 150, angle: 16, curveHandles: CURVE_APEX }, { timeMs: 300, angle: 42, curveHandles: CURVE_SETTLE }, { timeMs: 450, angle: 8, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -44 }] },
+        shin_l: { rotate: [{ timeMs: 0, angle: 18, curveHandles: CURVE_TAKEOFF }, { timeMs: 150, angle: -32, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -14, curveHandles: CURVE_SETTLE }, { timeMs: 450, angle: -48, curveHandles: CURVE_APEX }, { timeMs: 600, angle: 18 }] },
+        thigh_r: { rotate: [{ timeMs: 0, angle: 42, curveHandles: CURVE_TAKEOFF }, { timeMs: 150, angle: 8, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -44, curveHandles: CURVE_SETTLE }, { timeMs: 450, angle: 16, curveHandles: CURVE_APEX }, { timeMs: 600, angle: 42 }] },
+        shin_r: { rotate: [{ timeMs: 0, angle: -14, curveHandles: CURVE_TAKEOFF }, { timeMs: 150, angle: -48, curveHandles: CURVE_APEX }, { timeMs: 300, angle: 18, curveHandles: CURVE_SETTLE }, { timeMs: 450, angle: -32, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -14 }] },
+        arm_l: { rotate: [{ timeMs: 0, angle: 42, curveHandles: CURVE_APEX }, { timeMs: 150, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -42, curveHandles: CURVE_APEX }, { timeMs: 450, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 600, angle: 42 }] },
+        forearm_l: { rotate: [{ timeMs: 0, angle: -26, curveHandles: CURVE_APEX }, { timeMs: 150, angle: -42, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -38, curveHandles: CURVE_APEX }, { timeMs: 450, angle: -48, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -26 }] },
+        arm_r: { rotate: [{ timeMs: 0, angle: -42, curveHandles: CURVE_APEX }, { timeMs: 150, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 300, angle: 42, curveHandles: CURVE_APEX }, { timeMs: 450, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -42 }] },
+        forearm_r: { rotate: [{ timeMs: 0, angle: -38, curveHandles: CURVE_APEX }, { timeMs: 150, angle: -48, curveHandles: CURVE_APEX }, { timeMs: 300, angle: -26, curveHandles: CURVE_APEX }, { timeMs: 450, angle: -42, curveHandles: CURVE_APEX }, { timeMs: 600, angle: -38 }] },
+        tail_0: { rotate: [{ timeMs: 0, angle: 26, curveHandles: CURVE_APEX }, { timeMs: 150, angle: 18, curveHandles: CURVE_APEX }, { timeMs: 300, angle: 28, curveHandles: CURVE_APEX }, { timeMs: 450, angle: 18, curveHandles: CURVE_APEX }, { timeMs: 600, angle: 26 }] },
+        tail_1: { rotate: [{ timeMs: 0, angle: 18, curveHandles: CURVE_APEX }, { timeMs: 150, angle: 30, curveHandles: CURVE_APEX }, { timeMs: 300, angle: 16, curveHandles: CURVE_APEX }, { timeMs: 450, angle: 28, curveHandles: CURVE_APEX }, { timeMs: 600, angle: 18 }] }
       },
       parameters: {
-        ParamBodyAngleX: [{ timeMs: 0, value: -8 }, { timeMs: 300, value: -10 }, { timeMs: 600, value: -8 }],
-        ParamAngleX: [{ timeMs: 0, value: -14 }, { timeMs: 300, value: -18 }, { timeMs: 600, value: -14 }],
-        ParamHairFront: [{ timeMs: 0, value: 0.75 }, { timeMs: 300, value: 0.95 }, { timeMs: 600, value: 0.75 }],
-        ParamHairBack: [{ timeMs: 0, value: 0.85 }, { timeMs: 300, value: 1 }, { timeMs: 600, value: 0.85 }]
+        ParamBodyAngleX: [{ timeMs: 0, value: -8, curveHandles: CURVE_APEX }, { timeMs: 300, value: -10, curveHandles: CURVE_APEX }, { timeMs: 600, value: -8 }],
+        ParamAngleX: [{ timeMs: 0, value: -14, curveHandles: CURVE_APEX }, { timeMs: 300, value: -18, curveHandles: CURVE_APEX }, { timeMs: 600, value: -14 }],
+        ParamHairFront: [{ timeMs: 0, value: 0.75, curveHandles: CURVE_APEX }, { timeMs: 300, value: 0.95, curveHandles: CURVE_APEX }, { timeMs: 600, value: 0.75 }],
+        ParamHairBack: [{ timeMs: 0, value: 0.85, curveHandles: CURVE_APEX }, { timeMs: 300, value: 1, curveHandles: CURVE_APEX }, { timeMs: 600, value: 0.85 }]
       }
     },
     jumping: {
@@ -1822,22 +2523,69 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       interpolation: 'ease-in-out',
       bones: {
         pelvis: {
-          translate: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 180, x: 0, y: 14 }, { timeMs: 340, x: 0, y: -26 }, { timeMs: 520, x: 0, y: -52 }, { timeMs: 820, x: 0, y: 10 }, { timeMs: 1000, x: 0, y: 0 }],
-          scale: [{ timeMs: 0, x: 1, y: 1 }, { timeMs: 180, x: 0.94, y: 1.05 }, { timeMs: 340, x: 1.06, y: 0.96 }, { timeMs: 520, x: 1.02, y: 0.98 }, { timeMs: 820, x: 0.93, y: 1.06 }, { timeMs: 1000, x: 1, y: 1 }]
+          translate: [
+            { timeMs: 0, x: 0, y: 0, curveHandles: CURVE_CRISP },
+            { timeMs: 180, x: 0, y: 14, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 340, x: 0, y: -26, curveHandles: CURVE_APEX },
+            { timeMs: 520, x: 0, y: -52, curveHandles: CURVE_APEX },
+            { timeMs: 820, x: 0, y: 10, curveHandles: CURVE_SETTLE },
+            { timeMs: 1000, x: 0, y: 0 }
+          ],
+          scale: [
+            { timeMs: 0, x: 1, y: 1, curveHandles: CURVE_CRISP },
+            { timeMs: 180, x: 0.94, y: 1.05, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 340, x: 1.06, y: 0.96, curveHandles: CURVE_APEX },
+            { timeMs: 520, x: 1.02, y: 0.98, curveHandles: CURVE_APEX },
+            { timeMs: 820, x: 0.93, y: 1.06, curveHandles: CURVE_SETTLE },
+            { timeMs: 1000, x: 1, y: 1 }
+          ],
+          shear: [
+            { timeMs: 0, x: 0, y: 0, curveHandles: CURVE_CRISP },
+            { timeMs: 180, x: 3, y: -2, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 520, x: -2, y: 2, curveHandles: CURVE_APEX },
+            { timeMs: 820, x: 3, y: -2, curveHandles: CURVE_SETTLE },
+            { timeMs: 1000, x: 0, y: 0 }
+          ]
         },
-        torso: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 180, angle: 12 }, { timeMs: 340, angle: -6 }, { timeMs: 520, angle: -4 }, { timeMs: 820, angle: 10 }, { timeMs: 1000, angle: 0 }] },
-        thigh_l: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 180, angle: -24 }, { timeMs: 340, angle: 12 }, { timeMs: 520, angle: 32 }, { timeMs: 820, angle: -20 }, { timeMs: 1000, angle: 0 }] },
-        shin_l: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 180, angle: -34 }, { timeMs: 340, angle: 8 }, { timeMs: 520, angle: -44 }, { timeMs: 820, angle: -28 }, { timeMs: 1000, angle: 0 }] },
-        thigh_r: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 180, angle: 24 }, { timeMs: 340, angle: -12 }, { timeMs: 520, angle: -32 }, { timeMs: 820, angle: 20 }, { timeMs: 1000, angle: 0 }] },
-        shin_r: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 180, angle: 34 }, { timeMs: 340, angle: -8 }, { timeMs: 520, angle: 44 }, { timeMs: 820, angle: 28 }, { timeMs: 1000, angle: 0 }] },
-        arm_l: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 180, angle: 24 }, { timeMs: 340, angle: -48 }, { timeMs: 520, angle: -68 }, { timeMs: 820, angle: 18 }, { timeMs: 1000, angle: 0 }] },
-        arm_r: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 180, angle: -24 }, { timeMs: 340, angle: 48 }, { timeMs: 520, angle: 68 }, { timeMs: 820, angle: -18 }, { timeMs: 1000, angle: 0 }] },
-        tail_0: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 180, angle: 14 }, { timeMs: 520, angle: -28 }, { timeMs: 820, angle: 18 }, { timeMs: 1000, angle: 0 }] }
+        torso: {
+          rotate: [
+            { timeMs: 0, angle: 0, curveHandles: CURVE_CRISP },
+            { timeMs: 180, angle: 12, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 340, angle: -6, curveHandles: CURVE_APEX },
+            { timeMs: 520, angle: -4, curveHandles: CURVE_APEX },
+            { timeMs: 820, angle: 10, curveHandles: CURVE_SETTLE },
+            { timeMs: 1000, angle: 0 }
+          ]
+        },
+        thigh_l: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: -24, curveHandles: CURVE_TAKEOFF }, { timeMs: 340, angle: 12, curveHandles: CURVE_APEX }, { timeMs: 520, angle: 32, curveHandles: CURVE_APEX }, { timeMs: 820, angle: -20, curveHandles: CURVE_SETTLE }, { timeMs: 1000, angle: 0 }] },
+        shin_l: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: -34, curveHandles: CURVE_TAKEOFF }, { timeMs: 340, angle: 8, curveHandles: CURVE_APEX }, { timeMs: 520, angle: -44, curveHandles: CURVE_APEX }, { timeMs: 820, angle: -28, curveHandles: CURVE_SETTLE }, { timeMs: 1000, angle: 0 }] },
+        thigh_r: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 24, curveHandles: CURVE_TAKEOFF }, { timeMs: 340, angle: -12, curveHandles: CURVE_APEX }, { timeMs: 520, angle: -32, curveHandles: CURVE_APEX }, { timeMs: 820, angle: 20, curveHandles: CURVE_SETTLE }, { timeMs: 1000, angle: 0 }] },
+        shin_r: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 34, curveHandles: CURVE_TAKEOFF }, { timeMs: 340, angle: -8, curveHandles: CURVE_APEX }, { timeMs: 520, angle: 44, curveHandles: CURVE_APEX }, { timeMs: 820, angle: 28, curveHandles: CURVE_SETTLE }, { timeMs: 1000, angle: 0 }] },
+        arm_l: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 24, curveHandles: CURVE_TAKEOFF }, { timeMs: 340, angle: -48, curveHandles: CURVE_APEX }, { timeMs: 520, angle: -68, curveHandles: CURVE_APEX }, { timeMs: 820, angle: 18, curveHandles: CURVE_SETTLE }, { timeMs: 1000, angle: 0 }] },
+        arm_r: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: -24, curveHandles: CURVE_TAKEOFF }, { timeMs: 340, angle: 48, curveHandles: CURVE_APEX }, { timeMs: 520, angle: 68, curveHandles: CURVE_APEX }, { timeMs: 820, angle: -18, curveHandles: CURVE_SETTLE }, { timeMs: 1000, angle: 0 }] },
+        tail_0: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 14, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, angle: -28, curveHandles: CURVE_APEX }, { timeMs: 820, angle: 18, curveHandles: CURVE_SETTLE }, { timeMs: 1000, angle: 0 }] }
       },
       parameters: {
-        ParamAngleY: [{ timeMs: 0, value: 0 }, { timeMs: 180, value: -10 }, { timeMs: 340, value: 12 }, { timeMs: 520, value: 18 }, { timeMs: 820, value: -6 }, { timeMs: 1000, value: 0 }],
-        ParamMouthForm: [{ timeMs: 0, value: 0.3 }, { timeMs: 520, value: 1 }, { timeMs: 1000, value: 0.2 }],
-        ParamHairBack: [{ timeMs: 0, value: 0 }, { timeMs: 180, value: -0.3 }, { timeMs: 520, value: 0.85 }, { timeMs: 820, value: -0.45 }, { timeMs: 1000, value: 0 }]
+        ParamAngleY: [
+          { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+          { timeMs: 180, value: -10, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 340, value: 12, curveHandles: CURVE_APEX },
+          { timeMs: 520, value: 18, curveHandles: CURVE_APEX },
+          { timeMs: 820, value: -6, curveHandles: CURVE_SETTLE },
+          { timeMs: 1000, value: 0 }
+        ],
+        ParamMouthForm: [
+          { timeMs: 0, value: 0.3, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 520, value: 1, curveHandles: CURVE_SETTLE },
+          { timeMs: 1000, value: 0.2 }
+        ],
+        ParamHairBack: [
+          { timeMs: 0, value: 0, curveHandles: CURVE_CRISP },
+          { timeMs: 180, value: -0.3, curveHandles: CURVE_TAKEOFF },
+          { timeMs: 520, value: 0.85, curveHandles: CURVE_APEX },
+          { timeMs: 820, value: -0.45, curveHandles: CURVE_SETTLE },
+          { timeMs: 1000, value: 0 }
+        ]
       }
     },
     petted: {
@@ -1847,21 +2595,21 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       fadeOutMs: 200,
       interpolation: 'ease-in-out',
       bones: {
-        pelvis: { translate: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 700, x: 0, y: -4 }, { timeMs: 1400, x: 0, y: 0 }] },
-        head: { rotate: [{ timeMs: 0, angle: -8 }, { timeMs: 350, angle: 10 }, { timeMs: 700, angle: -8 }, { timeMs: 1050, angle: 10 }, { timeMs: 1400, angle: -8 }] },
-        arm_l: { rotate: [{ timeMs: 0, angle: -18 }, { timeMs: 700, angle: -28 }, { timeMs: 1400, angle: -18 }] },
-        arm_r: { rotate: [{ timeMs: 0, angle: 18 }, { timeMs: 700, angle: 28 }, { timeMs: 1400, angle: 18 }] },
-        tail_0: { rotate: [{ timeMs: 0, angle: -18 }, { timeMs: 350, angle: 18 }, { timeMs: 700, angle: -18 }, { timeMs: 1050, angle: 18 }, { timeMs: 1400, angle: -18 }] }
+        pelvis: { translate: [{ timeMs: 0, x: 0, y: 0, curveHandles: CURVE_APEX }, { timeMs: 700, x: 0, y: -4, curveHandles: CURVE_APEX }, { timeMs: 1400, x: 0, y: 0 }] },
+        head: { rotate: [{ timeMs: 0, angle: -8, curveHandles: CURVE_APEX }, { timeMs: 350, angle: 10, curveHandles: CURVE_APEX }, { timeMs: 700, angle: -8, curveHandles: CURVE_APEX }, { timeMs: 1050, angle: 10, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: -8 }] },
+        arm_l: { rotate: [{ timeMs: 0, angle: -18, curveHandles: CURVE_APEX }, { timeMs: 700, angle: -28, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: -18 }] },
+        arm_r: { rotate: [{ timeMs: 0, angle: 18, curveHandles: CURVE_APEX }, { timeMs: 700, angle: 28, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: 18 }] },
+        tail_0: { rotate: [{ timeMs: 0, angle: -18, curveHandles: CURVE_APEX }, { timeMs: 350, angle: 18, curveHandles: CURVE_APEX }, { timeMs: 700, angle: -18, curveHandles: CURVE_APEX }, { timeMs: 1050, angle: 18, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: -18 }] }
       },
       parameters: {
-        ParamEyeLOpen: [{ timeMs: 0, value: 0.32 }, { timeMs: 700, value: 0.24 }, { timeMs: 1400, value: 0.32 }],
-        ParamEyeROpen: [{ timeMs: 0, value: 0.32 }, { timeMs: 700, value: 0.24 }, { timeMs: 1400, value: 0.32 }],
-        ParamEyeLSmile: [{ timeMs: 0, value: 0.9 }, { timeMs: 700, value: 1 }, { timeMs: 1400, value: 0.9 }],
-        ParamEyeRSmile: [{ timeMs: 0, value: 0.9 }, { timeMs: 700, value: 1 }, { timeMs: 1400, value: 0.9 }],
-        ParamMouthForm: [{ timeMs: 0, value: 0.85 }, { timeMs: 700, value: 0.95 }, { timeMs: 1400, value: 0.85 }],
-        ParamCheek: [{ timeMs: 0, value: 0.85 }, { timeMs: 700, value: 1 }, { timeMs: 1400, value: 0.85 }],
-        ParamAngleZ: [{ timeMs: 0, value: -8 }, { timeMs: 700, value: 10 }, { timeMs: 1400, value: -8 }],
-        ParamHairFront: [{ timeMs: 0, value: -0.35 }, { timeMs: 700, value: 0.35 }, { timeMs: 1400, value: -0.35 }]
+        ParamEyeLOpen: [{ timeMs: 0, value: 0.32, curveHandles: CURVE_APEX }, { timeMs: 700, value: 0.24, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.32 }],
+        ParamEyeROpen: [{ timeMs: 0, value: 0.32, curveHandles: CURVE_APEX }, { timeMs: 700, value: 0.24, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.32 }],
+        ParamEyeLSmile: [{ timeMs: 0, value: 0.9, curveHandles: CURVE_APEX }, { timeMs: 700, value: 1, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.9 }],
+        ParamEyeRSmile: [{ timeMs: 0, value: 0.9, curveHandles: CURVE_APEX }, { timeMs: 700, value: 1, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.9 }],
+        ParamMouthForm: [{ timeMs: 0, value: 0.85, curveHandles: CURVE_APEX }, { timeMs: 700, value: 0.95, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.85 }],
+        ParamCheek: [{ timeMs: 0, value: 0.85, curveHandles: CURVE_APEX }, { timeMs: 700, value: 1, curveHandles: CURVE_APEX }, { timeMs: 1400, value: 0.85 }],
+        ParamAngleZ: [{ timeMs: 0, value: -8, curveHandles: CURVE_APEX }, { timeMs: 700, value: 10, curveHandles: CURVE_APEX }, { timeMs: 1400, value: -8 }],
+        ParamHairFront: [{ timeMs: 0, value: -0.35, curveHandles: CURVE_APEX }, { timeMs: 700, value: 0.35, curveHandles: CURVE_APEX }, { timeMs: 1400, value: -0.35 }]
       }
     },
     dragged: {
@@ -1917,8 +2665,22 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       fadeOutMs: 180,
       interpolation: 'ease-in-out',
       bones: {
-        arm_r: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 250, angle: -95 }, { timeMs: 550, angle: -70 }, { timeMs: 850, angle: -95 }, { timeMs: 1100, angle: 0 }] },
-        head: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 550, angle: 8 }, { timeMs: 1100, angle: 0 }] }
+        arm_r: {
+          rotate: [
+            { timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 250, angle: -95, curveHandles: CURVE_APEX },
+            { timeMs: 550, angle: -70, curveHandles: CURVE_APEX },
+            { timeMs: 850, angle: -95, curveHandles: CURVE_SETTLE },
+            { timeMs: 1100, angle: 0 }
+          ]
+        },
+        head: {
+          rotate: [
+            { timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF },
+            { timeMs: 550, angle: 8, curveHandles: CURVE_SETTLE },
+            { timeMs: 1100, angle: 0 }
+          ]
+        }
       }
     },
     happy: {
@@ -1928,12 +2690,12 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       fadeOutMs: 180,
       interpolation: 'ease-in-out',
       parameters: {
-        ParamMouthForm: [{ timeMs: 0, value: 0.9 }, { timeMs: 1100, value: 0.9 }],
-        ParamMouthOpenY: [{ timeMs: 0, value: 0.3 }, { timeMs: 550, value: 0.5 }, { timeMs: 1100, value: 0.2 }]
+        ParamMouthForm: [{ timeMs: 0, value: 0.9, curveHandles: CURVE_SETTLE }, { timeMs: 1100, value: 0.9 }],
+        ParamMouthOpenY: [{ timeMs: 0, value: 0.3, curveHandles: CURVE_TAKEOFF }, { timeMs: 550, value: 0.5, curveHandles: CURVE_SETTLE }, { timeMs: 1100, value: 0.2 }]
       },
       bones: {
-        pelvis: { translate: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 360, x: 0, y: -12 }, { timeMs: 1100, x: 0, y: 0 }] },
-        head: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 550, angle: 6 }, { timeMs: 1100, angle: 0 }] }
+        pelvis: { translate: [{ timeMs: 0, x: 0, y: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 360, x: 0, y: -12, curveHandles: CURVE_SETTLE }, { timeMs: 1100, x: 0, y: 0 }] },
+        head: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 550, angle: 6, curveHandles: CURVE_SETTLE }, { timeMs: 1100, angle: 0 }] }
       }
     },
     concerned: {
@@ -2004,7 +2766,42 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
         arm_l: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 500, angle: -80 }, { timeMs: 1000, angle: 0 }] },
         arm_r: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 500, angle: 80 }, { timeMs: 1000, angle: 0 }] }
       }
-    }
+    },
+    ...buildCompanionMotionClips({
+      dizzy: {
+        pelvis: { translate: [{ timeMs: 0, x: -4, y: 0, curveHandles: CURVE_APEX }, { timeMs: 700, x: 4, y: 3, curveHandles: CURVE_APEX }, { timeMs: 1400, x: -4, y: 0 }] },
+        torso: { rotate: [{ timeMs: 0, angle: -6, curveHandles: CURVE_APEX }, { timeMs: 700, angle: 6, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: -6 }] },
+        head: { rotate: [{ timeMs: 0, angle: -12, curveHandles: CURVE_APEX }, { timeMs: 350, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 700, angle: 12, curveHandles: CURVE_APEX }, { timeMs: 1050, angle: 0, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: -12 }] },
+        arm_l: { rotate: [{ timeMs: 0, angle: -18, curveHandles: CURVE_APEX }, { timeMs: 700, angle: 12, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: -18 }] },
+        arm_r: { rotate: [{ timeMs: 0, angle: 12, curveHandles: CURVE_APEX }, { timeMs: 700, angle: -18, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: 12 }] },
+        tail_0: { rotate: [{ timeMs: 0, angle: -16, curveHandles: CURVE_APEX }, { timeMs: 700, angle: 16, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: -16 }] },
+        tail_1: { rotate: [{ timeMs: 0, angle: 20, curveHandles: CURVE_APEX }, { timeMs: 700, angle: -20, curveHandles: CURVE_APEX }, { timeMs: 1400, angle: 20 }] }
+      },
+      curious: {
+        neck: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 260, angle: 6, curveHandles: CURVE_APEX }, { timeMs: 880, angle: 5, curveHandles: CURVE_SETTLE }, { timeMs: 1300, angle: 0 }] },
+        head: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 260, angle: 14, curveHandles: CURVE_APEX }, { timeMs: 880, angle: 13, curveHandles: CURVE_SETTLE }, { timeMs: 1300, angle: 0 }] },
+        tail_0: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 280, angle: -14, curveHandles: CURVE_APEX }, { timeMs: 880, angle: -10, curveHandles: CURVE_SETTLE }, { timeMs: 1300, angle: 0 }] }
+      },
+      stretch: {
+        pelvis: {
+          translate: [{ timeMs: 0, x: 0, y: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, x: 0, y: -14, curveHandles: CURVE_APEX }, { timeMs: 1020, x: 0, y: -10, curveHandles: CURVE_SETTLE }, { timeMs: 1600, x: 0, y: 0 }],
+          scale: [{ timeMs: 0, x: 1, y: 1, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, x: 1.06, y: 0.96, curveHandles: CURVE_APEX }, { timeMs: 1020, x: 1.04, y: 0.97, curveHandles: CURVE_SETTLE }, { timeMs: 1600, x: 1, y: 1 }]
+        },
+        torso: {
+          rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, angle: -6, curveHandles: CURVE_APEX }, { timeMs: 1020, angle: 4, curveHandles: CURVE_SETTLE }, { timeMs: 1600, angle: 0 }],
+          shear: [{ timeMs: 0, x: 0, y: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, x: -3, y: 2, curveHandles: CURVE_APEX }, { timeMs: 1600, x: 0, y: 0 }]
+        },
+        head: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, angle: -10, curveHandles: CURVE_APEX }, { timeMs: 1020, angle: -4, curveHandles: CURVE_SETTLE }, { timeMs: 1600, angle: 0 }] },
+        arm_l: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, angle: -125, curveHandles: CURVE_APEX }, { timeMs: 1020, angle: -115, curveHandles: CURVE_SETTLE }, { timeMs: 1600, angle: 0 }] },
+        arm_r: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, angle: 125, curveHandles: CURVE_APEX }, { timeMs: 1020, angle: 115, curveHandles: CURVE_SETTLE }, { timeMs: 1600, angle: 0 }] },
+        forearm_l: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, angle: -18, curveHandles: CURVE_APEX }, { timeMs: 1600, angle: 0 }] },
+        forearm_r: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_TAKEOFF }, { timeMs: 520, angle: 18, curveHandles: CURVE_APEX }, { timeMs: 1600, angle: 0 }] }
+      },
+      nod: {
+        neck: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 5, curveHandles: CURVE_SETTLE }, { timeMs: 360, angle: -1, curveHandles: CURVE_CRISP }, { timeMs: 560, angle: 4, curveHandles: CURVE_SETTLE }, { timeMs: 900, angle: 0 }] },
+        head: { rotate: [{ timeMs: 0, angle: 0, curveHandles: CURVE_CRISP }, { timeMs: 180, angle: 12, curveHandles: CURVE_SETTLE }, { timeMs: 360, angle: -2, curveHandles: CURVE_CRISP }, { timeMs: 560, angle: 11, curveHandles: CURVE_SETTLE }, { timeMs: 900, angle: 0 }] }
+      }
+    })
   }
 
   return normalizeRigDocument({
@@ -2027,13 +2824,20 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       focused: { parameters: { ParamBrowLY: -0.25, ParamBrowRY: -0.25 } },
       busy: { parameters: { ParamBrowLY: -0.15, ParamBrowRY: -0.15 } },
       question: { parameters: { ParamAngleZ: 8, ParamBrowLY: 0.45 } },
-      concerned: { parameters: { ParamMouthForm: -0.7, ParamBrowLY: -0.45, ParamBrowRY: -0.45 } }
+      concerned: { parameters: { ParamMouthForm: -0.7, ParamBrowLY: -0.45, ParamBrowRY: -0.45 } },
+      dizzy: { parameters: { ParamAngleZ: -10, ParamAngleY: -4, ParamEyeLOpen: 0.72, ParamEyeROpen: 0.55, ParamEyeBallX: 0.65, ParamEyeBallY: 0.55, ParamBrowLY: 0.35, ParamBrowRY: -0.35, ParamMouthOpenY: 0.35, ParamMouthForm: -0.45, ParamCheek: 0.45 } },
+      curious: { parameters: { ParamAngleX: 8, ParamAngleY: 5, ParamAngleZ: 12, ParamBrowLY: 0.6, ParamBrowRY: -0.1, ParamEyeLOpen: 1, ParamEyeROpen: 0.92, ParamEyeBallX: 0.35, ParamEyeBallY: 0.25, ParamMouthForm: 0.2, ParamMouthOpenY: 0.12 } }
     },
     animations,
-    hitAreas: [
-      { id: 'head', x: Math.round(lm.headCenter.x - width * 0.2), y: Math.round(lm.headCenter.y - height * 0.2), width: Math.round(width * 0.4), height: Math.round(height * 0.36), boneId: 'head' },
-      { id: 'body', x: Math.round(lm.torsoCenter.x - width * 0.24), y: Math.round(lm.neck.y), width: Math.round(width * 0.48), height: Math.round(height * 0.52), boneId: 'torso' }
-    ]
+    hitAreas: buildAutoHitAreas({
+      parts,
+      roleById: spineRoleById,
+      lm,
+      width,
+      height,
+      headRect: { xOffset: 0.2, yOffset: 0.2, w: 0.4, h: 0.36 },
+      bodyRect: { xOffset: 0.24, w: 0.48, h: 0.52 }
+    })
   })
 }
 

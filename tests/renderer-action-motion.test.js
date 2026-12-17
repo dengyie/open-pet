@@ -50,6 +50,9 @@ test('walking uses directional video frames with a single movement driver', asyn
   assert.equal(h.motionStarts.includes('running-right'), false)
   await vm.runInNewContext('tickWalk()', h.context)
   assert.equal(h.moves.length, 1)
+  assert.equal(h.moves[0].x, 2)
+  await vm.runInNewContext('tickWalk()', h.context)
+  assert.equal(h.moves[1].x, 2, 'sprite-atlas walk keeps constant speed without ramp')
   vm.runInNewContext('turnWalk()', h.context)
   assert.equal(vm.runInNewContext('state.action', h.context), 'running-left')
   await vm.runInNewContext('toggleWalk()', h.context)
@@ -230,4 +233,57 @@ test('stop({ restore: false }) during jump does not restore height or emit lande
   await h.controller.stop({ restore: false })
   assert.equal(h.position.y, midY)
   assert.equal(h.ticks.some(t => t.landed), false)
+})
+
+test('jumpHeightAt uses grounded anticipation crouch, parabolic arc peaking at 1.0, and landing squash', () => {
+  const { jumpHeightAt } = require('../apps/desktop/src/shared/pet-action-motion')
+  const action = { id: 'jumping', durationMs: 1000 }
+  const motion = { type: 'jump', height: 80 }
+
+  assert.equal(jumpHeightAt(action, motion, 0), 0)
+  assert.equal(jumpHeightAt(action, motion, 100), 0)
+  assert.equal(jumpHeightAt(action, motion, 140), 0)
+
+  const ascent = jumpHeightAt(action, motion, 320)
+  assert.ok(Math.abs(ascent - 0.75) < 1e-9, `expected 0.75 at t=320, got ${ascent}`)
+  const peak = jumpHeightAt(action, motion, 500)
+  assert.ok(Math.abs(peak - 1.0) < 1e-9, `expected 1.0 peak at t=500, got ${peak}`)
+  const descent = jumpHeightAt(action, motion, 680)
+  assert.ok(Math.abs(descent - 0.75) < 1e-9, `expected 0.75 at t=680, got ${descent}`)
+
+  assert.equal(jumpHeightAt(action, motion, 860), 0)
+  assert.equal(jumpHeightAt(action, motion, 950), 0)
+  assert.equal(jumpHeightAt(action, motion, 1000), 0)
+  assert.equal(jumpHeightAt(action, motion, 1200), 0)
+
+  const trajAction = { id: 'jumping', frameCount: 3, frameMs: 100 }
+  const trajMotion = { type: 'jump', trajectory: [0.2, 0.8, 0.1] }
+  assert.ok(Math.abs(jumpHeightAt(trajAction, trajMotion, 50) - 0.5) < 1e-9)
+})
+
+test('horizontal walk/run supports optional motion.accelMs ramp and preserves constant speed when unset or <= 0', async () => {
+  const h = createMotionControllerHarness()
+  await h.controller.start({ id: 'running-right', motion: { type: 'run', speed: 200, accelMs: 400 } }, 1)
+
+  await h.stepAt(50)
+  assert.ok(Math.abs(h.moves.at(-1).x - 2.5) < 1e-9)
+  assert.ok(Math.abs(h.ticks.at(-1).vx - 50) < 1e-9)
+
+  await h.stepAt(200)
+  assert.ok(Math.abs(h.moves.at(-1).x - 10) < 1e-9)
+  assert.ok(Math.abs(h.ticks.at(-1).vx - 100) < 1e-9)
+
+  await h.stepAt(400)
+  assert.ok(Math.abs(h.moves.at(-1).x - 20) < 1e-9)
+  assert.ok(Math.abs(h.ticks.at(-1).vx - 200) < 1e-9)
+
+  await h.stepAt(600)
+  assert.ok(Math.abs(h.ticks.at(-1).vx - 200) < 1e-9)
+  await h.controller.stop()
+
+  const hNoAccel = createMotionControllerHarness()
+  await hNoAccel.controller.start({ id: 'running-right', motion: { type: 'run', speed: 200, accelMs: 0 } }, 1)
+  await hNoAccel.stepAt(50)
+  assert.equal(hNoAccel.moves.at(-1).x, 10)
+  assert.equal(hNoAccel.ticks.at(-1).vx, 200)
 })

@@ -9,7 +9,7 @@ const { validateRigDocument } = require('../../packages/shared/runtime/rig/rig-s
 const { normalizePetPackManifest } = require('../../packages/shared/runtime/pet-pack-schema.cjs')
 const { detectCommunityPetPack } = require('../../packages/shared/runtime/rig/pet-pack-importers.cjs')
 const { parseSpineAtlas, importSpineToOpenRig } = require('../../packages/shared/runtime/rig/spine-importer.cjs')
-const { STANDARD_LIVE2D_PARAMETERS, buildLive2DOpenRig, buildSkeletonSpineRig, classifyLayerRole, inferLandmarksFromLayers, resolveRolePivot } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
+const { STANDARD_LIVE2D_PARAMETERS, buildLive2DOpenRig, buildSkeletonSpineRig, classifyLayerRole, createSubdividedGridMesh, inferLandmarksFromLayers, resolveRolePivot } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
 const { evaluateRigQa, rasterizeEvaluatedFrame } = require('../../packages/shared/runtime/rig/rig-qa.cjs')
 const { createRigEvaluator, solveTwoBoneIk } = require('../../apps/desktop/src/stage/rig-evaluator.js')
 const { createOpenRigStage } = require('../../apps/desktop/src/stage/open-rig-stage.js')
@@ -140,7 +140,7 @@ test('parseSpineAtlas and importSpineToOpenRig convert Spine 3.8-4.2 atlas + ske
   assert.deepEqual(interopReport.importedAnimations, ['idle'])
 })
 
-test('evaluateRigQa software rasterizes and passes all 7 automated QA gates with contact sheet PNG', async () => {
+test('evaluateRigQa software rasterizes and passes all 10 automated QA gates with contact sheet PNG', async () => {
   const partBuffers = {
     'layers/body.png': await createSolidPartPng(96, 110, { r: 90, g: 140, b: 190, alpha: 1 }),
     'layers/face.png': await createSolidPartPng(96, 96, { r: 255, g: 224, b: 204, alpha: 1 }),
@@ -159,7 +159,11 @@ test('evaluateRigQa software rasterizes and passes all 7 automated QA gates with
 
   const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
   assert.equal(qa.ok, true, JSON.stringify(qa.gates))
-  assert.equal(qa.gates.length, 7)
+  assert.equal(qa.gates.length, 10)
+  assert.equal(typeof qa.metrics.facingMirrorOk, 'boolean')
+  assert.ok(Number.isFinite(qa.metrics.transitionMaxCentroidJump))
+  assert.ok(Number.isFinite(qa.metrics.impulsePeakAngle))
+  assert.ok(Number.isFinite(qa.metrics.impulseSettleRatio))
   assert.ok(Buffer.isBuffer(qa.contactSheetPng) && qa.contactSheetPng.length > 500)
 })
 
@@ -406,10 +410,13 @@ test('importSpineToOpenRig parses Spine 3.8-4.2 curve interpolation, skinName se
   assert.equal(emoteAnim.slots.aura_slot.attachment[1].name, null)
   assert.ok(royalRes.interopReport.warnings.some((w) => /attachment/i.test(w)))
 
-  // Verify evaluator honors stepped interpolation emitted by importer
+  // Verify evaluator honors stepped interpolation (rotate/scale/partOpacity) and cubic Bezier curveHandles (translate)
   const evaluator = createRigEvaluator(royalRes.rig)
   const stepEval = evaluator.step({ timeMs: 250, actionId: 'emote' })
-  assert.ok(Math.abs(stepEval.bonesWorld.torso.x - 128) < 1)
+  assert.ok(Math.abs(stepEval.bonesWorld.torso.matrix[0] - 1) < 1e-6)
+  assert.ok(Math.abs(stepEval.bonesWorld.torso.matrix[1]) < 1e-6)
+  assert.equal(stepEval.drawList.find((d) => d.id === 'aura_slot')?.opacity, 1)
+  assert.ok(Math.abs(stepEval.bonesWorld.torso.x - 130.237) < 0.15)
 
   // Omitting skinName preserves backward-compatible merge of all skins (shadow aura_slot width 64)
   const defaultMerged = importSpineToOpenRig({ skeletonJson: skel38, atlasText })
@@ -1400,9 +1407,293 @@ test('rig-qa rasterizer performs bilinear interpolation and reports locomotionDi
   assert.equal(qa.ok, true, JSON.stringify(qa.gates))
   assert.deepEqual(
     qa.gates.map((g) => g.id),
-    ['schema-valid', 'mesh-integrity', 'alpha-coverage', 'motion-distinctness', 'physics-stability', 'ik-validity', 'hit-areas-valid']
+    [
+      'schema-valid',
+      'mesh-integrity',
+      'alpha-coverage',
+      'motion-distinctness',
+      'physics-stability',
+      'ik-validity',
+      'hit-areas-valid',
+      'facing-mirror-symmetry',
+      'curve-transition-smoothness',
+      'secondary-motion-response'
+    ]
   )
   assert.ok(Number.isFinite(qa.metrics.locomotionDiff) && qa.metrics.locomotionDiff > 0.002)
   assert.ok(['chibi', 'standard', 'tall'].includes(qa.metrics.proportionClass))
   assert.ok(qa.metrics.pivotsConfigured >= 3)
+  assert.equal(qa.metrics.facingMirrorOk, true)
+  assert.ok(Number.isFinite(qa.metrics.transitionMaxCentroidJump))
+  assert.ok(Number.isFinite(qa.metrics.impulsePeakAngle) && qa.metrics.impulsePeakAngle > 0.05)
+  assert.ok(Number.isFinite(qa.metrics.impulseSettleRatio))
+})
+
+test('rig-schema Wave 20 preserves interpolations, bone shear, physics boneIds, and hitArea partIds/reaction cleanly', () => {
+  const base = buildLive2DOpenRig({
+    layers: [
+      { id: 'face', image: 'layers/face.png', x: 60, y: 40, width: 120, height: 120 },
+      { id: 'body', image: 'layers/body.png', x: 70, y: 150, width: 100, height: 96 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+
+  // Without shear keys, normalized bones must not gain extra shear properties
+  for (const bone of base.bones) {
+    assert.equal(Object.hasOwn(bone, 'shearX'), false)
+    assert.equal(Object.hasOwn(bone, 'shearY'), false)
+  }
+
+  for (const interp of ['linear', 'ease-in-out', 'ease-in', 'ease-out', 'step', 'bezier']) {
+    const copy = structuredClone(base)
+    copy.animations.idle.interpolation = interp
+    assert.equal(validateRigDocument(copy).ok, true, `expected interpolation "${interp}" to validate`)
+  }
+
+  const enriched = structuredClone(base)
+  enriched.bones[1].shearX = 12.5
+  enriched.bones[1].shearY = -4
+  enriched.bones[2].shearX = 0
+  enriched.physics = [
+    {
+      id: 'chain_a',
+      boneId: 'torso',
+      boneIds: ['torso', 'head', 'torso'],
+      inputParams: [{ id: 'ParamAngleX', weight: 0.5 }],
+      segments: 2
+    },
+    {
+      id: 'chain_empty',
+      boneId: 'head',
+      boneIds: [],
+      inputParams: [{ id: 'ParamAngleX', weight: 0.3 }],
+      segments: 1
+    }
+  ]
+  enriched.hitAreas = [
+    {
+      id: 'head',
+      x: 50,
+      y: 30,
+      width: 140,
+      height: 130,
+      boneId: 'head',
+      partIds: [' face ', 'face', 'head'],
+      reaction: { actionId: ' curious ', expression: ' curious ' }
+    },
+    {
+      id: 'body',
+      x: 60,
+      y: 140,
+      width: 120,
+      height: 100,
+      boneId: 'torso',
+      partIds: []
+    }
+  ]
+
+  const validated = validateRigDocument(enriched)
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors))
+  assert.equal(validated.rig.bones[1].shearX, 12.5)
+  assert.equal(validated.rig.bones[1].shearY, -4)
+  assert.equal(Object.hasOwn(validated.rig.bones[2], 'shearX'), false)
+  assert.deepEqual(validated.rig.physics[0].boneIds, ['torso', 'head'])
+  assert.equal(Object.hasOwn(validated.rig.physics[1], 'boneIds'), false)
+  assert.deepEqual(validated.rig.hitAreas[0].partIds, ['face', 'head'])
+  assert.deepEqual(validated.rig.hitAreas[0].reaction, { actionId: 'curious', expression: 'curious' })
+  assert.equal(Object.hasOwn(validated.rig.hitAreas[1], 'partIds'), false)
+  assert.equal(Object.hasOwn(validated.rig.hitAreas[1], 'reaction'), false)
+
+  const badPhysicsBoneIds = structuredClone(base)
+  badPhysicsBoneIds.physics = [{ id: 'bad', boneIds: ['missing_bone'], inputParams: [] }]
+  assert.equal(validateRigDocument(badPhysicsBoneIds).ok, false)
+
+  const badHitAreaPartIds = structuredClone(base)
+  badHitAreaPartIds.hitAreas[0].partIds = ['']
+  assert.equal(validateRigDocument(badHitAreaPartIds).ok, false)
+
+  const badHitAreaReaction = structuredClone(base)
+  badHitAreaReaction.hitAreas[0].reaction = { actionId: '   ' }
+  assert.equal(validateRigDocument(badHitAreaReaction).ok, false)
+})
+
+test('auto-rigger builds adaptive grid meshes, secondary appendage warp grids, tail boneIds, hitArea partIds, companion clips, and curveHandles', () => {
+  const uniformMesh = createSubdividedGridMesh({ x: 0, y: 0, width: 100, height: 100, cols: 6, rows: 6, densityProfile: 'uniform' })
+  const jointMesh = createSubdividedGridMesh({ x: 0, y: 0, width: 100, height: 100, cols: 6, rows: 6, densityProfile: 'joint-dense' })
+  const pendulumMesh = createSubdividedGridMesh({ x: 0, y: 0, width: 100, height: 100, cols: 6, rows: 6, densityProfile: 'vertical-pendulum' })
+
+  // Boundary preservation & monotonicity
+  assert.equal(jointMesh.uvs[0], 0)
+  assert.equal(jointMesh.uvs[1], 0)
+  assert.equal(jointMesh.uvs[6 * 2], 1)
+  assert.equal(jointMesh.uvs[(6 * 7) * 2 + 1], 1)
+  for (let c = 1; c <= 6; c += 1) {
+    assert.ok(jointMesh.uvs[c * 2] > jointMesh.uvs[(c - 1) * 2], 'joint-dense u must be strictly increasing')
+    assert.ok(pendulumMesh.uvs[(c * 7) * 2 + 1] > pendulumMesh.uvs[((c - 1) * 7) * 2 + 1], 'vertical-pendulum v must be strictly increasing')
+    assert.equal(pendulumMesh.uvs[c * 2], uniformMesh.uvs[c * 2], 'vertical-pendulum keeps linear u')
+  }
+  const jointCenterGap = jointMesh.uvs[3 * 2] - jointMesh.uvs[2 * 2]
+  const jointEdgeGap = jointMesh.uvs[1 * 2] - jointMesh.uvs[0]
+  assert.ok(jointCenterGap < jointEdgeGap, `expected denser rings near center (${jointCenterGap} < ${jointEdgeGap})`)
+  const pendulumTipGap = pendulumMesh.uvs[(6 * 7) * 2 + 1] - pendulumMesh.uvs[(5 * 7) * 2 + 1]
+  const pendulumRootGap = pendulumMesh.uvs[(1 * 7) * 2 + 1] - pendulumMesh.uvs[1]
+  assert.ok(pendulumTipGap < pendulumRootGap, `expected denser rows near tip (${pendulumTipGap} < ${pendulumRootGap})`)
+
+  const layers = [
+    { id: 'tail', image: 'layers/tail.png', x: 100, y: 270, width: 90, height: 80 },
+    { id: 'wing', image: 'layers/wing.png', x: 80, y: 190, width: 70, height: 90 },
+    { id: 'leg_l', image: 'layers/leg_l.png', x: 196, y: 340, width: 44, height: 110 },
+    { id: 'leg_r', image: 'layers/leg_r.png', x: 272, y: 340, width: 44, height: 110 },
+    { id: 'body', image: 'layers/body.png', x: 180, y: 210, width: 152, height: 144 },
+    { id: 'ribbon', image: 'layers/ribbon.png', x: 232, y: 222, width: 48, height: 30 },
+    { id: 'arm_l', image: 'layers/arm_l.png', x: 140, y: 218, width: 46, height: 104 },
+    { id: 'arm_r', image: 'layers/arm_r.png', x: 326, y: 218, width: 46, height: 104 },
+    { id: 'ear_l', image: 'layers/ear_l.png', x: 164, y: 40, width: 50, height: 64 },
+    { id: 'ear_r', image: 'layers/ear_r.png', x: 298, y: 40, width: 50, height: 64 },
+    { id: 'face', image: 'layers/face.png', x: 176, y: 74, width: 160, height: 144 },
+    { id: 'front_hair', image: 'layers/front_hair.png', x: 168, y: 60, width: 176, height: 84 }
+  ]
+
+  const l2dRig = buildLive2DOpenRig({ layers, canvas: { width: 512, height: 512 } })
+  const spineRig = buildSkeletonSpineRig({ layers, canvas: { width: 512, height: 512 } })
+
+  for (const rig of [l2dRig, spineRig]) {
+    assert.equal(validateRigDocument(rig).ok, true)
+
+    // Secondary appendage warp grids
+    const earL = rig.parts.find((p) => p.id === 'ear_l')
+    for (const pid of ['ParamAngleY', 'ParamAngleZ', 'ParamBodyAngleX']) {
+      const def = earL.deformers.find((d) => d.parameterId === pid)
+      assert.ok(def && def.points.some((pt) => pt.warpGrid), `${rig.rigType} ear_l missing warpGrid on ${pid}`)
+    }
+    const tailPart = rig.parts.find((p) => p.id === 'tail')
+    assert.ok(tailPart.deformers.find((d) => d.parameterId === 'ParamBodyAngleX')?.points.some((pt) => pt.warpGrid))
+    const wingPart = rig.parts.find((p) => p.id === 'wing')
+    assert.ok(wingPart.deformers.find((d) => d.parameterId === 'ParamBreath')?.points.some((pt) => pt.warpGrid))
+    assert.ok(wingPart.deformers.find((d) => d.parameterId === 'ParamAngleY')?.points.some((pt) => pt.warpGrid))
+    const ribbonPart = rig.parts.find((p) => p.id === 'ribbon')
+    assert.ok(ribbonPart.deformers.find((d) => d.parameterId === 'ParamHairFront')?.points.some((pt) => pt.warpGrid))
+
+    // HitAreas include partIds matching head/body roles
+    const headHit = rig.hitAreas.find((h) => h.id === 'head')
+    const bodyHit = rig.hitAreas.find((h) => h.id === 'body')
+    assert.ok(headHit.partIds.includes('face') && headHit.partIds.includes('ear_l'))
+    assert.ok(bodyHit.partIds.includes('body') && bodyHit.partIds.includes('tail') && bodyHit.partIds.includes('wing'))
+
+    // New Wave 20 expressions and animations
+    assert.ok(rig.expressions.dizzy && rig.expressions.curious)
+    for (const clipId of ['dizzy', 'curious', 'stretch', 'nod']) {
+      const clip = rig.animations[clipId]
+      assert.ok(clip, `${rig.rigType} missing clip ${clipId}`)
+      assert.ok(clip.fadeInMs > 0 && clip.fadeOutMs > 0)
+    }
+
+    // Existing clips enriched with normalized curveHandles
+    for (const clipId of ['jumping', 'walking', 'running-right', 'running-left', 'petted', 'waving', 'happy']) {
+      const clip = rig.animations[clipId]
+      const paramTracks = Object.values(clip.parameters || {})
+      const boneTracks = Object.values(clip.bones || {}).flatMap((b) => Object.values(b))
+      const allKfs = [...paramTracks, ...boneTracks].flat()
+      assert.ok(allKfs.some((kf) => Array.isArray(kf.curveHandles) && kf.curveHandles.length === 4), `${rig.rigType} ${clipId} missing curveHandles`)
+    }
+
+    // Evaluator runs cleanly on all 4 new animations
+    const evaluator = createRigEvaluator(rig)
+    for (const clipId of ['dizzy', 'curious', 'stretch', 'nod']) {
+      const res = evaluator.step({ timeMs: 320, dtMs: 16.67, actionId: clipId })
+      for (const item of res.drawList) {
+        assert.ok(item.vertices.every(Number.isFinite), `${rig.rigType} ${clipId} emitted non-finite vertex`)
+      }
+    }
+  }
+
+  // Spine-specific multi-bone tail_spring & shear tracks
+  const tailSpring = spineRig.physics.find((c) => c.id === 'tail_spring')
+  assert.deepEqual(tailSpring.boneIds, ['tail_0', 'tail_1'])
+  assert.ok(Array.isArray(spineRig.animations['running-right'].bones.torso.shear))
+  assert.ok(Array.isArray(spineRig.animations['running-left'].bones.torso.shear))
+  assert.ok(Array.isArray(spineRig.animations.jumping.bones.pelvis.shear))
+
+  // Head-only rig omits empty body partIds gracefully
+  const headOnly = buildLive2DOpenRig({
+    layers: [{ id: 'face', image: 'layers/face.png', x: 60, y: 40, width: 120, height: 120 }],
+    canvas: { width: 256, height: 256 }
+  })
+  assert.deepEqual(headOnly.hitAreas.find((h) => h.id === 'head').partIds, ['face'])
+  assert.equal(Object.hasOwn(headOnly.hitAreas.find((h) => h.id === 'body'), 'partIds'), false)
+})
+
+test('importSpineToOpenRig preserves bone shearX/shearY and composes accurate bind world matrices', () => {
+  const atlasText = [
+    '',
+    'hero.png',
+    'size: 256, 256',
+    'blade',
+    '  xy: 0, 0',
+    '  size: 40, 80'
+  ].join('\n')
+
+  const skel = {
+    skeleton: { spine: '4.1.24', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'torso', parent: 'root', y: 40, rotation: 10, shearX: 15, shearY: -6, length: 60 }
+    ],
+    slots: [
+      { name: 'blade_slot', bone: 'torso', attachment: 'blade' }
+    ],
+    skins: [{
+      name: 'default',
+      attachments: {
+        blade_slot: {
+          blade: { type: 'region', x: 20, y: 10, width: 40, height: 80 }
+        }
+      }
+    }],
+    animations: {
+      idle: { bones: { torso: { rotate: [{ time: 0, value: 0 }] } } }
+    }
+  }
+
+  const { rig } = importSpineToOpenRig({ skeletonJson: skel, atlasText })
+  assert.equal(validateRigDocument(rig).ok, true)
+  const rootBone = rig.bones.find((b) => b.id === 'root')
+  const torsoBone = rig.bones.find((b) => b.id === 'torso')
+  assert.equal(Object.hasOwn(rootBone, 'shearX'), false)
+  assert.equal(torsoBone.shearX, 15)
+  assert.equal(torsoBone.shearY, -6)
+
+  // Verify bind world matrix alignment at neutral pose against expected sheared coordinates
+  const rx = (torsoBone.rotation + torsoBone.shearX) * Math.PI / 180
+  const ry = (torsoBone.rotation + torsoBone.shearY) * Math.PI / 180
+  const bladePart = rig.parts.find((p) => p.id === 'blade_slot')
+  const p0x = rootBone.x + torsoBone.x + Math.cos(rx) * 0 + -Math.sin(ry) * (-50)
+  const p0y = rootBone.y + torsoBone.y + Math.sin(rx) * 0 + Math.cos(ry) * (-50)
+  assert.ok(Math.abs(bladePart.mesh.vertices[0] - p0x) < 1e-4)
+  assert.ok(Math.abs(bladePart.mesh.vertices[1] - p0y) < 1e-4)
+})
+
+test('evaluateRigQa handles zero-physics rigs gracefully and passes 10 gates on symmetric fixtures', async () => {
+  const partBuffers = {
+    'layers/body.png': await createSolidPartPng(80, 80, { r: 100, g: 150, b: 200, alpha: 1 }),
+    'layers/face.png': await createSolidPartPng(80, 80, { r: 240, g: 200, b: 180, alpha: 1 })
+  }
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 88, y: 120, width: 80, height: 80 },
+      { id: 'face', image: 'layers/face.png', x: 88, y: 40, width: 80, height: 80 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  assert.equal(rig.physics.length, 0)
+
+  const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
+  assert.equal(qa.ok, true, JSON.stringify(qa.gates))
+  assert.equal(qa.gates.length, 10)
+  const secGate = qa.gates.find((g) => g.id === 'secondary-motion-response')
+  assert.equal(secGate.ok, true)
+  assert.equal(secGate.detail, 'no physics chains (skipped)')
+  assert.equal(qa.metrics.facingMirrorOk, true)
+  assert.equal(qa.metrics.impulsePeakAngle, 0)
+  assert.equal(qa.metrics.impulseSettleRatio, 0)
 })

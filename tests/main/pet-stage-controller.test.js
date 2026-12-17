@@ -1545,3 +1545,549 @@ test('RigEvaluator and OpenRigStage support smooth setFacing, mirrored hitTest, 
 
   stage.dispose()
 })
+
+test('RigEvaluator supports cubic Bezier (4-float, 8-float, Spine 4 absolute), bone shear, partOpacity, drawOrder, deform, events, dizzy decay, airborne stretch, and skeleton metadata', () => {
+  const {
+    createRigEvaluator,
+    solveUnitCubicBezier,
+    applyInterpolation,
+    composeLocalMatrix
+  } = require('../../apps/desktop/src/stage/rig-evaluator.js')
+
+  // 1. Direct Bezier solver & easing modes
+  const sEase = solveUnitCubicBezier(0.25, 0.1, 0.25, 1.0, 0.5)
+  const bxCheck = 3 * (1 - sEase) ** 2 * sEase * 0.25 + 3 * (1 - sEase) * sEase ** 2 * 0.25 + sEase ** 3
+  assert.ok(Math.abs(bxCheck - 0.5) < 1e-5, `solveUnitCubicBezier must invert Bx(s)=x, got ${bxCheck}`)
+  assert.equal(solveUnitCubicBezier(0.2, 0, 0.8, 1, 0), 0)
+  assert.equal(solveUnitCubicBezier(0.2, 0, 0.8, 1, 1), 1)
+  assert.ok(Math.abs(applyInterpolation(0.5, 'ease-in') - 0.125) < 1e-6)
+  assert.ok(Math.abs(applyInterpolation(0.5, 'ease-out') - 0.875) < 1e-6)
+  assert.equal(applyInterpolation(0.9, 'step'), 0)
+  assert.equal(applyInterpolation(1.0, 'step'), 1)
+
+  // Normalized 4-float handles vs Spine 4.x absolute handles
+  const unitY = applyInterpolation(0.5, 'bezier', [0.25, 0.1, 0.25, 1.0])
+  const expectedUnitY = 3 * (1 - sEase) ** 2 * sEase * 0.1 + 3 * (1 - sEase) * sEase ** 2 * 1.0 + sEase ** 3
+  assert.ok(Math.abs(unitY - expectedUnitY) < 1e-5)
+
+  // Spine 4 absolute handles over [1.0s, 3.0s] (spanSec=2.0), y0=10 -> y1=30
+  // Handles at t=1.5 (norm 0.25), y=10 (norm 0) and t=2.5 (norm 0.75), y=30 (norm 1)
+  const absU = applyInterpolation(0.5, 'bezier', [1.5, 10, 2.5, 30], 2.0, 1.0, 10, 30)
+  assert.ok(Math.abs(absU - 0.5) < 1e-5, `symmetric Spine 4 absolute curve at t=0.5 yields u=0.5, got ${absU}`)
+
+  // 2. Bone shear matrix composition bit-identity & asymmetry
+  const mNoShear = composeLocalMatrix(10, 20, 30, 1, 1, 0, 0)
+  const mDefault = composeLocalMatrix(10, 20, 30, 1, 1)
+  assert.deepEqual(mNoShear, mDefault)
+  const mSheared = composeLocalMatrix(0, 0, 0, 1, 1, 30, 0)
+  assert.ok(Math.abs(mSheared[1] - 0.5) < 1e-6 && Math.abs(mSheared[2]) < 1e-6, 'shearX=30 tilts X axis by +30deg while Y axis stays vertical')
+
+  // 3. Comprehensive rig for Spine timelines: 8-float Bezier, shear, partOpacity, drawOrder, deform, events, skeleton metadata
+  const rig = {
+    schemaVersion: 1,
+    format: 'openpet-rig-v1',
+    rigType: 'skeleton-spine',
+    skin: 'default',
+    canvas: { width: 200, height: 200 },
+    parameters: [
+      { id: 'ParamAngleX', min: -30, default: 0, max: 30 },
+      { id: 'ParamAngleY', min: -25, default: 0, max: 25 },
+      { id: 'ParamAngleZ', min: -15, default: 0, max: 15 },
+      { id: 'ParamEyeBallX', min: -1, default: 0, max: 1 },
+      { id: 'ParamEyeBallY', min: -1, default: 0, max: 1 },
+      { id: 'ParamBreath', min: 0, default: 0.5, max: 1 }
+    ],
+    bones: [
+      { id: 'root', parentId: null, x: 100, y: 100, rotation: 0, scaleX: 1, scaleY: 1, shearX: 0, shearY: 0, length: 40 },
+      { id: 'arm', parentId: 'root', x: 40, y: 0, rotation: 0, scaleX: 1, scaleY: 1, shearX: 0, shearY: 0, length: 30 }
+    ],
+    ikConstraints: [],
+    physics: [{
+      id: 'hair',
+      boneId: 'arm',
+      inputParams: [{ id: 'ParamAngleX', weight: 1 }],
+      stiffness: 24,
+      damping: 0.35,
+      maxAngleDeg: 25,
+      gravity: 1
+    }],
+    parts: [
+      {
+        id: 'back',
+        slot: 'back',
+        image: 'back.png',
+        x: 100,
+        y: 100,
+        width: 40,
+        height: 40,
+        pivotX: 0.5,
+        pivotY: 0.5,
+        zIndex: 0,
+        opacity: 1,
+        visible: true
+      },
+      {
+        id: 'mid',
+        slot: 'mid',
+        attachment: 'mid_mesh',
+        image: 'mid.png',
+        x: 100,
+        y: 100,
+        width: 20,
+        height: 20,
+        pivotX: 0.5,
+        pivotY: 0.5,
+        zIndex: 10,
+        opacity: 1,
+        visible: true,
+        mesh: {
+          vertices: [90, 90, 110, 90, 110, 110, 90, 110],
+          uvs: [0, 0, 1, 0, 1, 1, 0, 1],
+          triangles: [0, 1, 2, 0, 2, 3],
+          boneWeights: [
+            [{ boneId: 'root', weight: 1 }],
+            [{ boneId: 'root', weight: 1 }],
+            [{ boneId: 'root', weight: 1 }],
+            [{ boneId: 'root', weight: 1 }]
+          ]
+        }
+      },
+      {
+        id: 'front',
+        slot: 'front',
+        image: 'front.png',
+        x: 100,
+        y: 100,
+        width: 40,
+        height: 40,
+        pivotX: 0.5,
+        pivotY: 0.5,
+        zIndex: 20,
+        opacity: 1,
+        visible: true
+      }
+    ],
+    animations: {
+      idle: { durationMs: 1000, loop: true },
+      prevPose: {
+        durationMs: 1000,
+        loop: false,
+        partOpacity: { back: 1.0 },
+        bones: {
+          arm: { shear: [{ timeMs: 0, x: 0, y: 0 }, { timeMs: 1000, x: 0, y: 0 }] }
+        },
+        deform: {
+          default: {
+            mid: {
+              mid_mesh: [{ timeMs: 0, offset: 0, vertices: [0, 0] }]
+            }
+          }
+        }
+      },
+      spineTest: {
+        durationMs: 1000,
+        loop: true,
+        partOpacity: {
+          back: [
+            { timeMs: 0, value: 0.2 },
+            { timeMs: 1000, value: 0.8 }
+          ],
+          front: 0.5
+        },
+        drawOrder: [
+          { timeMs: 200, offsets: [{ slot: 'back', offset: 2 }] },
+          { timeMs: 700, offsets: [] }
+        ],
+        deform: {
+          default: {
+            mid: {
+              mid_mesh: [
+                { timeMs: 0, offset: 2, vertices: [0, 0] },
+                { timeMs: 1000, offset: 2, vertices: [20, 10] }
+              ]
+            }
+          }
+        },
+        events: [
+          { timeMs: 0, name: 'start' },
+          { timeMs: 300, name: 'step_a', int: 1 },
+          { timeMs: 850, name: 'step_b', string: 'go' }
+        ],
+        bones: {
+          root: {
+            rotate: [{ timeMs: 0, angle: 90 }, { timeMs: 1000, angle: 90 }],
+            translate: [{
+              timeMs: 0,
+              x: 0,
+              y: 0,
+              curveHandles: [0, 1, 0, 1, 1, 0, 1, 0] // X fast ease-out, Y slow ease-in
+            }, {
+              timeMs: 1000,
+              x: 100,
+              y: 100
+            }]
+          },
+          arm: {
+            shear: [{ timeMs: 0, x: 20, y: 0 }, { timeMs: 1000, x: 20, y: 0 }]
+          }
+        }
+      }
+    }
+  }
+
+  const ev = createRigEvaluator(rig)
+
+  // Tick 0: fires event at 0ms, tests 8-float Bezier & drawOrder before 200ms
+  const s0 = ev.step({ actionId: 'spineTest', timeMs: 0, dtMs: 16, physicsEnabled: false })
+  assert.deepEqual(s0.firedEvents.map((e) => e.name), ['start'])
+  assert.deepEqual(s0.drawList.map((d) => d.id), ['back', 'mid', 'front'])
+  assert.ok(Math.abs(s0.drawList.find((d) => d.id === 'back').opacity - 0.2) < 1e-5)
+  assert.equal(s0.drawList.find((d) => d.id === 'front').opacity, 0.5)
+
+  // Identical static tick timeMs === 0 must NOT re-fire event!
+  const s0Repeat = ev.step({ actionId: 'spineTest', timeMs: 0, dtMs: 16, physicsEnabled: false })
+  assert.deepEqual(s0Repeat.firedEvents, [])
+
+  // Tick 500ms: fires step_a, reorders drawOrder ('back' moved +2 -> end), 8-float Bezier X > Y, bone shear & deform + LBS
+  const s500 = ev.step({ actionId: 'spineTest', timeMs: 500, dtMs: 16, physicsEnabled: false })
+  assert.deepEqual(s500.firedEvents.map((e) => e.name), ['step_a'])
+  assert.deepEqual(s500.drawList.map((d) => d.id), ['mid', 'front', 'back'])
+  assert.ok(Math.abs(s500.drawList.find((d) => d.id === 'back').opacity - 0.5) < 1e-5)
+
+  // 8-float Bezier: X (fast ease-out) should be > 75 while Y (slow ease-in) should be < 25
+  assert.ok(s500.bonesWorld.root.x > 175 && s500.bonesWorld.root.y < 125, `expected 8-float Bezier X>175, Y<125, got (${s500.bonesWorld.root.x}, ${s500.bonesWorld.root.y})`)
+  assert.equal(s500.bonesWorld.arm.parentId, 'root')
+  assert.equal(s500.bonesWorld.arm.length, 30)
+  // Shear on arm (+20deg) tilts arm matrix X column even without rotation
+  assert.ok(Math.abs(s500.bonesWorld.arm.matrix[0]) > 0.1)
+
+  // Deform vertex 1 (+10x, +5y at t=500ms) followed by 90deg root rotation:
+  // Original vertex 1 is (110, 90) = (+10, -10) from root (100, 100); with deform (+10, +5) -> (+20, -5) local -> rotated 90deg -> (-(-5), +20) = (+5, +20) relative to root.x, root.y
+  const midVerts = s500.drawList.find((d) => d.id === 'mid').vertices
+  const expectedV1x = s500.bonesWorld.root.x + 5
+  const expectedV1y = s500.bonesWorld.root.y + 20
+  assert.ok(Math.abs(midVerts[2] - expectedV1x) < 1e-3 && Math.abs(midVerts[3] - expectedV1y) < 1e-3, 'deform delta is added before LBS bone rotation')
+
+  // Tick 750ms: drawOrder resets back to base order via { timeMs: 700, offsets: [] }
+  const s750 = ev.step({ actionId: 'spineTest', timeMs: 750, dtMs: 16, physicsEnabled: false })
+  assert.deepEqual(s750.drawList.map((d) => d.id), ['back', 'mid', 'front'])
+
+  // Loop wrap 750ms -> 1100ms (clipTime=100ms): fires step_b (850ms <= 1000ms) AND start (0ms <= 100ms)
+  const sWrap = ev.step({ actionId: 'spineTest', timeMs: 1100, dtMs: 16, physicsEnabled: false })
+  assert.deepEqual(sWrap.firedEvents.map((e) => e.name), ['step_b', 'start'])
+
+  // Crossfade prevPose -> spineTest at 50% blends partOpacity and deform
+  const sXfade = ev.step({
+    actionId: 'spineTest',
+    timeMs: 500,
+    previousActionId: 'prevPose',
+    previousTimeMs: 0,
+    crossfadeAlpha: 0.5,
+    physicsEnabled: false
+  })
+  assert.ok(Math.abs(sXfade.drawList.find((d) => d.id === 'back').opacity - 0.75) < 1e-5, 'crossfades partOpacity (1.0 -> 0.5 at alpha=0.5 => 0.75)')
+  // At t=500ms, deform vertex 1 is (10, 5) vs prevPose (0, 0) -> crossfaded (5, 2.5); local (+15, -7.5) rotated lerp(0,90,0.5)=45deg -> +(15+7.5)*cos(45)
+  const xfadeV1x = sXfade.drawList.find((d) => d.id === 'mid').vertices[2]
+  assert.ok(Math.abs(xfadeV1x - (sXfade.bonesWorld.root.x + 22.5 * Math.SQRT1_2)) < 1e-3)
+
+  // Skeleton metadata aligns 100% with facing: -1 and airborne squash/stretch
+  ev.reset()
+  const sFlipPure = ev.step({ actionId: 'idle', timeMs: 0, facing: -1 })
+  assert.ok(Math.abs((sFlipPure.bonesWorld.root.stageX + 100) - 200) < 1e-4)
+  assert.ok(Math.abs((sFlipPure.bonesWorld.root.stageEndX + 140) - 200) < 1e-4, 'stageEndX mirrors bone tip around cw*0.5')
+
+  const sFlip = ev.step({ actionId: 'idle', timeMs: 0, facing: -1, motionState: { airborne: true, velocityY: -1800 } })
+  assert.ok(Math.abs(sFlip.motionTransform.squashScaleY - 1.08) < 1e-4)
+  assert.ok(Math.abs(sFlip.motionTransform.squashScaleX * sFlip.motionTransform.squashScaleY - 1) < 1e-4)
+  assert.ok(Math.abs(sFlip.bonesWorld.root.stageEndX - (100 - 40 * sFlip.motionTransform.squashScaleX)) < 1e-4, 'stageEndX honors both facing -1 and airborne squashScaleX')
+
+  // Organic idle sigh boost at ~6.4s vs autonomousMicroLife=false
+  const sighEval = ev.step({ actionId: 'idle', timeMs: 6400, dtMs: 16 })
+  const baseBreathAtSigh = 0.5 + 0.5 * Math.sin(6.4 * 1.9)
+  assert.ok(sighEval.parameters.ParamBreath > baseBreathAtSigh + 0.1, 'organic idle sigh boosts ParamBreath around 6.4s')
+  const microOffEval = ev.step({ actionId: 'idle', timeMs: 6400, dtMs: 16, autonomousMicroLife: false })
+  assert.ok(Math.abs(microOffEval.parameters.ParamBreath - baseBreathAtSigh) < 1e-5)
+
+  // Dizzy spiral & exponential decay + override protection
+  const d1 = ev.step({ actionId: 'idle', timeMs: 200, dtMs: 16, motionState: { dizzy: 1 }, autonomousMicroLife: false })
+  assert.ok(Math.abs(d1.parameters.ParamAngleX) > 2 && Math.hypot(d1.parameters.ParamEyeBallX, d1.parameters.ParamEyeBallY) > 0.5)
+  const dOverride = ev.step({ actionId: 'idle', timeMs: 216, dtMs: 16, motionState: { dizzy: 1 }, parameterOverrides: { ParamAngleX: 3.25 }, autonomousMicroLife: false })
+  assert.equal(dOverride.parameters.ParamAngleX, 3.25)
+  const dDecay = ev.step({ actionId: 'idle', timeMs: 2216, dtMs: 16, rawDtMs: 2000, motionState: { dizzy: 0 }, autonomousMicroLife: false })
+  assert.ok(dDecay.motionTransform.dizzy < 0.15, `expected exponential decay exp(-2*1.1)≈0.11, got ${dDecay.motionTransform.dizzy}`)
+})
+
+test('OpenRigStage handles onMotionEvent, dizzy hold, WebGL2/Canvas2D debugOverlay + context loss, and PetStageController forwards onMotionEvent', async () => {
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 70, y: 120, width: 100, height: 100 },
+      { id: 'face', image: 'layers/face.png', x: 70, y: 40, width: 100, height: 80 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  rig.bones[0].length = 32
+  rig.animations.waving.events = [{ timeMs: 100, name: 'wave_peak' }]
+
+  // 1. WebGL2 debugOverlay + graceful secondary-compile failure + context loss/restore + dispose
+  const glCalls = []
+  const listeners = new Map()
+  let programSeq = 0
+  let bufferSeq = 0
+  let deletedPrograms = 0
+  let deletedBuffers = 0
+  let failLineShader = false
+
+  const makeGl = () => ({
+    VERTEX_SHADER: 1,
+    FRAGMENT_SHADER: 2,
+    COMPILE_STATUS: 3,
+    LINK_STATUS: 4,
+    TEXTURE_2D: 5,
+    TEXTURE0: 6,
+    TEXTURE_WRAP_S: 7,
+    TEXTURE_WRAP_T: 8,
+    TEXTURE_MIN_FILTER: 9,
+    TEXTURE_MAG_FILTER: 10,
+    CLAMP_TO_EDGE: 11,
+    LINEAR: 12,
+    RGBA: 13,
+    UNSIGNED_BYTE: 14,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    ARRAY_BUFFER: 15,
+    ELEMENT_ARRAY_BUFFER: 16,
+    DYNAMIC_DRAW: 17,
+    FLOAT: 18,
+    UNSIGNED_SHORT: 19,
+    LINES: 0x0001,
+    TRIANGLES: 20,
+    COLOR_BUFFER_BIT: 21,
+    STENCIL_BUFFER_BIT: 22,
+    BLEND: 23,
+    STENCIL_TEST: 24,
+    CULL_FACE: 0x0B44,
+    ALWAYS: 25,
+    EQUAL: 26,
+    KEEP: 27,
+    REPLACE: 28,
+    FUNC_ADD: 29,
+    SRC_ALPHA: 30,
+    ONE_MINUS_SRC_ALPHA: 31,
+    ONE: 32,
+    DST_COLOR: 33,
+    ONE_MINUS_SRC_COLOR: 34,
+    getError: () => 0,
+    isContextLost: () => false,
+    createShader: (type) => ({ type, src: '' }),
+    shaderSource: (sh, src) => { sh.src = src },
+    compileShader: () => {},
+    getShaderParameter: (sh) => !(failLineShader && sh.src.includes('u_color')),
+    deleteShader: () => {},
+    createProgram: () => ({ id: ++programSeq }),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: (p) => { deletedPrograms += 1; glCalls.push(['deleteProgram', p?.id]) },
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({ id: ++bufferSeq }),
+    deleteBuffer: (b) => { deletedBuffers += 1; glCalls.push(['deleteBuffer', b?.id]) },
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: () => {},
+    disable: () => {},
+    colorMask: () => {},
+    stencilFunc: () => {},
+    stencilOp: () => {},
+    blendEquation: () => {},
+    blendFuncSeparate: () => {},
+    useProgram: (p) => glCalls.push(['useProgram', p?.id]),
+    uniform1f: () => {},
+    uniform2f: () => {},
+    uniform4f: (loc, r, g, b, a) => glCalls.push(['uniform4f', loc?.name, r, g, b, a]),
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    disableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: () => glCalls.push(['drawElements']),
+    drawArrays: (mode, first, count) => glCalls.push(['drawArrays', mode, first, count])
+  })
+
+  const glCanvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? makeGl() : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 }),
+    addEventListener: (name, cb) => {
+      if (!listeners.has(name)) listeners.set(name, new Set())
+      listeners.get(name).add(cb)
+    },
+    removeEventListener: (name, cb) => listeners.get(name)?.delete(cb)
+  }
+
+  const firedEvents = []
+  const stage = createOpenRigStage({
+    canvas: glCanvas,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 100, height: 100 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {},
+    onMotionEvent: (ev) => firedEvents.push(ev)
+  })
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig/rig.json', baseUrl: 'file:///rig/' } })
+
+  // debugOverlay defaults to false & non-enumerable until explicitly set; secondary debugProgram is lazily compiled
+  assert.equal(programSeq, 1, 'initial load with debugOverlay=false creates only 1 WebGL program')
+  assert.equal(stage.getState().runtimeOptions.debugOverlay, false)
+  assert.equal(Object.keys(stage.getState().runtimeOptions).includes('debugOverlay'), false)
+  assert.equal(glCalls.some((c) => c[0] === 'drawArrays'), false)
+
+  // Enable debugOverlay & check inspector exposure + gl.LINES drawing
+  const updatedOpts = stage.setRuntimeOptions({ debugOverlay: true })
+  assert.equal(updatedOpts.debugOverlay, true)
+  assert.equal(Object.keys(updatedOpts).includes('debugOverlay'), true)
+  glCalls.length = 0
+  const t0 = Date.now()
+  stage.renderNow(t0 + 16)
+  assert.ok(glCalls.some((c) => c[0] === 'drawArrays' && c[1] === 0x0001), 'debugOverlay emits gl.LINES drawArrays')
+  const inspector = stage.getInspectorState()
+  assert.ok(inspector.bonesWorld.root && Number.isFinite(inspector.bonesWorld.root.stageEndX))
+  assert.ok(Array.isArray(inspector.hitAreasWorld) && inspector.hitAreasWorld.length > 0)
+
+  // Trigger waving event via onMotionEvent
+  stage.setAction('waving', { fadeInMs: 0 })
+  stage.renderNow(Date.now() + 150)
+  assert.ok(firedEvents.some((ev) => ev.name === 'wave_peak'), 'OpenRigStage invokes onMotionEvent for firedEvents')
+
+  // Dizzy hold ~1800ms
+  stage.setAction('idle', { fadeInMs: 0 })
+  stage.setMotionState({ dizzy: 1 })
+  const dStart = Date.now()
+  const dizzyHeld = stage.renderNow(dStart + 900)
+  assert.ok(dizzyHeld.motionTransform.dizzy > 0.8, 'motionState.dizzy holds during 1800ms window')
+  stage.renderNow(dStart + 2000)
+  const dizzyDecayed = stage.renderNow(dStart + 4500)
+  assert.ok(dizzyDecayed.motionTransform.dizzy < 0.2, 'dizzy decays after 1800ms hold expires')
+
+  // Context loss deletes debugProgram/debugBuf and restore rebuilds them
+  const delProgBeforeLost = deletedPrograms
+  const delBufBeforeLost = deletedBuffers
+  for (const cb of listeners.get('webglcontextlost') || []) cb({ preventDefault: () => {} })
+  assert.equal(deletedPrograms, delProgBeforeLost + 1)
+  assert.equal(deletedBuffers, delBufBeforeLost + 1)
+  const progBeforeRestore = programSeq
+  for (const cb of listeners.get('webglcontextrestored') || []) cb()
+  assert.equal(programSeq, progBeforeRestore + 2, 'context restore rebuilds primary and debug shader programs')
+  stage.dispose()
+
+  // Headless mock where secondary line shader compile fails still loads & renders primary stage
+  failLineShader = true
+  const fallbackStage = createOpenRigStage({
+    canvas: glCanvas,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 100, height: 100 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  const fbRes = await fallbackStage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig/rig.json', baseUrl: 'file:///rig/' } })
+  assert.equal(fbRes.ok, true)
+  fallbackStage.setRuntimeOptions({ debugOverlay: true })
+  fallbackStage.renderNow(Date.now() + 16)
+  fallbackStage.dispose()
+  failLineShader = false
+
+  // 2. Canvas2D debugOverlay check
+  const c2dOps = []
+  const canvas2d = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === '2d' ? {
+      clearRect: () => {},
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      closePath: () => {},
+      clip: () => {},
+      transform: () => {},
+      drawImage: () => {},
+      arc: (...a) => c2dOps.push(['arc', ...a]),
+      stroke: () => c2dOps.push(['stroke']),
+      strokeRect: (...a) => c2dOps.push(['strokeRect', ...a]),
+      setLineDash: (d) => c2dOps.push(['setLineDash', d]),
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over'
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+  const stage2d = createOpenRigStage({
+    canvas: canvas2d,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 100, height: 100 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage2d.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig/rig.json', baseUrl: 'file:///rig/' } })
+  stage2d.setRuntimeOptions({ debugOverlay: true })
+  stage2d.renderNow(Date.now())
+  assert.ok(c2dOps.some((op) => op[0] === 'arc'), 'Canvas2D debugOverlay draws joint circles')
+  assert.ok(c2dOps.some((op) => op[0] === 'strokeRect'), 'Canvas2D debugOverlay draws HitArea boxes')
+  assert.ok(c2dOps.some((op) => op[0] === 'setLineDash' && Array.isArray(op[1]) && op[1].length > 0))
+  stage2d.dispose()
+
+  // 3. PetStageController forwards onMotionEvent to both openRigStageFactory and cubismStageFactory
+  const forwardedMotionEvents = []
+  const factoryCallbacks = []
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    onMotionEvent: (ev) => forwardedMotionEvents.push(ev),
+    openRigStageFactory: (opts) => {
+      factoryCallbacks.push({ kind: 'open', hasOnMotionEvent: typeof opts.onMotionEvent === 'function' })
+      return createOpenRigStage({
+        ...opts,
+        fetchJson: async () => rig,
+        loadImage: async () => ({ width: 100, height: 100 }),
+        scheduleFrame: () => 1,
+        cancelScheduledFrame: () => {}
+      })
+    },
+    cubismStageFactory: (opts) => {
+      factoryCallbacks.push({ kind: 'cubism', hasOnMotionEvent: typeof opts.onMotionEvent === 'function' })
+      return {
+        load: async () => { opts.onMotionEvent?.({ value: 'cubism_user_event' }); return { ok: true } },
+        resize: () => {},
+        getState: () => ({ loaded: true }),
+        dispose: () => {}
+      }
+    }
+  })
+
+  await controller.configure({
+    renderMode: 'skeleton-spine',
+    defaultAction: 'waving',
+    model: { entryUrl: 'file:///rig/rig.json', baseUrl: 'file:///rig/', canvasWidth: 256, canvasHeight: 256 }
+  }, 0.5)
+  assert.equal(factoryCallbacks[0].hasOnMotionEvent, true)
+
+  await controller.configure({
+    renderMode: 'live2d-cubism',
+    defaultAction: 'idle',
+    model: { modelJsonUrl: 'file:///c/M.model3.json', canvasWidth: 256, canvasHeight: 256 }
+  }, 0.5)
+  assert.equal(factoryCallbacks[1].hasOnMotionEvent, true)
+  assert.deepEqual(forwardedMotionEvents, [{ value: 'cubism_user_event' }])
+  controller.dispose()
+})
