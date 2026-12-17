@@ -2,11 +2,42 @@ const RIG_SCHEMA_VERSION = 1
 const RIG_FORMAT = 'openpet-rig-v1'
 const RIG_TYPES = new Set(['live2d-open', 'skeleton-spine'])
 const BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'add'])
-const ANIMATION_INTERPOLATIONS = new Set(['linear', 'ease-in-out', 'step'])
+const ANIMATION_INTERPOLATIONS = new Set(['linear', 'ease-in-out', 'ease-in', 'ease-out', 'step', 'bezier'])
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
 const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value)
+
+/**
+ * Validates, trims, and deduplicates an array of non-empty string IDs.
+ * @param {unknown} rawList
+ * @param {string} fieldLabel
+ * @param {Set<string>|null} [allowedSet]
+ * @returns {string[]|undefined}
+ */
+const normalizeStringIdList = (rawList, fieldLabel, allowedSet = null) => {
+  if (rawList === undefined || rawList === null) return undefined
+  if (!Array.isArray(rawList)) {
+    throw new Error(`${fieldLabel} must be an array`)
+  }
+  const seen = new Set()
+  const out = []
+  for (let idx = 0; idx < rawList.length; idx += 1) {
+    const entry = rawList[idx]
+    if (typeof entry !== 'string' || !entry.trim()) {
+      throw new Error(`${fieldLabel}[${idx}] must be a non-empty string`)
+    }
+    const trimmed = entry.trim()
+    if (allowedSet && !allowedSet.has(trimmed)) {
+      throw new Error(`${fieldLabel} references missing entry "${trimmed}"`)
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed)
+      out.push(trimmed)
+    }
+  }
+  return out
+}
 
 const assertSafeRelativeAssetPath = (value, fieldName) => {
   if (typeof value !== 'string' || !value.trim()) {
@@ -48,6 +79,10 @@ const normalizeBone = (bone, index) => {
   if (!isPlainObject(bone) || typeof bone.id !== 'string' || !bone.id.trim()) {
     throw new Error(`bones[${index}].id must be a non-empty string`)
   }
+  const hasShearX = bone.shearX !== undefined && bone.shearX !== null && bone.shearX !== '' && typeof bone.shearX !== 'boolean'
+  const hasShearY = bone.shearY !== undefined && bone.shearY !== null && bone.shearY !== '' && typeof bone.shearY !== 'boolean'
+  const shearX = hasShearX ? Number(bone.shearX) : 0
+  const shearY = hasShearY ? Number(bone.shearY) : 0
   return {
     id: bone.id.trim(),
     parentId: typeof bone.parentId === 'string' && bone.parentId.trim() ? bone.parentId.trim() : null,
@@ -56,6 +91,8 @@ const normalizeBone = (bone, index) => {
     rotation: isFiniteNumber(Number(bone.rotation ?? 0)) ? Number(bone.rotation ?? 0) : 0,
     scaleX: isFiniteNumber(Number(bone.scaleX ?? 1)) ? Number(bone.scaleX ?? 1) : 1,
     scaleY: isFiniteNumber(Number(bone.scaleY ?? 1)) ? Number(bone.scaleY ?? 1) : 1,
+    ...(isFiniteNumber(shearX) && shearX !== 0 ? { shearX } : {}),
+    ...(isFiniteNumber(shearY) && shearY !== 0 ? { shearY } : {}),
     length: Math.max(0, isFiniteNumber(Number(bone.length ?? 0)) ? Number(bone.length ?? 0) : 0)
   }
 }
@@ -212,25 +249,7 @@ const normalizePart = (part, index, boneIds, paramIds) => {
     }
     blendMode = part.blendMode.trim()
   }
-  let clippingMask
-  if (part.clippingMask !== undefined && part.clippingMask !== null) {
-    if (!Array.isArray(part.clippingMask)) {
-      throw new Error(`part(${id}).clippingMask must be an array`)
-    }
-    const seen = new Set()
-    clippingMask = []
-    for (let mIdx = 0; mIdx < part.clippingMask.length; mIdx += 1) {
-      const maskId = part.clippingMask[mIdx]
-      if (typeof maskId !== 'string' || !maskId.trim()) {
-        throw new Error(`part(${id}).clippingMask[${mIdx}] must be a non-empty string`)
-      }
-      const trimmed = maskId.trim()
-      if (!seen.has(trimmed)) {
-        seen.add(trimmed)
-        clippingMask.push(trimmed)
-      }
-    }
-  }
+  const clippingMask = normalizeStringIdList(part.clippingMask, `part(${id}).clippingMask`)
   const mesh = normalizeMesh(part.mesh, id, boneIds)
   const vertexCount = mesh ? mesh.vertices.length / 2 : 0
   return {
@@ -313,6 +332,7 @@ const normalizeRigDocument = (rawRig) => {
     if (chain.boneId && !boneIds.has(chain.boneId)) {
       throw new Error(`physics[${i}].boneId references missing bone "${chain.boneId}"`)
     }
+    const normalizedBoneIds = normalizeStringIdList(chain.boneIds, `physics[${i}].boneIds`, boneIds) || []
     let segments = 1
     if (chain.segments !== undefined && chain.segments !== null) {
       const parsedSegments = Number(chain.segments)
@@ -332,6 +352,7 @@ const normalizeRigDocument = (rawRig) => {
     return {
       id: chain.id.trim(),
       ...(chain.boneId ? { boneId: chain.boneId } : {}),
+      ...(normalizedBoneIds.length > 0 ? { boneIds: normalizedBoneIds } : {}),
       ...(chain.partId ? { partId: String(chain.partId) } : {}),
       inputParams: Array.isArray(chain.inputParams) ? chain.inputParams.map((item) => ({
         id: String(item.id || ''),
@@ -378,14 +399,43 @@ const normalizeRigDocument = (rawRig) => {
       animations[clipId] = anim
     }
   }
-  const hitAreas = (Array.isArray(rawRig.hitAreas) ? rawRig.hitAreas : []).map((area, i) => ({
-    id: String(area?.id || `area-${i}`),
-    x: Number(area?.x ?? 0) || 0,
-    y: Number(area?.y ?? 0) || 0,
-    width: Math.max(1, Number(area?.width ?? canvasWidth) || canvasWidth),
-    height: Math.max(1, Number(area?.height ?? canvasHeight) || canvasHeight),
-    ...(area?.boneId && boneIds.has(area.boneId) ? { boneId: area.boneId } : {})
-  }))
+  const hitAreas = (Array.isArray(rawRig.hitAreas) ? rawRig.hitAreas : []).map((area, i) => {
+    const areaPartIds = normalizeStringIdList(area?.partIds, `hitAreas[${i}].partIds`) || []
+
+    let areaReaction
+    if (area?.reaction !== undefined && area?.reaction !== null) {
+      if (!isPlainObject(area.reaction)) {
+        throw new Error(`hitAreas[${i}].reaction must be an object`)
+      }
+      const nextReaction = {}
+      if (area.reaction.actionId !== undefined && area.reaction.actionId !== null) {
+        if (typeof area.reaction.actionId !== 'string' || !area.reaction.actionId.trim()) {
+          throw new Error(`hitAreas[${i}].reaction.actionId must be a non-empty string`)
+        }
+        nextReaction.actionId = area.reaction.actionId.trim()
+      }
+      if (area.reaction.expression !== undefined && area.reaction.expression !== null) {
+        if (typeof area.reaction.expression !== 'string' || !area.reaction.expression.trim()) {
+          throw new Error(`hitAreas[${i}].reaction.expression must be a non-empty string`)
+        }
+        nextReaction.expression = area.reaction.expression.trim()
+      }
+      if (Object.keys(nextReaction).length > 0) {
+        areaReaction = nextReaction
+      }
+    }
+
+    return {
+      id: String(area?.id || `area-${i}`),
+      x: Number(area?.x ?? 0) || 0,
+      y: Number(area?.y ?? 0) || 0,
+      width: Math.max(1, Number(area?.width ?? canvasWidth) || canvasWidth),
+      height: Math.max(1, Number(area?.height ?? canvasHeight) || canvasHeight),
+      ...(area?.boneId && boneIds.has(area.boneId) ? { boneId: area.boneId } : {}),
+      ...(areaPartIds.length > 0 ? { partIds: areaPartIds } : {}),
+      ...(areaReaction ? { reaction: areaReaction } : {})
+    }
+  })
 
   return {
     schemaVersion: RIG_SCHEMA_VERSION,

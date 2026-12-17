@@ -219,6 +219,64 @@ const computeNormalizedPixelDiff = (a, b) => {
   return pixels > 0 ? sum / pixels : 0
 }
 
+const computeHorizontalFlipDiff = (rgba, width, height) => {
+  let sum = 0
+  const pixels = width * height
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const mx = width - 1 - x
+      const i0 = (y * width + x) * 4
+      const i1 = (y * width + mx) * 4
+      const dr = Math.abs(rgba[i0] - rgba[i1]) + Math.abs(rgba[i0 + 1] - rgba[i1 + 1]) + Math.abs(rgba[i0 + 2] - rgba[i1 + 2]) + Math.abs(rgba[i0 + 3] - rgba[i1 + 3])
+      sum += dr / (255 * 4)
+    }
+  }
+  return pixels > 0 ? sum / pixels : 0
+}
+
+const computeAlphaCentroidX = (rgba, width, height) => {
+  let weightedX = 0
+  let totalAlpha = 0
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const a = rgba[(y * width + x) * 4 + 3]
+      if (a > 16) {
+        weightedX += (x + 0.5) * a
+        totalAlpha += a
+      }
+    }
+  }
+  return totalAlpha > 0 ? weightedX / totalAlpha : width * 0.5
+}
+
+const computeEvaluatedCentroid = (evaluated) => {
+  let sumX = 0
+  let sumY = 0
+  let count = 0
+  let finite = true
+  for (const item of evaluated?.drawList || []) {
+    const verts = item.vertices || []
+    for (let i = 0; i < verts.length; i += 2) {
+      const vx = verts[i]
+      const vy = verts[i + 1]
+      if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+        finite = false
+      } else {
+        sumX += vx
+        sumY += vy
+        count += 1
+      }
+    }
+  }
+  if (count > 0) {
+    return { finite, x: sumX / count, y: sumY / count }
+  }
+  const b = evaluated?.bounds || {}
+  const cx = (Number(b.left) + Number(b.right)) / 2
+  const cy = (Number(b.top) + Number(b.bottom)) / 2
+  return { finite: finite && Number.isFinite(cx) && Number.isFinite(cy), x: cx, y: cy }
+}
+
 const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null } = {}) => {
   const validation = validateRigDocument(rig)
   const gates = []
@@ -344,6 +402,155 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null
     detail: `centerHit=${centerHit.hit}(${centerHit.partId || 'none'}) outsideHit=${cornerHit.hit}`
   })
 
+  // Gate 8: Facing mirror symmetry
+  evaluator.reset()
+  const mirroredEval = evaluator.step({
+    timeMs: 0,
+    actionId: 'idle',
+    facing: -1,
+    facingScale: -1
+  })
+  const mirrorBounds = mirroredEval?.bounds
+  const mirrorBoundsFinite = Boolean(mirrorBounds) &&
+    Number.isFinite(mirrorBounds.left) &&
+    Number.isFinite(mirrorBounds.right) &&
+    Number.isFinite(mirrorBounds.top) &&
+    Number.isFinite(mirrorBounds.bottom) &&
+    mirrorBounds.right > mirrorBounds.left &&
+    mirrorBounds.bottom > mirrorBounds.top
+  let mirrorVertsFinite = Array.isArray(mirroredEval?.drawList) && mirroredEval.drawList.length > 0
+  for (const item of mirroredEval?.drawList || []) {
+    for (let i = 0; i < item.vertices.length; i += 1) {
+      if (!Number.isFinite(item.vertices[i])) mirrorVertsFinite = false
+    }
+  }
+  const mirrorRgba = rasterizeEvaluatedFrame({
+    evaluated: mirroredEval,
+    decodedParts,
+    width: sampleSize,
+    height: sampleSize
+  })
+  const mirrorCoverage = computeAlphaCoverage(mirrorRgba)
+  const mirrorCoverageOk = mirrorCoverage >= 0.02 && mirrorCoverage <= 0.98
+  const neutralSelfFlipDiff = computeHorizontalFlipDiff(frames[0].rgba, sampleSize, sampleSize)
+  const mirrorDiff = computeNormalizedPixelDiff(frames[0].rgba, mirrorRgba)
+  const neutralAlphaCx = computeAlphaCentroidX(frames[0].rgba, sampleSize, sampleSize)
+  const mirrorAlphaCx = computeAlphaCentroidX(mirrorRgba, sampleSize, sampleSize)
+  const centroidMirrorDelta = Math.abs(mirrorAlphaCx - (sampleSize - neutralAlphaCx))
+  const silhouetteMirrorOk = neutralSelfFlipDiff > 0.004
+    ? mirrorDiff > 0.0005
+    : centroidMirrorDelta <= Math.max(4, sampleSize * 0.08)
+  const mcx = mirrorBoundsFinite ? (mirrorBounds.left + mirrorBounds.right) / 2 : 0
+  const mcy = mirrorBoundsFinite ? (mirrorBounds.top + mirrorBounds.bottom) / 2 : 0
+  const mirrorHit = mirrorBoundsFinite ? evaluator.hitTest(mcx, mcy) : { hit: false }
+  const facingMirrorOk = Boolean(
+    mirrorBoundsFinite &&
+    mirrorVertsFinite &&
+    mirrorCoverageOk &&
+    silhouetteMirrorOk &&
+    mirrorHit.hit
+  )
+  gates.push({
+    id: 'facing-mirror-symmetry',
+    ok: facingMirrorOk,
+    detail: `mirrorCov=${(mirrorCoverage * 100).toFixed(2)}% mirrorDiff=${(mirrorDiff * 100).toFixed(2)}% mirrorHit=${Boolean(mirrorHit.hit)}`
+  })
+
+  // Gate 9: Curve transition smoothness across crossfade
+  evaluator.reset()
+  const transitionTarget = normalizedRig.animations.jumping
+    ? 'jumping'
+    : (normalizedRig.animations.happy
+      ? 'happy'
+      : (normalizedRig.animations.walking ? 'walking' : Object.keys(normalizedRig.animations)[0] || 'idle'))
+  evaluator.step({ timeMs: 340, dtMs: 16.67, actionId: 'idle', autoBlink: false })
+  const crossfadeAlphas = [0, 0.25, 0.5, 0.75, 1.0]
+  let transitionFinite = true
+  let transitionMaxCentroidJump = 0
+  let prevCentroid = null
+  for (let i = 0; i < crossfadeAlphas.length; i += 1) {
+    const stepRes = evaluator.step({
+      timeMs: 360 + i * 16.67,
+      dtMs: 16.67,
+      actionId: transitionTarget,
+      previousActionId: 'idle',
+      fromActionId: 'idle',
+      crossfadeAlpha: crossfadeAlphas[i],
+      autoBlink: false
+    })
+    const centroid = computeEvaluatedCentroid(stepRes)
+    if (!centroid.finite) {
+      transitionFinite = false
+    } else if (prevCentroid) {
+      const jump = Math.hypot(centroid.x - prevCentroid.x, centroid.y - prevCentroid.y)
+      if (Number.isFinite(jump)) {
+        transitionMaxCentroidJump = Math.max(transitionMaxCentroidJump, jump)
+      } else {
+        transitionFinite = false
+      }
+    }
+    prevCentroid = centroid
+  }
+  const maxAllowedCentroidJump = 0.35 * Math.max(normalizedRig.canvas.width, normalizedRig.canvas.height)
+  const transitionSmoothOk = transitionFinite && transitionMaxCentroidJump <= maxAllowedCentroidJump
+  gates.push({
+    id: 'curve-transition-smoothness',
+    ok: transitionSmoothOk,
+    detail: `target=${transitionTarget} maxJump=${transitionMaxCentroidJump.toFixed(2)} limit=${maxAllowedCentroidJump.toFixed(2)}`
+  })
+
+  // Gate 10: Secondary motion impulse & settle response
+  let impulsePeakAngle = 0
+  let impulseSettleRatio = 0
+  if (normalizedRig.physics.length === 0) {
+    gates.push({
+      id: 'secondary-motion-response',
+      ok: true,
+      detail: 'no physics chains (skipped)'
+    })
+  } else {
+    evaluator.reset()
+    let secondaryFinite = true
+    let settledMax = 0
+    for (let tick = 0; tick < 15; tick += 1) {
+      const res = evaluator.step({ timeMs: tick * 16.67, dtMs: 16.67, actionId: 'idle', lookAtX: 0, impulseX: 0 })
+      for (const pState of Object.values(res.physicsState || {})) {
+        if (!Number.isFinite(pState.angle)) secondaryFinite = false
+      }
+    }
+    for (let tick = 0; tick < 10; tick += 1) {
+      const res = evaluator.step({ timeMs: (15 + tick) * 16.67, dtMs: 16.67, actionId: 'idle', lookAtX: 0, impulseX: 20 })
+      for (const pState of Object.values(res.physicsState || {})) {
+        if (!Number.isFinite(pState.angle)) secondaryFinite = false
+        impulsePeakAngle = Math.max(impulsePeakAngle, Math.abs(pState.angle || 0))
+      }
+    }
+    for (let tick = 0; tick < 60; tick += 1) {
+      const res = evaluator.step({ timeMs: (25 + tick) * 16.67, dtMs: 16.67, actionId: 'idle', lookAtX: 0, impulseX: 0 })
+      for (const pState of Object.values(res.physicsState || {})) {
+        if (!Number.isFinite(pState.angle)) secondaryFinite = false
+        const absAngle = Math.abs(pState.angle || 0)
+        impulsePeakAngle = Math.max(impulsePeakAngle, absAngle)
+        if (tick >= 50) {
+          settledMax = Math.max(settledMax, absAngle)
+        }
+      }
+    }
+    impulseSettleRatio = impulsePeakAngle > 1e-6 ? settledMax / impulsePeakAngle : 0
+    const secondaryResponseOk = Boolean(
+      secondaryFinite &&
+      Number.isFinite(impulsePeakAngle) &&
+      Number.isFinite(impulseSettleRatio) &&
+      impulsePeakAngle > 0.05 &&
+      (settledMax < impulsePeakAngle * 0.95 || settledMax <= 3)
+    )
+    gates.push({
+      id: 'secondary-motion-response',
+      ok: secondaryResponseOk,
+      detail: `peak=${impulsePeakAngle.toFixed(2)} settledMax=${settledMax.toFixed(2)} ratio=${impulseSettleRatio.toFixed(3)}`
+    })
+  }
+
   // Build 3x2 contact sheet PNG
   const cols = 3
   const rows = 2
@@ -401,7 +608,11 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null
       partsCount: normalizedRig.parts.length,
       bonesCount: normalizedRig.bones.length,
       proportionClass,
-      pivotsConfigured
+      pivotsConfigured,
+      facingMirrorOk,
+      transitionMaxCentroidJump,
+      impulsePeakAngle,
+      impulseSettleRatio
     },
     contactSheetPng
   }

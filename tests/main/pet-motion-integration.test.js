@@ -124,6 +124,61 @@ test('registerPetRuntimeIpc and petService sanitize live preview payloads with z
   })
   assert.deepEqual(Object.keys(sanitized.parameterOverrides), ['ParamAngleX'])
   assert.deepEqual(sanitized.motionState, { petting: 0.45 })
+
+  // 5) Extended motionState fields and runtimeOptions.debugOverlay clamp & round-trip cleanly
+  const motionBridgeRes = await handler(null, {
+    actionId: '',
+    motionState: {
+      dizzy: 2.5,
+      moving: true,
+      airborne: false,
+      velocityX: 5000,
+      velocityY: -4200
+    },
+    runtimeOptions: {
+      debugOverlay: true,
+      physicsEnabled: false
+    }
+  })
+  assert.equal(motionBridgeRes.ok, true)
+  assert.deepEqual(motionBridgeRes.motionState, {
+    dizzy: 1,
+    moving: true,
+    airborne: false,
+    velocityX: 3000,
+    velocityY: -3000
+  })
+  assert.deepEqual(motionBridgeRes.runtimeOptions, {
+    physicsEnabled: false,
+    debugOverlay: true
+  })
+  assert.deepEqual(emittedActions.at(-1).motionState, {
+    dizzy: 1,
+    moving: true,
+    airborne: false,
+    velocityX: 3000,
+    velocityY: -3000
+  })
+  assert.deepEqual(emittedActions.at(-1).runtimeOptions, {
+    physicsEnabled: false,
+    debugOverlay: true
+  })
+
+  // Sanitization rejects null/non-finite scalars and non-booleans while omitting unspecified keys
+  const strictMotionSanitized = sanitizePetActionPreviewOptions({
+    motionState: {
+      dizzy: -0.4,
+      moving: 'true',
+      airborne: 1,
+      velocityX: null,
+      velocityY: Number.NaN
+    },
+    runtimeOptions: {
+      debugOverlay: 'yes'
+    }
+  })
+  assert.deepEqual(strictMotionSanitized.motionState, { dizzy: 0 })
+  assert.equal(strictMotionSanitized.runtimeOptions, undefined)
 })
 
 test('control-center-preload playPetAction forwards actionId and options on existing IPC.PET_PLAY_ACTION', () => {
@@ -173,6 +228,7 @@ const createRendererMotionHarness = async ({
   const timers = new Map()
   const intervals = []
   const moves = []
+  const logs = []
   let nextHitX = false
   const position = { x: 200, y: 300 }
   const elements = {}
@@ -278,7 +334,7 @@ const createRendererMotionHarness = async ({
         dragEnded() {},
         setViewport() {},
         setMousePassthrough() {},
-        recordAppLog() {},
+        recordAppLog: (entry) => logs.push(entry),
         onSettingsChanged() {},
         onPetSay() {},
         onPetAction: (cb) => { apiCallbacks.action = cb },
@@ -309,6 +365,7 @@ const createRendererMotionHarness = async ({
     timers,
     intervals,
     moves,
+    logs,
     position,
     setClock: (v) => { clock = v },
     setHit: (hit) => { currentHit = hit },
@@ -352,15 +409,34 @@ test('renderer wires ActionMotionController walk/jump onTick and non-sprite togg
   assert.equal(vm.runInNewContext('state.action', h.context), 'walking')
   await h.intervals.find((i) => !i.cleared).cb()
   assert.equal(h.stageCalls.motionStates.at(-1).moving, true)
-  assert.equal(h.stageCalls.motionStates.at(-1).velocityX, -50)
+  assert.equal(h.stageCalls.motionStates.at(-1).velocityX, -22.5)
+  assert.equal(h.moves.at(-1).x, -0.9)
 
   h.triggerHitX()
   await h.intervals.find((i) => !i.cleared).cb()
   assert.equal(h.stageCalls.facings.at(-1), 1)
   assert.equal(vm.runInNewContext('state.action', h.context), 'walking')
+  assert.deepEqual(h.stageCalls.physicsImpulses.at(-1), [-12, -3])
+
+  // Ramp continues across subsequent ticks up to full speed and resets on stop
+  await h.intervals.find((i) => !i.cleared).cb()
+  assert.ok(Math.abs(h.stageCalls.motionStates.at(-1).velocityX - 40.5) < 1e-9)
+  assert.ok(Math.abs(h.moves.at(-1).x - 1.62) < 1e-9)
+  await h.intervals.find((i) => !i.cleared).cb()
+  await h.intervals.find((i) => !i.cleared).cb()
+  assert.equal(h.stageCalls.motionStates.at(-1).velocityX, 50)
+  assert.equal(h.moves.at(-1).x, 2)
 
   h.apiCallbacks.menuCommand({ command: 'walk' })
   assert.deepEqual(JSON.parse(JSON.stringify(h.stageCalls.motionStates.at(-1))), { moving: false, velocityX: 0, velocityY: 0 })
+  assert.equal(vm.runInNewContext('state.walkRampTicks', h.context), 0)
+
+  // Restarting walk ramps cleanly from tick 0 again
+  h.apiCallbacks.menuCommand({ command: 'walk' })
+  await new Promise((resolve) => setImmediate(resolve))
+  await h.intervals.find((i) => !i.cleared).cb()
+  assert.equal(h.stageCalls.motionStates.at(-1).velocityX, -22.5)
+  h.apiCallbacks.menuCommand({ command: 'walk' })
 })
 
 test('renderer wires drag-dangle velocity, landing spring impact, head-petting reversals, and live preview dispatch', async () => {
@@ -429,20 +505,136 @@ test('renderer wires drag-dangle velocity, landing spring impact, head-petting r
     actionId: '',
     resetOverrides: true,
     parameterOverrides: { ParamAngleX: 15, ParamCheek: 0.8 },
-    runtimeOptions: { autoBlink: false },
+    runtimeOptions: { autoBlink: false, debugOverlay: true },
     facing: -1,
     lookAt: { x: 0.4, y: -0.2 },
     physicsImpulse: { x: 6, y: -4 },
-    motionState: { petting: 0.6 },
+    motionState: { petting: 0.6, dizzy: 0.8, moving: true, airborne: false, velocityX: 120, velocityY: -40 },
     expression: 'shy'
   })
   assert.equal(h.stageCalls.actions.length, actionCountBefore)
   assert.equal(h.stageCalls.clearOverridesCount, 1)
   assert.deepEqual(h.stageCalls.parameterOverrides, [['ParamAngleX', 15], ['ParamCheek', 0.8]])
-  assert.deepEqual(JSON.parse(JSON.stringify(h.stageCalls.runtimeOptions.at(-1))), { autoBlink: false })
+  assert.deepEqual(JSON.parse(JSON.stringify(h.stageCalls.runtimeOptions.at(-1))), { autoBlink: false, debugOverlay: true })
   assert.equal(h.stageCalls.facings.at(-1), -1)
   assert.deepEqual(h.stageCalls.lookAts.at(-1), [0.4, -0.2])
   assert.deepEqual(h.stageCalls.physicsImpulses.at(-1), [6, -4])
-  assert.deepEqual(JSON.parse(JSON.stringify(h.stageCalls.motionStates.at(-1))), { petting: 0.6 })
+  assert.deepEqual(JSON.parse(JSON.stringify(h.stageCalls.motionStates.at(-1))), {
+    petting: 0.6,
+    dizzy: 0.8,
+    moving: true,
+    airborne: false,
+    velocityX: 120,
+    velocityY: -40
+  })
   assert.equal(h.stageCalls.expressions.at(-1), 'shy')
+})
+
+test('renderer triggers drag-shake dizzy gesture with cooldown and action/expression fallback', async () => {
+  const h = await createRendererMotionHarness()
+
+  await h.elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 21, clientX: 120, clientY: 120, screenX: 200, screenY: 200 })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  // Sub-threshold horizontal jitter (< 28px) must not trigger dizzy
+  let t = 1040
+  for (const sx of [200, 220, 202, 222, 204, 224]) {
+    t += 40
+    h.setClock(t)
+    h.elements.pet.listeners.pointermove[1]({ pointerId: 21, clientX: 120, clientY: 120, screenX: sx, screenY: 200 })
+  }
+  assert.equal(h.stageCalls.motionStates.some((s) => s.dizzy === 1), false)
+
+  // Slow reversals spaced > 900ms apart are pruned and must not accumulate to dizzy
+  for (const sx of [200, 250, 200, 250, 200, 250]) {
+    t += 1000
+    h.setClock(t)
+    h.elements.pet.listeners.pointermove[1]({ pointerId: 21, clientX: 120, clientY: 120, screenX: sx, screenY: 200 })
+  }
+  assert.equal(h.stageCalls.motionStates.some((s) => s.dizzy === 1), false)
+
+  // >= 4 reversals at >= 28px within 900ms triggers dizzy, impulse, surprised fallback, and log
+  const shakeSeq = [200, 250, 200, 250, 200, 250]
+  t += 1000
+  for (const sx of shakeSeq) {
+    t += 40
+    h.setClock(t)
+    h.elements.pet.listeners.pointermove[1]({ pointerId: 21, clientX: 120, clientY: 120, screenX: sx, screenY: 200 })
+  }
+  assert.equal(h.stageCalls.motionStates.at(-1).dizzy, 1)
+  assert.deepEqual(h.stageCalls.physicsImpulses.at(-1), [24, -6])
+  assert.equal(h.stageCalls.expressions.at(-1), 'surprised')
+  const dizzyLog = h.logs.find((l) => l.event === 'pet.gesture.drag-shake-dizzy')
+  assert.ok(dizzyLog)
+  assert.ok(dizzyLog.details.reversals >= 4)
+
+  // Fallback surprised expression decays back to normal after 1800ms
+  await h.runTimersByDelay(1800, t + 200)
+  assert.equal(h.stageCalls.expressions.at(-1), 'normal')
+
+  // Cooldown (< 2000ms) blocks immediate re-trigger even with >= 4 reversals
+  const dizzyCountBeforeCooldown = h.stageCalls.motionStates.filter((s) => s.dizzy === 1).length
+  for (const sx of [240, 190, 240, 190, 240, 190]) {
+    t += 40
+    h.setClock(t)
+    h.elements.pet.listeners.pointermove[1]({ pointerId: 21, clientX: 120, clientY: 120, screenX: sx, screenY: 200 })
+  }
+  assert.equal(h.stageCalls.motionStates.filter((s) => s.dizzy === 1).length, dizzyCountBeforeCooldown)
+
+  // After >= 2000ms cooldown expires, another vigorous shake triggers dizzy again
+  t += 2100
+  for (const sx of [240, 190, 240, 190, 240, 190]) {
+    t += 40
+    h.setClock(t)
+    h.elements.pet.listeners.pointermove[1]({ pointerId: 21, clientX: 120, clientY: 120, screenX: sx, screenY: 200 })
+  }
+  assert.equal(h.stageCalls.motionStates.filter((s) => s.dizzy === 1).length, dizzyCountBeforeCooldown + 1)
+  assert.deepEqual(h.stageCalls.physicsImpulses.at(-1), [-24, -6])
+  h.elements.pet.listeners.pointerup[0]({ pointerId: 21, clientX: 120, clientY: 120, screenX: 190, screenY: 200 })
+
+  // With a configured dizzy action, drag-shake plays setAction('dizzy', { announce: false, expression: 'dizzy' })
+  const hWithDizzy = await createRendererMotionHarness({
+    actions: [
+      { id: 'idle', label: 'Idle', loop: true, clipId: 'idle' },
+      { id: 'dizzy', label: 'Dizzy', loop: false, clipId: 'dizzy' }
+    ]
+  })
+  await hWithDizzy.elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 22, clientX: 120, clientY: 120, screenX: 200, screenY: 200 })
+  await new Promise((resolve) => setImmediate(resolve))
+  let t2 = 1040
+  for (const sx of [200, 250, 200, 250, 200, 250]) {
+    t2 += 40
+    hWithDizzy.setClock(t2)
+    hWithDizzy.elements.pet.listeners.pointermove[1]({ pointerId: 22, clientX: 120, clientY: 120, screenX: sx, screenY: 200 })
+  }
+  assert.equal(hWithDizzy.stageCalls.motionStates.at(-1).dizzy, 1)
+  assert.equal(hWithDizzy.stageCalls.actions.at(-1).id, 'dizzy')
+  assert.equal(hWithDizzy.stageCalls.actions.at(-1).opts.expression, 'dizzy')
+})
+
+test('renderer emits directional click poke recoil impulse on non-sprite hit area clicks', async () => {
+  const h = await createRendererMotionHarness({
+    hitResult: { hit: true, areaId: 'Body', partId: 'body' }
+  })
+
+  // Left-side click (clientX = 0 on 256px window -> dxNorm = -1 -> impulseX = +16)
+  await h.elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 31, clientX: 0, clientY: 128, screenX: 100, screenY: 228 })
+  await new Promise((resolve) => setImmediate(resolve))
+  h.elements.pet.listeners.pointerup[0]({ pointerId: 31, clientX: 0, clientY: 128, screenX: 100, screenY: 228 })
+  await h.runTimersByDelay(220)
+  assert.deepStrictEqual(h.stageCalls.physicsImpulses.at(-1), [16, -6])
+
+  // Right-side click (clientX = 256 on 256px window -> dxNorm = +1 -> impulseX = -16)
+  await h.elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 32, clientX: 256, clientY: 128, screenX: 356, screenY: 228 })
+  await new Promise((resolve) => setImmediate(resolve))
+  h.elements.pet.listeners.pointerup[0]({ pointerId: 32, clientX: 256, clientY: 128, screenX: 356, screenY: 228 })
+  await h.runTimersByDelay(220)
+  assert.deepStrictEqual(h.stageCalls.physicsImpulses.at(-1), [-16, -6])
+
+  // Center click (clientX = 128 on 256px window -> dxNorm = 0 -> impulseX = +0)
+  await h.elements.pet.listeners.pointerdown[0]({ button: 0, pointerId: 33, clientX: 128, clientY: 128, screenX: 228, screenY: 228 })
+  await new Promise((resolve) => setImmediate(resolve))
+  h.elements.pet.listeners.pointerup[0]({ pointerId: 33, clientX: 128, clientY: 128, screenX: 228, screenY: 228 })
+  await h.runTimersByDelay(220)
+  assert.deepStrictEqual(h.stageCalls.physicsImpulses.at(-1), [0, -6])
 })

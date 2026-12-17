@@ -2106,3 +2106,338 @@ test('Live2DCubismStage setMotionState drives drag dangle, landing squash-stretc
 
   stage.dispose()
 })
+
+test('Live2DCubismStage supports motionState.dizzy spiral hold/decay, airborne stretch, organic sigh/tilt cadence, and debugOverlay WebGL2/Canvas2D lifecycle', async () => {
+  const glCalls = []
+  const listeners = new Map()
+  const stageTransforms = []
+  let programSeq = 0
+  let bufferSeq = 0
+  let deletedPrograms = 0
+  let deletedBuffers = 0
+
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    LINES: 0x0001,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    CULL_FACE: 0x0b44,
+    CW: 0x0900,
+    CCW: 0x0901,
+    BACK: 0x0405,
+    STENCIL_TEST: 0x0b90,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    DST_COLOR: 0x0306,
+    getError: () => 0,
+    isContextLost: () => false,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({ id: ++programSeq }),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: (p) => {
+      deletedPrograms += 1
+      glCalls.push(['deleteProgram', p?.id])
+    },
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({ id: ++bufferSeq }),
+    deleteBuffer: (b) => {
+      deletedBuffers += 1
+      glCalls.push(['deleteBuffer', b?.id])
+    },
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: () => {},
+    disable: () => {},
+    frontFace: () => {},
+    cullFace: () => {},
+    colorMask: () => {},
+    stencilFunc: () => {},
+    stencilOp: () => {},
+    blendFuncSeparate: () => {},
+    useProgram: (p) => glCalls.push(['useProgram', p?.id]),
+    uniform1f: () => {},
+    uniform2f: (loc, x, y) => glCalls.push(['uniform2f', loc?.name, x, y]),
+    uniform4f: (loc, x, y, z, w) => {
+      glCalls.push(['uniform4f', loc?.name, x, y, z, w])
+      if (loc?.name === 'u_stageTransform') stageTransforms.push([x, y, z, w])
+    },
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    disableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: () => glCalls.push(['drawElements']),
+    drawArrays: (mode, first, count) => glCalls.push(['drawArrays', mode, first, count])
+  }
+
+  const canvasGl = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? gl : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 }),
+    addEventListener: (name, cb) => {
+      if (!listeners.has(name)) listeners.set(name, new Set())
+      listeners.get(name).add(cb)
+    },
+    removeEventListener: (name, cb) => {
+      listeners.get(name)?.delete(cb)
+    }
+  }
+
+  const paramIds = [
+    'ParamAngleX',
+    'ParamAngleY',
+    'ParamAngleZ',
+    'ParamEyeLOpen',
+    'ParamEyeROpen',
+    'ParamEyeBallX',
+    'ParamEyeBallY',
+    'ParamBodyAngleX',
+    'ParamBodyAngleY',
+    'ParamBodyAngleZ',
+    'ParamHairFront',
+    'ParamBreath'
+  ]
+  let lastModel = null
+  const core = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: { fromArrayBuffer: () => ({ release() {} }) },
+    Model: {
+      fromMoc: () => {
+        const defaultValues = new Float32Array(paramIds.length)
+        defaultValues[3] = 1
+        defaultValues[4] = 1
+        const minimumValues = new Float32Array(paramIds.map((id) => (
+          id.includes('Eye') && !id.includes('Ball') || id === 'ParamBreath' ? 0 : -30
+        )))
+        const maximumValues = new Float32Array(paramIds.map((id) => (
+          id.includes('Eye') && !id.includes('Ball') || id === 'ParamBreath' ? 1 : 30
+        )))
+        lastModel = {
+          canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+          parameters: {
+            count: paramIds.length,
+            ids: paramIds,
+            values: new Float32Array(defaultValues),
+            defaultValues,
+            minimumValues,
+            maximumValues
+          },
+          drawables: {
+            count: 1,
+            ids: ['HitAreaHead'],
+            constantFlags: new Uint8Array([0]),
+            dynamicFlags: new Uint8Array([1]),
+            textureIndices: new Int32Array([0]),
+            renderOrders: new Int32Array([0]),
+            opacities: new Float32Array([1]),
+            maskCounts: new Int32Array([0]),
+            masks: [new Int32Array([])],
+            vertexPositions: [new Float32Array([-0.4, 0.8, 0.4, 0.8, 0.4, -0.8, -0.4, -0.8])],
+            vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+            indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+          },
+          update() {},
+          release() {}
+        }
+        return lastModel
+      }
+    }
+  }
+
+  const fixtures = {
+    'file:///w20/M.model3.json': {
+      Version: 4,
+      FileReferences: { Moc: 'M.moc3', Textures: ['t0.png'], Physics: 'M.physics3.json' },
+      HitAreas: [{ Id: 'HitAreaHead', Name: 'Head' }]
+    },
+    'file:///w20/M.physics3.json': {
+      Version: 3,
+      Meta: { Fps: 60, EffectiveForces: { Gravity: { X: 0, Y: -1 }, Wind: { X: 0, Y: 0 } } },
+      PhysicsSettings: [{
+        Id: 'Hair',
+        Input: [{ Source: { Target: 'Parameter', Id: 'ParamAngleX' }, Weight: 100, Type: 'X', Reflect: false }],
+        Output: [{ Destination: { Target: 'Parameter', Id: 'ParamHairFront' }, VertexIndex: 1, Scale: 6, Weight: 100, Type: 'Angle', Reflect: false }],
+        Vertices: [
+          { Position: { X: 0, Y: 0 }, Mobility: 1, Delay: 0.7, Acceleration: 1.4 },
+          { Position: { X: 0, Y: -10 }, Mobility: 1, Delay: 0.7, Acceleration: 1.4 }
+        ]
+      }]
+    }
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas: canvasGl,
+    getCubismCore: () => core,
+    fetchJson: async (url) => fixtures[url],
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///w20/M.model3.json', baseUrl: 'file:///w20/' } })
+  const p = (id) => lastModel.parameters.values[paramIds.indexOf(id)]
+
+  // debugOverlay defaults to false and stays non-enumerable until explicitly set
+  assert.equal(stage.getState().runtimeOptions.debugOverlay, false)
+  assert.equal(Object.keys(stage.getState().runtimeOptions).includes('debugOverlay'), false)
+  assert.equal(glCalls.some((c) => c[0] === 'drawArrays'), false)
+
+  // Enable debugOverlay -> renders bounds, crosshair, and HitArea boxes via gl.LINES
+  const optsAfterDebug = stage.setRuntimeOptions({ debugOverlay: true })
+  assert.equal(optsAfterDebug.debugOverlay, true)
+  assert.equal(Object.keys(optsAfterDebug).includes('debugOverlay'), true)
+  glCalls.length = 0
+  const baseTs = Date.now()
+  stage.renderNow(baseTs + 16)
+  const lineDraws = glCalls.filter((c) => c[0] === 'drawArrays' && c[1] === gl.LINES)
+  assert.equal(lineDraws.length, 3, 'debugOverlay draws bounds, anchor crosshair, and HitArea boxes')
+  assert.equal(gl.getError(), 0)
+
+  // Context lost deletes debugProgram/debugBuf; restore rebuilds them cleanly
+  for (const cb of listeners.get('webglcontextlost') || []) cb({ preventDefault: () => {} })
+  assert.ok(deletedPrograms >= 1 && deletedBuffers >= 1)
+  const programsBeforeRestore = programSeq
+  for (const cb of listeners.get('webglcontextrestored') || []) cb()
+  assert.equal(programSeq, programsBeforeRestore + 2, 'restores both primary and debug shader programs when debugOverlay active')
+  glCalls.length = 0
+  stage.renderNow(baseTs + 32)
+  assert.ok(glCalls.some((c) => c[0] === 'drawArrays' && c[1] === gl.LINES))
+
+  // Organic deep-sigh breath boost around ~6.4s (re-anchor idle clock with zero async delay, scan [5700..6950] closest to 6400 where base sin <= 0.4)
+  stage.setAction('idle', { fadeInMs: 0 })
+  const sighBaseTs = Date.now()
+  let sighOffsetMs = 6400
+  let bestDist = Infinity
+  for (let ms = 5700; ms <= 6950; ms += 25) {
+    if (Math.sin(((sighBaseTs + ms) / 1000) * 1.9) <= 0.4) {
+      const dist = Math.abs(ms - 6400)
+      if (dist < bestDist) {
+        bestDist = dist
+        sighOffsetMs = ms
+      }
+    }
+  }
+  const sighCheckTs = sighBaseTs + sighOffsetMs
+  stage.renderNow(sighCheckTs)
+  const sighBreath = p('ParamBreath')
+  const baseBreath = 0.5 + 0.5 * Math.sin((sighCheckTs / 1000) * 1.9)
+  assert.ok(sighBreath > baseBreath + 0.1, `organic idle sigh should boost ParamBreath (${sighBreath} > ${baseBreath})`)
+
+  // Airborne velocity stretch & physics drag
+  const postSighTs = Math.max(sighCheckTs + 50, sighBaseTs + 7000)
+  stage.setMotionState({ airborne: true, velocityY: -1800 })
+  stage.renderNow(postSighTs)
+  const airTf = stageTransforms.at(-1)
+  assert.ok(Math.abs(airTf[1] - 1.08) < 1e-4, `airborne upward velY=-1800 stretches Y to 1.08, got ${airTf[1]}`)
+  assert.ok(Math.abs(airTf[0] * airTf[1] - 1) < 1e-4, 'airborne stretch preserves area (scaleX * scaleY = 1)')
+  stage.setMotionState({ airborne: false, velocityY: 0 })
+
+  // Dizzy spiral: holds ~1800ms, modulates head + eyeball + physics, respects overrides, then decays exponentially
+  stage.setRuntimeOptions({ debugOverlay: false, autonomousMicroLife: false, lookAtEnabled: false })
+  stage.setMotionState({ dizzy: 1 })
+  stage.renderNow(postSighTs + 150)
+  stage.renderNow(postSighTs + 950) // still within 1800ms hold
+  const dizzyAngleMag = Math.abs(p('ParamAngleX')) + Math.abs(p('ParamAngleY')) + Math.abs(p('ParamAngleZ'))
+  const dizzyEyeMag = Math.hypot(p('ParamEyeBallX'), p('ParamEyeBallY'))
+  assert.ok(dizzyAngleMag > 5, `dizzy hold drives spiral head angles, got ${dizzyAngleMag}`)
+  assert.ok(dizzyEyeMag > 0.5, `dizzy hold orbits eyeballs, got ${dizzyEyeMag}`)
+  assert.ok(Math.abs(p('ParamHairFront')) > 0.1, 'dizzy injects physics whip')
+
+  stage.setParameterOverride('ParamAngleX', 4.5)
+  stage.renderNow(postSighTs + 1050)
+  assert.equal(p('ParamAngleX'), 4.5, 'parameterOverrides take precedence over dizzy spiral')
+  stage.clearParameterOverrides()
+
+  // Advance past 1800ms hold and verify exponential decay ~exp(-dtSec * 1.1)
+  stage.renderNow(postSighTs + 2150)
+  stage.renderNow(postSighTs + 5050)
+  const decayedMag = Math.hypot(p('ParamEyeBallX'), p('ParamEyeBallY'))
+  assert.ok(decayedMag < 0.08, `dizzy eyeball orbit decays exponentially after hold, got ${decayedMag}`)
+
+  const deletedProgramsBeforeDispose = deletedPrograms
+  stage.dispose()
+  assert.equal(deletedPrograms, deletedProgramsBeforeDispose + 2, 'dispose deletes both primary and debug shader programs')
+
+  // Canvas2D debugOverlay fallback check
+  const c2dOps = []
+  const canvas2d = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === '2d' ? {
+      clearRect: () => {},
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      closePath: () => {},
+      clip: () => {},
+      transform: () => {},
+      drawImage: () => {},
+      arc: (...a) => c2dOps.push(['arc', ...a]),
+      stroke: () => c2dOps.push(['stroke']),
+      strokeRect: (...a) => c2dOps.push(['strokeRect', ...a]),
+      setLineDash: (d) => c2dOps.push(['setLineDash', d]),
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over'
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+  const stage2d = createLive2DCubismStage({
+    canvas: canvas2d,
+    getCubismCore: () => core,
+    fetchJson: async (url) => fixtures[url],
+    fetchArrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage2d.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///w20/M.model3.json', baseUrl: 'file:///w20/' } })
+  stage2d.setRuntimeOptions({ debugOverlay: true })
+  stage2d.renderNow(Date.now())
+  assert.ok(c2dOps.some((op) => op[0] === 'strokeRect'), 'Canvas2D debugOverlay draws stage bounds and HitArea boxes')
+  assert.ok(c2dOps.some((op) => op[0] === 'setLineDash' && Array.isArray(op[1]) && op[1].length > 0), 'Canvas2D debugOverlay uses dashed lines for HitAreas')
+  stage2d.dispose()
+})

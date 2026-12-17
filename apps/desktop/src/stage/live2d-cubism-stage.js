@@ -828,6 +828,107 @@
     }
   `
 
+  const LINE_VS_SOURCE = `#version 300 es
+    in vec2 a_pos;
+    uniform vec2 u_res;
+    void main() {
+      float clipX = (a_pos.x / max(1.0, u_res.x)) * 2.0 - 1.0;
+      float clipY = 1.0 - (a_pos.y / max(1.0, u_res.y)) * 2.0;
+      gl_Position = vec4(clipX, clipY, 0.0, 1.0);
+    }
+  `
+
+  const LINE_FS_SOURCE = `#version 300 es
+    precision mediump float;
+    uniform vec4 u_color;
+    out vec4 outColor;
+    void main() {
+      outColor = u_color;
+    }
+  `
+
+  const computeCubismDebugOverlay = (model, hitAreas, stageFrame, modelOpacity = 1) => {
+    const drawables = model?.drawables
+    const { cx, cy, ppu, anchorY } = stageFrame
+    const boundsBoxLines = []
+    const hitAreaBoxes = []
+    const anchorCrosshair = [
+      cx - 5, cy - anchorY, cx + 5, cy - anchorY,
+      cx, cy - anchorY - 5, cx, cy - anchorY + 5
+    ]
+    if (!drawables || !drawables.count) {
+      return { boundsBox: null, boundsBoxLines, hitAreaBoxes, anchorCrosshair }
+    }
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (let idx = 0; idx < drawables.count; idx += 1) {
+      const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
+      if ((dynFlag & 1) === 0) continue
+      const opacity = (drawables.opacities ? drawables.opacities[idx] : 1) * modelOpacity
+      if (opacity <= 0) continue
+      const verts = drawables.vertexPositions?.[idx]
+      if (!verts || verts.length < 2) continue
+      for (let i = 0; i < verts.length; i += 2) {
+        const [px, py] = projectStagePoint(verts[i] * ppu, verts[i + 1] * ppu, stageFrame)
+        if (px < minX) minX = px
+        if (py < minY) minY = py
+        if (px > maxX) maxX = px
+        if (py > maxY) maxY = py
+      }
+    }
+    let boundsBox = null
+    if (Number.isFinite(minX) && Number.isFinite(minY) && maxX > minX && maxY > minY) {
+      boundsBox = { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+      boundsBoxLines.push(
+        minX, minY, maxX, minY,
+        maxX, minY, maxX, maxY,
+        maxX, maxY, minX, maxY,
+        minX, maxY, minX, minY
+      )
+    }
+
+    const drawableIds = drawables.ids || []
+    for (const area of hitAreas || []) {
+      const areaId = area?.Id || area?.id || ''
+      if (!areaId) continue
+      const dIdx = drawableIds.indexOf(areaId)
+      if (dIdx < 0) continue
+      const verts = drawables.vertexPositions?.[dIdx]
+      if (!verts || verts.length < 2) continue
+      let hMinX = Infinity
+      let hMinY = Infinity
+      let hMaxX = -Infinity
+      let hMaxY = -Infinity
+      for (let i = 0; i < verts.length; i += 2) {
+        const [px, py] = projectStagePoint(verts[i] * ppu, verts[i + 1] * ppu, stageFrame)
+        if (px < hMinX) hMinX = px
+        if (py < hMinY) hMinY = py
+        if (px > hMaxX) hMaxX = px
+        if (py > hMaxY) hMaxY = py
+      }
+      if (Number.isFinite(hMinX) && Number.isFinite(hMinY) && hMaxX >= hMinX && hMaxY >= hMinY) {
+        const w = Math.max(1, hMaxX - hMinX)
+        const h = Math.max(1, hMaxY - hMinY)
+        hitAreaBoxes.push({
+          id: area?.Name || area?.name || areaId,
+          x: hMinX,
+          y: hMinY,
+          width: w,
+          height: h,
+          lines: [
+            hMinX, hMinY, hMinX + w, hMinY,
+            hMinX + w, hMinY, hMinX + w, hMinY + h,
+            hMinX + w, hMinY + h, hMinX, hMinY + h,
+            hMinX, hMinY + h, hMinX, hMinY
+          ]
+        })
+      }
+    }
+    return { boundsBox, boundsBoxLines, hitAreaBoxes, anchorCrosshair }
+  }
+
   const createCubismWebGl2Renderer = (canvas) => {
     const gl = canvas?.getContext?.('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, stencil: true })
     if (!gl) return null
@@ -844,6 +945,32 @@
       return sh
     }
 
+    const compileProgram = (vsSrc, fsSrc) => {
+      const vs = compile(gl.VERTEX_SHADER, vsSrc)
+      const fs = compile(gl.FRAGMENT_SHADER, fsSrc)
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader?.(vs)
+        if (fs) gl.deleteShader?.(fs)
+        return null
+      }
+      const nextProgram = gl.createProgram()
+      if (!nextProgram) {
+        gl.deleteShader?.(vs)
+        gl.deleteShader?.(fs)
+        return null
+      }
+      gl.attachShader(nextProgram, vs)
+      gl.attachShader(nextProgram, fs)
+      gl.linkProgram(nextProgram)
+      gl.deleteShader?.(vs)
+      gl.deleteShader?.(fs)
+      if (!gl.getProgramParameter(nextProgram, gl.LINK_STATUS)) {
+        gl.deleteProgram?.(nextProgram)
+        return null
+      }
+      return nextProgram
+    }
+
     let program = null
     let posLoc = -1
     let uvLoc = -1
@@ -857,34 +984,32 @@
     let posBuf = null
     let uvBuf = null
     let idxBuf = null
+    let debugProgram = null
+    let debugPosLoc = -1
+    let debugResLoc = null
+    let debugColorLoc = null
+    let debugBuf = null
+    let debugResourcesWanted = false
     const glTextures = []
     let glTextureSources = []
     let contextLost = Boolean(gl.isContextLost?.())
     const usesPremultipliedUpload = gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL !== undefined
 
+    const initDebugResources = () => {
+      if (debugProgram && debugBuf) return true
+      const nextDebug = compileProgram(LINE_VS_SOURCE, LINE_FS_SOURCE)
+      if (!nextDebug) return false
+      debugProgram = nextDebug
+      debugPosLoc = gl.getAttribLocation(debugProgram, 'a_pos')
+      debugResLoc = gl.getUniformLocation(debugProgram, 'u_res')
+      debugColorLoc = gl.getUniformLocation(debugProgram, 'u_color')
+      debugBuf = gl.createBuffer()
+      return Boolean(debugBuf)
+    }
+
     const initGlResources = () => {
-      const vs = compile(gl.VERTEX_SHADER, VS_SOURCE)
-      const fs = compile(gl.FRAGMENT_SHADER, FS_SOURCE)
-      if (!vs || !fs) {
-        if (vs) gl.deleteShader?.(vs)
-        if (fs) gl.deleteShader?.(fs)
-        return false
-      }
-      const nextProgram = gl.createProgram()
-      if (!nextProgram) {
-        gl.deleteShader?.(vs)
-        gl.deleteShader?.(fs)
-        return false
-      }
-      gl.attachShader(nextProgram, vs)
-      gl.attachShader(nextProgram, fs)
-      gl.linkProgram(nextProgram)
-      gl.deleteShader?.(vs)
-      gl.deleteShader?.(fs)
-      if (!gl.getProgramParameter(nextProgram, gl.LINK_STATUS)) {
-        gl.deleteProgram?.(nextProgram)
-        return false
-      }
+      const nextProgram = compileProgram(VS_SOURCE, FS_SOURCE)
+      if (!nextProgram) return false
 
       program = nextProgram
       posLoc = gl.getAttribLocation(program, 'a_pos')
@@ -899,6 +1024,9 @@
       posBuf = gl.createBuffer()
       uvBuf = gl.createBuffer()
       idxBuf = gl.createBuffer()
+      if (debugResourcesWanted) {
+        initDebugResources()
+      }
       return true
     }
 
@@ -913,6 +1041,13 @@
       posBuf = null
       uvBuf = null
       idxBuf = null
+      if (debugBuf) gl.deleteBuffer?.(debugBuf)
+      if (debugProgram) gl.deleteProgram?.(debugProgram)
+      debugProgram = null
+      debugPosLoc = -1
+      debugResLoc = null
+      debugColorLoc = null
+      debugBuf = null
     }
 
     const onContextRestored = () => {
@@ -1091,6 +1226,43 @@
       if (gl.CULL_FACE !== undefined && typeof gl.disable === 'function') {
         gl.disable(gl.CULL_FACE)
       }
+
+      if (renderOpts?.debugOverlay === true) {
+        debugResourcesWanted = true
+        if (initDebugResources() && debugProgram && debugBuf && debugPosLoc >= 0) {
+          const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null)
+          const { boundsBoxLines, hitAreaBoxes, anchorCrosshair } = computeCubismDebugOverlay(
+            model,
+            renderOpts?.hitAreas || [],
+            stageFrame,
+            modelOpacity
+          )
+          const hitLines = []
+          for (const box of hitAreaBoxes) hitLines.push(...box.lines)
+          const glLines = gl.LINES !== undefined ? gl.LINES : 0x0001
+          const drawLineBatch = (coords, r, g, b, a) => {
+            if (!coords.length || typeof gl.drawArrays !== 'function') return
+            if (debugColorLoc != null) gl.uniform4f?.(debugColorLoc, r, g, b, a)
+            gl.bindBuffer(gl.ARRAY_BUFFER, debugBuf)
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(coords), gl.DYNAMIC_DRAW)
+            gl.enableVertexAttribArray(debugPosLoc)
+            gl.vertexAttribPointer(debugPosLoc, 2, gl.FLOAT, false, 0, 0)
+            gl.drawArrays(glLines, 0, coords.length / 2)
+          }
+          if (uvLoc >= 0 && uvLoc !== debugPosLoc) {
+            gl.disableVertexAttribArray?.(uvLoc)
+          }
+          gl.disable(gl.STENCIL_TEST)
+          gl.useProgram(debugProgram)
+          if (debugResLoc != null) gl.uniform2f?.(debugResLoc, cw, ch)
+          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+          drawLineBatch(boundsBoxLines, 0.0, 0.9, 1.0, 0.95)
+          drawLineBatch(anchorCrosshair, 1.0, 0.72, 0.0, 0.95)
+          drawLineBatch(hitLines, 0.15, 0.9, 0.45, 0.95)
+          gl.useProgram(program)
+          gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+        }
+      }
     }
 
     const renderPreview = (img) => {
@@ -1148,6 +1320,8 @@
         if (uvBuf) gl.deleteBuffer(uvBuf)
         if (idxBuf) gl.deleteBuffer(idxBuf)
         if (program) gl.deleteProgram(program)
+        if (debugBuf) gl.deleteBuffer?.(debugBuf)
+        if (debugProgram) gl.deleteProgram?.(debugProgram)
       }
       glTextures.length = 0
       glTextureSources = []
@@ -1155,6 +1329,12 @@
       uvBuf = null
       idxBuf = null
       program = null
+      debugProgram = null
+      debugPosLoc = -1
+      debugResLoc = null
+      debugColorLoc = null
+      debugBuf = null
+      debugResourcesWanted = false
     }
 
     return { kind: 'webgl2', render, renderPreview, dispose }
@@ -1237,6 +1417,58 @@
           ctx.transform(a, b, c, d, e, f)
           ctx.drawImage(img, 0, 0)
           ctx.restore()
+        }
+        ctx.restore()
+      }
+
+      if (renderOpts?.debugOverlay === true) {
+        const { boundsBox, hitAreaBoxes, anchorCrosshair } = computeCubismDebugOverlay(
+          model,
+          renderOpts?.hitAreas || [],
+          stageFrame,
+          modelOpacity
+        )
+        ctx.save()
+        ctx.globalCompositeOperation = 'source-over'
+        ctx.globalAlpha = 1
+        ctx.lineWidth = 1.5
+        if (boundsBox) {
+          ctx.strokeStyle = 'rgba(0, 230, 255, 0.95)'
+          ctx.beginPath()
+          if (typeof ctx.strokeRect === 'function') {
+            ctx.strokeRect(boundsBox.x * sx, boundsBox.y * sy, boundsBox.width * sx, boundsBox.height * sy)
+          } else {
+            ctx.moveTo(boundsBox.x * sx, boundsBox.y * sy)
+            ctx.lineTo((boundsBox.x + boundsBox.width) * sx, boundsBox.y * sy)
+            ctx.lineTo((boundsBox.x + boundsBox.width) * sx, (boundsBox.y + boundsBox.height) * sy)
+            ctx.lineTo(boundsBox.x * sx, (boundsBox.y + boundsBox.height) * sy)
+            ctx.closePath()
+            ctx.stroke?.()
+          }
+        }
+        if (anchorCrosshair.length >= 8) {
+          ctx.strokeStyle = 'rgba(255, 184, 0, 0.95)'
+          ctx.beginPath()
+          ctx.arc?.(((anchorCrosshair[0] + anchorCrosshair[2]) * 0.5) * sx, anchorCrosshair[1] * sy, 3.5, 0, Math.PI * 2)
+          ctx.stroke?.()
+        }
+        if (hitAreaBoxes.length > 0) {
+          ctx.strokeStyle = 'rgba(38, 230, 115, 0.95)'
+          ctx.setLineDash?.([4, 3])
+          for (const box of hitAreaBoxes) {
+            ctx.beginPath()
+            if (typeof ctx.strokeRect === 'function') {
+              ctx.strokeRect(box.x * sx, box.y * sy, box.width * sx, box.height * sy)
+            } else {
+              ctx.moveTo(box.x * sx, box.y * sy)
+              ctx.lineTo((box.x + box.width) * sx, box.y * sy)
+              ctx.lineTo((box.x + box.width) * sx, (box.y + box.height) * sy)
+              ctx.lineTo(box.x * sx, (box.y + box.height) * sy)
+              ctx.closePath()
+              ctx.stroke?.()
+            }
+          }
+          ctx.setLineDash?.([])
         }
         ctx.restore()
       }
@@ -1350,10 +1582,12 @@
     onActionComplete = () => {},
     onHitArea = null,
     onUserData = null,
+    onMotionEvent = null,
     onDiagnostic = () => {}
   } = {}) => {
     const notifyHitArea = typeof onHitArea === 'function' ? onHitArea : () => {}
     const notifyUserData = typeof onUserData === 'function' ? onUserData : () => {}
+    const notifyMotionEvent = typeof onMotionEvent === 'function' ? onMotionEvent : null
     let currentConfig = null
     let previewImg = null
     let coreAvailable = false
@@ -1390,16 +1624,19 @@
       dragging: false,
       airborne: false,
       petting: 0,
+      dizzy: 0,
       landingImpact: 0
     }
     let pettingHoldRemainingMs = 0
+    let dizzyHoldRemainingMs = 0
     let pendingLandingImpact = 0
     const motionDynamics = {
       squashDisp: 0,
       squashVel: 0,
       dragTiltDeg: 0,
       dragElongation: 0,
-      pettingLevel: 0
+      pettingLevel: 0,
+      dizzyLevel: 0
     }
     let baseModelBottomY = null
     let cssWidth = 256
@@ -1431,12 +1668,14 @@
     let displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
     const parameterOverrides = new Map()
     let autonomousMicroLifeExplicit = false
+    let debugOverlayExplicit = false
     const runtimeOptions = {
       autoBlink: true,
       physicsEnabled: true,
       lookAtEnabled: true,
       lipSyncEnabled: true,
-      autonomousMicroLife: true
+      autonomousMicroLife: true,
+      debugOverlay: false
     }
 
     const snapshotRuntimeOptions = () => {
@@ -1456,6 +1695,16 @@
           writable: true
         })
       }
+      if (debugOverlayExplicit) {
+        snap.debugOverlay = runtimeOptions.debugOverlay
+      } else {
+        Object.defineProperty(snap, 'debugOverlay', {
+          value: runtimeOptions.debugOverlay,
+          enumerable: false,
+          configurable: true,
+          writable: true
+        })
+      }
       return snap
     }
 
@@ -1470,14 +1719,17 @@
       motionState.dragging = false
       motionState.airborne = false
       motionState.petting = 0
+      motionState.dizzy = 0
       motionState.landingImpact = 0
       pettingHoldRemainingMs = 0
+      dizzyHoldRemainingMs = 0
       pendingLandingImpact = 0
       motionDynamics.squashDisp = 0
       motionDynamics.squashVel = 0
       motionDynamics.dragTiltDeg = 0
       motionDynamics.dragElongation = 0
       motionDynamics.pettingLevel = 0
+      motionDynamics.dizzyLevel = 0
     }
 
     const advanceFacingScale = (current, target, stepSec) => {
@@ -1494,8 +1746,11 @@
     }
 
     const getCurrentMotionTransform = () => {
-      const squashScaleY = clamp(1 + motionDynamics.squashDisp, 0.82, 1.18)
-      const squashScaleX = clamp(1 - motionDynamics.squashDisp * (0.10 / 0.14), 0.88, 1.12)
+      const airborneStretch = (motionState.airborne && !motionState.dragging)
+        ? 1 + clamp(-motionState.velocityY / 1800, -0.06, 0.08)
+        : 1
+      const squashScaleY = clamp(clamp(1 + motionDynamics.squashDisp, 0.82, 1.18) * airborneStretch, 0.78, 1.24)
+      const squashScaleX = clamp(clamp(1 - motionDynamics.squashDisp * (0.10 / 0.14), 0.88, 1.12) / airborneStretch, 0.82, 1.18)
       const dragScaleY = 1 + 0.04 * motionDynamics.dragElongation
       const dragScaleX = 1 - 0.015 * motionDynamics.dragElongation
       const safeFacingScale = Math.abs(facingScale) < 0.08 ? (facingScale < 0 ? -0.08 : 0.08) : facingScale
@@ -1675,13 +1930,15 @@
           for (const item of entries) {
             if (!userDataState.firedIndices.has(item.idx) && item.time <= durSec) {
               userDataState.firedIndices.add(item.idx)
-              notifyUserData({
+              const payload = {
                 time: item.time,
                 value: item.value ?? '',
                 action: currentAction,
                 motionIndex: motionIdx,
                 cycle: userDataState.cycle
-              })
+              }
+              notifyUserData(payload)
+              notifyMotionEvent?.(payload)
             }
           }
         }
@@ -1692,13 +1949,15 @@
       for (const item of entries) {
         if (!userDataState.firedIndices.has(item.idx) && item.time <= activeTSec) {
           userDataState.firedIndices.add(item.idx)
-          notifyUserData({
+          const payload = {
             time: item.time,
             value: item.value ?? '',
             action: currentAction,
             motionIndex: motionIdx,
             cycle: cycleIndex
-          })
+          }
+          notifyUserData(payload)
+          notifyMotionEvent?.(payload)
         }
       }
     }
@@ -1974,10 +2233,10 @@
         }
       }
 
-      // Facing interpolation, landing squash-stretch spring, drag dangle, locomotion & petting
+      // Facing interpolation, landing squash-stretch spring, drag dangle, locomotion, petting, dizzy spiral
       const motionStepMs = rawDtMs > 0
         ? Math.min(rawDtMs, 2000)
-        : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dragging || motionState.moving) ? 16.67 : dtMs)
+        : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dizzy > 0 || motionState.dragging || motionState.moving) ? 16.67 : dtMs)
       const motionStepSec = motionStepMs / 1000
       facingScale = advanceFacingScale(facingScale, targetFacing, motionStepSec)
       const facingSign = facingScale < 0 ? -1 : 1
@@ -1994,6 +2253,20 @@
       } else {
         motionState.petting = 0
         activePettingTarget = 0
+      }
+
+      let activeDizzyTarget = motionState.dizzy
+      if (dizzyHoldRemainingMs > 0) {
+        if (motionStepMs <= dizzyHoldRemainingMs) {
+          dizzyHoldRemainingMs = Math.max(0, dizzyHoldRemainingMs - motionStepMs)
+        } else {
+          dizzyHoldRemainingMs = 0
+          motionState.dizzy = 0
+          activeDizzyTarget = 0
+        }
+      } else {
+        motionState.dizzy = 0
+        activeDizzyTarget = 0
       }
 
       const stepImpact = pendingLandingImpact
@@ -2036,6 +2309,14 @@
         if (motionDynamics.pettingLevel < 0.004) motionDynamics.pettingLevel = 0
       }
       const petLevel = clamp(motionDynamics.pettingLevel, 0, 1)
+
+      if (activeDizzyTarget > 0) {
+        motionDynamics.dizzyLevel = activeDizzyTarget
+      } else {
+        motionDynamics.dizzyLevel *= Math.exp(-motionStepSec * 1.1)
+        if (motionDynamics.dizzyLevel < 0.004) motionDynamics.dizzyLevel = 0
+      }
+      const dizzyLevel = clamp(motionDynamics.dizzyLevel, 0, 1)
 
       const isOverridden = (pid) => {
         if (parameterOverrides.has(pid)) return true
@@ -2089,6 +2370,28 @@
         }
       }
 
+      if (dizzyLevel > 0) {
+        if (!isOverridden('ParamAngleX')) {
+          setParam('ParamAngleX', 14 * Math.sin(tSecNow * 7.5) * dizzyLevel, 'Add')
+        }
+        if (!isOverridden('ParamAngleY')) {
+          setParam('ParamAngleY', 10 * Math.cos(tSecNow * 7.5) * dizzyLevel, 'Add')
+        }
+        if (!isOverridden('ParamAngleZ')) {
+          setParam('ParamAngleZ', 9 * Math.sin(tSecNow * 5.2) * dizzyLevel, 'Add')
+        }
+        if (!isOverridden('ParamEyeBallX')) {
+          setParam('ParamEyeBallX', clamp(getParamVal('ParamEyeBallX') + Math.cos(tSecNow * 8.5) * 0.85 * dizzyLevel, -1, 1))
+        }
+        if (!isOverridden('ParamEyeBallY')) {
+          setParam('ParamEyeBallY', clamp(getParamVal('ParamEyeBallY') + Math.sin(tSecNow * 8.5) * 0.85 * dizzyLevel, -1, 1))
+        }
+      }
+
+      const smoothstep01 = (v) => {
+        const c = clamp(v, 0, 1)
+        return c * c * (3 - 2 * c)
+      }
       const isIdleMicroLifeActive =
         runtimeOptions.autonomousMicroLife !== false &&
         isIdleUnsteered &&
@@ -2096,25 +2399,49 @@
         !motionState.moving &&
         !motionState.airborne &&
         activeMouth === 0 &&
+        dizzyLevel < 0.05 &&
         elapsedMs > 0
       if (isIdleMicroLifeActive) {
         const tIdleSec = elapsedMs / 1000
+        const curiousCycle = Math.floor(tIdleSec / 6.8)
+        const curiousDir = curiousCycle % 2 === 0 ? 1 : -1
+        const curiousPhase = (((tIdleSec % 6.8) + 6.8) % 6.8) / 6.8
+        let curiousEnvelope = 0
+        if (curiousPhase >= 0.35 && curiousPhase <= 0.78) {
+          const w = (curiousPhase - 0.35) / 0.43
+          if (w < 0.25) curiousEnvelope = smoothstep01(w / 0.25)
+          else if (w <= 0.65) curiousEnvelope = 1
+          else curiousEnvelope = 1 - smoothstep01((w - 0.65) / 0.35)
+        }
+        const sighPhase = (((tIdleSec % 8.0) + 8.0) % 8.0) / 8.0
+        let sighBoost = 0
+        if (sighPhase >= 0.65 && sighPhase <= 0.95) {
+          const sw = (sighPhase - 0.65) / 0.30
+          const sBell = Math.sin(Math.PI * sw)
+          sighBoost = 0.35 * sBell * sBell
+        }
+        if (sighBoost > 0 && !isOverridden('ParamBreath') && !motionDrivenParams.has('ParamBreath') && !exprDrivenParams.has('ParamBreath')) {
+          setParam('ParamBreath', clamp(getParamVal('ParamBreath') + sighBoost, 0, 1))
+        }
+        if (sighBoost > 0 && !isOverridden('ParamBodyAngleY') && !motionDrivenParams.has('ParamBodyAngleY') && !exprDrivenParams.has('ParamBodyAngleY')) {
+          setParam('ParamBodyAngleY', sighBoost * 1.8, 'Add')
+        }
         if (runtimeOptions.lookAtEnabled) {
           if (!isOverridden('ParamAngleX') && !motionDrivenParams.has('ParamAngleX') && !exprDrivenParams.has('ParamAngleX')) {
-            setParam('ParamAngleX', 2.2 * Math.sin(tIdleSec * 0.37), 'Add')
+            setParam('ParamAngleX', 2.2 * Math.sin(tIdleSec * 0.37) + curiousDir * 1.8 * curiousEnvelope, 'Add')
           }
           if (!isOverridden('ParamAngleY') && !motionDrivenParams.has('ParamAngleY') && !exprDrivenParams.has('ParamAngleY')) {
-            setParam('ParamAngleY', 1.6 * Math.sin(tIdleSec * 0.42), 'Add')
+            setParam('ParamAngleY', 1.6 * Math.sin(tIdleSec * 0.42) + 1.2 * curiousEnvelope, 'Add')
           }
         }
         if (!isOverridden('ParamAngleZ') && !motionDrivenParams.has('ParamAngleZ') && !exprDrivenParams.has('ParamAngleZ')) {
-          setParam('ParamAngleZ', 3.0 * Math.sin(tIdleSec * 0.55) + 1.2 * Math.sin(tIdleSec * 1.35), 'Add')
+          setParam('ParamAngleZ', 3.0 * Math.sin(tIdleSec * 0.55) + 1.2 * Math.sin(tIdleSec * 1.35) + curiousDir * 4.2 * curiousEnvelope, 'Add')
         }
         if (!isOverridden('ParamBodyAngleX') && !motionDrivenParams.has('ParamBodyAngleX') && !exprDrivenParams.has('ParamBodyAngleX')) {
           setParam('ParamBodyAngleX', 1.2 * Math.sin(tIdleSec * 0.33), 'Add')
         }
         if (!isOverridden('ParamBodyAngleZ') && !motionDrivenParams.has('ParamBodyAngleZ') && !exprDrivenParams.has('ParamBodyAngleZ')) {
-          setParam('ParamBodyAngleZ', 1.5 * Math.sin(tIdleSec * 0.48), 'Add')
+          setParam('ParamBodyAngleZ', 1.5 * Math.sin(tIdleSec * 0.48) + 0.9 * Math.sin(tIdleSec * 0.23), 'Add')
         }
       }
 
@@ -2130,9 +2457,12 @@
         const microPhysX = isIdleMicroLifeActive
           ? Math.pow(Math.max(0, Math.sin((elapsedMs / 1000) * 1.15) * Math.sin((elapsedMs / 1000) * 2.9)), 6) * 2.5
           : 0
-        const combinedImpX = clamp(impulseX + dragPhysX + movePhysX + petPhysX + microPhysX, -30, 30)
+        const dizzyPhysX = dizzyLevel > 0 ? Math.sin(tSecNow * 9.5) * 18 * dizzyLevel : 0
+        const dizzyPhysY = dizzyLevel > 0 ? Math.cos(tSecNow * 9.5) * 8 * dizzyLevel : 0
+        const airbornePhysY = (motionState.airborne && !motionState.dragging) ? clamp(-motionState.velocityY * 0.05, -12, 12) : 0
+        const combinedImpX = clamp(impulseX + dragPhysX + movePhysX + petPhysX + microPhysX + dizzyPhysX, -30, 30)
         const combinedImpY = clamp(
-          impulseY + (stepImpact > 0 ? stepImpact * 16 : 0) + (motionState.dragging ? clamp(-motionState.velocityY * 0.06, -12, 12) : 0),
+          impulseY + (stepImpact > 0 ? stepImpact * 16 : 0) + (motionState.dragging ? clamp(-motionState.velocityY * 0.06, -12, 12) : 0) + airbornePhysY + dizzyPhysY,
           -30,
           30
         )
@@ -2151,7 +2481,9 @@
       ensureRenderer()?.render(model, textures, {
         modelOpacity,
         layout: modelLayout,
-        motionTransform: getCurrentMotionTransform()
+        motionTransform: getCurrentMotionTransform(),
+        debugOverlay: runtimeOptions.debugOverlay,
+        hitAreas
       })
       return true
     }
@@ -2513,6 +2845,13 @@
           pettingHoldRemainingMs = motionState.petting > 0 ? 600 : 0
         }
       }
+      if (partial.dizzy !== undefined) {
+        const diz = Number(partial.dizzy)
+        if (Number.isFinite(diz)) {
+          motionState.dizzy = clamp(diz, 0, 1)
+          dizzyHoldRemainingMs = motionState.dizzy > 0 ? 1800 : 0
+        }
+      }
       if (partial.landingImpact !== undefined) {
         const impact = Number(partial.landingImpact)
         if (Number.isFinite(impact) && impact > 0) {
@@ -2675,6 +3014,10 @@
           if (opts.autonomousMicroLife !== undefined) {
             runtimeOptions.autonomousMicroLife = Boolean(opts.autonomousMicroLife)
             autonomousMicroLifeExplicit = true
+          }
+          if (opts.debugOverlay !== undefined) {
+            runtimeOptions.debugOverlay = Boolean(opts.debugOverlay)
+            debugOverlayExplicit = true
           }
         }
         return snapshotRuntimeOptions()

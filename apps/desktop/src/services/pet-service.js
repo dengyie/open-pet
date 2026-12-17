@@ -19,7 +19,8 @@ const PET_ACTION_RUNTIME_OPTION_KEYS = [
   'physicsEnabled',
   'lookAtEnabled',
   'lipSyncEnabled',
-  'autonomousMicroLife'
+  'autonomousMicroLife',
+  'debugOverlay'
 ]
 const MAX_PARAMETER_OVERRIDE_ENTRIES = 32
 
@@ -64,6 +65,18 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
     if (landingImpact !== null) motionState.landingImpact = clampNumber(landingImpact, 0, 1)
     const petting = toFiniteScalar(input.motionState.petting)
     if (petting !== null) motionState.petting = clampNumber(petting, 0, 1)
+    const dizzy = toFiniteScalar(input.motionState.dizzy)
+    if (dizzy !== null) motionState.dizzy = clampNumber(dizzy, 0, 1)
+    if (typeof input.motionState.moving === 'boolean') {
+      motionState.moving = input.motionState.moving
+    }
+    if (typeof input.motionState.airborne === 'boolean') {
+      motionState.airborne = input.motionState.airborne
+    }
+    const velocityX = toFiniteScalar(input.motionState.velocityX)
+    if (velocityX !== null) motionState.velocityX = clampNumber(velocityX, -3000, 3000)
+    const velocityY = toFiniteScalar(input.motionState.velocityY)
+    if (velocityY !== null) motionState.velocityY = clampNumber(velocityY, -3000, 3000)
     if (Object.keys(motionState).length > 0) out.motionState = motionState
   }
   if (isPlainObject(input.parameterOverrides)) {

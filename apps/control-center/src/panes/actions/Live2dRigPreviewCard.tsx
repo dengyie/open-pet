@@ -1,12 +1,13 @@
 /**
  * Live2D / Spine / Non-Sprite Studio Workbench Preview Card.
  *
- * awesome-ui v3.19.0 registry checked (llms.txt): no domain-specific Live2D/Spine rig workbench
- * or 2D XY gaze crosshair pad exists in the 284-component registry; mode/reset/motion icons
- * follow UiIcon (llms.txt #0), facing selector follows SegmentedControl (llms.txt #265),
- * runtime switches follow ToggleSwitch (llms.txt #67), capability & motion pills follow Tag
- * (llms.txt #70), expression chips follow PromptChips (llms.txt #9), and BYO Cubism Core
- * notice follows AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
+ * awesome-ui v3.19.0 registry checked (llms.txt): no domain-specific Live2D/Spine rig workbench,
+ * 2D XY gaze crosshair pad, or Live2D parameter override studio exists in the 284-component registry;
+ * mode/reset/motion icons follow UiIcon (llms.txt #0), facing selector follows SegmentedControl
+ * (llms.txt #265), runtime switches follow ToggleSwitch (llms.txt #67), capability & motion pills
+ * follow Tag (llms.txt #70), expression chips follow PromptChips (llms.txt #9), parameter slider
+ * bars follow StepSlider / MasonryDensityControls (llms.txt #74 / #215), and BYO Cubism Core notice
+ * follows AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import type { ActionEntry, PetActionPlaybackOptions } from '@openpet/shared/src/openpet-contracts.ts'
@@ -25,6 +26,49 @@ export interface Live2dRigPreviewCardProps {
 
 const GAZE_STEP = 0.2
 const GAZE_THROTTLE_MS = 80
+const PARAM_THROTTLE_MS = 80
+
+type RigParamId =
+  | 'ParamAngleX'
+  | 'ParamAngleY'
+  | 'ParamAngleZ'
+  | 'ParamMouthOpenY'
+  | 'ParamCheek'
+
+interface RigParamSliderSpec {
+  id: RigParamId
+  label: string
+  min: number
+  max: number
+  step: number
+  defaultValue: number
+  unit: string
+  decimals: number
+}
+
+const RIG_PARAM_SLIDERS: readonly RigParamSliderSpec[] = [
+  { id: 'ParamAngleX', label: '头部偏航', min: -30, max: 30, step: 1, defaultValue: 0, unit: '°', decimals: 0 },
+  { id: 'ParamAngleY', label: '头部俯仰', min: -30, max: 30, step: 1, defaultValue: 0, unit: '°', decimals: 0 },
+  { id: 'ParamAngleZ', label: '头部歪斜', min: -30, max: 30, step: 1, defaultValue: 0, unit: '°', decimals: 0 },
+  { id: 'ParamMouthOpenY', label: '张嘴幅度', min: 0, max: 1, step: 0.05, defaultValue: 0, unit: '', decimals: 2 },
+  { id: 'ParamCheek', label: '脸颊红晕', min: 0, max: 1, step: 0.05, defaultValue: 0, unit: '', decimals: 2 }
+] as const
+
+type RigParamValues = Record<RigParamId, number>
+
+const createDefaultParamValues = (): RigParamValues => ({
+  ParamAngleX: 0,
+  ParamAngleY: 0,
+  ParamAngleZ: 0,
+  ParamMouthOpenY: 0,
+  ParamCheek: 0
+})
+
+const formatParamValue = (value: number, spec: RigParamSliderSpec): string => {
+  const rounded = spec.decimals === 0 ? Math.round(value) : Number(value.toFixed(spec.decimals))
+  const text = spec.decimals === 0 ? String(rounded) : rounded.toFixed(spec.decimals)
+  return `${text}${spec.unit}`
+}
 
 const nonEmptyText = (value: unknown): string => (
   typeof value === 'string' && value.trim() ? value.trim() : ''
@@ -172,6 +216,62 @@ function BounceIcon({ size = 12 }: { size?: number }) {
   )
 }
 
+function PettingIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10Z" />
+    </svg>
+  )
+}
+
+function DizzyIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 4a8 8 0 1 1-7.4 5" />
+      <path d="M12 8.5a3.5 3.5 0 1 1-3.2 2.2" />
+    </svg>
+  )
+}
+
+function WalkIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 16h4l2.5-6 3 3.5 2.5-5 4 3.5" />
+      <path d="M4 20h16" />
+    </svg>
+  )
+}
+
 export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: Live2dRigPreviewCardProps) {
   const renderMode = activePack?.renderMode
   const renderBadge = resolveRenderModeBadge(renderMode)
@@ -207,11 +307,14 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   const [gaze, setGaze] = useState<{ nx: number; ny: number }>({ nx: 0, ny: 0 })
   const [isDraggingGaze, setIsDraggingGaze] = useState(false)
   const [facing, setFacing] = useState<-1 | 1>(1)
+  const [walkPreviewActive, setWalkPreviewActive] = useState(false)
   const [runtimeOptions, setRuntimeOptions] = useState({
     autonomousMicroLife: true,
     physicsEnabled: true,
-    autoBlink: true
+    autoBlink: true,
+    debugOverlay: false
   })
+  const [paramValues, setParamValues] = useState<RigParamValues>(createDefaultParamValues)
 
   const onPlayLiveActionRef = useRef(onPlayLiveAction)
   onPlayLiveActionRef.current = onPlayLiveAction
@@ -219,6 +322,9 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   const lastGazeDispatchAtRef = useRef(0)
   const pendingGazeRef = useRef<{ x: number; y: number } | null>(null)
   const lastDispatchedGazeRef = useRef<{ x: number; y: number } | null>(null)
+  const paramThrottleTimerRef = useRef<number | null>(null)
+  const lastParamDispatchAtRef = useRef(0)
+  const pendingParamOverridesRef = useRef<Partial<RigParamValues> | null>(null)
 
   const clearPendingGazeTimer = () => {
     if (gazeThrottleTimerRef.current !== null) {
@@ -228,17 +334,33 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     pendingGazeRef.current = null
   }
 
+  const clearPendingParamTimer = () => {
+    if (paramThrottleTimerRef.current !== null) {
+      window.clearTimeout(paramThrottleTimerRef.current)
+      paramThrottleTimerRef.current = null
+    }
+    pendingParamOverridesRef.current = null
+  }
+
   useEffect(() => {
     setSelectedExpression(defaultExpression)
   }, [action.id, actionExpression, activePack?.id, defaultExpression])
 
   useEffect(() => {
     clearPendingGazeTimer()
+    clearPendingParamTimer()
     lastDispatchedGazeRef.current = null
+    lastParamDispatchAtRef.current = 0
     setGaze({ nx: 0, ny: 0 })
     setIsDraggingGaze(false)
     setFacing(1)
-    return clearPendingGazeTimer
+    setWalkPreviewActive(false)
+    setRuntimeOptions((prev) => (prev.debugOverlay ? { ...prev, debugOverlay: false } : prev))
+    setParamValues(createDefaultParamValues())
+    return () => {
+      clearPendingGazeTimer()
+      clearPendingParamTimer()
+    }
   }, [activePack?.id])
 
   const showByoCubismNote = shouldShowByoCubismNotice(activePack)
@@ -379,6 +501,17 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
 
   const handleChangeFacing = (nextFacing: -1 | 1) => {
     setFacing(nextFacing)
+    if (walkPreviewActive) {
+      void onPlayLiveAction?.('', {
+        facing: nextFacing,
+        motionState: {
+          moving: true,
+          velocityX: nextFacing * 140,
+          velocityY: 0
+        }
+      })
+      return
+    }
     void onPlayLiveAction?.('', { facing: nextFacing })
   }
 
@@ -390,6 +523,33 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     void onPlayLiveAction?.('', {
       motionState: { landingImpact: 0.9 },
       physicsImpulse: { x: 0, y: 20 }
+    })
+  }
+
+  const handleMotionPetting = () => {
+    void onPlayLiveAction?.('', {
+      motionState: { petting: 1 },
+      expression: 'happy',
+      physicsImpulse: { x: 8, y: -4 }
+    })
+  }
+
+  const handleMotionDizzy = () => {
+    void onPlayLiveAction?.('', {
+      motionState: { dizzy: 1 },
+      physicsImpulse: { x: 26, y: -6 }
+    })
+  }
+
+  const handleToggleWalkPreview = () => {
+    const nextActive = !walkPreviewActive
+    setWalkPreviewActive(nextActive)
+    void onPlayLiveAction?.('', {
+      motionState: {
+        moving: nextActive,
+        velocityX: nextActive ? facing * 140 : 0,
+        velocityY: 0
+      }
     })
   }
 
@@ -405,6 +565,50 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   const handleSelectExpression = (exprName: string) => {
     setSelectedExpression(exprName)
     void onPlayLiveAction?.('', { expression: exprName })
+  }
+
+  const dispatchParameterOverride = (paramId: RigParamId, nextValue: number) => {
+    const callback = onPlayLiveActionRef.current
+    if (!callback) return
+    const now = Date.now()
+    const elapsed = now - lastParamDispatchAtRef.current
+    if (elapsed >= PARAM_THROTTLE_MS && paramThrottleTimerRef.current === null) {
+      lastParamDispatchAtRef.current = now
+      void callback('', { parameterOverrides: { [paramId]: nextValue } })
+      return
+    }
+    pendingParamOverridesRef.current = {
+      ...(pendingParamOverridesRef.current || {}),
+      [paramId]: nextValue
+    }
+    if (paramThrottleTimerRef.current === null) {
+      const waitMs = Math.max(0, PARAM_THROTTLE_MS - elapsed)
+      paramThrottleTimerRef.current = window.setTimeout(() => {
+        paramThrottleTimerRef.current = null
+        const trailing = pendingParamOverridesRef.current
+        pendingParamOverridesRef.current = null
+        if (!trailing || Object.keys(trailing).length === 0) return
+        lastParamDispatchAtRef.current = Date.now()
+        void onPlayLiveActionRef.current?.('', { parameterOverrides: trailing })
+      }, waitMs)
+    }
+  }
+
+  const handleParamChange = (spec: RigParamSliderSpec, rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    const clamped = clamp(rawValue, spec.min, spec.max)
+    const rounded = spec.decimals === 0
+      ? Math.round(clamped)
+      : Math.round(clamped * 100) / 100
+    setParamValues((prev) => ({ ...prev, [spec.id]: rounded }))
+    dispatchParameterOverride(spec.id, rounded)
+  }
+
+  const handleParamReset = () => {
+    clearPendingParamTimer()
+    lastParamDispatchAtRef.current = 0
+    setParamValues(createDefaultParamValues())
+    void onPlayLiveActionRef.current?.('', { resetOverrides: true })
   }
 
   const previewTransformStyle = {
@@ -516,7 +720,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
             </button>
           </div>
 
-          <div className="rig-physics-actions" role="group" aria-label="物理脉冲触发">
+          <div className="rig-physics-actions" role="group" aria-label="物理脉冲与动作触发">
             <button
               type="button"
               className="ghost rig-workbench-btn"
@@ -535,6 +739,34 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
               <BounceIcon size={12} />
               <span>落地弹跳</span>
             </button>
+            <button
+              type="button"
+              className="ghost rig-workbench-btn"
+              data-testid="rig-motion-petting"
+              onClick={handleMotionPetting}
+            >
+              <PettingIcon size={12} />
+              <span>抚摸</span>
+            </button>
+            <button
+              type="button"
+              className="ghost rig-workbench-btn"
+              data-testid="rig-motion-dizzy"
+              onClick={handleMotionDizzy}
+            >
+              <DizzyIcon size={12} />
+              <span>摇晕</span>
+            </button>
+            <button
+              type="button"
+              className={walkPreviewActive ? 'ghost rig-workbench-btn active' : 'ghost rig-workbench-btn'}
+              data-testid="rig-motion-walk-preview"
+              aria-pressed={walkPreviewActive}
+              onClick={handleToggleWalkPreview}
+            >
+              <WalkIcon size={12} />
+              <span>散步测试</span>
+            </button>
           </div>
         </div>
 
@@ -542,7 +774,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
           {([
             ['autonomousMicroLife', '自然微动作', 'rig-toggle-autonomous-micro-life'],
             ['physicsEnabled', '物理', 'rig-toggle-physics-enabled'],
-            ['autoBlink', '自动眨眼', 'rig-toggle-auto-blink']
+            ['autoBlink', '自动眨眼', 'rig-toggle-auto-blink'],
+            ['debugOverlay', '骨架/热区', 'rig-toggle-debug-overlay']
           ] as const).map(([key, label, testId]) => {
             const checked = runtimeOptions[key]
             return (
@@ -660,6 +893,53 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
           <span><code>ParamAngleX</code> {simParams.angleX.toFixed(1)}°</span>
           <span><code>ParamAngleY</code> {simParams.angleY.toFixed(1)}°</span>
           <span><code>ParamBodyAngleX</code> {simParams.bodyAngleX.toFixed(1)}°</span>
+        </div>
+      </div>
+
+      <div className="rig-workbench-section rig-param-studio" data-testid="rig-param-studio">
+        <div className="rig-workbench-section-head">
+          <span className="rig-workbench-label">实时参数覆盖</span>
+          <button
+            type="button"
+            className="ghost rig-gaze-reset-btn rig-param-reset-btn"
+            data-testid="rig-param-reset"
+            onClick={handleParamReset}
+          >
+            <ResetGazeIcon size={12} />
+            <span>重置参数</span>
+          </button>
+        </div>
+
+        <div className="rig-param-list">
+          {RIG_PARAM_SLIDERS.map((spec) => {
+            const currentValue = paramValues[spec.id]
+            const inputId = `rig-param-input-${spec.id}`
+            return (
+              <div key={spec.id} className="rig-param-row">
+                <div className="rig-param-row-head">
+                  <label className="rig-param-label" htmlFor={inputId}>
+                    <span>{spec.label}</span>
+                    <code className="rig-param-code">{spec.id}</code>
+                  </label>
+                  <span className="rig-param-value" data-testid={`rig-param-value-${spec.id}`}>
+                    {formatParamValue(currentValue, spec)}
+                  </span>
+                </div>
+                <input
+                  id={inputId}
+                  type="range"
+                  className="rig-param-slider"
+                  data-testid={`rig-param-slider-${spec.id}`}
+                  min={spec.min}
+                  max={spec.max}
+                  step={spec.step}
+                  value={currentValue}
+                  aria-label={`${spec.label} ${spec.id}`}
+                  onChange={(event) => handleParamChange(spec, Number(event.target.value))}
+                />
+              </div>
+            )
+          })}
         </div>
       </div>
 

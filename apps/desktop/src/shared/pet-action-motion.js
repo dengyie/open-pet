@@ -17,7 +17,12 @@
   const jumpHeightAt = (action, motion, elapsed) => {
     const durations = durationOf(action), total = durations.reduce((a, b) => a + b, 0)
     if (elapsed >= total) return 0
-    if (!motion.trajectory) return Math.sin(Math.PI * Math.max(0, elapsed) / total)
+    if (!motion?.trajectory) {
+      const progress = Math.min(1, Math.max(0, elapsed / Math.max(1, total)))
+      if (progress <= 0.14 || progress >= 0.86) return 0
+      const u = (progress - 0.14) / 0.72
+      return 4 * u * (1 - u)
+    }
     let frame = 0, start = 0
     while (frame < durations.length - 1 && start + durations[frame] <= elapsed) start += durations[frame++]
     const a = motion.trajectory[frame] || 0, b = motion.trajectory[frame + 1] || 0
@@ -113,7 +118,13 @@
           const direction = c.direction
           const dt = Math.min(100, Math.max(0, at - c.previousAt))
           const speed = horizontalSpeedOf(c.motion)
-          const result = await move({ x: direction * speed * c.scale * dt / 1000, y: 0 })
+          const rawAccelMs = (c.motion.accelMs === null || c.motion.accelMs === undefined || typeof c.motion.accelMs === 'boolean' || c.motion.accelMs === '')
+            ? 0
+            : Number(c.motion.accelMs)
+          const accelMs = Number.isFinite(rawAccelMs) && rawAccelMs > 0 ? rawAccelMs : 0
+          const ramp = accelMs > 0 ? Math.min(1, Math.max(0.25, elapsed / accelMs)) : 1
+          const effectiveSpeed = accelMs > 0 ? speed * ramp : speed
+          const result = await move({ x: direction * effectiveSpeed * c.scale * dt / 1000, y: 0 })
           if (token !== generation) return
           if (result?.hitX) {
             c.direction = -direction
@@ -125,7 +136,7 @@
             phase: 'move',
             progress: Math.min(1, Math.max(0, elapsed / Math.max(1, c.duration))),
             direction: c.direction,
-            vx: c.direction * speed * c.scale,
+            vx: c.direction * effectiveSpeed * c.scale,
             vy: 0,
             airborne: false,
             landed: false,

@@ -74,7 +74,7 @@ test('writeMinimalPsd and parseMinimalPsd round-trip layered RGBA PSDs cleanly',
   assert.equal(parsed.layers[0].rgbaBuffer[0], 240)
 })
 
-test('runRigCreationPipeline builds valid live2d-open and skeleton-spine Pet Pack v2 packages with passing 7-gate QA', async () => {
+test('runRigCreationPipeline builds valid live2d-open and skeleton-spine Pet Pack v2 packages with passing 10-gate QA', async () => {
   await withTempDir(async (root) => {
     const l2dOut = path.join(root, 'live2d-pet')
     const l2dRes = await runRigCreationPipeline({
@@ -242,7 +242,7 @@ test('Creator Studio full lifecycle create-run -> run-step -> approve-run -> imp
     assert.equal(stepped.run.status, 'ready_for_review')
     assert.equal(stepped.run.reviewStatus, 'pending')
     assert.equal(stepped.run.rigQa.ok, true)
-    assert.equal(stepped.run.rigQa.gates.length, 7)
+    assert.equal(stepped.run.rigQa.gates.length, 10)
     assert.equal(fs.existsSync(stepped.run.artifacts.petJson), true)
     assert.equal(fs.existsSync(stepped.run.artifacts.rigJson), true)
     assert.equal(fs.existsSync(stepped.run.artifacts.previewPng), true)
@@ -585,12 +585,21 @@ test('decompose-backends computes alphaBbox and orchestrator emits motion speeds
     assert.equal(validateRigDocument(rigJson).ok, true)
     assert.equal(Object.hasOwn(rigJson, 'proportionClass'), false)
     assert.ok(rigJson.parts.some((p) => Math.abs(p.pivotY - 0.5) > 1e-4))
+    for (const clipId of ['dizzy', 'curious', 'stretch', 'nod']) {
+      assert.ok(rigJson.animations[clipId], `missing Wave 20 animation ${clipId}`)
+    }
+    assert.ok(Array.isArray(rigJson.hitAreas.find((h) => h.id === 'head')?.partIds))
 
     const qaReport = JSON.parse(fs.readFileSync(path.join(spineOut, 'qa', 'report.json'), 'utf-8'))
     assert.equal(qaReport.ok, true)
+    assert.equal(qaReport.gates.length, 10)
     assert.ok(['chibi', 'standard', 'tall'].includes(qaReport.metrics.proportionClass))
     assert.ok(qaReport.metrics.pivotsConfigured > 0)
     assert.ok(Number.isFinite(qaReport.metrics.locomotionDiff) && qaReport.metrics.locomotionDiff > 0)
+    assert.equal(qaReport.metrics.facingMirrorOk, true)
+    assert.ok(Number.isFinite(qaReport.metrics.transitionMaxCentroidJump))
+    assert.ok(Number.isFinite(qaReport.metrics.impulsePeakAngle) && qaReport.metrics.impulsePeakAngle > 0.05)
+    assert.ok(Number.isFinite(qaReport.metrics.impulseSettleRatio))
 
     const loaded = loadPetPackFromDirectory(spineOut)
     validatePackModelAssets(loaded)

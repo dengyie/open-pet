@@ -2516,7 +2516,15 @@ export interface PetActionPlaybackOptions {
   lookAt?: { x: number; y: number }
   facing?: -1 | 1
   physicsImpulse?: { x: number; y: number }
-  motionState?: { landingImpact?: number; petting?: number }
+  motionState?: {
+    landingImpact?: number
+    petting?: number
+    dizzy?: number
+    moving?: boolean
+    airborne?: boolean
+    velocityX?: number
+    velocityY?: number
+  }
   parameterOverrides?: Record<string, number>
   resetOverrides?: boolean
   runtimeOptions?: {
@@ -2525,6 +2533,7 @@ export interface PetActionPlaybackOptions {
     lookAtEnabled?: boolean
     lipSyncEnabled?: boolean
     autonomousMicroLife?: boolean
+    debugOverlay?: boolean
   }
 }
 

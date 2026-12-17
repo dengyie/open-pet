@@ -16,6 +16,7 @@
     onViewport = () => {},
     onActionComplete = () => {},
     onHitArea = () => {},
+    onMotionEvent = () => {},
     onDiagnostic = () => {}
   } = {}) => {
     let activeMode = 'sprite-atlas'
@@ -95,6 +96,7 @@
           canvas,
           onActionComplete: () => onActionComplete(config.defaultAction),
           onHitArea,
+          onMotionEvent,
           onDiagnostic
         })
       } else {
@@ -102,6 +104,7 @@
           canvas,
           onActionComplete: () => onActionComplete(config.defaultAction),
           onHitArea,
+          onMotionEvent,
           onDiagnostic
         })
       }
