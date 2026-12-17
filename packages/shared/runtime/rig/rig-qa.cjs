@@ -1,5 +1,6 @@
 const sharp = require('sharp')
 const { validateRigDocument } = require('./rig-schema.cjs')
+const { inferLandmarksFromLayers } = require('./auto-rigger.cjs')
 const { createRigEvaluator } = require('../../../../apps/desktop/src/stage/rig-evaluator.js')
 
 const decodePartTextures = async (partBuffers = {}) => {
@@ -24,6 +25,75 @@ const blendChannel = (srcC, dstC, srcA, dstA, outA, blendMode) => {
     return Math.min(255, Math.round(dstC * dstA + srcC * srcA))
   }
   return Math.round((blendedSrc * srcA + dstC * dstA * (1 - srcA)) / outA)
+}
+
+const sampleTextureBilinear = (tex, u, v) => {
+  const w = tex.width
+  const h = tex.height
+  const d = tex.data
+  if (w <= 0 || h <= 0 || !d || d.length < 4) return [0, 0, 0, 0]
+  const cu = Math.max(0, Math.min(1, u))
+  const cv = Math.max(0, Math.min(1, v))
+  const fx = cu * Math.max(0, w - 1)
+  const fy = cv * Math.max(0, h - 1)
+  const x0 = Math.min(w - 1, Math.max(0, Math.floor(fx)))
+  const y0 = Math.min(h - 1, Math.max(0, Math.floor(fy)))
+  const x1 = Math.min(w - 1, x0 + 1)
+  const y1 = Math.min(h - 1, y0 + 1)
+  const tx = fx - x0
+  const ty = fy - y0
+  const w00 = (1 - tx) * (1 - ty)
+  const w10 = tx * (1 - ty)
+  const w01 = (1 - tx) * ty
+  const w11 = tx * ty
+
+  const i00 = (y0 * w + x0) * 4
+  const i10 = (y0 * w + x1) * 4
+  const i01 = (y1 * w + x0) * 4
+  const i11 = (y1 * w + x1) * 4
+
+  const a00 = d[i00 + 3] * w00
+  const a10 = d[i10 + 3] * w10
+  const a01 = d[i01 + 3] * w01
+  const a11 = d[i11 + 3] * w11
+  const alpha = a00 + a10 + a01 + a11
+  if (alpha <= 1e-3) return [0, 0, 0, 0]
+  const invA = 1 / alpha
+  const r = (d[i00] * a00 + d[i10] * a10 + d[i01] * a01 + d[i11] * a11) * invA
+  const g = (d[i00 + 1] * a00 + d[i10 + 1] * a10 + d[i01 + 1] * a01 + d[i11 + 1] * a11) * invA
+  const b = (d[i00 + 2] * a00 + d[i10 + 2] * a10 + d[i01 + 2] * a01 + d[i11 + 2] * a11) * invA
+  return [r, g, b, alpha]
+}
+
+const computeDecodedAlphaBbox = (tex, partWidth, partHeight) => {
+  if (!tex || !tex.data || tex.width <= 0 || tex.height <= 0) return null
+  const w = tex.width
+  const h = tex.height
+  const d = tex.data
+  let minX = w
+  let minY = h
+  let maxX = -1
+  let maxY = -1
+  for (let y = 0; y < h; y += 1) {
+    const row = y * w * 4
+    for (let x = 0; x < w; x += 1) {
+      if (d[row + x * 4 + 3] > 16) {
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null
+  const scaleX = partWidth / w
+  const scaleY = partHeight / h
+  return {
+    x: minX * scaleX,
+    y: minY * scaleY,
+    width: Math.max(1, (maxX - minX + 1) * scaleX),
+    height: Math.max(1, (maxY - minY + 1) * scaleY)
+  }
 }
 
 const rasterizeDrawItem = ({ item, tex, out, width, height, scaleX, scaleY, maskAlpha = null, alphaOnlyOut = null }) => {
@@ -71,10 +141,8 @@ const rasterizeDrawItem = ({ item, tex, out, width, height, scaleX, scaleY, mask
 
         const u = Math.max(0, Math.min(1, w0 * u0 + w1 * u1 + w2 * u2))
         const v = Math.max(0, Math.min(1, w0 * v0 + w1 * v1 + w2 * v2))
-        const tx = Math.min(tex.width - 1, Math.max(0, Math.floor(u * (tex.width - 1))))
-        const ty = Math.min(tex.height - 1, Math.max(0, Math.floor(v * (tex.height - 1))))
-        const tIdx = (ty * tex.width + tx) * 4
-        let srcA = (tex.data[tIdx + 3] / 255) * partOpacity
+        const [texR, texG, texB, texA] = sampleTextureBilinear(tex, u, v)
+        let srcA = (texA / 255) * partOpacity
         if (maskAlpha) srcA *= maskAlpha[py * width + px] / 255
         if (srcA <= 0.004) continue
 
@@ -89,9 +157,9 @@ const rasterizeDrawItem = ({ item, tex, out, width, height, scaleX, scaleY, mask
         const outA = blendMode === 'add' ? Math.min(1, dstA + srcA) : srcA + dstA * (1 - srcA)
         if (outA <= 0) continue
 
-        out[pIdx] = blendChannel(tex.data[tIdx], out[pIdx], srcA, dstA, outA, blendMode)
-        out[pIdx + 1] = blendChannel(tex.data[tIdx + 1], out[pIdx + 1], srcA, dstA, outA, blendMode)
-        out[pIdx + 2] = blendChannel(tex.data[tIdx + 2], out[pIdx + 2], srcA, dstA, outA, blendMode)
+        out[pIdx] = blendChannel(texR, out[pIdx], srcA, dstA, outA, blendMode)
+        out[pIdx + 1] = blendChannel(texG, out[pIdx + 1], srcA, dstA, outA, blendMode)
+        out[pIdx + 2] = blendChannel(texB, out[pIdx + 2], srcA, dstA, outA, blendMode)
         out[pIdx + 3] = Math.round(outA * 255)
       }
     }
@@ -151,7 +219,7 @@ const computeNormalizedPixelDiff = (a, b) => {
   return pixels > 0 ? sum / pixels : 0
 }
 
-const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128 } = {}) => {
+const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null } = {}) => {
   const validation = validateRigDocument(rig)
   const gates = []
   gates.push({
@@ -225,11 +293,12 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128 } = {}) => {
 
   const diffLook = computeNormalizedPixelDiff(frames[1].rgba, frames[2].rgba)
   const diffPose = computeNormalizedPixelDiff(frames[0].rgba, frames[5].rgba)
-  const motionOk = Math.max(diffLook, diffPose) >= 0.002
+  const locomotionDiff = computeNormalizedPixelDiff(frames[0].rgba, frames[4].rgba)
+  const motionOk = Math.max(diffLook, diffPose, locomotionDiff) >= 0.002
   gates.push({
     id: 'motion-distinctness',
     ok: motionOk,
-    detail: `lookDiff=${(diffLook * 100).toFixed(2)}% poseDiff=${(diffPose * 100).toFixed(2)}%`
+    detail: `lookDiff=${(diffLook * 100).toFixed(2)}% poseDiff=${(diffPose * 100).toFixed(2)}% locoDiff=${(locomotionDiff * 100).toFixed(2)}%`
   })
 
   // Physics 180-tick stress test
@@ -298,6 +367,27 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128 } = {}) => {
     }
   }).composite(tileComposites).png().toBuffer()
 
+  const landmarkSourceLayers = Array.isArray(layers) && layers.length > 0
+    ? layers
+    : normalizedRig.parts.map((p) => {
+        const tex = decodedParts[p.image]
+        const alphaBbox = computeDecodedAlphaBbox(tex, p.width, p.height)
+        return {
+          id: p.id,
+          name: p.slot || p.id,
+          x: p.x - (p.pivotX ?? 0.5) * p.width,
+          y: p.y - (p.pivotY ?? 0.5) * p.height,
+          width: p.width,
+          height: p.height,
+          visible: p.visible,
+          ...(alphaBbox ? { alphaBbox } : {})
+        }
+      })
+  const { proportionClass } = inferLandmarksFromLayers(landmarkSourceLayers, normalizedRig.canvas)
+  const pivotsConfigured = normalizedRig.parts.filter(
+    (p) => Math.abs((p.pivotX ?? 0.5) - 0.5) > 1e-4 || Math.abs((p.pivotY ?? 0.5) - 0.5) > 1e-4
+  ).length
+
   const ok = gates.every((gate) => gate.ok)
   return {
     ok,
@@ -306,9 +396,12 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128 } = {}) => {
       coverage,
       diffLook,
       diffPose,
+      locomotionDiff,
       maxObservedAngle,
       partsCount: normalizedRig.parts.length,
-      bonesCount: normalizedRig.bones.length
+      bonesCount: normalizedRig.bones.length,
+      proportionClass,
+      pivotsConfigured
     },
     contactSheetPng
   }

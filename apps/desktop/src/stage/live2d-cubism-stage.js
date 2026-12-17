@@ -28,10 +28,13 @@
     ['ParamAngleZ', 'PARAM_ANGLE_Z'],
     ['ParamEyeLOpen', 'PARAM_EYE_L_OPEN'],
     ['ParamEyeROpen', 'PARAM_EYE_R_OPEN'],
+    ['ParamEyeLSmile', 'PARAM_EYE_L_SMILE'],
+    ['ParamEyeRSmile', 'PARAM_EYE_R_SMILE'],
     ['ParamEyeBallX', 'PARAM_EYE_BALL_X'],
     ['ParamEyeBallY', 'PARAM_EYE_BALL_Y'],
     ['ParamMouthOpenY', 'PARAM_MOUTH_OPEN_Y'],
     ['ParamMouthForm', 'PARAM_MOUTH_FORM'],
+    ['ParamCheek', 'PARAM_CHEEK'],
     ['ParamBodyAngleX', 'PARAM_BODY_ANGLE_X'],
     ['ParamBodyAngleY', 'PARAM_BODY_ANGLE_Y'],
     ['ParamBodyAngleZ', 'PARAM_BODY_ANGLE_Z'],
@@ -655,79 +658,142 @@
     return { parameters, parameterGroups, parts }
   }
 
-  const resolveModelFrameTransform = (model, layout = null) => {
+  const computeModelBottomY = (model) => {
+    const positions = model?.drawables?.vertexPositions
+    if (!Array.isArray(positions) || !positions.length) return null
+    let minY = Infinity
+    for (const verts of positions) {
+      if (!verts) continue
+      for (let i = 1; i < verts.length; i += 2) {
+        const y = verts[i]
+        if (Number.isFinite(y) && y < minY) minY = y
+      }
+    }
+    return Number.isFinite(minY) ? minY : null
+  }
+
+  const resolveModelFrameTransform = (model, layout = null, motionTransform = null) => {
     const info = model?.canvasinfo || {}
     const cw = Math.max(1e-6, toFinite(info.CanvasWidth, 2))
     const ch = Math.max(1e-6, toFinite(info.CanvasHeight, 2))
-    const cx = info.CentralPosX != null ? toFinite(info.CentralPosX, cw * 0.5) : cw * 0.5
-    const cy = info.CentralPosY != null ? toFinite(info.CentralPosY, ch * 0.5) : ch * 0.5
+    let cx = info.CentralPosX != null ? toFinite(info.CentralPosX, cw * 0.5) : cw * 0.5
+    let cy = info.CentralPosY != null ? toFinite(info.CentralPosY, ch * 0.5) : ch * 0.5
     const basePpu = Math.max(1e-6, toFinite(info.PixelsPerUnit, 1))
+    let ppu = basePpu
 
-    if (!layout || typeof layout !== 'object') {
-      return { cw, ch, cx, cy, ppu: basePpu }
-    }
-
-    const modelWidthUnits = cw / basePpu
-    const modelHeightUnits = ch / basePpu
-    let scale = 1
-    const hasWidth = layout.Width != null && Number.isFinite(Number(layout.Width)) && Number(layout.Width) > 0
-    const hasHeight = layout.Height != null && Number.isFinite(Number(layout.Height)) && Number(layout.Height) > 0
-    if (hasWidth) {
-      scale = Number(layout.Width) / modelWidthUnits
-    }
-    if (hasHeight) {
-      scale = Number(layout.Height) / modelHeightUnits
-    }
-    if (!hasWidth && !hasHeight) {
-      if (layout.Left != null && layout.Right != null && Number.isFinite(Number(layout.Left)) && Number.isFinite(Number(layout.Right))) {
-        const spanW = Math.abs(Number(layout.Right) - Number(layout.Left))
-        if (spanW > 1e-6) scale = spanW / modelWidthUnits
-      } else if (layout.Top != null && layout.Bottom != null && Number.isFinite(Number(layout.Top)) && Number.isFinite(Number(layout.Bottom))) {
-        const spanH = Math.abs(Number(layout.Top) - Number(layout.Bottom))
-        if (spanH > 1e-6) scale = spanH / modelHeightUnits
+    if (layout && typeof layout === 'object') {
+      const modelWidthUnits = cw / basePpu
+      const modelHeightUnits = ch / basePpu
+      let scale = 1
+      const hasWidth = layout.Width != null && Number.isFinite(Number(layout.Width)) && Number(layout.Width) > 0
+      const hasHeight = layout.Height != null && Number.isFinite(Number(layout.Height)) && Number(layout.Height) > 0
+      if (hasWidth) {
+        scale = Number(layout.Width) / modelWidthUnits
       }
-    }
-    const ppu = basePpu * scale
+      if (hasHeight) {
+        scale = Number(layout.Height) / modelHeightUnits
+      }
+      if (!hasWidth && !hasHeight) {
+        if (layout.Left != null && layout.Right != null && Number.isFinite(Number(layout.Left)) && Number.isFinite(Number(layout.Right))) {
+          const spanW = Math.abs(Number(layout.Right) - Number(layout.Left))
+          if (spanW > 1e-6) scale = spanW / modelWidthUnits
+        } else if (layout.Top != null && layout.Bottom != null && Number.isFinite(Number(layout.Top)) && Number.isFinite(Number(layout.Bottom))) {
+          const spanH = Math.abs(Number(layout.Top) - Number(layout.Bottom))
+          if (spanH > 1e-6) scale = spanH / modelHeightUnits
+        }
+      }
+      ppu = basePpu * scale
 
-    let offsetX = 0
-    let offsetY = 0
-    if (layout.CenterX != null && Number.isFinite(Number(layout.CenterX))) {
-      offsetX = Number(layout.CenterX)
-    } else if (layout.Left != null && Number.isFinite(Number(layout.Left))) {
-      offsetX = Number(layout.Left) + (modelWidthUnits * scale) * 0.5
-    } else if (layout.Right != null && Number.isFinite(Number(layout.Right))) {
-      offsetX = Number(layout.Right) - (modelWidthUnits * scale) * 0.5
+      let offsetX = 0
+      let offsetY = 0
+      if (layout.CenterX != null && Number.isFinite(Number(layout.CenterX))) {
+        offsetX = Number(layout.CenterX)
+      } else if (layout.Left != null && Number.isFinite(Number(layout.Left))) {
+        offsetX = Number(layout.Left) + (modelWidthUnits * scale) * 0.5
+      } else if (layout.Right != null && Number.isFinite(Number(layout.Right))) {
+        offsetX = Number(layout.Right) - (modelWidthUnits * scale) * 0.5
+      }
+
+      if (layout.CenterY != null && Number.isFinite(Number(layout.CenterY))) {
+        offsetY = Number(layout.CenterY)
+      } else if (layout.Top != null && Number.isFinite(Number(layout.Top))) {
+        offsetY = Number(layout.Top) - (modelHeightUnits * scale) * 0.5
+      } else if (layout.Bottom != null && Number.isFinite(Number(layout.Bottom))) {
+        offsetY = Number(layout.Bottom) + (modelHeightUnits * scale) * 0.5
+      }
+
+      cx += offsetX * (cw * 0.5)
+      cy -= offsetY * (ch * 0.5)
     }
 
-    if (layout.CenterY != null && Number.isFinite(Number(layout.CenterY))) {
-      offsetY = Number(layout.CenterY)
-    } else if (layout.Top != null && Number.isFinite(Number(layout.Top))) {
-      offsetY = Number(layout.Top) - (modelHeightUnits * scale) * 0.5
-    } else if (layout.Bottom != null && Number.isFinite(Number(layout.Bottom))) {
-      offsetY = Number(layout.Bottom) + (modelHeightUnits * scale) * 0.5
-    }
+    const scaleX = motionTransform && Number.isFinite(Number(motionTransform.scaleX))
+      ? Number(motionTransform.scaleX)
+      : 1
+    const scaleY = motionTransform && Number.isFinite(Number(motionTransform.scaleY))
+      ? Number(motionTransform.scaleY)
+      : 1
+    const tiltRad = motionTransform && Number.isFinite(Number(motionTransform.tiltRad))
+      ? Number(motionTransform.tiltRad)
+      : 0
+    const modelBottomY = motionTransform && Number.isFinite(Number(motionTransform.modelBottomY))
+      ? Number(motionTransform.modelBottomY)
+      : null
+    const anchorY = modelBottomY != null ? modelBottomY * ppu : (cy - ch)
 
-    return {
-      cw,
-      ch,
-      cx: cx + offsetX * (cw * 0.5),
-      cy: cy - offsetY * (ch * 0.5),
-      ppu
+    return { cw, ch, cx, cy, ppu, scaleX, scaleY, anchorY, tiltRad }
+  }
+
+  const projectStagePoint = (ax, ay, { cx, cy, scaleX = 1, scaleY = 1, anchorY = 0, tiltRad = 0 }) => {
+    const sx = ax * scaleX
+    const sy = (ay - anchorY) * scaleY
+    if (tiltRad === 0) {
+      return [cx + sx, cy - (sy + anchorY)]
     }
+    const c = Math.cos(tiltRad)
+    const s = Math.sin(tiltRad)
+    const tx = sx * c + sy * s
+    const ty = -sx * s + sy * c + anchorY
+    return [cx + tx, cy - ty]
+  }
+
+  const inverseStagePoint = (px, py, { cx, cy, ppu, scaleX = 1, scaleY = 1, anchorY = 0, tiltRad = 0 }) => {
+    const tx = px - cx
+    const ty = cy - py
+    const dty = ty - anchorY
+    let sx = tx
+    let sy = dty
+    if (tiltRad !== 0) {
+      const c = Math.cos(tiltRad)
+      const s = Math.sin(tiltRad)
+      sx = tx * c - dty * s
+      sy = tx * s + dty * c
+    }
+    const safeScaleX = Math.abs(scaleX) < 1e-4 ? (scaleX < 0 ? -1e-4 : 1e-4) : scaleX
+    const safeScaleY = Math.abs(scaleY) < 1e-4 ? (scaleY < 0 ? -1e-4 : 1e-4) : scaleY
+    const ax = sx / safeScaleX
+    const ay = sy / safeScaleY + anchorY
+    return [ax / ppu, ay / ppu]
   }
 
   const VS_SOURCE = `#version 300 es
     in vec2 a_pos;
     in vec2 a_uv;
     uniform vec4 u_canvasInfo;
+    uniform vec4 u_stageTransform;
     out vec2 v_uv;
     void main() {
       float cw = max(1.0, u_canvasInfo.x);
       float ch = max(1.0, u_canvasInfo.y);
       float cx = u_canvasInfo.z;
       float cy = u_canvasInfo.w;
-      float px = cx + a_pos.x;
-      float py = cy - a_pos.y;
+      float sx = a_pos.x * u_stageTransform.x;
+      float sy = (a_pos.y - u_stageTransform.z) * u_stageTransform.y;
+      float c = cos(u_stageTransform.w);
+      float s = sin(u_stageTransform.w);
+      float tx = sx * c + sy * s;
+      float ty = -sx * s + sy * c + u_stageTransform.z;
+      float px = cx + tx;
+      float py = cy - ty;
       float clipX = (px / cw) * 2.0 - 1.0;
       float clipY = 1.0 - (py / ch) * 2.0;
       gl_Position = vec4(clipX, clipY, 0.0, 1.0);
@@ -782,6 +848,7 @@
     let posLoc = -1
     let uvLoc = -1
     let canvasInfoLoc = null
+    let stageTransformLoc = null
     let opacityLoc = null
     let alphaCutoffLoc = null
     let premultipliedTexLoc = null
@@ -823,6 +890,7 @@
       posLoc = gl.getAttribLocation(program, 'a_pos')
       uvLoc = gl.getAttribLocation(program, 'a_uv')
       canvasInfoLoc = gl.getUniformLocation(program, 'u_canvasInfo')
+      stageTransformLoc = gl.getUniformLocation(program, 'u_stageTransform')
       opacityLoc = gl.getUniformLocation(program, 'u_opacity')
       alphaCutoffLoc = gl.getUniformLocation(program, 'u_alphaCutoff')
       premultipliedTexLoc = gl.getUniformLocation(program, 'u_premultipliedTex')
@@ -881,7 +949,7 @@
       }
     }
 
-    const applyCulling = (constFlag) => {
+    const applyCulling = (constFlag, isMirrored = false) => {
       const isDoubleSided = (constFlag & 0x04) !== 0
       if (gl.CULL_FACE === undefined) return
       if (isDoubleSided) {
@@ -889,7 +957,10 @@
         return
       }
       if (typeof gl.enable === 'function') gl.enable(gl.CULL_FACE)
-      if (typeof gl.frontFace === 'function' && gl.CCW !== undefined) gl.frontFace(gl.CCW)
+      if (typeof gl.frontFace === 'function') {
+        const mode = isMirrored ? (gl.CW ?? 0x0900) : (gl.CCW ?? 0x0901)
+        if (mode !== undefined) gl.frontFace(mode)
+      }
       if (typeof gl.cullFace === 'function' && gl.BACK !== undefined) gl.cullFace(gl.BACK)
     }
 
@@ -948,7 +1019,12 @@
       ensureTextures(images)
 
       const modelOpacity = renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1
-      const { cw, ch, cx, cy, ppu } = resolveModelFrameTransform(model, renderOpts?.layout ?? null)
+      const { cw, ch, cx, cy, ppu, scaleX, scaleY, anchorY, tiltRad } = resolveModelFrameTransform(
+        model,
+        renderOpts?.layout ?? null,
+        renderOpts?.motionTransform ?? null
+      )
+      const isMirrored = scaleX < 0
 
       gl.viewport(0, 0, canvas.width, canvas.height)
       gl.clearColor(0, 0, 0, 0)
@@ -958,6 +1034,9 @@
       gl.disable(gl.STENCIL_TEST)
       gl.useProgram(program)
       gl.uniform4f(canvasInfoLoc, cw, ch, cx, cy)
+      if (stageTransformLoc != null) {
+        gl.uniform4f(stageTransformLoc, scaleX, scaleY, anchorY, tiltRad)
+      }
 
       const order = Array.from({ length: drawables.count }, (_, i) => i)
         .sort((a, b) => (drawables.renderOrders?.[a] ?? a) - (drawables.renderOrders?.[b] ?? b))
@@ -982,7 +1061,7 @@
           gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
           for (let m = 0; m < maskCount; m += 1) {
             const maskIdx = masks[m]
-            applyCulling(drawables.constantFlags?.[maskIdx] ?? 0)
+            applyCulling(drawables.constantFlags?.[maskIdx] ?? 0, isMirrored)
             drawDrawable(drawables, maskIdx, ppu, 1.0, 0.05)
           }
           gl.colorMask(true, true, true, true)
@@ -990,7 +1069,7 @@
           gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
         }
 
-        applyCulling(constFlag)
+        applyCulling(constFlag, isMirrored)
 
         if ((constFlag & 0x01) !== 0) {
           gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -1005,6 +1084,9 @@
         if (masks && maskCount > 0) {
           gl.disable(gl.STENCIL_TEST)
         }
+      }
+      if (typeof gl.frontFace === 'function' && gl.CCW !== undefined) {
+        gl.frontFace(gl.CCW)
       }
       if (gl.CULL_FACE !== undefined && typeof gl.disable === 'function') {
         gl.disable(gl.CULL_FACE)
@@ -1055,6 +1137,9 @@
         canvas.removeEventListener('webglcontextrestored', onContextRestored)
       }
       if (!gl.isContextLost?.()) {
+        if (typeof gl.frontFace === 'function' && gl.CCW !== undefined) {
+          gl.frontFace(gl.CCW)
+        }
         if (gl.CULL_FACE !== undefined && typeof gl.disable === 'function') {
           gl.disable(gl.CULL_FACE)
         }
@@ -1085,7 +1170,8 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height)
 
       const modelOpacity = renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1
-      const { cw, ch, cx, cy, ppu } = resolveModelFrameTransform(model, renderOpts?.layout ?? null)
+      const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null)
+      const { cw, ch, ppu } = stageFrame
       const sx = canvas.width / Math.max(1e-6, cw)
       const sy = canvas.height / Math.max(1e-6, ch)
 
@@ -1115,12 +1201,15 @@
           const i0 = indices[t]
           const i1 = indices[t + 1]
           const i2 = indices[t + 2]
-          const x0 = (cx + verts[i0 * 2] * ppu) * sx
-          const y0 = (cy - verts[i0 * 2 + 1] * ppu) * sy
-          const x1 = (cx + verts[i1 * 2] * ppu) * sx
-          const y1 = (cy - verts[i1 * 2 + 1] * ppu) * sy
-          const x2 = (cx + verts[i2 * 2] * ppu) * sx
-          const y2 = (cy - verts[i2 * 2 + 1] * ppu) * sy
+          const [px0, py0] = projectStagePoint(verts[i0 * 2] * ppu, verts[i0 * 2 + 1] * ppu, stageFrame)
+          const [px1, py1] = projectStagePoint(verts[i1 * 2] * ppu, verts[i1 * 2 + 1] * ppu, stageFrame)
+          const [px2, py2] = projectStagePoint(verts[i2 * 2] * ppu, verts[i2 * 2 + 1] * ppu, stageFrame)
+          const x0 = px0 * sx
+          const y0 = py0 * sy
+          const x1 = px1 * sx
+          const y1 = py1 * sy
+          const x2 = px2 * sx
+          const y2 = py2 * sy
 
           const u0 = uvs[i0 * 2] * img.width
           const v0 = (1 - uvs[i0 * 2 + 1]) * img.height
@@ -1292,6 +1381,27 @@
     let lipDecayTs = 0
     let impulseX = 0
     let impulseY = 0
+    let targetFacing = 1
+    let facingScale = 1
+    const motionState = {
+      moving: false,
+      velocityX: 0,
+      velocityY: 0,
+      dragging: false,
+      airborne: false,
+      petting: 0,
+      landingImpact: 0
+    }
+    let pettingHoldRemainingMs = 0
+    let pendingLandingImpact = 0
+    const motionDynamics = {
+      squashDisp: 0,
+      squashVel: 0,
+      dragTiltDeg: 0,
+      dragElongation: 0,
+      pettingLevel: 0
+    }
+    let baseModelBottomY = null
     let cssWidth = 256
     let cssHeight = 256
     let lastModelOpacity = 1
@@ -1320,11 +1430,81 @@
     let modelLayout = null
     let displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
     const parameterOverrides = new Map()
+    let autonomousMicroLifeExplicit = false
     const runtimeOptions = {
       autoBlink: true,
       physicsEnabled: true,
       lookAtEnabled: true,
-      lipSyncEnabled: true
+      lipSyncEnabled: true,
+      autonomousMicroLife: true
+    }
+
+    const snapshotRuntimeOptions = () => {
+      const snap = {
+        autoBlink: runtimeOptions.autoBlink,
+        physicsEnabled: runtimeOptions.physicsEnabled,
+        lookAtEnabled: runtimeOptions.lookAtEnabled,
+        lipSyncEnabled: runtimeOptions.lipSyncEnabled
+      }
+      if (autonomousMicroLifeExplicit) {
+        snap.autonomousMicroLife = runtimeOptions.autonomousMicroLife
+      } else {
+        Object.defineProperty(snap, 'autonomousMicroLife', {
+          value: runtimeOptions.autonomousMicroLife,
+          enumerable: false,
+          configurable: true,
+          writable: true
+        })
+      }
+      return snap
+    }
+
+    const snapshotMotionState = () => ({ ...motionState })
+
+    const resetMotionAndFacing = () => {
+      targetFacing = 1
+      facingScale = 1
+      motionState.moving = false
+      motionState.velocityX = 0
+      motionState.velocityY = 0
+      motionState.dragging = false
+      motionState.airborne = false
+      motionState.petting = 0
+      motionState.landingImpact = 0
+      pettingHoldRemainingMs = 0
+      pendingLandingImpact = 0
+      motionDynamics.squashDisp = 0
+      motionDynamics.squashVel = 0
+      motionDynamics.dragTiltDeg = 0
+      motionDynamics.dragElongation = 0
+      motionDynamics.pettingLevel = 0
+    }
+
+    const advanceFacingScale = (current, target, stepSec) => {
+      if (current === target) return target
+      const alpha = 1 - Math.exp(-Math.max(0.001, stepSec) * 16)
+      let next = current + (target - current) * alpha
+      if (Math.abs(next) < 0.08) {
+        next = target < 0 ? -0.08 : 0.08
+      }
+      if (Math.abs(target - next) <= 0.01) {
+        next = target
+      }
+      return next
+    }
+
+    const getCurrentMotionTransform = () => {
+      const squashScaleY = clamp(1 + motionDynamics.squashDisp, 0.82, 1.18)
+      const squashScaleX = clamp(1 - motionDynamics.squashDisp * (0.10 / 0.14), 0.88, 1.12)
+      const dragScaleY = 1 + 0.04 * motionDynamics.dragElongation
+      const dragScaleX = 1 - 0.015 * motionDynamics.dragElongation
+      const safeFacingScale = Math.abs(facingScale) < 0.08 ? (facingScale < 0 ? -0.08 : 0.08) : facingScale
+      return {
+        scaleX: safeFacingScale * squashScaleX * dragScaleX,
+        scaleY: squashScaleY * dragScaleY,
+        tiltRad: (motionDynamics.dragTiltDeg * Math.PI) / 180,
+        modelBottomY: baseModelBottomY
+      }
     }
     const userDataState = {
       motion: null,
@@ -1364,6 +1544,8 @@
       modelLayout = null
       displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
       parameterOverrides.clear()
+      baseModelBottomY = null
+      resetMotionAndFacing()
       currentMotionGroupKey = ''
       currentMotionIndex = 0
       prevAction = ''
@@ -1620,6 +1802,7 @@
       let modelOpacity = 1
       let modelEyeBlink = null
       let modelLipSync = null
+      const motionDrivenParams = new Set()
 
       if (motionAlpha < 1 && (prevMotion || activeMotion)) {
         const prevSample = prevMotion
@@ -1630,6 +1813,7 @@
           : { paramTargets: new Map(), partTargets: new Map(), modelTargets: new Map() }
         const allParamIds = new Set([...prevSample.paramTargets.keys(), ...nextSample.paramTargets.keys()])
         for (const pid of allParamIds) {
+          motionDrivenParams.add(pid)
           const idx = paramIndexById.get(pid)
           if (idx == null || !params?.values) continue
           const baseVal = params.values[idx]
@@ -1666,6 +1850,7 @@
       } else if (activeMotion) {
         for (const curve of activeMotion.Curves || []) {
           if (curve.Target === 'Parameter' && curve.Id) {
+            motionDrivenParams.add(curve.Id)
             setParam(curve.Id, evaluateMotionSegments(curve.Segments, activeTSec))
           } else if (curve.Target === 'PartOpacity' && curve.Id && model.parts?.ids) {
             const pIdx = model.parts.ids.indexOf(curve.Id)
@@ -1691,6 +1876,14 @@
       poseRuntime?.evaluate(model, rawDtMs / 1000)
 
       // Exponential look-at damping + subtle idle micro-saccade
+      const tSecNow = nowTs / 1000
+      const isIdleUnsteered =
+        String(currentAction || '').toLowerCase() === 'idle' &&
+        lookAtX === 0 &&
+        lookAtY === 0 &&
+        Math.abs(smoothLookAtX) < 0.01 &&
+        Math.abs(smoothLookAtY) < 0.01
+
       if (runtimeOptions.lookAtEnabled) {
         const lookAlpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 20) : 0
         smoothLookAtX += (lookAtX - smoothLookAtX) * lookAlpha
@@ -1698,15 +1891,9 @@
         if (Math.abs(lookAtX - smoothLookAtX) <= 0.008) smoothLookAtX = lookAtX
         if (Math.abs(lookAtY - smoothLookAtY) <= 0.008) smoothLookAtY = lookAtY
 
-        const isIdleUnsteered =
-          String(currentAction || '').toLowerCase() === 'idle' &&
-          lookAtX === 0 &&
-          lookAtY === 0 &&
-          Math.abs(smoothLookAtX) < 0.01 &&
-          Math.abs(smoothLookAtY) < 0.01
-        const tSecNow = nowTs / 1000
-        const saccadeX = isIdleUnsteered ? (0.04 * Math.sin(tSecNow * 1.1) + 0.015 * Math.sin(tSecNow * 2.7)) : 0
-        const saccadeY = isIdleUnsteered ? (0.025 * Math.sin(tSecNow * 0.75) + 0.01 * Math.cos(tSecNow * 2.1)) : 0
+        const saccadeEnabled = runtimeOptions.autonomousMicroLife && isIdleUnsteered
+        const saccadeX = saccadeEnabled ? (0.04 * Math.sin(tSecNow * 1.1) + 0.015 * Math.sin(tSecNow * 2.7)) : 0
+        const saccadeY = saccadeEnabled ? (0.025 * Math.sin(tSecNow * 0.75) + 0.01 * Math.cos(tSecNow * 2.1)) : 0
         const gazeX = clamp(smoothLookAtX + saccadeX, -1, 1)
         const gazeY = clamp(smoothLookAtY + saccadeY, -1, 1)
 
@@ -1740,6 +1927,7 @@
       }
 
       // Expression overrides (.exp3.json) with smooth crossfade
+      const exprDrivenParams = new Set()
       const nextExprDef = resolveExpressionDef(currentExpression)
       const prevExprDef = prevExpression ? resolveExpressionDef(prevExpression) : null
       if (prevExpression) {
@@ -1752,6 +1940,7 @@
           if (nextExprDef) {
             const nextEntries = normalizeExpressionEntries(nextExprDef)
             for (const [pid, entry] of nextEntries.entries()) {
+              exprDrivenParams.add(pid)
               setParam(pid, entry.value, entry.blend)
             }
           }
@@ -1760,6 +1949,7 @@
           const nextEntries = normalizeExpressionEntries(nextExprDef)
           const allExprParams = new Set([...prevEntries.keys(), ...nextEntries.keys()])
           for (const pid of allExprParams) {
+            exprDrivenParams.add(pid)
             const idx = paramIndexById.get(pid)
             if (idx == null || !params?.values) continue
             const baseVal = params.values[idx]
@@ -1779,7 +1969,152 @@
       } else if (nextExprDef) {
         const nextEntries = normalizeExpressionEntries(nextExprDef)
         for (const [pid, entry] of nextEntries.entries()) {
+          exprDrivenParams.add(pid)
           setParam(pid, entry.value, entry.blend)
+        }
+      }
+
+      // Facing interpolation, landing squash-stretch spring, drag dangle, locomotion & petting
+      const motionStepMs = rawDtMs > 0
+        ? Math.min(rawDtMs, 2000)
+        : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dragging || motionState.moving) ? 16.67 : dtMs)
+      const motionStepSec = motionStepMs / 1000
+      facingScale = advanceFacingScale(facingScale, targetFacing, motionStepSec)
+      const facingSign = facingScale < 0 ? -1 : 1
+
+      let activePettingTarget = motionState.petting
+      if (pettingHoldRemainingMs > 0) {
+        if (motionStepMs <= pettingHoldRemainingMs) {
+          pettingHoldRemainingMs = Math.max(0, pettingHoldRemainingMs - motionStepMs)
+        } else {
+          pettingHoldRemainingMs = 0
+          motionState.petting = 0
+          activePettingTarget = 0
+        }
+      } else {
+        motionState.petting = 0
+        activePettingTarget = 0
+      }
+
+      const stepImpact = pendingLandingImpact
+      pendingLandingImpact = 0
+      motionState.landingImpact = 0
+
+      if (stepImpact > 0) {
+        motionDynamics.squashDisp = clamp(motionDynamics.squashDisp - stepImpact * 0.04, -0.14, 0.14)
+        motionDynamics.squashVel = clamp(motionDynamics.squashVel - stepImpact * 2.55, -8, 8)
+      }
+      if (motionDynamics.squashDisp !== 0 || motionDynamics.squashVel !== 0) {
+        const subSteps = Math.max(1, Math.min(120, Math.ceil(motionStepMs / 16.67)))
+        const subDt = motionStepSec / subSteps
+        const springK = 220
+        const springDamp = 10
+        for (let s = 0; s < subSteps; s += 1) {
+          const acc = -springK * motionDynamics.squashDisp - springDamp * motionDynamics.squashVel
+          motionDynamics.squashVel += acc * subDt
+          motionDynamics.squashDisp += motionDynamics.squashVel * subDt
+        }
+        motionDynamics.squashDisp = clamp(motionDynamics.squashDisp, -0.14, 0.14)
+        if (Math.abs(motionDynamics.squashDisp) < 0.001 && Math.abs(motionDynamics.squashVel) < 0.01) {
+          motionDynamics.squashDisp = 0
+          motionDynamics.squashVel = 0
+        }
+      }
+
+      const targetDragTilt = motionState.dragging ? clamp(-18 * Math.tanh(motionState.velocityX / 90), -18, 18) : 0
+      const targetDragElong = motionState.dragging ? 1 : 0
+      const dragAlpha = 1 - Math.exp(-motionStepSec * 16)
+      motionDynamics.dragTiltDeg += (targetDragTilt - motionDynamics.dragTiltDeg) * dragAlpha
+      motionDynamics.dragElongation += (targetDragElong - motionDynamics.dragElongation) * dragAlpha
+      if (!motionState.dragging && Math.abs(motionDynamics.dragTiltDeg) < 0.02) motionDynamics.dragTiltDeg = 0
+      if (!motionState.dragging && motionDynamics.dragElongation < 0.002) motionDynamics.dragElongation = 0
+
+      if (activePettingTarget > 0) {
+        motionDynamics.pettingLevel += (activePettingTarget - motionDynamics.pettingLevel) * (1 - Math.exp(-motionStepSec * 18))
+      } else {
+        motionDynamics.pettingLevel *= Math.exp(-motionStepSec * 5)
+        if (motionDynamics.pettingLevel < 0.004) motionDynamics.pettingLevel = 0
+      }
+      const petLevel = clamp(motionDynamics.pettingLevel, 0, 1)
+
+      const isOverridden = (pid) => {
+        if (parameterOverrides.has(pid)) return true
+        const idx = paramIndexById.get(pid)
+        if (idx == null) return false
+        for (const ovId of parameterOverrides.keys()) {
+          if (paramIndexById.get(ovId) === idx) return true
+        }
+        return false
+      }
+      const getParamVal = (pid) => {
+        const idx = paramIndexById.get(pid)
+        return idx != null && params?.values ? toFinite(params.values[idx], 0) : 0
+      }
+
+      const localMoveVelX = motionState.moving ? motionState.velocityX * facingSign : 0
+      if (motionState.moving && Math.abs(localMoveVelX) > 1) {
+        if (!isOverridden('ParamBodyAngleX') && !motionDrivenParams.has('ParamBodyAngleX')) {
+          setParam('ParamBodyAngleX', clamp(5 * Math.tanh(localMoveVelX / 120), -6, 6), 'Add')
+        }
+        if (!isOverridden('ParamAngleX') && !motionDrivenParams.has('ParamAngleX')) {
+          setParam('ParamAngleX', clamp(4 * Math.tanh(localMoveVelX / 140), -5, 5), 'Add')
+        }
+      }
+
+      if (Math.abs(motionDynamics.dragTiltDeg) > 0.01 && !isOverridden('ParamBodyAngleZ')) {
+        setParam('ParamBodyAngleZ', clamp(motionDynamics.dragTiltDeg * 0.45 * facingSign, -10, 10), 'Add')
+      }
+
+      if (petLevel > 0) {
+        if (!isOverridden('ParamEyeLSmile')) {
+          setParam('ParamEyeLSmile', clamp(Math.max(getParamVal('ParamEyeLSmile'), petLevel * 0.9), 0, 1))
+        }
+        if (!isOverridden('ParamEyeRSmile')) {
+          setParam('ParamEyeRSmile', clamp(Math.max(getParamVal('ParamEyeRSmile'), petLevel * 0.9), 0, 1))
+        }
+        if (!isOverridden('ParamCheek')) {
+          setParam('ParamCheek', clamp(Math.max(getParamVal('ParamCheek'), petLevel * 0.9), 0, 1))
+        }
+        if (!isOverridden('ParamAngleZ') && !motionDrivenParams.has('ParamAngleZ')) {
+          setParam('ParamAngleZ', (Math.sin(tSecNow * 4.5) * 5 + 3.5) * petLevel, 'Add')
+        }
+        if (!isOverridden('ParamAngleY') && !motionDrivenParams.has('ParamAngleY')) {
+          setParam('ParamAngleY', 2.5 * petLevel, 'Add')
+        }
+        if (!isOverridden('ParamEyeLOpen') && !exprDrivenParams.has('ParamEyeLOpen') && getParamVal('ParamEyeLOpen') > 0.2) {
+          setParam('ParamEyeLOpen', Math.min(getParamVal('ParamEyeLOpen'), 1 - petLevel * 0.25))
+        }
+        if (!isOverridden('ParamEyeROpen') && !exprDrivenParams.has('ParamEyeROpen') && getParamVal('ParamEyeROpen') > 0.2) {
+          setParam('ParamEyeROpen', Math.min(getParamVal('ParamEyeROpen'), 1 - petLevel * 0.25))
+        }
+      }
+
+      const isIdleMicroLifeActive =
+        runtimeOptions.autonomousMicroLife !== false &&
+        isIdleUnsteered &&
+        !motionState.dragging &&
+        !motionState.moving &&
+        !motionState.airborne &&
+        activeMouth === 0 &&
+        elapsedMs > 0
+      if (isIdleMicroLifeActive) {
+        const tIdleSec = elapsedMs / 1000
+        if (runtimeOptions.lookAtEnabled) {
+          if (!isOverridden('ParamAngleX') && !motionDrivenParams.has('ParamAngleX') && !exprDrivenParams.has('ParamAngleX')) {
+            setParam('ParamAngleX', 2.2 * Math.sin(tIdleSec * 0.37), 'Add')
+          }
+          if (!isOverridden('ParamAngleY') && !motionDrivenParams.has('ParamAngleY') && !exprDrivenParams.has('ParamAngleY')) {
+            setParam('ParamAngleY', 1.6 * Math.sin(tIdleSec * 0.42), 'Add')
+          }
+        }
+        if (!isOverridden('ParamAngleZ') && !motionDrivenParams.has('ParamAngleZ') && !exprDrivenParams.has('ParamAngleZ')) {
+          setParam('ParamAngleZ', 3.0 * Math.sin(tIdleSec * 0.55) + 1.2 * Math.sin(tIdleSec * 1.35), 'Add')
+        }
+        if (!isOverridden('ParamBodyAngleX') && !motionDrivenParams.has('ParamBodyAngleX') && !exprDrivenParams.has('ParamBodyAngleX')) {
+          setParam('ParamBodyAngleX', 1.2 * Math.sin(tIdleSec * 0.33), 'Add')
+        }
+        if (!isOverridden('ParamBodyAngleZ') && !motionDrivenParams.has('ParamBodyAngleZ') && !exprDrivenParams.has('ParamBodyAngleZ')) {
+          setParam('ParamBodyAngleZ', 1.5 * Math.sin(tIdleSec * 0.48), 'Add')
         }
       }
 
@@ -1788,7 +2123,20 @@
 
       // Physics evaluation
       if (runtimeOptions.physicsEnabled) {
-        physicsRuntime?.evaluate(model, paramIndexById, dtMs / 1000, impulseX, impulseY)
+        const localDragVelX = motionState.dragging ? motionState.velocityX * facingSign : 0
+        const dragPhysX = motionState.dragging ? -18 * Math.tanh(localDragVelX / 110) : 0
+        const movePhysX = motionState.moving ? -16 * Math.tanh(localMoveVelX / 140) : 0
+        const petPhysX = petLevel > 0 ? Math.sin(tSecNow * 8.5) * 4 * petLevel : 0
+        const microPhysX = isIdleMicroLifeActive
+          ? Math.pow(Math.max(0, Math.sin((elapsedMs / 1000) * 1.15) * Math.sin((elapsedMs / 1000) * 2.9)), 6) * 2.5
+          : 0
+        const combinedImpX = clamp(impulseX + dragPhysX + movePhysX + petPhysX + microPhysX, -30, 30)
+        const combinedImpY = clamp(
+          impulseY + (stepImpact > 0 ? stepImpact * 16 : 0) + (motionState.dragging ? clamp(-motionState.velocityY * 0.06, -12, 12) : 0),
+          -30,
+          30
+        )
+        physicsRuntime?.evaluate(model, paramIndexById, dtMs / 1000, combinedImpX, combinedImpY)
       }
       impulseX *= 0.72
       impulseY *= 0.72
@@ -1800,7 +2148,11 @@
 
       lastModelOpacity = modelOpacity
       model.update?.()
-      ensureRenderer()?.render(model, textures, { modelOpacity, layout: modelLayout })
+      ensureRenderer()?.render(model, textures, {
+        modelOpacity,
+        layout: modelLayout,
+        motionTransform: getCurrentMotionTransform()
+      })
       return true
     }
 
@@ -1894,6 +2246,7 @@
 
         moc = core.Moc.fromArrayBuffer(mocBuffer)
         model = core.Model.fromMoc(moc)
+        baseModelBottomY = computeModelBottomY(model)
 
         const ids = model?.parameters?.ids || []
         paramIndexById = buildParameterIndexMap(ids, config?.model?.parameterMap)
@@ -2097,9 +2450,8 @@
 
       const nx = (clientX - rect.left) / Math.max(1, rect.width)
       const ny = (clientY - rect.top) / Math.max(1, rect.height)
-      const { cw, ch, cx, cy, ppu } = resolveModelFrameTransform(model, modelLayout)
-      const mx = (nx * cw - cx) / ppu
-      const my = (cy - ny * ch) / ppu
+      const stageFrame = resolveModelFrameTransform(model, modelLayout, getCurrentMotionTransform())
+      const [mx, my] = inverseStagePoint(nx * stageFrame.cw, ny * stageFrame.ch, stageFrame)
 
       const drawables = model.drawables
       const drawableIds = drawables.ids || []
@@ -2132,6 +2484,48 @@
       return { hit: false, areaId: '', partId: '' }
     }
 
+    const setFacing = (dir, opts = {}) => {
+      const next = Number(dir) < 0 ? -1 : 1
+      targetFacing = next
+      if (opts && opts.immediate) {
+        facingScale = next
+      }
+      return true
+    }
+
+    const setMotionState = (partial = {}) => {
+      if (!partial || typeof partial !== 'object') return false
+      if (partial.moving !== undefined) motionState.moving = Boolean(partial.moving)
+      if (partial.dragging !== undefined) motionState.dragging = Boolean(partial.dragging)
+      if (partial.airborne !== undefined) motionState.airborne = Boolean(partial.airborne)
+      if (partial.velocityX !== undefined) {
+        const vx = Number(partial.velocityX)
+        if (Number.isFinite(vx)) motionState.velocityX = clamp(vx, -3000, 3000)
+      }
+      if (partial.velocityY !== undefined) {
+        const vy = Number(partial.velocityY)
+        if (Number.isFinite(vy)) motionState.velocityY = clamp(vy, -3000, 3000)
+      }
+      if (partial.petting !== undefined) {
+        const pet = Number(partial.petting)
+        if (Number.isFinite(pet)) {
+          motionState.petting = clamp(pet, 0, 1)
+          pettingHoldRemainingMs = motionState.petting > 0 ? 600 : 0
+        }
+      }
+      if (partial.landingImpact !== undefined) {
+        const impact = Number(partial.landingImpact)
+        if (Number.isFinite(impact) && impact > 0) {
+          const clampedImpact = clamp(impact, 0, 2)
+          motionState.landingImpact = clampedImpact
+          pendingLandingImpact = Math.max(pendingLandingImpact, clampedImpact)
+        } else if (impact === 0) {
+          motionState.landingImpact = 0
+        }
+      }
+      return true
+    }
+
     const getState = () => ({
       loaded: Boolean(currentConfig),
       modelLoaded: Boolean(model),
@@ -2141,7 +2535,11 @@
       currentExpression,
       lookAtX,
       lookAtY,
-      lipSync
+      lipSync,
+      facing: targetFacing,
+      facingScale,
+      motionState: snapshotMotionState(),
+      runtimeOptions: snapshotRuntimeOptions()
     })
 
     const getInspectorState = () => {
@@ -2153,7 +2551,7 @@
         ...getState(),
         currentMotionIndex,
         parameterOverrides: Object.fromEntries(parameterOverrides.entries()),
-        runtimeOptions: { ...runtimeOptions },
+        runtimeOptions: snapshotRuntimeOptions(),
         motionGroups,
         expressionNames: canonicalExpressionNames.slice(),
         hitAreaIds: hitAreas
@@ -2227,6 +2625,8 @@
         actionStartedTs = now
         resetUserDataTracking()
         if (opts.expression) transitionExpression(opts.expression, opts.fadeInMs === 0 ? { fadeMs: 0 } : {})
+        if (opts.facing !== undefined) setFacing(opts.facing)
+        if (opts.motionState && typeof opts.motionState === 'object') setMotionState(opts.motionState)
         return true
       },
       setExpression(expr, opts = {}) {
@@ -2245,6 +2645,8 @@
         impulseX = clamp(Number(vx) || 0, -30, 30)
         impulseY = clamp(Number(vy) || 0, -30, 30)
       },
+      setFacing,
+      setMotionState,
       setParameterOverride(paramId, value) {
         if (typeof paramId !== 'string' || !paramId.trim()) return false
         const num = Number(value)
@@ -2270,8 +2672,12 @@
           for (const key of ['physicsEnabled', 'lookAtEnabled', 'lipSyncEnabled']) {
             if (opts[key] !== undefined) runtimeOptions[key] = Boolean(opts[key])
           }
+          if (opts.autonomousMicroLife !== undefined) {
+            runtimeOptions.autonomousMicroLife = Boolean(opts.autonomousMicroLife)
+            autonomousMicroLifeExplicit = true
+          }
         }
-        return { ...runtimeOptions }
+        return snapshotRuntimeOptions()
       },
       hitTest,
       resize,

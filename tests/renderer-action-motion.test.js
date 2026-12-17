@@ -100,3 +100,134 @@ test('pointer release during native motion cancellation cannot resurrect a drag'
   await down
   assert.equal(vm.runInNewContext('state.drag', h.context), null)
 })
+
+const createMotionControllerHarness = () => {
+  const { createActionMotionController } = require('../apps/desktop/src/shared/pet-action-motion')
+  let clock = 0
+  let scheduled = null
+  const position = { x: 100, y: 200 }
+  const moves = []
+  const ticks = []
+  const turns = []
+  const completes = []
+  let nextHitX = false
+
+  const controller = createActionMotionController({
+    now: () => clock,
+    schedule: cb => { scheduled = cb; return 1 },
+    cancel: () => { scheduled = null },
+    runDurationMs: () => 1000,
+    getBounds: async () => ({ ...position }),
+    moveBy: async delta => {
+      moves.push(delta)
+      position.x += delta.x
+      position.y += delta.y
+      const hitX = nextHitX
+      nextHitX = false
+      return { ...position, hitX }
+    },
+    onTurn: direction => turns.push(direction),
+    onTick: tick => ticks.push(tick),
+    onComplete: actionId => completes.push(actionId)
+  })
+
+  const stepAt = async at => {
+    clock = at
+    const cb = scheduled
+    scheduled = null
+    await cb?.()
+  }
+
+  return {
+    controller,
+    position,
+    moves,
+    ticks,
+    turns,
+    completes,
+    stepAt,
+    setClock: v => { clock = v },
+    triggerHitX: () => { nextHitX = true }
+  }
+}
+
+test('non-sprite jump uses durationMs when frameCount/frameDurations are absent and emits full onTick phases', async () => {
+  const h = createMotionControllerHarness()
+  await h.controller.start({ id: 'jumping', durationMs: 1000, motion: { type: 'jump', height: 80 } }, 1)
+
+  assert.equal(h.ticks[0].phase, 'anticipation')
+  assert.equal(h.ticks[0].progress, 0)
+  assert.equal(h.ticks[0].airborne, true)
+
+  await h.stepAt(100)
+  assert.equal(h.ticks.at(-1).phase, 'anticipation')
+  assert.equal(h.ticks.at(-1).airborne, true)
+
+  await h.stepAt(300)
+  assert.equal(h.ticks.at(-1).phase, 'ascent')
+  assert.ok(h.ticks.at(-1).vy < 0)
+  assert.ok(h.position.y < 200)
+
+  await h.stepAt(450)
+  assert.equal(h.ticks.at(-1).phase, 'ascent')
+
+  await h.stepAt(600)
+  assert.equal(h.ticks.at(-1).phase, 'descent')
+  assert.ok(h.ticks.at(-1).vy > 0)
+
+  await h.stepAt(900)
+  assert.equal(h.ticks.at(-1).phase, 'land')
+  assert.equal(h.ticks.at(-1).airborne, true)
+
+  await h.stepAt(1000)
+  assert.equal(h.position.y, 200)
+  assert.equal(h.ticks.at(-1).phase, 'landed')
+  assert.equal(h.ticks.at(-1).landed, true)
+  assert.equal(h.ticks.at(-1).airborne, false)
+  assert.equal(h.ticks.at(-1).landingImpact, 0.75)
+  assert.deepEqual(h.completes, ['jumping'])
+})
+
+test('motion.type walk uses default speed 85, emits move/stop ticks, and bounces on hitX', async () => {
+  const h = createMotionControllerHarness()
+  await h.controller.start({ id: 'walking', motion: { type: 'walk' } }, 1)
+
+  await h.stepAt(100)
+  assert.equal(h.moves.at(-1).x, 8.5)
+  assert.deepEqual(h.ticks.at(-1), {
+    actionId: 'walking',
+    type: 'walk',
+    phase: 'move',
+    progress: 0.1,
+    direction: 1,
+    vx: 85,
+    vy: 0,
+    airborne: false,
+    landed: false,
+    landingImpact: 0
+  })
+
+  h.triggerHitX()
+  await h.stepAt(200)
+  assert.deepEqual(h.turns, [-1])
+  assert.equal(h.ticks.at(-1).direction, -1)
+  assert.equal(h.ticks.at(-1).vx, -85)
+
+  await h.stepAt(1000)
+  assert.equal(h.ticks.at(-1).phase, 'stop')
+  assert.equal(h.ticks.at(-1).vx, 0)
+  assert.equal(h.ticks.at(-1).type, 'walk')
+  assert.deepEqual(h.completes, ['walking'])
+})
+
+test('stop({ restore: false }) during jump does not restore height or emit landed impact', async () => {
+  const h = createMotionControllerHarness()
+  await h.controller.start({ id: 'jumping', durationMs: 1000, motion: { type: 'jump', height: 60 } }, 1)
+  await h.stepAt(400)
+  const midY = h.position.y
+  assert.ok(midY < 200)
+
+  await h.controller.stop({ restore: false })
+  assert.equal(h.position.y, midY)
+  assert.equal(h.ticks.some(t => t.landed), false)
+})

@@ -9,8 +9,8 @@ const { validateRigDocument } = require('../../packages/shared/runtime/rig/rig-s
 const { normalizePetPackManifest } = require('../../packages/shared/runtime/pet-pack-schema.cjs')
 const { detectCommunityPetPack } = require('../../packages/shared/runtime/rig/pet-pack-importers.cjs')
 const { parseSpineAtlas, importSpineToOpenRig } = require('../../packages/shared/runtime/rig/spine-importer.cjs')
-const { STANDARD_LIVE2D_PARAMETERS, buildLive2DOpenRig, buildSkeletonSpineRig, classifyLayerRole } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
-const { evaluateRigQa } = require('../../packages/shared/runtime/rig/rig-qa.cjs')
+const { STANDARD_LIVE2D_PARAMETERS, buildLive2DOpenRig, buildSkeletonSpineRig, classifyLayerRole, inferLandmarksFromLayers, resolveRolePivot } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
+const { evaluateRigQa, rasterizeEvaluatedFrame } = require('../../packages/shared/runtime/rig/rig-qa.cjs')
 const { createRigEvaluator, solveTwoBoneIk } = require('../../apps/desktop/src/stage/rig-evaluator.js')
 const { createOpenRigStage } = require('../../apps/desktop/src/stage/open-rig-stage.js')
 
@@ -1071,4 +1071,338 @@ test('detectLive2DCubismDirectory maps all motions, expressions, hitAreas and va
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('inferLandmarksFromLayers uses alphaBbox, honors explicit landmarks, and classifies chibi/standard/tall proportions', () => {
+  // 1) alphaBbox shifts effective bounds inward from padded transparent layers + explicit overrides win
+  const paddedLayers = [
+    { id: 'face', x: 100, y: 20, width: 140, height: 140, alphaBbox: { x: 20, y: 10, width: 100, height: 100 } },
+    { id: 'eye_l', x: 120, y: 50, width: 40, height: 30, alphaBbox: { x: 10, y: 5, width: 20, height: 16 } },
+    { id: 'eye_r', x: 180, y: 50, width: 40, height: 30, alphaBbox: { x: 10, y: 5, width: 20, height: 16 } },
+    { id: 'mouth', x: 150, y: 90, width: 40, height: 30, alphaBbox: { x: 10, y: 8, width: 20, height: 10 } },
+    { id: 'body', x: 110, y: 130, width: 120, height: 140, alphaBbox: { x: 10, y: 10, width: 100, height: 110 } },
+    { id: 'arm_l', x: 60, y: 135, width: 50, height: 100, alphaBbox: { x: 15, y: 10, width: 24, height: 80 } },
+    { id: 'arm_r', x: 230, y: 135, width: 50, height: 100, alphaBbox: { x: 10, y: 10, width: 24, height: 80 } },
+    { id: 'leg_l', x: 120, y: 245, width: 44, height: 105, alphaBbox: { x: 8, y: 5, width: 28, height: 95 } },
+    { id: 'leg_r', x: 176, y: 245, width: 44, height: 105, alphaBbox: { x: 8, y: 5, width: 28, height: 95 } },
+    { id: 'tail', x: 40, y: 210, width: 80, height: 60, alphaBbox: { x: 8, y: 10, width: 64, height: 40 } }
+  ]
+  const inferred = inferLandmarksFromLayers(paddedLayers, { width: 512, height: 512 }, { mouth: { x: 177, y: 107 } })
+  for (const key of ['headCenter', 'eyeL', 'eyeR', 'mouth', 'neck', 'shoulderL', 'shoulderR', 'torsoCenter', 'pelvis', 'hipL', 'hipR', 'footL', 'footR', 'tailRoot']) {
+    assert.ok(Number.isFinite(inferred[key]?.x) && Number.isFinite(inferred[key]?.y), `missing finite landmark ${key}`)
+  }
+  // Effective face rect: x=120..220, y=30..130 => center (170, 80)
+  assert.equal(inferred.headCenter.x, 170)
+  assert.equal(inferred.headCenter.y, 80)
+  // Explicit landmark honored verbatim
+  assert.deepEqual(inferred.mouth, { x: 177, y: 107 })
+  // Effective leg_l bottom: 245 + 5 + 95 = 345 => footL near 337..345
+  assert.ok(inferred.footL.y >= 335 && inferred.footL.y <= 345)
+  // Effective head=100, charHeight=(345-30)=315 -> 0.317, torso=110 > 95 -> standard
+  assert.equal(inferred.proportionClass, 'standard')
+
+  // 2) Chibi proportionClass (head/char >= 0.42 or torso <= head * 0.95)
+  const chibi = inferLandmarksFromLayers([
+    { id: 'face', x: 120, y: 40, width: 160, height: 150 },
+    { id: 'body', x: 140, y: 185, width: 120, height: 110 },
+    { id: 'leg_l', x: 150, y: 285, width: 40, height: 65 }
+  ], { width: 512, height: 512 })
+  assert.equal(chibi.proportionClass, 'chibi')
+
+  // 3) Tall proportionClass (head/char <= 0.25)
+  const tall = inferLandmarksFromLayers([
+    { id: 'face', x: 210, y: 20, width: 80, height: 80 },
+    { id: 'body', x: 190, y: 100, width: 120, height: 150 },
+    { id: 'leg_l', x: 195, y: 245, width: 45, height: 175 }
+  ], { width: 512, height: 512 })
+  assert.equal(tall.proportionClass, 'tall')
+})
+
+test('resolveRolePivot preserves partTop/partLeft invariant while rotating around anatomical root anchors', () => {
+  for (const topRole of ['front_hair', 'back_hair', 'hair_side_l', 'hair_side_r', 'ribbon', 'arm_l', 'arm_r', 'leg_l', 'leg_r', 'hat']) {
+    const p = resolveRolePivot(topRole)
+    assert.equal(p.pivotX, 0.5, `${topRole} pivotX`)
+    assert.ok(p.pivotY >= 0.12 && p.pivotY <= 0.20, `${topRole} pivotY=${p.pivotY}`)
+  }
+  assert.deepEqual(resolveRolePivot('ear_l'), { pivotX: 0.65, pivotY: 0.85 })
+  assert.deepEqual(resolveRolePivot('ear_r'), { pivotX: 0.35, pivotY: 0.85 })
+  assert.deepEqual(resolveRolePivot('wing'), { pivotX: 0.18, pivotY: 0.35 })
+  assert.deepEqual(resolveRolePivot('wing', { layer: { x: 40, width: 60 }, landmarks: { torsoCenter: { x: 256, y: 300 } } }), { pivotX: 0.82, pivotY: 0.35 })
+  assert.deepEqual(resolveRolePivot('tail'), { pivotX: 0.85, pivotY: 0.55 })
+  assert.deepEqual(resolveRolePivot('face'), { pivotX: 0.5, pivotY: 0.5 })
+
+  const layers = [
+    { id: 'body', image: 'layers/body.png', x: 180, y: 200, width: 140, height: 140 },
+    { id: 'face', image: 'layers/face.png', x: 190, y: 80, width: 120, height: 120 },
+    { id: 'front_hair', image: 'layers/front_hair.png', x: 170, y: 60, width: 160, height: 80 },
+    { id: 'ear_l', image: 'layers/ear_l.png', x: 160, y: 30, width: 50, height: 60 },
+    { id: 'tail', image: 'layers/tail.png', x: 90, y: 260, width: 100, height: 80 }
+  ]
+  for (const rig of [
+    buildLive2DOpenRig({ layers, canvas: { width: 512, height: 512 } }),
+    buildSkeletonSpineRig({ layers, canvas: { width: 512, height: 512 } })
+  ]) {
+    const hair = rig.parts.find((p) => p.id === 'front_hair')
+    assert.ok(hair.pivotY <= 0.2)
+    assert.ok(Math.abs((hair.x - hair.pivotX * hair.width) - 170) < 1e-6)
+    assert.ok(Math.abs((hair.y - hair.pivotY * hair.height) - 60) < 1e-6)
+
+    const earL = rig.parts.find((p) => p.id === 'ear_l')
+    assert.equal(earL.pivotX, 0.65)
+    assert.equal(earL.pivotY, 0.85)
+    assert.ok(Math.abs((earL.x - earL.pivotX * earL.width) - 160) < 1e-6)
+    assert.ok(Math.abs((earL.y - earL.pivotY * earL.height) - 30) < 1e-6)
+
+    const tail = rig.parts.find((p) => p.id === 'tail')
+    assert.equal(tail.pivotX, 0.85)
+    assert.equal(tail.pivotY, 0.55)
+    assert.ok(Math.abs((tail.x - tail.pivotX * tail.width) - 90) < 1e-6)
+    assert.ok(Math.abs((tail.y - tail.pivotY * tail.height) - 260) < 1e-6)
+  }
+
+  // Verify evaluator neutral position invariance and root-pivot rotation behavior
+  const l2dRig = buildLive2DOpenRig({ layers, canvas: { width: 512, height: 512 } })
+  const evaluator = createRigEvaluator(l2dRig)
+  const neutral = evaluator.step({ timeMs: 0, actionId: 'idle', autoBlink: false, physicsEnabled: false })
+  const neutralHair = neutral.drawList.find((d) => d.id === 'front_hair')
+  assert.ok(Math.abs(neutralHair.vertices[0] - 170) < 1e-3)
+  assert.ok(Math.abs(neutralHair.vertices[1] - 60) < 1e-3)
+})
+
+test('buildSkeletonSpineRig uses capsule LBS weights, finite 2-bone leg IK, and multi-phase locomotion + interaction clips', () => {
+  const layers = [
+    { id: 'tail', image: 'layers/tail.png', x: 100, y: 270, width: 90, height: 80 },
+    { id: 'leg_l', image: 'layers/leg_l.png', x: 196, y: 340, width: 44, height: 110 },
+    { id: 'leg_r', image: 'layers/leg_r.png', x: 272, y: 340, width: 44, height: 110 },
+    { id: 'body', image: 'layers/body.png', x: 180, y: 210, width: 152, height: 144 },
+    { id: 'arm_l', image: 'layers/arm_l.png', x: 140, y: 218, width: 46, height: 104 },
+    { id: 'arm_r', image: 'layers/arm_r.png', x: 326, y: 218, width: 46, height: 104 },
+    { id: 'ear_l', image: 'layers/ear_l.png', x: 164, y: 40, width: 50, height: 64 },
+    { id: 'ear_r', image: 'layers/ear_r.png', x: 298, y: 40, width: 50, height: 64 },
+    { id: 'face', image: 'layers/face.png', x: 176, y: 74, width: 160, height: 144 },
+    { id: 'eye_l', image: 'layers/eye_l.png', x: 200, y: 128, width: 38, height: 28 },
+    { id: 'eye_r', image: 'layers/eye_r.png', x: 274, y: 128, width: 38, height: 28 },
+    { id: 'mouth', image: 'layers/mouth.png', x: 236, y: 176, width: 40, height: 24 },
+    { id: 'front_hair', image: 'layers/front_hair.png', x: 168, y: 60, width: 176, height: 84 }
+  ]
+
+  const spineRig = buildSkeletonSpineRig({ layers, canvas: { width: 512, height: 512 } })
+  const l2dRig = buildLive2DOpenRig({ layers, canvas: { width: 512, height: 512 } })
+  assert.equal(validateRigDocument(spineRig).ok, true)
+  assert.equal(validateRigDocument(l2dRig).ok, true)
+  assert.equal(Object.hasOwn(spineRig, 'proportionClass'), false)
+
+  // Capsule LBS weights on leg_l transition smoothly from thigh_l (top) to shin_l (bottom)
+  const legL = spineRig.parts.find((p) => p.id === 'leg_l')
+  const topThighWeight = legL.mesh.boneWeights[0].find((w) => w.boneId === 'thigh_l').weight
+  const botThighWeight = legL.mesh.boneWeights[legL.mesh.boneWeights.length - 1].find((w) => w.boneId === 'thigh_l').weight
+  const botShinWeight = legL.mesh.boneWeights[legL.mesh.boneWeights.length - 1].find((w) => w.boneId === 'shin_l').weight
+  assert.ok(topThighWeight > 0.7, `expected top vertex weighted to thigh_l, got ${topThighWeight}`)
+  assert.ok(botShinWeight > 0.7, `expected bottom vertex weighted to shin_l, got ${botShinWeight}`)
+  assert.ok(topThighWeight > botThighWeight)
+  for (const infs of legL.mesh.boneWeights) {
+    const sum = infs.reduce((s, e) => s + e.weight, 0)
+    assert.ok(Math.abs(sum - 1) < 1e-6)
+  }
+
+  // 2-bone leg IK constraints configured with mix: 0.35 and foot targets
+  assert.equal(spineRig.ikConstraints.length, 2)
+  for (const ik of spineRig.ikConstraints) {
+    assert.equal(ik.mix, 0.35)
+    assert.ok(Number.isFinite(ik.targetX) && Number.isFinite(ik.targetY))
+    assert.ok(ik.targetY > 400)
+  }
+
+  // Both rigs have upgraded multi-phase clips & desktop interaction clips + expressions
+  for (const rig of [spineRig, l2dRig]) {
+    for (const clipId of ['walking', 'running-right', 'running-left', 'jumping', 'petted', 'dragged', 'sleepy']) {
+      assert.ok(rig.animations[clipId], `${rig.rigType} missing clip ${clipId}`)
+    }
+    assert.ok(rig.expressions.petted, `${rig.rigType} missing petted expression`)
+    assert.ok(rig.expressions.sleepy, `${rig.rigType} missing sleepy expression`)
+    assert.ok(rig.animations.jumping.durationMs >= 900)
+  }
+  assert.ok(spineRig.animations.walking.bones.shin_l, 'walking should drive shin follow-through')
+  assert.ok(spineRig.animations.walking.bones.forearm_l, 'walking should drive forearm follow-through')
+  assert.ok(spineRig.animations.walking.bones.pelvis.translate.length >= 5, 'walking should have double-bounce pelvis')
+  assert.ok(spineRig.animations.jumping.bones.pelvis.translate.length >= 5, 'jumping should have 4+ phase keyframes')
+
+  const evaluator = createRigEvaluator(spineRig)
+  for (const actionId of ['idle', 'walking', 'running-right', 'running-left', 'jumping', 'petted', 'dragged', 'sleepy']) {
+    for (const timeMs of [0, 180, 420, 520, 820]) {
+      const step = evaluator.step({ timeMs, dtMs: 16.67, actionId })
+      for (const bw of Object.values(step.bonesWorld)) {
+        assert.ok(Number.isFinite(bw.x) && Number.isFinite(bw.y), `non-finite bone during ${actionId}@${timeMs}`)
+      }
+      for (const item of step.drawList) {
+        for (let i = 0; i < item.vertices.length; i += 1) {
+          assert.ok(Number.isFinite(item.vertices[i]), `non-finite vertex in ${item.id} during ${actionId}@${timeMs}`)
+        }
+      }
+    }
+  }
+})
+
+test('importSpineToOpenRig parses shear bone tracks, events, drawOrder, and deform timelines with interopReport counts', () => {
+  const atlasText = [
+    '',
+    'hero.png',
+    'size: 256, 256',
+    'body',
+    '  xy: 0, 0',
+    '  size: 80, 100',
+    'cape',
+    '  xy: 80, 0',
+    '  size: 64, 80'
+  ].join('\n')
+
+  const skel = {
+    skeleton: { spine: '4.1.20', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'torso', parent: 'root', y: 40, length: 60 },
+      { name: 'cape_bone', parent: 'torso', x: -20, length: 48 }
+    ],
+    slots: [
+      { name: 'body_slot', bone: 'torso', attachment: 'body' },
+      { name: 'cape_slot', bone: 'cape_bone', attachment: 'cape' }
+    ],
+    skins: [{
+      name: 'default',
+      attachments: {
+        body_slot: { body: { width: 80, height: 100 } },
+        cape_slot: {
+          cape: {
+            type: 'mesh',
+            uvs: [0, 0, 1, 0, 1, 1, 0, 1],
+            triangles: [0, 1, 2, 0, 2, 3],
+            vertices: [-30, 40, 30, 40, 30, -40, -30, -40]
+          }
+        }
+      }
+    }],
+    animations: {
+      dash: {
+        bones: {
+          torso: {
+            rotate: [{ time: 0, value: 0 }, { time: 0.4, value: -12 }],
+            shear: [
+              { time: 0, x: 0, y: 0, curve: [0.2, 0, 0.8, 1] },
+              { time: 0.4, x: 14, y: -4 }
+            ]
+          }
+        },
+        events: [
+          { time: 0.15, name: 'footstep', int: 1, float: 0.5, string: 'left' },
+          { time: 0.35, name: 'whoosh' }
+        ],
+        drawOrder: [
+          { time: 0, offsets: [] },
+          { time: 0.25, offsets: [{ slot: 'cape_slot', offset: 1 }] }
+        ],
+        deform: {
+          default: {
+            cape_slot: {
+              cape: [
+                { time: 0, offset: 0, vertices: [0, 0, 0, 0] },
+                { time: 0.4, offset: 2, vertices: [4, -2, 6, -3], curve: 'stepped' }
+              ]
+            },
+            missing_slot: {
+              ghost: [{ time: 0, vertices: [1, 2] }]
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const { rig, interopReport } = importSpineToOpenRig({ skeletonJson: skel, atlasText })
+  assert.equal(validateRigDocument(rig).ok, true)
+  assert.equal(interopReport.shearTimelinesCount, 1)
+  assert.equal(interopReport.eventsCount, 2)
+  assert.equal(interopReport.drawOrderTimelinesCount, 1)
+  assert.equal(interopReport.deformTimelinesCount, 1)
+  assert.ok(interopReport.warnings.some((w) => /missing_slot/.test(w)))
+
+  const dash = rig.animations.dash
+  assert.equal(dash.bones.torso.shear.length, 2)
+  assert.equal(dash.bones.torso.shear[0].interpolation, 'ease-in-out')
+  assert.equal(dash.bones.torso.shear[1].x, 14)
+  assert.equal(dash.bones.torso.shear[1].y, -4)
+  assert.equal(dash.events.length, 2)
+  assert.equal(dash.events[0].name, 'footstep')
+  assert.equal(dash.events[0].int, 1)
+  assert.equal(dash.events[0].string, 'left')
+  assert.equal(dash.drawOrder.length, 2)
+  assert.deepEqual(dash.drawOrder[1].offsets, [{ slot: 'cape_slot', offset: 1 }])
+  assert.equal(dash.deform.default.cape_slot.cape[1].interpolation, 'step')
+  assert.deepEqual(dash.deform.default.cape_slot.cape[1].vertices, [4, -2, 6, -3])
+})
+
+test('rig-qa rasterizer performs bilinear interpolation and reports locomotionDiff, proportionClass, and pivotsConfigured', async () => {
+  // 2x2 black/white checkerboard texture upsampled to 32x32 should produce smooth intermediate grays
+  const checkerBuf = await sharp(Buffer.from([
+    0, 0, 0, 255,       255, 255, 255, 255,
+    255, 255, 255, 255, 0, 0, 0, 255
+  ]), { raw: { width: 2, height: 2, channels: 4 } }).png().toBuffer()
+
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'face', image: 'layers/checker.png', x: 0, y: 0, width: 32, height: 32 }
+    ],
+    canvas: { width: 128, height: 128 }
+  })
+  rig.parts[0].mesh = {
+    vertices: [0, 0, 128, 0, 128, 128, 0, 128],
+    uvs: [0, 0, 1, 0, 1, 1, 0, 1],
+    triangles: [0, 1, 2, 0, 2, 3]
+  }
+  const evaluated = createRigEvaluator(rig).step({ timeMs: 0, actionId: 'idle', autoBlink: false, physicsEnabled: false })
+  const rgba = rasterizeEvaluatedFrame({
+    evaluated,
+    decodedParts: {
+      'layers/checker.png': {
+        width: 2,
+        height: 2,
+        data: Buffer.from([
+          0, 0, 0, 255,       255, 255, 255, 255,
+          255, 255, 255, 255, 0, 0, 0, 255
+        ])
+      }
+    },
+    width: 32,
+    height: 32
+  })
+  let midGrayPixels = 0
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (rgba[i] > 20 && rgba[i] < 235) midGrayPixels += 1
+  }
+  assert.ok(midGrayPixels > 200, `expected smooth bilinear grays, got ${midGrayPixels}`)
+
+  const spineLayers = [
+    { id: 'body', image: 'layers/body.png', x: 96, y: 120, width: 64, height: 70 },
+    { id: 'face', image: 'layers/face.png', x: 90, y: 40, width: 76, height: 76 },
+    { id: 'front_hair', image: 'layers/front_hair.png', x: 84, y: 28, width: 88, height: 48 },
+    { id: 'leg_l', image: 'layers/leg_l.png', x: 102, y: 185, width: 22, height: 50 },
+    { id: 'leg_r', image: 'layers/leg_r.png', x: 132, y: 185, width: 22, height: 50 }
+  ]
+  const partBuffers = {
+    'layers/body.png': await createSolidPartPng(64, 70, { r: 80, g: 140, b: 200, alpha: 1 }),
+    'layers/face.png': await createSolidPartPng(76, 76, { r: 255, g: 220, b: 195, alpha: 1 }),
+    'layers/front_hair.png': await createSolidPartPng(88, 48, { r: 95, g: 70, b: 130, alpha: 1 }),
+    'layers/leg_l.png': await createSolidPartPng(22, 50, { r: 70, g: 90, b: 140, alpha: 1 }),
+    'layers/leg_r.png': await createSolidPartPng(22, 50, { r: 70, g: 90, b: 140, alpha: 1 })
+  }
+  assert.ok(Buffer.isBuffer(checkerBuf))
+  const spineRig = buildSkeletonSpineRig({ layers: spineLayers, canvas: { width: 256, height: 256 } })
+  const qa = await evaluateRigQa({ rig: spineRig, partBuffers, sampleSize: 96 })
+  assert.equal(qa.ok, true, JSON.stringify(qa.gates))
+  assert.deepEqual(
+    qa.gates.map((g) => g.id),
+    ['schema-valid', 'mesh-integrity', 'alpha-coverage', 'motion-distinctness', 'physics-stability', 'ik-validity', 'hit-areas-valid']
+  )
+  assert.ok(Number.isFinite(qa.metrics.locomotionDiff) && qa.metrics.locomotionDiff > 0.002)
+  assert.ok(['chibi', 'standard', 'tall'].includes(qa.metrics.proportionClass))
+  assert.ok(qa.metrics.pivotsConfigured >= 3)
 })

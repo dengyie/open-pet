@@ -2511,6 +2511,23 @@ export interface CreatorLastRunResult extends OkResponse {
   run: CreatorLastRunViewState | null
 }
 
+export interface PetActionPlaybackOptions {
+  expression?: string
+  lookAt?: { x: number; y: number }
+  facing?: -1 | 1
+  physicsImpulse?: { x: number; y: number }
+  motionState?: { landingImpact?: number; petting?: number }
+  parameterOverrides?: Record<string, number>
+  resetOverrides?: boolean
+  runtimeOptions?: {
+    autoBlink?: boolean
+    physicsEnabled?: boolean
+    lookAtEnabled?: boolean
+    lipSyncEnabled?: boolean
+    autonomousMicroLife?: boolean
+  }
+}
+
 export interface PetActionPlaybackResult extends OkResponse {
   actionId: string
   source?: string
@@ -4037,7 +4054,7 @@ export interface ControlCenterApi {
   importCreatorAvailableActions: (payload: CreatorImportAvailableActionsRequest) => Promise<CreatorWorkflowResult>
   getCreatorLastRun: () => Promise<CreatorLastRunResult>
   getCreatorAssetPreview: (payload: CreatorAssetPreviewRequest) => Promise<CreatorAssetPreviewResult>
-  playPetAction: (actionId: string) => Promise<PetActionPlaybackResult>
+  playPetAction: (actionId: string, options?: PetActionPlaybackOptions) => Promise<PetActionPlaybackResult>
   getCompanionDiagnostics?: () => Promise<CompanionDiagnosticsViewState | null>
   requestCompanionAudioLease?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>
   releaseCompanionAudioLease?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>

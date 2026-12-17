@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { controlCenterAPI } from '../api/control-center-api.ts'
 import { actionsHttpApi, nextActionsEventId, resolveActionImportJob } from '../features/actions/api.ts'
 import { nextPetPackActivationEventId, petPackApi, resolvePetPackJob, type PetPackJobKind } from '../features/pet-packs/api.ts'
 import { useJob } from './useJob.ts'
@@ -14,6 +15,7 @@ import type {
   ActionTriggerProposalType,
   ActionsConfigViewState,
   CompletedActionFrameInspectionResult,
+  PetActionPlaybackOptions,
   PetPackExportResult,
   PetPackInspectionResult,
   PetPackMutationResult,
@@ -600,6 +602,14 @@ export function useActionsPane() {
     }
   }
 
+  const onPlayLiveAction = useCallback(async (actionId: string, options?: PetActionPlaybackOptions) => {
+    try {
+      await controlCenterAPI.playPetAction(actionId, options)
+    } catch (error) {
+      setStatus(messageFromError(error, '桌宠实时预览发送失败'))
+    }
+  }, [])
+
   const paneProps = {
     actionsConfig,
     petPacks,
@@ -640,7 +650,8 @@ export function useActionsPane() {
     triggerProposalNotes,
     setTriggerProposalNotes: onChangeTriggerProposalNotes,
     triggerProposalPreview,
-    lastTriggerProposalResult
+    lastTriggerProposalResult,
+    onPlayLiveAction
   } satisfies ActionsPaneProps
 
   return { loading, paneProps }

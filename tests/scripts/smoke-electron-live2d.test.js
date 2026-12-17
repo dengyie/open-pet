@@ -8,10 +8,14 @@ const { spawnSync } = require('node:child_process')
 
 const {
   parseArgs,
+  buildSpawnArgs,
+  computeStepTimeoutMs,
+  formatSmokeFailureDetail,
   resolveElectronExecutable,
   runElectronLive2dSmoke,
   buildMockCubismCoreScript,
-  buildEnrichedCommunityCubismPack
+  buildEnrichedCommunityCubismPack,
+  formatSummaryLine
 } = require('../../scripts/smoke-electron-live2d')
 
 const REPO_ROOT = path.resolve(__dirname, '../..')
@@ -21,6 +25,7 @@ test('parseArgs handles defaults, valid flags, and invalid arguments', () => {
     json: false,
     artifactsDir: '',
     timeoutMs: 90000,
+    noSandbox: false,
     help: false
   })
 
@@ -28,6 +33,7 @@ test('parseArgs handles defaults, valid flags, and invalid arguments', () => {
     json: true,
     artifactsDir: '/tmp/shots',
     timeoutMs: 45000,
+    noSandbox: false,
     help: false
   })
 
@@ -35,6 +41,7 @@ test('parseArgs handles defaults, valid flags, and invalid arguments', () => {
     json: false,
     artifactsDir: '/tmp/inline',
     timeoutMs: 12000,
+    noSandbox: false,
     help: true
   })
 
@@ -211,4 +218,119 @@ test('runElectronLive2dSmoke rejects cleanly for non-existent binary and failing
   for (const name of afterSmokeDirs) {
     assert.equal(beforeSmokeDirs.has(name), true, `Temp smoke directory leaked: ${name}`)
   }
+})
+
+test('smoke harness includes Wave 19 left-facing, motionState, autonomousMicroLife, and IPC live preview validation and formats summary fields', () => {
+  const smokeSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'smoke-electron-live2d.js'), 'utf8')
+  for (const requiredToken of [
+    'leftFacingNonEmptyPixels',
+    'cubismLeftFacingNonEmptyPixels',
+    'livePreviewBridge',
+    'setMotionState',
+    'autonomousMicroLife',
+    'IPC.PET_PLAY_ACTION'
+  ]) {
+    assert.ok(smokeSource.includes(requiredToken), `Expected smoke script to include ${requiredToken}`)
+  }
+
+  const summary = formatSummaryLine({
+    electronVersion: '42.4.0',
+    transitions: {
+      live2dOpen: {
+        nonEmptyPixels: 420,
+        glType: 'webgl2',
+        hitAreaClick: { areaId: 'head' },
+        leftFacingNonEmptyPixels: 410
+      },
+      skeletonSpineRunner: {
+        idle: { nonEmptyPixels: 300 },
+        jumping: { nonEmptyPixels: 310 }
+      },
+      communitySpine42: { nonEmptyPixels: 280 },
+      cubismCoreMissing: { nonEmptyPixels: 250 },
+      cubismCoreReady: { nonEmptyPixels: 500, cubismStats: { updates: 12 } },
+      cubismStudioEnriched: {
+        nonEmptyPixels: 520,
+        currentExpressionAfterMenu: 'happy',
+        cubismLeftFacingNonEmptyPixels: 515
+      },
+      livePreviewBridge: { ok: true, facing: -1, lookAtX: 0.5, lookAtY: -0.3, autonomousMicroLife: false },
+      roundTrip: { live2dOpen: { nonEmptyPixels: 425 } }
+    },
+    cubismLifecycle: { mocReleased: 2, mocCreated: 2 }
+  })
+
+  assert.match(summary, /left=410px\/515px/)
+  assert.match(summary, /live-preview=ok/)
+})
+
+test('parseArgs and buildSpawnArgs keep noSandbox off by default and append --no-sandbox only when opted in', () => {
+  assert.equal(parseArgs([]).noSandbox, false)
+  assert.deepEqual(parseArgs(['--json', '--no-sandbox']), {
+    json: true,
+    artifactsDir: '',
+    timeoutMs: 90000,
+    noSandbox: true,
+    help: false
+  })
+
+  assert.deepEqual(
+    buildSpawnArgs({ harnessPath: '/tmp/harness.js', userDataDir: '/tmp/ud' }),
+    ['/tmp/harness.js', '--user-data-dir=/tmp/ud']
+  )
+  assert.deepEqual(
+    buildSpawnArgs({ harnessPath: '/tmp/harness.js', userDataDir: '/tmp/ud', noSandbox: false }),
+    ['/tmp/harness.js', '--user-data-dir=/tmp/ud']
+  )
+  assert.deepEqual(
+    buildSpawnArgs({ harnessPath: '/tmp/harness.js', userDataDir: '/tmp/ud', noSandbox: true }),
+    ['/tmp/harness.js', '--user-data-dir=/tmp/ud', '--no-sandbox']
+  )
+})
+
+test('smoke harness scales waitForLog step timeout with --timeout-ms and formats failure diagnostics cleanly', () => {
+  assert.equal(computeStepTimeoutMs(undefined), 22500)
+  assert.equal(computeStepTimeoutMs(90000), 22500)
+  assert.equal(computeStepTimeoutMs(20000), 15000)
+  assert.equal(computeStepTimeoutMs(150000), 37500)
+  assert.equal(computeStepTimeoutMs(240000), 45000)
+
+  const smokeSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'smoke-electron-live2d.js'), 'utf8')
+  for (const requiredToken of [
+    'timeoutMs: Math.round(timeoutMs)',
+    'defaultStepTimeoutMs = Math.min(45000, Math.max(15000, Math.floor((Number(smokeConfig.timeoutMs) || 90000) / 4)))',
+    'timeoutMs = defaultStepTimeoutMs',
+    'diagnostics: {'
+  ]) {
+    assert.ok(smokeSource.includes(requiredToken), `Expected smoke script to include ${requiredToken}`)
+  }
+
+  const formatted = formatSmokeFailureDetail({
+    report: {
+      ok: false,
+      error: 'Timed out waiting for pet.renderer.started',
+      diagnostics: {
+        defaultStepTimeoutMs: 37500,
+        consoleErrors: ['err-one', 'err-two'],
+        pageErrors: ['page-boom'],
+        lastLogs: [
+          { event: 'pet.window.created', level: 'info' },
+          { event: 'rig.stage.loaded', level: 'info' }
+        ]
+      }
+    },
+    childResult: {
+      code: 1,
+      stderr: 'X'.repeat(950),
+      stdout: ''
+    }
+  })
+
+  assert.match(formatted, /^Timed out waiting for pet\.renderer\.started \| diagnostics\(/)
+  assert.match(formatted, /stepTimeoutMs=37500/)
+  assert.match(formatted, /consoleErrors=\[err-one ; err-two\]/)
+  assert.match(formatted, /pageErrors=\[page-boom\]/)
+  assert.match(formatted, /lastLogs=\[pet\.window\.created, rig\.stage\.loaded\]/)
+  const tailPart = formatted.split('outputTail=')[1]
+  assert.ok(tailPart && tailPart.length === 800, `Expected capped 800-char outputTail, got ${tailPart && tailPart.length}`)
 })

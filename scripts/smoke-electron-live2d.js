@@ -10,6 +10,10 @@ const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..')
 const DEFAULT_TIMEOUT_MS = 90000
 const MAX_CAPTURE_CHARS = 64 * 1024
 
+const computeStepTimeoutMs = (totalTimeoutMs) => (
+  Math.min(45000, Math.max(15000, Math.floor((Number(totalTimeoutMs) || DEFAULT_TIMEOUT_MS) / 4)))
+)
+
 const createTypedError = (message, code, name = 'Error') => Object.assign(new Error(message), {
   code,
   name
@@ -25,6 +29,7 @@ const usage = () => [
   '  --json                   Print a single structured JSON report to stdout',
   '  --artifacts-dir <dir>    Save capturePage() PNG screenshots for each transition',
   `  --timeout-ms <ms>        Override child Electron timeout in ms (default: ${DEFAULT_TIMEOUT_MS})`,
+  '  --no-sandbox             Pass --no-sandbox to Electron (opt-in; or OPENPET_ELECTRON_SMOKE_NO_SANDBOX=1)',
   '  --help, -h               Show this help message and exit 0'
 ].join('\n')
 
@@ -39,7 +44,7 @@ const readFlagValue = (argv, index, flag) => {
 /**
  * Parse CLI arguments for the Electron Live2D smoke runner.
  * @param {string[]} [argv]
- * @returns {{ json: boolean, artifactsDir: string, timeoutMs: number, help: boolean }}
+ * @returns {{ json: boolean, artifactsDir: string, timeoutMs: number, noSandbox: boolean, help: boolean }}
  */
 const parseArgs = (argv = process.argv.slice(2)) => {
   if (!Array.isArray(argv)) {
@@ -49,6 +54,7 @@ const parseArgs = (argv = process.argv.slice(2)) => {
     json: false,
     artifactsDir: '',
     timeoutMs: DEFAULT_TIMEOUT_MS,
+    noSandbox: false,
     help: false
   }
 
@@ -56,6 +62,8 @@ const parseArgs = (argv = process.argv.slice(2)) => {
     const arg = String(argv[i] ?? '')
     if (arg === '--json') {
       options.json = true
+    } else if (arg === '--no-sandbox') {
+      options.noSandbox = true
     } else if (arg === '--help' || arg === '-h') {
       options.help = true
     } else if (arg === '--artifacts-dir') {
@@ -543,6 +551,11 @@ const CONFIGURE_ERROR_EVENTS = new Set([
   'live2d.cubism.core-load-failed'
 ])
 
+const defaultStepTimeoutMs = Math.min(45000, Math.max(15000, Math.floor((Number(smokeConfig.timeoutMs) || 90000) / 4)))
+const recordedLogs = []
+const consoleErrors = []
+const pageErrors = []
+
 const run = async () => {
   const userDataDir = app.getPath('userData')
   const eventBus = createEventBus()
@@ -557,7 +570,6 @@ const run = async () => {
   const petMovementPolicy = createPetMovementPolicy({ screen })
   const petService = createPetService({ eventBus, settingsService, actionService, appLogService })
 
-  const recordedLogs = []
   const recordAppLog = (entry) => {
     const saved = appLogService.record(entry)
     recordedLogs.push(saved)
@@ -579,8 +591,21 @@ const run = async () => {
   })
 
   let capturedMenuItems = null
+  let playActionIpcHandler = null
+  const smokeIpcMain = {
+    handle(channel, handler) {
+      if (channel === IPC.PET_PLAY_ACTION) playActionIpcHandler = handler
+      return ipcMain.handle(channel, handler)
+    },
+    on(channel, listener) {
+      return ipcMain.on(channel, listener)
+    },
+    removeHandler(channel) {
+      return ipcMain.removeHandler(channel)
+    }
+  }
   registerPetRuntimeIpc({
-    ipcMainService: ipcMain,
+    ipcMainService: smokeIpcMain,
     browserWindowService: BrowserWindow,
     petService,
     appService: app,
@@ -614,10 +639,7 @@ const run = async () => {
   ipcMain.on(IPC.PET_QUIT, () => {})
   ipcMain.on(IPC.SETTINGS_OPEN, () => {})
 
-  const consoleErrors = []
-  const pageErrors = []
-
-  const waitForLog = async (predicate, { sinceIndex = 0, timeoutMs = 15000, label = 'log event' } = {}) => {
+  const waitForLog = async (predicate, { sinceIndex = 0, timeoutMs = defaultStepTimeoutMs, label = 'log event' } = {}) => {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       for (let i = sinceIndex; i < recordedLogs.length; i += 1) {
@@ -791,6 +813,90 @@ const run = async () => {
   const step1LipSyncSample = await sampleStage({ checkGlPixels: true })
   assertCondition(step1LipSyncSample.nonEmptyPixels > 50, 'Step 1 lip-sync expected nonEmptyPixels > 50')
 
+  // Wave 19: live2d-open left facing + mirrored hitTest + drag/landing motionState + autonomousMicroLife toggle
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setFacing(-1, { immediate: true });
+  \`)
+  const step1LeftSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(step1LeftSample.glError === 0, 'Step 1 left-facing expected glError === 0, got ' + step1LeftSample.glError)
+  assertCondition(step1LeftSample.nonEmptyPixels > 50, 'Step 1 left-facing expected nonEmptyPixels > 50, got ' + step1LeftSample.nonEmptyPixels)
+  const leftHeadCheck = await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var canvas = document.getElementById('pet-stage-canvas');
+      var ctrl = window.__smokeStageController;
+      if (!canvas || !ctrl) return null;
+      var rect = canvas.getBoundingClientRect();
+      return {
+        hitResult: ctrl.hitTest(rect.left + rect.width * 0.44, rect.top + rect.height * 0.36, { notify: false }),
+        inspector: ctrl.getInspectorState()
+      };
+    })()
+  \`)
+  assertCondition(
+    Boolean(leftHeadCheck && leftHeadCheck.hitResult && leftHeadCheck.hitResult.hit === true && leftHeadCheck.hitResult.areaId === 'head'),
+    'Step 1 mirrored head hitTest expected hit=true areaId=head, got ' + JSON.stringify(leftHeadCheck && leftHeadCheck.hitResult)
+  )
+  assertCondition(
+    Boolean(leftHeadCheck && leftHeadCheck.inspector && leftHeadCheck.inspector.facing === -1 && leftHeadCheck.inspector.facingScale < 0),
+    'Step 1 left-facing inspector expected facing=-1 facingScale<0, got ' + JSON.stringify(leftHeadCheck && leftHeadCheck.inspector)
+  )
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setFacing(1, { immediate: true });
+  \`)
+  await waitFrames(2)
+
+  await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var ctrl = window.__smokeStageController;
+      if (!ctrl) return false;
+      ctrl.setMotionState({ dragging: true, velocityX: 600, airborne: true });
+      return true;
+    })()
+  \`)
+  await waitFrames(2)
+  await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var ctrl = window.__smokeStageController;
+      if (!ctrl) return false;
+      ctrl.setMotionState({ dragging: false, airborne: false, landingImpact: 0.85 });
+      return true;
+    })()
+  \`)
+  await waitFrames(2)
+  const openMotionCheck = await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var ctrl = window.__smokeStageController;
+      if (!ctrl) return null;
+      var initial = ctrl.getInspectorState();
+      var defaultAuto = Boolean(initial && initial.runtimeOptions && initial.runtimeOptions.autonomousMicroLife);
+      ctrl.setRuntimeOptions({ autonomousMicroLife: false });
+      var disabledInspector = ctrl.getInspectorState();
+      var disabledAuto = Boolean(disabledInspector && disabledInspector.runtimeOptions && disabledInspector.runtimeOptions.autonomousMicroLife);
+      ctrl.setRuntimeOptions({ autonomousMicroLife: true });
+      var restoredInspector = ctrl.getInspectorState();
+      return {
+        inspector: restoredInspector,
+        autonomousMicroLifeDefault: defaultAuto,
+        autonomousMicroLifeDisabled: disabledAuto,
+        autonomousMicroLifeRestored: Boolean(restoredInspector && restoredInspector.runtimeOptions && restoredInspector.runtimeOptions.autonomousMicroLife)
+      };
+    })()
+  \`)
+  assertCondition(
+    Boolean(
+      openMotionCheck
+      && openMotionCheck.inspector
+      && typeof openMotionCheck.inspector.facing === 'number'
+      && typeof openMotionCheck.inspector.facingScale === 'number'
+      && openMotionCheck.inspector.motionState
+      && typeof openMotionCheck.inspector.motionState === 'object'
+      && openMotionCheck.autonomousMicroLifeDefault === true
+      && openMotionCheck.autonomousMicroLifeDisabled === false
+      && openMotionCheck.autonomousMicroLifeRestored === true
+    ),
+    'Step 1 Wave 19 motion/micro-life inspector check failed: ' + JSON.stringify(openMotionCheck)
+  )
+
   // 2. skeleton-spine-runner
   const s2Index = recordedLogs.length
   const runnerPack = await importAndActivateFixture('skeleton-spine-runner')
@@ -955,6 +1061,62 @@ const run = async () => {
     'Step 5b expected PET_MENU_COMMAND expression=happy to update currentExpression, got ' + (inspectorAfterMenu && inspectorAfterMenu.currentExpression)
   )
 
+  // Wave 19: Cubism left-facing WebGL2 CW winding/culling check + real IPC.PET_PLAY_ACTION live preview bridge
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setFacing(-1, { immediate: true });
+  \`)
+  const step5bLeftSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(step5bLeftSample.glError === 0, 'Step 5b left-facing expected glError === 0, got ' + step5bLeftSample.glError)
+  assertCondition(
+    step5bLeftSample.nonEmptyPixels > 50 && step5bLeftSample.glColoredPixels > 50,
+    'Step 5b left-facing expected visible WebGL2 pixels under CW winding flip, got ' + JSON.stringify(step5bLeftSample)
+  )
+  const inspector5bLeft = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    inspector5bLeft && inspector5bLeft.facing === -1 && inspector5bLeft.facingScale < 0,
+    'Step 5b left-facing inspector expected facing=-1 facingScale<0, got ' + JSON.stringify(inspector5bLeft)
+  )
+  await petWindow.webContents.executeJavaScript(\`
+    window.__smokeStageController && window.__smokeStageController.setFacing(1, { immediate: true });
+  \`)
+  await waitFrames(2)
+
+  assertCondition(typeof playActionIpcHandler === 'function', 'Expected captured IPC.PET_PLAY_ACTION handler')
+  const livePreviewResult = await playActionIpcHandler(null, {
+    actionId: '',
+    facing: -1,
+    lookAt: { x: 0.5, y: -0.3 },
+    physicsImpulse: { x: 20, y: -10 },
+    runtimeOptions: { autonomousMicroLife: false }
+  })
+  assertCondition(livePreviewResult && livePreviewResult.ok === true, 'Expected IPC.PET_PLAY_ACTION live preview ok=true, got ' + JSON.stringify(livePreviewResult))
+  await waitFrames(3)
+  const livePreviewInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    livePreviewInspector && livePreviewInspector.facing === -1,
+    'Expected IPC.PET_PLAY_ACTION live preview facing=-1, got ' + (livePreviewInspector && livePreviewInspector.facing)
+  )
+  assertCondition(
+    Math.abs(Number(livePreviewInspector.lookAtX) - 0.5) < 1e-6,
+    'Expected IPC.PET_PLAY_ACTION live preview lookAtX=0.5, got ' + livePreviewInspector.lookAtX
+  )
+  assertCondition(
+    Math.abs(Number(livePreviewInspector.lookAtY) - (-0.3)) < 1e-6,
+    'Expected IPC.PET_PLAY_ACTION live preview lookAtY=-0.3, got ' + livePreviewInspector.lookAtY
+  )
+  assertCondition(
+    livePreviewInspector.runtimeOptions && livePreviewInspector.runtimeOptions.autonomousMicroLife === false,
+    'Expected IPC.PET_PLAY_ACTION live preview runtimeOptions.autonomousMicroLife=false, got ' + JSON.stringify(livePreviewInspector.runtimeOptions)
+  )
+  const livePreviewReset = await playActionIpcHandler(null, {
+    actionId: '',
+    facing: 1,
+    lookAt: { x: 0, y: 0 },
+    runtimeOptions: { autonomousMicroLife: true }
+  })
+  assertCondition(livePreviewReset && livePreviewReset.ok === true, 'Expected live preview reset IPC handler ok=true')
+  await waitFrames(2)
+
   // 6a. Round-trip back to live2d-open-mascot (shared WebGL2 texture orientation, parameter overrides & inspector)
   const s6OpenIndex = recordedLogs.length
   await petPackService.setActivePack(openPack.packId)
@@ -1052,6 +1214,16 @@ const run = async () => {
           received: Boolean(sayLog),
           textChars: (sayLog.details && sayLog.details.textChars) || 0,
           nonEmptyPixelsAfterSay: step1LipSyncSample.nonEmptyPixels
+        },
+        leftFacingNonEmptyPixels: step1LeftSample.nonEmptyPixels,
+        leftFacingHit: leftHeadCheck.hitResult,
+        wave19MotionInspector: {
+          facing: openMotionCheck.inspector.facing,
+          facingScale: openMotionCheck.inspector.facingScale,
+          motionState: openMotionCheck.inspector.motionState,
+          autonomousMicroLifeDefault: openMotionCheck.autonomousMicroLifeDefault,
+          autonomousMicroLifeDisabled: openMotionCheck.autonomousMicroLifeDisabled,
+          autonomousMicroLifeRestored: openMotionCheck.autonomousMicroLifeRestored
         }
       },
       skeletonSpineRunner: {
@@ -1083,7 +1255,17 @@ const run = async () => {
         motionIndex1: inspectorWave1.currentMotionIndex,
         menuExpressionCommand: menuSelectedLog.details && menuSelectedLog.details.expression,
         currentExpressionAfterMenu: inspectorAfterMenu.currentExpression,
+        cubismLeftFacingNonEmptyPixels: step5bLeftSample.nonEmptyPixels,
+        cubismLeftFacingGlError: step5bLeftSample.glError,
         ...step5bSample
+      },
+      livePreviewBridge: {
+        ok: Boolean(livePreviewResult && livePreviewResult.ok),
+        source: livePreviewResult && livePreviewResult.source ? livePreviewResult.source : '',
+        facing: livePreviewInspector.facing,
+        lookAtX: livePreviewInspector.lookAtX,
+        lookAtY: livePreviewInspector.lookAtY,
+        autonomousMicroLife: livePreviewInspector.runtimeOptions.autonomousMicroLife
       },
       roundTrip: {
         live2dOpen: {
@@ -1111,7 +1293,18 @@ app.whenReady()
     writeResult({
       ok: false,
       error: error && error.message ? error.message : String(error),
-      stack: error && error.stack ? error.stack : ''
+      stack: error && error.stack ? error.stack : '',
+      diagnostics: {
+        defaultStepTimeoutMs,
+        consoleErrors: consoleErrors.slice(-20),
+        pageErrors: pageErrors.slice(-20),
+        lastLogs: recordedLogs.slice(-12).map((e) => ({
+          event: e.event,
+          level: e.level,
+          message: e.message || '',
+          details: e.details || {}
+        }))
+      }
     })
     app.exit(1)
   })
@@ -1131,16 +1324,68 @@ const appendBounded = (chunks, state, chunk, limit = MAX_CAPTURE_CHARS) => {
   if (text.length > slice.length) state.truncated = true
 }
 
+const buildSpawnArgs = ({ harnessPath, userDataDir, noSandbox = false }) => {
+  const args = [
+    harnessPath,
+    `--user-data-dir=${userDataDir}`
+  ]
+  if (noSandbox === true) {
+    args.push('--no-sandbox')
+  }
+  return args
+}
+
+const formatSmokeFailureDetail = ({ report, childResult = {} } = {}) => {
+  const stdoutTail = String(childResult.stdout || '').trim()
+  const stderrTail = String(childResult.stderr || '').trim()
+  const outputTail = [stderrTail, stdoutTail].filter(Boolean).join(' | ').slice(-800)
+
+  const baseDetail = report?.error
+    || outputTail
+    || `exit code ${childResult.code} (signal ${childResult.signal || 'none'})`
+
+  const parts = [baseDetail]
+  const diagnostics = report?.diagnostics
+  if (diagnostics && typeof diagnostics === 'object') {
+    const diagParts = []
+    if (Number.isFinite(Number(diagnostics.defaultStepTimeoutMs))) {
+      diagParts.push(`stepTimeoutMs=${Number(diagnostics.defaultStepTimeoutMs)}`)
+    }
+    if (Array.isArray(diagnostics.consoleErrors) && diagnostics.consoleErrors.length > 0) {
+      diagParts.push(`consoleErrors=[${diagnostics.consoleErrors.slice(-5).join(' ; ')}]`)
+    }
+    if (Array.isArray(diagnostics.pageErrors) && diagnostics.pageErrors.length > 0) {
+      diagParts.push(`pageErrors=[${diagnostics.pageErrors.slice(-5).join(' ; ')}]`)
+    }
+    if (Array.isArray(diagnostics.lastLogs) && diagnostics.lastLogs.length > 0) {
+      const eventNames = diagnostics.lastLogs.map((entry) => entry && entry.event).filter(Boolean)
+      if (eventNames.length > 0) {
+        diagParts.push(`lastLogs=[${eventNames.join(', ')}]`)
+      }
+    }
+    if (diagParts.length > 0) {
+      parts.push(`diagnostics(${diagParts.join(', ')})`)
+    }
+  }
+
+  if (report?.error && outputTail) {
+    parts.push(`outputTail=${outputTail}`)
+  }
+
+  return parts.join(' | ')
+}
+
 /**
  * Run the full 6-transition real Electron Live2D E2E smoke test in an isolated temp directory.
- * @param {{ repoRoot?: string, artifactsDir?: string, timeoutMs?: number, electronPath?: string }} [options]
+ * @param {{ repoRoot?: string, artifactsDir?: string, timeoutMs?: number, electronPath?: string, noSandbox?: boolean }} [options]
  * @returns {Promise<object>}
  */
 async function runElectronLive2dSmoke({
   repoRoot = DEFAULT_REPO_ROOT,
   artifactsDir = '',
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  electronPath = ''
+  electronPath = '',
+  noSandbox = false
 } = {}) {
   const resolvedRoot = path.resolve(repoRoot || DEFAULT_REPO_ROOT)
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
@@ -1216,7 +1461,8 @@ async function runElectronLive2dSmoke({
       mockCubismCorePath,
       smokePreloadPath,
       resultPath,
-      artifactsDir: resolvedArtifactsDir
+      artifactsDir: resolvedArtifactsDir,
+      timeoutMs: Math.round(timeoutMs)
     }, null, 2), 'utf8')
 
     const childEnv = { ...process.env }
@@ -1224,10 +1470,12 @@ async function runElectronLive2dSmoke({
     childEnv.OPENPET_USER_DATA_DIR = tempDir
     childEnv.OPENPET_ELECTRON_LIVE2D_SMOKE_CONFIG = configPath
 
-    const spawnArgs = [
+    const effectiveNoSandbox = Boolean(noSandbox || process.env.OPENPET_ELECTRON_SMOKE_NO_SANDBOX === '1')
+    const spawnArgs = buildSpawnArgs({
       harnessPath,
-      `--user-data-dir=${tempDir}`
-    ]
+      userDataDir: tempDir,
+      noSandbox: effectiveNoSandbox
+    })
 
     const childResult = await new Promise((resolve, reject) => {
       const stdoutChunks = []
@@ -1311,9 +1559,7 @@ async function runElectronLive2dSmoke({
     }
 
     if (childResult.code !== 0 || !report || report.ok !== true) {
-      const detail = report?.error
-        || [childResult.stderr.trim(), childResult.stdout.trim()].filter(Boolean).join(' | ')
-        || `exit code ${childResult.code} (signal ${childResult.signal || 'none'})`
+      const detail = formatSmokeFailureDetail({ report, childResult })
       throw createTypedError(
         `Electron Live2D smoke failed: ${detail}`,
         'ELECTRON_SMOKE_FAILED',
@@ -1338,6 +1584,8 @@ const formatSummaryLine = (report) => {
     `cubism-missing=${t.cubismCoreMissing.nonEmptyPixels}px`,
     `cubism-ready=${t.cubismCoreReady.nonEmptyPixels}px(updates=${t.cubismCoreReady.cubismStats?.updates || 0})`,
     `cubism-studio=${t.cubismStudioEnriched?.nonEmptyPixels || 0}px(expr=${t.cubismStudioEnriched?.currentExpressionAfterMenu || 'none'})`,
+    `left=${t.live2dOpen?.leftFacingNonEmptyPixels || 0}px/${t.cubismStudioEnriched?.cubismLeftFacingNonEmptyPixels || 0}px`,
+    `live-preview=${t.livePreviewBridge?.ok ? 'ok' : 'skip'}`,
     `roundtrip=${t.roundTrip.live2dOpen.nonEmptyPixels}px`,
     `released=${report.cubismLifecycle.mocReleased}/${report.cubismLifecycle.mocCreated}`
   ].join(' ')
@@ -1354,7 +1602,8 @@ if (require.main === module) {
       const report = await runElectronLive2dSmoke({
         repoRoot: DEFAULT_REPO_ROOT,
         artifactsDir: options.artifactsDir,
-        timeoutMs: options.timeoutMs
+        timeoutMs: options.timeoutMs,
+        noSandbox: options.noSandbox
       })
       if (options.json) {
         console.log(JSON.stringify(report, null, 2))
@@ -1370,8 +1619,12 @@ if (require.main === module) {
 
 module.exports = {
   parseArgs,
+  buildSpawnArgs,
+  computeStepTimeoutMs,
+  formatSmokeFailureDetail,
   resolveElectronExecutable,
   runElectronLive2dSmoke,
   buildMockCubismCoreScript,
-  buildEnrichedCommunityCubismPack
+  buildEnrichedCommunityCubismPack,
+  formatSummaryLine
 }

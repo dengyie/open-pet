@@ -14,6 +14,87 @@ const normalizeSourceSurface = ({ sourceSurface, source }) => {
   return normalizeText(source).slice(0, 120)
 }
 
+const PET_ACTION_RUNTIME_OPTION_KEYS = [
+  'autoBlink',
+  'physicsEnabled',
+  'lookAtEnabled',
+  'lipSyncEnabled',
+  'autonomousMicroLife'
+]
+const MAX_PARAMETER_OVERRIDE_ENTRIES = 32
+
+const isPlainObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value))
+
+const toFiniteScalar = (value) => {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean' || typeof value === 'object') {
+    return null
+  }
+  const numeric = Number(value)
+  return Number.isFinite(numeric) ? numeric : null
+}
+
+const clampNumber = (value, min, max) => Math.max(min, Math.min(max, value))
+
+const sanitizeBoundedVector = (raw, min, max) => {
+  if (!isPlainObject(raw)) return null
+  const x = toFiniteScalar(raw.x)
+  const y = toFiniteScalar(raw.y)
+  if (x === null || y === null) return null
+  return { x: clampNumber(x, min, max), y: clampNumber(y, min, max) }
+}
+
+const sanitizePetActionPreviewOptions = (input = {}) => {
+  if (!isPlainObject(input)) return {}
+  const out = {}
+  if (typeof input.expression === 'string') {
+    const expr = normalizeText(input.expression).slice(0, 128)
+    if (expr) out.expression = expr
+  }
+  const lookAt = sanitizeBoundedVector(input.lookAt, -1, 1)
+  if (lookAt) out.lookAt = lookAt
+  const facingNum = toFiniteScalar(input.facing)
+  if (facingNum !== null && facingNum !== 0) {
+    out.facing = facingNum < 0 ? -1 : 1
+  }
+  const physicsImpulse = sanitizeBoundedVector(input.physicsImpulse, -30, 30)
+  if (physicsImpulse) out.physicsImpulse = physicsImpulse
+  if (isPlainObject(input.motionState)) {
+    const motionState = {}
+    const landingImpact = toFiniteScalar(input.motionState.landingImpact)
+    if (landingImpact !== null) motionState.landingImpact = clampNumber(landingImpact, 0, 1)
+    const petting = toFiniteScalar(input.motionState.petting)
+    if (petting !== null) motionState.petting = clampNumber(petting, 0, 1)
+    if (Object.keys(motionState).length > 0) out.motionState = motionState
+  }
+  if (isPlainObject(input.parameterOverrides)) {
+    const parameterOverrides = {}
+    let count = 0
+    for (const [rawKey, rawValue] of Object.entries(input.parameterOverrides)) {
+      if (count >= MAX_PARAMETER_OVERRIDE_ENTRIES) break
+      const key = typeof rawKey === 'string' ? rawKey.trim().slice(0, 128) : ''
+      if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+      const num = toFiniteScalar(rawValue)
+      if (num === null) continue
+      parameterOverrides[key] = num
+      count += 1
+    }
+    if (count > 0) out.parameterOverrides = parameterOverrides
+  }
+  if (input.resetOverrides === true) {
+    out.resetOverrides = true
+  }
+  if (isPlainObject(input.runtimeOptions)) {
+    const runtimeOptions = {}
+    for (const key of PET_ACTION_RUNTIME_OPTION_KEYS) {
+      if (typeof input.runtimeOptions[key] === 'boolean') {
+        runtimeOptions[key] = input.runtimeOptions[key]
+      }
+    }
+    if (Object.keys(runtimeOptions).length > 0) out.runtimeOptions = runtimeOptions
+  }
+  return out
+}
+
 const createPetIntentDispatcher = ({ eventBus, now = Date.now, resolveAttentionPresentation = () => null } = {}) => (intent, decision = {}) => {
   if (intent.lane === 'dialogue') {
     eventBus?.emit(PET_SAY, intent.payload)
@@ -138,13 +219,32 @@ const createPetService = ({
 
   const onSay = (listener) => eventBus?.on(PET_SAY, listener)
 
-  const playAction = ({ actionId, source } = {}) => {
+  const playAction = (input = {}) => {
+    const { actionId, source } = input || {}
+    const previewOptions = sanitizePetActionPreviewOptions(input)
+    const hasPreviewOptions = Object.keys(previewOptions).length > 0
+    const normalizedActionId = typeof actionId === 'string' ? actionId.trim() : ''
+
+    if (!normalizedActionId && hasPreviewOptions) {
+      const payload = { actionId: '', ...previewOptions, source }
+      companionIntentBroker.submit({
+        lane: 'action',
+        source: normalizeText(source).slice(0, 120) || 'pet-service',
+        sourceSurface: 'pet-action',
+        type: 'manual',
+        dedupeKey: '',
+        payload,
+        ttlMs: 12000
+      })
+      return payload
+    }
+
     const requestedAction = actionService.getAction(actionId)
     const fallbackAction = requestedAction ? null : actionService.getAction('idle')
     if (!requestedAction && !fallbackAction) throw new Error(`Unknown action: ${actionId}`)
     const payload = requestedAction
-      ? { actionId, source }
-      : { actionId: 'idle', requestedActionId: actionId, fallback: true, source }
+      ? { actionId, ...previewOptions, source }
+      : { actionId: 'idle', requestedActionId: actionId, fallback: true, ...previewOptions, source }
     const actionType = normalizeText(source).toLowerCase() === 'control-center:create-preview' ? 'manual' : ['manual', 'click', 'user'].includes(normalizeText(source).toLowerCase())
       ? normalizeText(source).toLowerCase()
       : 'autonomous'
@@ -248,4 +348,12 @@ const createPetService = ({
   }
 }
 
-module.exports = { PET_SAY, PET_ACTION, PET_EVENT, createPetIntentDispatcher, createPetRequestId, createPetService }
+module.exports = {
+  PET_SAY,
+  PET_ACTION,
+  PET_EVENT,
+  createPetIntentDispatcher,
+  createPetRequestId,
+  createPetService,
+  sanitizePetActionPreviewOptions
+}

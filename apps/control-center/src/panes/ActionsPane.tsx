@@ -8,6 +8,7 @@ import type {
   ActionTriggerRuleUpdateRequest,
   ActionsConfigViewState,
   CompletedActionFrameInspectionResult,
+  PetActionPlaybackOptions,
   PetPackInspectionResult,
   PetPacksViewState
 } from '@openpet/shared/src/openpet-contracts.ts'
@@ -63,9 +64,18 @@ export interface ActionsPaneProps {
   setTriggerProposalNotes: (value: string) => void
   triggerProposalPreview: ActionTriggerProposalPreviewResult | null
   lastTriggerProposalResult: ActionTriggerProposalAcceptanceResult | null
+  onPlayLiveAction?: (actionId: string, options?: PetActionPlaybackOptions) => void | Promise<void>
 }
 
-function ActionPreview({ action, activePack }: { action?: ActionEntry; activePack?: PetPackWithV2 }) {
+function ActionPreview({
+  action,
+  activePack,
+  onPlayLiveAction
+}: {
+  action?: ActionEntry
+  activePack?: PetPackWithV2
+  onPlayLiveAction?: (actionId: string, options?: PetActionPlaybackOptions) => void | Promise<void>
+}) {
   const [frameIndex, setFrameIndex] = useState(0)
   const isRigPreview = Boolean(
     action && (isRigRenderMode(activePack?.renderMode) || !action.frameWidth || !action.frameHeight)
@@ -94,7 +104,13 @@ function ActionPreview({ action, activePack }: { action?: ActionEntry; activePac
   }
 
   if (isRigPreview) {
-    return <Live2dRigPreviewCard action={action} activePack={activePack} />
+    return (
+      <Live2dRigPreviewCard
+        action={action}
+        activePack={activePack}
+        onPlayLiveAction={onPlayLiveAction}
+      />
+    )
   }
 
   const frameWidth = Number(action.frameWidth || 0)
@@ -175,7 +191,8 @@ export function ActionsPane({
   triggerProposalNotes,
   setTriggerProposalNotes,
   triggerProposalPreview,
-  lastTriggerProposalResult
+  lastTriggerProposalResult,
+  onPlayLiveAction
 }: ActionsPaneProps) {
   const selectedAction = findTargetAction(
     actionsConfig.actions,
@@ -276,7 +293,7 @@ export function ActionsPane({
       </div>
 
       <div className="actions-workspace">
-        <ActionPreview action={selectedAction} activePack={activePack} />
+        <ActionPreview action={selectedAction} activePack={activePack} onPlayLiveAction={onPlayLiveAction} />
         <div className="action-list">
           {actionsConfig.actions.length === 0 ? (
             <div className="empty-chat">暂无动作</div>

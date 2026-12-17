@@ -631,6 +631,10 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
 
   const animations = {}
   let slotTimelinesCount = 0
+  let shearTimelinesCount = 0
+  let eventsCount = 0
+  let drawOrderTimelinesCount = 0
+  let deformTimelinesCount = 0
   for (const [animName, animData] of Object.entries(skeletonJson.animations || {})) {
     let maxTimeSec = 0
     const boneTracks = {}
@@ -668,6 +672,20 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
             timeMs: Math.round((Number.isFinite(t) ? t : 0) * 1000),
             x: Number(kf?.x ?? 1),
             y: Number(kf?.y ?? 1),
+            ...parseSpineCurve(kf)
+          }
+        })
+      }
+      if (Array.isArray(channels.shear) && channels.shear.length > 0) {
+        shearTimelinesCount += 1
+        track.shear = channels.shear.map((kf) => {
+          const t = Number(kf?.time || 0)
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
+          return {
+            timeMs: Math.round(safeT * 1000),
+            x: Number(kf?.x || 0),
+            y: Number(kf?.y || 0),
             ...parseSpineCurve(kf)
           }
         })
@@ -785,12 +803,99 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       }
     }
 
+    let events = null
+    if (Array.isArray(animData?.events) && animData.events.length > 0) {
+      events = animData.events
+        .map((ev) => {
+          const t = Number(ev?.time || 0)
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
+          const out = {
+            timeMs: Math.round(safeT * 1000),
+            name: typeof ev?.name === 'string' ? ev.name : String(ev?.name || '')
+          }
+          if (ev?.int !== undefined && Number.isFinite(Number(ev.int))) out.int = Math.trunc(Number(ev.int))
+          if (ev?.float !== undefined && Number.isFinite(Number(ev.float))) out.float = Number(ev.float)
+          if (typeof ev?.string === 'string') out.string = ev.string
+          if (ev?.volume !== undefined && Number.isFinite(Number(ev.volume))) out.volume = Number(ev.volume)
+          if (ev?.balance !== undefined && Number.isFinite(Number(ev.balance))) out.balance = Number(ev.balance)
+          return out
+        })
+        .sort((a, b) => a.timeMs - b.timeMs)
+      eventsCount += events.length
+    }
+
+    const rawDrawOrder = Array.isArray(animData?.drawOrder)
+      ? animData.drawOrder
+      : (Array.isArray(animData?.draworder) ? animData.draworder : null)
+    let drawOrder = null
+    if (rawDrawOrder && rawDrawOrder.length > 0) {
+      drawOrderTimelinesCount += 1
+      drawOrder = rawDrawOrder
+        .map((kf) => {
+          const t = Number(kf?.time || 0)
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
+          const offsets = Array.isArray(kf?.offsets)
+            ? kf.offsets
+                .filter((off) => off && typeof off.slot === 'string' && Number.isFinite(Number(off.offset)))
+                .map((off) => ({ slot: off.slot, offset: Math.trunc(Number(off.offset)) }))
+            : []
+          return {
+            timeMs: Math.round(safeT * 1000),
+            offsets,
+            interpolation: 'step'
+          }
+        })
+        .sort((a, b) => a.timeMs - b.timeMs)
+    }
+
+    let deform = null
+    if (animData?.deform && typeof animData.deform === 'object' && !Array.isArray(animData.deform)) {
+      const parsedDeform = {}
+      for (const [dSkin, skinSlots] of Object.entries(animData.deform)) {
+        if (!skinSlots || typeof skinSlots !== 'object') continue
+        const skinOut = {}
+        for (const [slotName, attMap] of Object.entries(skinSlots)) {
+          if (!attMap || typeof attMap !== 'object') continue
+          if (slotSet.size > 0 && !slotSet.has(slotName)) {
+            warnings.push(`Animation "${animName}" deform references unknown slot "${slotName}"; skipped`)
+            continue
+          }
+          const attOut = {}
+          for (const [attName, keyframes] of Object.entries(attMap)) {
+            if (!Array.isArray(keyframes) || keyframes.length === 0) continue
+            deformTimelinesCount += 1
+            attOut[attName] = keyframes
+              .map((kf) => {
+                const t = Number(kf?.time || 0)
+                const safeT = Number.isFinite(t) ? t : 0
+                if (safeT > maxTimeSec) maxTimeSec = safeT
+                return {
+                  timeMs: Math.round(safeT * 1000),
+                  offset: Number.isFinite(Number(kf?.offset)) ? Math.trunc(Number(kf.offset)) : 0,
+                  vertices: Array.isArray(kf?.vertices) ? kf.vertices.map((n) => Number(n) || 0) : [],
+                  ...parseSpineCurve(kf)
+                }
+              })
+              .sort((a, b) => a.timeMs - b.timeMs)
+          }
+          if (Object.keys(attOut).length > 0) skinOut[slotName] = attOut
+        }
+        if (Object.keys(skinOut).length > 0) parsedDeform[dSkin] = skinOut
+      }
+      if (Object.keys(parsedDeform).length > 0) deform = parsedDeform
+    }
+
     animations[animName] = {
       durationMs: Math.max(500, Math.round(maxTimeSec * 1000) || 1500),
       loop: true,
       bones: boneTracks,
       ...(Object.keys(partOpacity).length > 0 ? { partOpacity } : {}),
-      ...(Object.keys(slotTracks).length > 0 ? { slots: slotTracks } : {})
+      ...(Object.keys(slotTracks).length > 0 ? { slots: slotTracks } : {}),
+      ...(events ? { events } : {}),
+      ...(drawOrder ? { drawOrder } : {}),
+      ...(deform ? { deform } : {})
     }
   }
 
@@ -826,6 +931,10 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       availableSkins,
       selectedSkin,
       slotTimelinesCount,
+      shearTimelinesCount,
+      eventsCount,
+      drawOrderTimelinesCount,
+      deformTimelinesCount,
       importedAnimations: Object.keys(animations),
       warnings,
       unsupportedFeatures

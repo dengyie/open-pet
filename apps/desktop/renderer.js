@@ -101,7 +101,10 @@ const state = {
   bubbleTimer: 0,        // setTimeout id，到期后隐藏气泡
   bubbleDuration: 6000,  // 气泡显示时长 ms（由设置同步）
   clickActionTimer: 0,   // 延迟执行单击动作，双击时可取消
-  expressionResetTimer: 0
+  expressionResetTimer: 0,
+  petStrokeSamples: [],
+  pettingActive: false,
+  pettingTimer: 0
 }
 
 const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
@@ -112,8 +115,34 @@ const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
   runDurationMs: () => state.walkDuration,
   onTurn: direction => {
     const next = direction < 0 ? 'running-left' : 'running-right'
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setFacing?.(direction)
+      if (state.animations[next]) setAction(next, { announce: false, preserveMotion: true })
+      return
+    }
     if (state.animations[next]) setAction(next, { announce: false, preserveMotion: true })
     else setAction(state.defaultAction, { announce: false })
+  },
+  onTick: tick => {
+    if (!tick || !petStage || petStage.isSpriteMode() || state.drag) return
+    if (tick.phase === 'move') {
+      petStage.setFacing?.(tick.direction)
+      petStage.setMotionState?.({ moving: true, velocityX: tick.vx, velocityY: 0, airborne: false })
+      return
+    }
+    if (tick.type === 'jump') {
+      petStage.setMotionState?.({
+        moving: false,
+        airborne: Boolean(tick.airborne),
+        velocityY: tick.vy,
+        landingImpact: tick.landingImpact || 0
+      })
+      if (tick.landed) petStage.setPhysicsImpulse?.(0, 22)
+      return
+    }
+    if (tick.phase === 'stop') {
+      petStage.setMotionState?.({ moving: false, velocityX: 0, velocityY: 0, airborne: false })
+    }
   },
   onComplete: actionId => {
     // Non-looping clips own their return to idle. The independent motion
@@ -217,13 +246,106 @@ const forwardCompanionLipSync = (payload = {}) => {
 const scheduleTemporaryExpression = (expression, durationMs = 1800) => {
   if (!petStage || petStage.isSpriteMode() || !expression) return
   window.clearTimeout(state.expressionResetTimer)
-  petStage.setExpression(expression)
+  petStage.setExpression?.(expression)
   state.expressionResetTimer = window.setTimeout(() => {
     state.expressionResetTimer = 0
     if (petStage && !petStage.isSpriteMode()) {
-      petStage.setExpression('normal')
+      petStage.setExpression?.('normal')
     }
   }, durationMs)
+}
+
+const isFiniteScalar = (value) => (
+  value !== null &&
+  value !== undefined &&
+  value !== '' &&
+  typeof value !== 'boolean' &&
+  typeof value !== 'object' &&
+  Number.isFinite(Number(value))
+)
+
+const clearHeadPettingState = ({ resetMotion = true } = {}) => {
+  window.clearTimeout(state.pettingTimer)
+  state.pettingTimer = 0
+  state.petStrokeSamples = []
+  if (state.pettingActive) {
+    state.pettingActive = false
+    if (resetMotion && petStage && !petStage.isSpriteMode()) {
+      petStage.setMotionState?.({ petting: 0 })
+    }
+  }
+}
+
+const countPetStrokeReversals = (samples, minAmplitude = 6) => {
+  if (!Array.isArray(samples) || samples.length < 2) return 0
+  let reversals = 0
+  let dir = 0
+  let pivotX = samples[0].x
+  for (let i = 1; i < samples.length; i += 1) {
+    const x = samples[i].x
+    if (dir === 0) {
+      if (Math.abs(x - pivotX) >= minAmplitude) {
+        dir = x > pivotX ? 1 : -1
+        pivotX = x
+      }
+    } else if (dir > 0) {
+      if (x > pivotX) pivotX = x
+      else if (pivotX - x >= minAmplitude) {
+        reversals += 1
+        dir = -1
+        pivotX = x
+      }
+    } else if (x < pivotX) {
+      pivotX = x
+    } else if (x - pivotX >= minAmplitude) {
+      reversals += 1
+      dir = 1
+      pivotX = x
+    }
+  }
+  return reversals
+}
+
+const updateHeadPettingGesture = (event, stageHit) => {
+  if (state.drag || !petStage || petStage.isSpriteMode()) return
+  const areaLower = String(stageHit?.areaId || '').toLowerCase()
+  const partLower = String(stageHit?.partId || '').toLowerCase()
+  const isHeadOrFace = Boolean(stageHit?.hit) && (
+    areaLower.includes('head') ||
+    areaLower.includes('face') ||
+    partLower.includes('head') ||
+    partLower.includes('face')
+  )
+  if (!isHeadOrFace || !isFiniteScalar(event?.clientX)) {
+    state.petStrokeSamples = []
+    return
+  }
+  const nowTs = Date.now()
+  const samples = state.petStrokeSamples.filter((s) => nowTs - s.ts <= 1500)
+  samples.push({ x: Number(event.clientX), ts: nowTs })
+  if (samples.length > 48) samples.splice(0, samples.length - 48)
+  state.petStrokeSamples = samples
+  const petStrokeReversals = countPetStrokeReversals(samples, 6)
+  if (petStrokeReversals < 3) return
+
+  const wasPetting = state.pettingActive
+  state.pettingActive = true
+  petStage.setMotionState?.({ petting: 1 })
+  if (!wasPetting || !state.expressionResetTimer) {
+    scheduleTemporaryExpression('happy', 1800)
+    if (!wasPetting && state.animations.petted && state.action === state.defaultAction) {
+      setAction('petted', { announce: false, expression: 'happy' })
+    }
+  }
+  window.clearTimeout(state.pettingTimer)
+  state.pettingTimer = window.setTimeout(() => {
+    state.pettingTimer = 0
+    state.pettingActive = false
+    state.petStrokeSamples = []
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setMotionState?.({ petting: 0 })
+    }
+  }, 700)
 }
 
 const handleStageHitAreaClick = (event) => {
@@ -462,10 +584,10 @@ const setMousePassthrough = (passthrough) => {
   }, { message: 'Mouse passthrough changed' })
 }
 
-const isPointInsideCurrentFrame = (clientX, clientY) => {
+const isPointInsideCurrentFrame = (clientX, clientY, precomputedStageHit = null) => {
   if (state.drag || state.walking) return true
   if (petStage && !petStage.isSpriteMode()) {
-    const hit = petStage.hitTest(clientX, clientY, { notify: false })
+    const hit = precomputedStageHit || petStage.hitTest(clientX, clientY, { notify: false })
     return hit ? Boolean(hit.hit) : true
   }
   const animation = state.currentAnimation
@@ -602,12 +724,17 @@ const refreshMouseStateFromLastPoint = () => {
 
 const updateMousePassthroughFromPoint = (event) => {
   state.lastPointerPoint = { clientX: event.clientX, clientY: event.clientY, screenX: event.screenX, screenY: event.screenY }
-  if (petStage && !petStage.isSpriteMode()) {
+  const isNonSprite = Boolean(petStage && !petStage.isSpriteMode())
+  if (isNonSprite) {
     const nx = ((Number(event.clientX) || 0) / Math.max(1, window.innerWidth) - 0.5) * 2
     const ny = -(((Number(event.clientY) || 0) / Math.max(1, window.innerHeight) - 0.5) * 2)
     petStage.setLookAt(nx, ny)
   }
-  const insideFrame = isPointInsideCurrentFrame(event.clientX, event.clientY)
+  const stageHit = (!state.drag && isNonSprite)
+    ? petStage.hitTest(event.clientX, event.clientY, { notify: false })
+    : null
+  if (stageHit) updateHeadPettingGesture(event, stageHit)
+  const insideFrame = isPointInsideCurrentFrame(event.clientX, event.clientY, stageHit)
   const insideCursorRegion = isPointInsideCursorRegion(event.clientX, event.clientY)
   const isInsideWindow = isPointInsidePetWindow(event.clientX, event.clientY)
   const cursorState = isInsideWindow
@@ -631,6 +758,7 @@ const updateMousePassthroughFromPoint = (event) => {
 const clearPointerHoverState = (event = {}) => {
   state.lastPointerPoint = null
   state.cursorFocusRequested = false
+  clearHeadPettingState()
   if (petStage && !petStage.isSpriteMode()) {
     petStage.setLookAt(0, 0)
   }
@@ -671,6 +799,13 @@ const setAction = (action, options = {}) => {
     state.currentAnimation = targetAction
     state.spritePending = false
     window.clearTimeout(state.frameTimer)
+    if (!state.walking) {
+      if (targetAction.id === 'running-left' || targetAction.motion?.direction === -1) {
+        petStage.setFacing?.(-1)
+      } else if (targetAction.id === 'running-right' || targetAction.motion?.direction === 1) {
+        petStage.setFacing?.(1)
+      }
+    }
     petStage.setAction(targetAction.motionGroup || targetAction.clipId || targetAction.id, {
       expression: options.expression || targetAction.expression,
       motionIndex: targetAction.motionIndex
@@ -796,9 +931,25 @@ const applyLoadedAction = (action, a, options) => {
 /** 设置散步方向并翻转猫咪图片（CSS 变量 --cat-direction）。 */
 const setWalkDirection = (d) => {
   const nextDirection = d < 0 ? -1 : 1
-  if (state.walkDirection === nextDirection) return
+  const changed = state.walkDirection !== nextDirection
   state.walkDirection = nextDirection
-  const directional = state.walkDirection < 0 ? 'running-left' : 'running-right'
+  const directional = nextDirection < 0 ? 'running-left' : 'running-right'
+  if (petStage && !petStage.isSpriteMode()) {
+    petStage.setFacing?.(nextDirection)
+    if (state.walking) {
+      const velocityX = nextDirection * state.walkSpeed * 25
+      petStage.setMotionState?.({ moving: true, velocityX, velocityY: 0 })
+      const walkAction = state.animations[directional]
+        ? directional
+        : (state.animations.walking ? 'walking' : '')
+      if (walkAction && state.action !== walkAction) {
+        setAction(walkAction, { announce: false })
+      }
+    }
+    if (changed) refreshMouseStateFromLastPoint()
+    return
+  }
+  if (!changed) return
   if (state.walking && state.animations[directional]?.sprite) {
     setAction(directional, { announce: false })
     return
@@ -824,6 +975,9 @@ const stopWalk = () => {
     window.clearInterval?.(state.walkTimer)
     state.walkTimer = 0
   }
+  if (wasWalking && petStage && !petStage.isSpriteMode()) {
+    petStage.setMotionState?.({ moving: false, velocityX: 0, velocityY: 0 })
+  }
   if (wasWalking) refreshMouseStateFromLastPoint()
 }
 
@@ -838,6 +992,13 @@ const tickWalk = async () => {
   const generation = state.walkGeneration
   state.walkMoving = true
   try {
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setMotionState?.({
+        moving: true,
+        velocityX: state.walkDirection * state.walkSpeed * 25,
+        velocityY: 0
+      })
+    }
     const r = await window.petAPI.moveBy({ x: state.walkDirection * state.walkSpeed, y: 0 })
     if (generation !== state.walkGeneration) return
     if (r?.hitX || Math.random() < 0.012) turnWalk()
@@ -880,7 +1041,20 @@ const toggleWalk = async () => {
   }
 
   if (!state.walking && wasWalking) setAction(state.defaultAction)
-  else if (state.walking && !state.animations[state.walkDirection < 0 ? 'running-left' : 'running-right']) setAction(state.defaultAction)
+  else if (state.walking) {
+    const directional = state.walkDirection < 0 ? 'running-left' : 'running-right'
+    if (petStage && !petStage.isSpriteMode()) {
+      if (state.animations[directional]) {
+        if (state.action !== directional) setAction(directional, { announce: false })
+      } else if (state.animations.walking) {
+        if (state.action !== 'walking') setAction('walking', { announce: false })
+      } else {
+        setAction(state.defaultAction)
+      }
+    } else if (!state.animations[directional]) {
+      setAction(state.defaultAction)
+    }
+  }
   say(state.walking ? '出发' : '休息一下')
   logPetEvent('pet.walk.toggled', {
     walking: state.walking,
@@ -900,6 +1074,7 @@ const toggleWalk = async () => {
  */
 const onPointerDown = async (event) => {
   if (event.button !== 0 || state.drag) return
+  clearHeadPettingState()
   const insideFrame = isPointInsideCurrentFrame(event.clientX, event.clientY)
   const insideCursorRegion = isPointInsideCursorRegion(event.clientX, event.clientY)
   try {
@@ -907,7 +1082,15 @@ const onPointerDown = async (event) => {
   } catch (_) {
     return
   }
-  const drag = { pointerId: event.pointerId, offset: null, lastMove: null }
+  const drag = {
+    pointerId: event.pointerId,
+    offset: null,
+    lastMove: null,
+    downPoint: { screenX: event.screenX, screenY: event.screenY },
+    lastAt: Date.now(),
+    vx: 0,
+    vy: 0
+  }
   state.drag = drag
   // Publish capture synchronously so pointerup can cancel this exact gesture
   // while either native motion or the bounds query is still pending.
@@ -952,9 +1135,24 @@ const moveDragTo = ({ offset, lastMove }) => {
 const onPointerMove = (event) => {
   const drag = state.drag
   if (!drag || event.pointerId !== drag.pointerId) return
-  if (petStage && !petStage.isSpriteMode() && drag.lastMove) {
-    petStage.setPhysicsImpulse(event.screenX - drag.lastMove.screenX, event.screenY - drag.lastMove.screenY)
+  const nowTs = Date.now()
+  const prevMove = drag.lastMove || drag.downPoint
+  if (prevMove && isFiniteScalar(event.screenX) && isFiniteScalar(event.screenY) && isFiniteScalar(prevMove.screenX) && isFiniteScalar(prevMove.screenY)) {
+    const dx = Number(event.screenX) - Number(prevMove.screenX)
+    const dy = Number(event.screenY) - Number(prevMove.screenY)
+    const dtSec = Math.max(0.008, Math.min(0.25, (nowTs - (drag.lastAt || nowTs)) / 1000))
+    const instVx = dx / dtSec
+    const instVy = dy / dtSec
+    drag.vx = drag.vx * 0.45 + instVx * 0.55
+    drag.vy = drag.vy * 0.45 + instVy * 0.55
+    if (petStage && !petStage.isSpriteMode()) {
+      if (drag.lastMove) petStage.setPhysicsImpulse?.(dx, dy)
+      petStage.setMotionState?.({ dragging: true, airborne: true, velocityX: drag.vx, velocityY: drag.vy })
+    }
+  } else if (petStage && !petStage.isSpriteMode()) {
+    petStage.setMotionState?.({ dragging: true, airborne: true, velocityX: 0, velocityY: 0 })
   }
+  drag.lastAt = nowTs
   drag.lastMove = { screenX: event.screenX, screenY: event.screenY }
   if (drag.offset) moveDragTo(drag)
 }
@@ -969,23 +1167,33 @@ const clearDrag = () => {
 
 const cancelDrag = (event) => {
   if (event.pointerId !== state.drag?.pointerId) return
+  const hadMoved = Boolean(state.drag.lastMove)
   clearDrag()
+  if (hadMoved && petStage && !petStage.isSpriteMode()) {
+    petStage.setMotionState?.({ dragging: false, airborne: false, velocityX: 0, velocityY: 0, landingImpact: 0.25 })
+  }
   refreshMouseStateFromLastPoint()
 }
 
 /** pointerup：未移动 → 视为点击 → 触发 clickAction。 */
 const onPointerUp = (event) => {
   if (!state.drag || event.pointerId !== state.drag.pointerId) return
-  const wasClick = !state.drag.lastMove
-  const wasDrag = Boolean(state.drag.lastMove && state.drag.offset)
+  const dragRef = state.drag
+  const hadMoved = Boolean(dragRef.lastMove)
+  const wasClick = !hadMoved
+  const wasDrag = Boolean(hadMoved && dragRef.offset)
   const insideFrame = isPointInsideCurrentFrame(event.clientX, event.clientY)
   const insideCursorRegion = isPointInsideCursorRegion(event.clientX, event.clientY)
   clearDrag()
   if (wasDrag) {
     window.petAPI.dragEnded?.()
     if (petStage && !petStage.isSpriteMode()) {
-      petStage.setPhysicsImpulse(0, 18)
+      const impact = Math.min(1, 0.35 + Math.max(Math.abs(dragRef.vy), Math.abs(dragRef.vx)) / 1200)
+      petStage.setMotionState?.({ dragging: false, airborne: false, velocityX: 0, velocityY: 0, landingImpact: impact })
+      petStage.setPhysicsImpulse?.(0, 18)
     }
+  } else if (hadMoved && petStage && !petStage.isSpriteMode()) {
+    petStage.setMotionState?.({ dragging: false, airborne: false, velocityX: 0, velocityY: 0, landingImpact: 0.25 })
   }
   updateMousePassthroughFromPoint(event)
   logPetEvent('pet.pointer.up', {
@@ -1016,6 +1224,7 @@ const applyAnimationsConfig = (config = {}) => {
   state.loadedSprites.clear()
   window.clearTimeout(state.expressionResetTimer)
   state.expressionResetTimer = 0
+  clearHeadPettingState({ resetMotion: false })
   state.renderMode = renderMode
   state.expressions = Array.isArray(model?.expressions) ? model.expressions.slice() : []
   state.defaultAction = defaultAction
@@ -1148,11 +1357,45 @@ window.petAPI.onPetAction((payload) => {
   if (payload?.rms != null || payload?.level != null || payload?.audioLevel != null) {
     forwardCompanionLipSync(payload)
   }
+  const isNonSprite = Boolean(petStage && !petStage.isSpriteMode())
+  if (isNonSprite && payload && typeof payload === 'object') {
+    if (payload.resetOverrides === true) {
+      petStage.clearParameterOverrides?.()
+    }
+    if (payload.parameterOverrides && typeof payload.parameterOverrides === 'object' && !Array.isArray(payload.parameterOverrides)) {
+      for (const [key, value] of Object.entries(payload.parameterOverrides)) {
+        if (isFiniteScalar(value)) {
+          petStage.setParameterOverride?.(key, Number(value))
+        }
+      }
+    }
+    if (payload.runtimeOptions && typeof payload.runtimeOptions === 'object' && !Array.isArray(payload.runtimeOptions)) {
+      petStage.setRuntimeOptions?.(payload.runtimeOptions)
+    }
+    if (payload.facing === -1 || payload.facing === 1) {
+      petStage.setFacing?.(payload.facing)
+    }
+    if (payload.lookAt && typeof payload.lookAt === 'object' && isFiniteScalar(payload.lookAt.x) && isFiniteScalar(payload.lookAt.y)) {
+      petStage.setLookAt?.(Number(payload.lookAt.x), Number(payload.lookAt.y))
+    }
+    if (payload.physicsImpulse && typeof payload.physicsImpulse === 'object' && isFiniteScalar(payload.physicsImpulse.x) && isFiniteScalar(payload.physicsImpulse.y)) {
+      petStage.setPhysicsImpulse?.(Number(payload.physicsImpulse.x), Number(payload.physicsImpulse.y))
+    }
+    if (payload.motionState && typeof payload.motionState === 'object' && !Array.isArray(payload.motionState)) {
+      petStage.setMotionState?.(payload.motionState)
+    }
+  }
   if (payload?.actionId) {
+    if (payload.expression && isNonSprite) {
+      window.clearTimeout(state.expressionResetTimer)
+      state.expressionResetTimer = 0
+    }
     stopWalk()
     setAction(payload.actionId, { announce: false, expression: payload.expression })
-  } else if (payload?.expression && petStage && !petStage.isSpriteMode()) {
-    petStage.setExpression(payload.expression)
+  } else if (payload?.expression && isNonSprite) {
+    window.clearTimeout(state.expressionResetTimer)
+    state.expressionResetTimer = 0
+    petStage.setExpression?.(payload.expression)
   }
 })
 
@@ -1179,7 +1422,11 @@ window.addEventListener('focus', () => {
 })
 window.addEventListener('blur', () => {
   state.windowFocused = false
+  const hadMoved = Boolean(state.drag?.lastMove)
   clearDrag()
+  if (hadMoved && petStage && !petStage.isSpriteMode()) {
+    petStage.setMotionState?.({ dragging: false, airborne: false, velocityX: 0, velocityY: 0, landingImpact: 0.25 })
+  }
   clearPointerHoverState()
 })  // 窗口失焦时清理 hover 态
 window.addEventListener('resize', refreshMouseStateFromLastPoint)

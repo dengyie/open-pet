@@ -542,6 +542,7 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     const gazePad = page.getByTestId('rig-gaze-pad')
     const gazeReadout = page.getByTestId('rig-gaze-readout')
     await expect(gazePad).toBeVisible()
+    await gazePad.scrollIntoViewIfNeeded()
     await expect(gazeReadout).toContainText('nx 0.00')
     await expect(gazeReadout).toContainText('ParamAngleX 0.0°')
     await expect(gazeReadout).toContainText('ParamAngleY 0.0°')
@@ -585,6 +586,183 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     for (const expectedChip of ['Cubism v4', 'expressions 2', 'params 12', 'hitAreas 2', 'Physics', 'Pose', 'CDI']) {
       await expect(inspectionSummary).toContainText(expectedChip)
     }
+
+    expect(pageErrors).toEqual([])
+  })
+
+  test('dispatches Wave 19 Live Motion & Physics Workbench actions, facing, impulses, toggles, expressions, and throttled gaze to playPetAction', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript((previewUrl) => {
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 1, expression: 'happy', durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'hiyori-studio',
+          packs: [
+            {
+              id: 'hiyori-studio',
+              displayName: 'Hiyori Studio',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/hiyori-studio',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 3,
+                requiresCubismCore: true,
+                coreAvailable: true,
+                cubismVersion: 4,
+                expressionCount: 3,
+                expressions: ['normal', 'happy', 'surprised'],
+                motionGroups: ['Idle', 'Wave', 'TapBody'],
+                parameterCount: 18,
+                hitAreaCount: 2,
+                hasPhysics: true,
+                hasPose: true,
+                hasDisplayInfo: true
+              }
+            }
+          ]
+        }
+      }))
+    }, DEMO_PNG_DATA_URL)
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+
+    const workbench = page.getByTestId('rig-motion-workbench')
+    await expect(workbench).toBeVisible()
+    await expect(page.getByTestId('rig-facing-right')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('rig-facing-left')).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId('rig-toggle-autonomous-micro-life')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('rig-toggle-physics-enabled')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('rig-toggle-auto-blink')).toHaveAttribute('aria-checked', 'true')
+
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // Expression chip click syncs live preview
+    await page.getByTestId('rig-expression-chips').getByRole('button', { name: 'surprised' }).click()
+    await expect(page.getByTestId('rig-selected-expression')).toHaveText('surprised')
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({ actionId: '', options: { expression: 'surprised' } })
+
+    // Facing left toggle
+    await page.getByTestId('rig-facing-left').click()
+    await expect(page.getByTestId('rig-facing-left')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('rig-facing-right')).toHaveAttribute('aria-pressed', 'false')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({ actionId: '', options: { facing: -1 } })
+
+    // Physics quick-triggers
+    await page.getByTestId('rig-physics-shake').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({ actionId: '', options: { physicsImpulse: { x: 24, y: -12 } } })
+
+    await page.getByTestId('rig-physics-bounce').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({
+      actionId: '',
+      options: { motionState: { landingImpact: 0.9 }, physicsImpulse: { x: 0, y: 20 } }
+    })
+
+    // Runtime switches
+    await page.getByTestId('rig-toggle-autonomous-micro-life').click()
+    await expect(page.getByTestId('rig-toggle-autonomous-micro-life')).toHaveAttribute('aria-checked', 'false')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({
+      actionId: '',
+      options: { runtimeOptions: { autonomousMicroLife: false, physicsEnabled: true, autoBlink: true } }
+    })
+
+    await page.getByTestId('rig-toggle-physics-enabled').click()
+    await expect(page.getByTestId('rig-toggle-physics-enabled')).toHaveAttribute('aria-checked', 'false')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({
+      actionId: '',
+      options: { runtimeOptions: { autonomousMicroLife: false, physicsEnabled: false, autoBlink: true } }
+    })
+
+    await page.getByTestId('rig-toggle-auto-blink').click()
+    await expect(page.getByTestId('rig-toggle-auto-blink')).toHaveAttribute('aria-checked', 'false')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({
+      actionId: '',
+      options: { runtimeOptions: { autonomousMicroLife: false, physicsEnabled: false, autoBlink: false } }
+    })
+
+    // Rapid gaze pad drag throttles IPC calls (>= 80ms) while preserving final trailing lookAt
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+    const gazePad = page.getByTestId('rig-gaze-pad')
+    await gazePad.scrollIntoViewIfNeeded()
+    const padBox = await gazePad.boundingBox()
+    expect(padBox).toBeTruthy()
+    await page.mouse.move(padBox.x + padBox.width * 0.25, padBox.y + padBox.height * 0.25)
+    await page.mouse.down()
+    for (const frac of [0.35, 0.45, 0.55, 0.65, 0.8]) {
+      await page.mouse.move(padBox.x + padBox.width * frac, padBox.y + padBox.height * 0.25)
+    }
+    await page.mouse.up()
+    await page.waitForTimeout(140)
+    const gazeDispatches = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(gazeDispatches.length).toBeGreaterThanOrEqual(1)
+    expect(gazeDispatches.length).toBeLessThan(6)
+    const lastGazeDispatch = gazeDispatches.at(-1)
+    expect(lastGazeDispatch.actionId).toBe('')
+    expect(lastGazeDispatch.options.lookAt.x).toBeGreaterThan(0.4)
+    expect(lastGazeDispatch.options.lookAt.y).toBeGreaterThan(0.3)
+
+    // Full playback dispatch ("在桌宠播放") includes actionId + expression + facing + lookAt + runtimeOptions
+    await page.getByTestId('rig-play-live-btn').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({
+      actionId: 'idle',
+      options: {
+        expression: 'surprised',
+        facing: -1,
+        lookAt: {
+          x: lastGazeDispatch.options.lookAt.x,
+          y: lastGazeDispatch.options.lookAt.y
+        },
+        runtimeOptions: {
+          autonomousMicroLife: false,
+          physicsEnabled: false,
+          autoBlink: false
+        }
+      }
+    })
+
+    // Gaze reset immediately dispatches lookAt { x: 0, y: 0 }
+    await page.getByTestId('rig-gaze-reset').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({ actionId: '', options: { lookAt: { x: 0, y: 0 } } })
+
+    // Facing right toggle
+    await page.getByTestId('rig-facing-right').click()
+    await expect(page.getByTestId('rig-facing-right')).toHaveAttribute('aria-pressed', 'true')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)).toMatchObject({ actionId: '', options: { facing: 1 } })
 
     expect(pageErrors).toEqual([])
   })
