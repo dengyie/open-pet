@@ -3,6 +3,7 @@ const RIG_FORMAT = 'openpet-rig-v1'
 const RIG_TYPES = new Set(['live2d-open', 'skeleton-spine'])
 const BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'add'])
 const ANIMATION_INTERPOLATIONS = new Set(['linear', 'ease-in-out', 'ease-in', 'ease-out', 'step', 'bezier'])
+const ANIMATION_LAYERS = new Set(['base', 'overlay', 'additive'])
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
@@ -395,6 +396,27 @@ const normalizeRigDocument = (rawRig) => {
           throw new Error(`animations.${clipId}.interpolation is unsupported: ${rawAnim.interpolation}`)
         }
         anim.interpolation = interpolation
+      }
+      if (rawAnim.layer !== undefined && rawAnim.layer !== null) {
+        const layer = typeof rawAnim.layer === 'string' ? rawAnim.layer.trim() : ''
+        if (!ANIMATION_LAYERS.has(layer)) {
+          throw new Error(`animations.${clipId}.layer is unsupported: ${rawAnim.layer}`)
+        }
+        anim.layer = layer
+      } else {
+        delete anim.layer
+      }
+      const boneMask = normalizeStringIdList(rawAnim.boneMask, `animations.${clipId}.boneMask`, boneIds)
+      if (boneMask !== undefined) {
+        anim.boneMask = boneMask
+      } else {
+        delete anim.boneMask
+      }
+      const paramMask = normalizeStringIdList(rawAnim.paramMask, `animations.${clipId}.paramMask`, paramIds)
+      if (paramMask !== undefined) {
+        anim.paramMask = paramMask
+      } else {
+        delete anim.paramMask
       }
       animations[clipId] = anim
     }

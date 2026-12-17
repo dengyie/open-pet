@@ -58,6 +58,29 @@
     const jointCrosshairs = []
     const jointPoints = []
     const hitAreaBoxes = []
+    const physicsLines = []
+    const boundsBoxLines = []
+    let boundsBox = null
+    const rawBounds = evaluated?.bounds
+    if (
+      rawBounds &&
+      [rawBounds.left, rawBounds.top, rawBounds.right, rawBounds.bottom].every(Number.isFinite) &&
+      rawBounds.right > rawBounds.left &&
+      rawBounds.bottom > rawBounds.top
+    ) {
+      boundsBox = {
+        x: rawBounds.left,
+        y: rawBounds.top,
+        width: rawBounds.right - rawBounds.left,
+        height: rawBounds.bottom - rawBounds.top
+      }
+      boundsBoxLines.push(
+        rawBounds.left, rawBounds.top, rawBounds.right, rawBounds.top,
+        rawBounds.right, rawBounds.top, rawBounds.right, rawBounds.bottom,
+        rawBounds.right, rawBounds.bottom, rawBounds.left, rawBounds.bottom,
+        rawBounds.left, rawBounds.bottom, rawBounds.left, rawBounds.top
+      )
+    }
     const bonesWorld = evaluated?.bonesWorld || {}
     for (const bone of Object.values(bonesWorld)) {
       if (!bone) continue
@@ -80,6 +103,18 @@
         }
       }
     }
+    for (const vec of evaluated?.physicsVectors || []) {
+      if (!vec) continue
+      if (Array.isArray(vec.segments) && vec.segments.length > 0) {
+        for (const seg of vec.segments) {
+          if ([seg.x1, seg.y1, seg.x2, seg.y2].every(Number.isFinite)) {
+            physicsLines.push(seg.x1, seg.y1, seg.x2, seg.y2)
+          }
+        }
+      } else if ([vec.x, vec.y, vec.tipX, vec.tipY].every(Number.isFinite)) {
+        physicsLines.push(vec.x, vec.y, vec.tipX, vec.tipY)
+      }
+    }
     for (const area of evaluated?.hitAreasWorld || []) {
       if (!area) continue
       const x = Number(area.x) || 0
@@ -100,7 +135,7 @@
         ]
       })
     }
-    return { boneLines, jointCrosshairs, jointPoints, hitAreaBoxes }
+    return { boneLines, jointCrosshairs, jointPoints, hitAreaBoxes, physicsLines, boundsBox, boundsBoxLines }
   }
 
   const mapBlendModeToCompositeOp = (blendMode) => {
@@ -342,7 +377,7 @@
       if (renderOpts?.debugOverlay === true) {
         debugResourcesWanted = true
         if (initDebugResources() && debugProgram && debugBuf && debugPosLoc >= 0) {
-          const { boneLines, jointCrosshairs, hitAreaBoxes } = buildDebugOverlayLines(evaluated)
+          const { boneLines, jointCrosshairs, hitAreaBoxes, physicsLines, boundsBoxLines } = buildDebugOverlayLines(evaluated)
           const hitLines = []
           for (const box of hitAreaBoxes) hitLines.push(...box.lines)
           const glLines = gl.LINES !== undefined ? gl.LINES : 0x0001
@@ -363,8 +398,10 @@
           if (debugResLoc != null) gl.uniform2f?.(debugResLoc, evaluated.canvas.width, evaluated.canvas.height)
           gl.blendEquation?.(gl.FUNC_ADD)
           gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+          drawLineBatch(boundsBoxLines, 0.35, 0.72, 1.0, 0.75)
           drawLineBatch(boneLines, 0.0, 0.9, 1.0, 0.95)
           drawLineBatch(jointCrosshairs, 1.0, 0.72, 0.0, 0.95)
+          drawLineBatch(physicsLines, 0.88, 0.3, 0.95, 0.95)
           drawLineBatch(hitLines, 0.15, 0.9, 0.45, 0.95)
           gl.useProgram(program)
           gl.blendEquation?.(gl.FUNC_ADD)
@@ -483,11 +520,25 @@
       }
 
       if (renderOpts?.debugOverlay === true) {
-        const { boneLines, jointPoints, hitAreaBoxes } = buildDebugOverlayLines(evaluated)
+        const { boneLines, jointPoints, hitAreaBoxes, physicsLines, boundsBox } = buildDebugOverlayLines(evaluated)
         ctx.save()
         ctx.globalCompositeOperation = 'source-over'
         ctx.globalAlpha = 1
         ctx.lineWidth = 1.5
+        if (boundsBox) {
+          ctx.strokeStyle = 'rgba(90, 184, 255, 0.75)'
+          ctx.beginPath()
+          if (typeof ctx.strokeRect === 'function') {
+            ctx.strokeRect(boundsBox.x * sx, boundsBox.y * sy, boundsBox.width * sx, boundsBox.height * sy)
+          } else {
+            ctx.moveTo(boundsBox.x * sx, boundsBox.y * sy)
+            ctx.lineTo((boundsBox.x + boundsBox.width) * sx, boundsBox.y * sy)
+            ctx.lineTo((boundsBox.x + boundsBox.width) * sx, (boundsBox.y + boundsBox.height) * sy)
+            ctx.lineTo(boundsBox.x * sx, (boundsBox.y + boundsBox.height) * sy)
+            ctx.closePath()
+            ctx.stroke?.()
+          }
+        }
         if (boneLines.length >= 4) {
           ctx.strokeStyle = 'rgba(0, 230, 255, 0.95)'
           ctx.beginPath()
@@ -504,6 +555,15 @@
             ctx.arc?.(jx * sx, jy * sy, 3.5, 0, Math.PI * 2)
             ctx.stroke?.()
           }
+        }
+        if (physicsLines.length >= 4) {
+          ctx.strokeStyle = 'rgba(225, 76, 242, 0.95)'
+          ctx.beginPath()
+          for (let i = 0; i < physicsLines.length; i += 4) {
+            ctx.moveTo(physicsLines[i] * sx, physicsLines[i + 1] * sy)
+            ctx.lineTo(physicsLines[i + 2] * sx, physicsLines[i + 3] * sy)
+          }
+          ctx.stroke?.()
         }
         if (hitAreaBoxes.length > 0) {
           ctx.strokeStyle = 'rgba(38, 230, 115, 0.95)'
@@ -580,6 +640,9 @@
     let lookAtY = 0
     let smoothLookAtX = 0
     let smoothLookAtY = 0
+    let smoothHeadLookAtX = 0
+    let smoothHeadLookAtY = 0
+    let smoothBodyLookAtX = 0
     let lipSync = 0
     let lipVowel = 'neutral'
     let lipDecayTs = 0
@@ -587,6 +650,10 @@
     let impulseY = 0
     let targetFacing = 1
     let facingScale = 1
+    const VALID_POSTURES = new Set(['standing', 'sitting', 'sleeping', 'peeking'])
+    const VALID_EDGE_SIDES = new Set(['left', 'right', 'bottom', ''])
+    const isValidFinite = (val) => val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && Number.isFinite(Number(val))
+    const clampVal = (v, min, max) => (v < min ? min : v > max ? max : v)
     const motionState = {
       moving: false,
       velocityX: 0,
@@ -595,7 +662,17 @@
       airborne: false,
       petting: 0,
       dizzy: 0,
-      landingImpact: 0
+      landingImpact: 0,
+      posture: 'standing',
+      edgeSide: '',
+      moodEnergy: 0
+    }
+    const overlayActions = new Map()
+    const physicsTuning = {
+      stiffnessScale: 1,
+      dampingScale: 1,
+      gravityScale: 1,
+      windStrength: 0
     }
     let pettingHoldRemainingMs = 0
     let dizzyHoldRemainingMs = 0
@@ -613,6 +690,42 @@
       autonomousMicroLife: true,
       debugOverlay: false
     }
+
+    const snapshotPhysicsTuning = () => ({ ...physicsTuning })
+
+    const resetPhysicsTuning = () => {
+      physicsTuning.stiffnessScale = 1
+      physicsTuning.dampingScale = 1
+      physicsTuning.gravityScale = 1
+      physicsTuning.windStrength = 0
+      return snapshotPhysicsTuning()
+    }
+
+    const setPhysicsTuning = (partial = {}) => {
+      if (partial && typeof partial === 'object') {
+        if (isValidFinite(partial.stiffnessScale)) {
+          physicsTuning.stiffnessScale = clampVal(Number(partial.stiffnessScale), 0.25, 3)
+        }
+        if (isValidFinite(partial.dampingScale)) {
+          physicsTuning.dampingScale = clampVal(Number(partial.dampingScale), 0.25, 3)
+        }
+        if (isValidFinite(partial.gravityScale)) {
+          physicsTuning.gravityScale = clampVal(Number(partial.gravityScale), 0, 2.5)
+        }
+        if (isValidFinite(partial.windStrength)) {
+          physicsTuning.windStrength = clampVal(Number(partial.windStrength), -2, 2)
+        }
+      }
+      return snapshotPhysicsTuning()
+    }
+
+    const snapshotOverlayActions = () => Array.from(overlayActions.values()).map((entry) => ({
+      actionId: entry.actionId,
+      weight: entry.hasEvaluated ? entry.currentWeight : entry.targetWeight,
+      blendMode: entry.blendMode,
+      boneMask: entry.boneMask ? entry.boneMask.slice() : null,
+      paramMask: entry.paramMask ? entry.paramMask.slice() : null
+    }))
 
     const snapshotRuntimeOptions = () => {
       const snap = {
@@ -657,6 +770,9 @@
       motionState.petting = 0
       motionState.dizzy = 0
       motionState.landingImpact = 0
+      motionState.posture = 'standing'
+      motionState.edgeSide = ''
+      motionState.moodEnergy = 0
       pettingHoldRemainingMs = 0
       dizzyHoldRemainingMs = 0
       pendingLandingImpact = 0
@@ -750,12 +866,21 @@
         }
       }
 
-      // Exponential look-at damping + subtle idle micro-saccade
-      const lookAlpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 18) : 0
-      smoothLookAtX += (lookAtX - smoothLookAtX) * lookAlpha
-      smoothLookAtY += (lookAtY - smoothLookAtY) * lookAlpha
+      // Hierarchical exponential look-at damping (eye fast 22, head medium 11, body gentle 5) + subtle idle micro-saccade
+      const lookDtSec = rawDtMs / 1000
+      const eyeAlpha = rawDtMs > 0 ? 1 - Math.exp(-lookDtSec * 22) : 0
+      const headAlpha = rawDtMs > 0 ? 1 - Math.exp(-lookDtSec * 11) : 0
+      const bodyAlpha = rawDtMs > 0 ? 1 - Math.exp(-lookDtSec * 5) : 0
+      smoothLookAtX += (lookAtX - smoothLookAtX) * eyeAlpha
+      smoothLookAtY += (lookAtY - smoothLookAtY) * eyeAlpha
+      smoothHeadLookAtX += (lookAtX - smoothHeadLookAtX) * headAlpha
+      smoothHeadLookAtY += (lookAtY - smoothHeadLookAtY) * headAlpha
+      smoothBodyLookAtX += (lookAtX - smoothBodyLookAtX) * bodyAlpha
       if (Math.abs(lookAtX - smoothLookAtX) < 0.005) smoothLookAtX = lookAtX
       if (Math.abs(lookAtY - smoothLookAtY) < 0.005) smoothLookAtY = lookAtY
+      if (Math.abs(lookAtX - smoothHeadLookAtX) < 0.005) smoothHeadLookAtX = lookAtX
+      if (Math.abs(lookAtY - smoothHeadLookAtY) < 0.005) smoothHeadLookAtY = lookAtY
+      if (Math.abs(lookAtX - smoothBodyLookAtX) < 0.005) smoothBodyLookAtX = lookAtX
 
       const isUnsteered =
         runtimeOptions.lookAtEnabled &&
@@ -763,12 +888,43 @@
         lookAtX === 0 &&
         lookAtY === 0 &&
         Math.abs(smoothLookAtX) < 0.01 &&
-        Math.abs(smoothLookAtY) < 0.01
+        Math.abs(smoothLookAtY) < 0.01 &&
+        Math.abs(smoothHeadLookAtX) < 0.01 &&
+        Math.abs(smoothHeadLookAtY) < 0.01
       const tSec = nowTs / 1000
       const saccadeX = isUnsteered ? (0.032 * Math.sin(tSec * 1.15) + 0.014 * Math.sin(tSec * 2.9)) : 0
       const saccadeY = isUnsteered ? (0.022 * Math.sin(tSec * 0.78) + 0.01 * Math.cos(tSec * 2.1)) : 0
       const gazeX = runtimeOptions.lookAtEnabled ? Math.max(-1, Math.min(1, smoothLookAtX + saccadeX)) : 0
       const gazeY = runtimeOptions.lookAtEnabled ? Math.max(-1, Math.min(1, smoothLookAtY + saccadeY)) : 0
+      const headGazeX = runtimeOptions.lookAtEnabled ? Math.max(-1, Math.min(1, smoothHeadLookAtX + saccadeX)) : 0
+      const headGazeY = runtimeOptions.lookAtEnabled ? Math.max(-1, Math.min(1, smoothHeadLookAtY + saccadeY)) : 0
+      const bodyGazeX = runtimeOptions.lookAtEnabled ? Math.max(-1, Math.min(1, smoothBodyLookAtX)) : 0
+
+      // Evaluate layered overlay actions (fade-in, one-shot expiry/fade-out)
+      const evaluatedOverlayTracks = []
+      for (const [ovKey, entry] of overlayActions.entries()) {
+        const ovElapsed = Math.max(0, nowTs - entry.startedTs)
+        if (entry.resolvedDurationMs != null && ovElapsed >= entry.resolvedDurationMs) {
+          overlayActions.delete(ovKey)
+          continue
+        }
+        const fadeInGain = entry.fadeInMs > 0 ? clampVal(ovElapsed / entry.fadeInMs, 0, 1) : 1
+        let fadeOutGain = 1
+        if (entry.resolvedDurationMs != null && entry.fadeOutMs > 0 && ovElapsed >= entry.resolvedDurationMs - entry.fadeOutMs) {
+          fadeOutGain = clampVal((entry.resolvedDurationMs - ovElapsed) / entry.fadeOutMs, 0, 1)
+        }
+        const effectiveWeight = clampVal(entry.targetWeight * fadeInGain * fadeOutGain, 0, 1)
+        entry.currentWeight = effectiveWeight
+        entry.hasEvaluated = true
+        evaluatedOverlayTracks.push({
+          actionId: entry.actionId,
+          timeMs: ovElapsed,
+          weight: effectiveWeight,
+          blendMode: entry.blendMode,
+          ...(entry.boneMask ? { boneMask: entry.boneMask } : {}),
+          ...(entry.paramMask ? { paramMask: entry.paramMask } : {})
+        })
+      }
 
       const motionStepMs = rawDtMs > 0
         ? Math.min(rawDtMs, 2000)
@@ -820,6 +976,9 @@
         expressionBlendAlpha,
         lookAtX: gazeX,
         lookAtY: gazeY,
+        headLookAtX: headGazeX,
+        headLookAtY: headGazeY,
+        bodyLookAtX: bodyGazeX,
         lipSync: runtimeOptions.lipSyncEnabled && lipSync > 0 ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync : 0,
         vowel: lipVowel,
         impulseX: runtimeOptions.physicsEnabled ? impulseX : 0,
@@ -832,6 +991,8 @@
           dizzy: activeDizzyForStep,
           landingImpact: stepImpact
         },
+        overlayTracks: evaluatedOverlayTracks,
+        physicsTuning: snapshotPhysicsTuning(),
         autoBlink: runtimeOptions.autoBlink,
         physicsEnabled: runtimeOptions.physicsEnabled,
         lookAtEnabled: runtimeOptions.lookAtEnabled,
@@ -905,6 +1066,11 @@
       lookAtY = 0
       smoothLookAtX = 0
       smoothLookAtY = 0
+      smoothHeadLookAtX = 0
+      smoothHeadLookAtY = 0
+      smoothBodyLookAtX = 0
+      overlayActions.clear()
+      resetPhysicsTuning()
       resetMotionAndFacing()
       parameterOverrides.clear()
       actionStartedTs = Date.now()
@@ -962,6 +1128,86 @@
           motionState.landingImpact = 0
         }
       }
+      if (partial.posture !== undefined) {
+        const rawPosture = typeof partial.posture === 'string' ? partial.posture.trim().toLowerCase() : ''
+        if (VALID_POSTURES.has(rawPosture)) motionState.posture = rawPosture
+      }
+      if (partial.edgeSide !== undefined) {
+        if (partial.edgeSide === null || partial.edgeSide === '') {
+          motionState.edgeSide = ''
+        } else if (typeof partial.edgeSide === 'string') {
+          const rawEdge = partial.edgeSide.trim().toLowerCase()
+          if (VALID_EDGE_SIDES.has(rawEdge)) motionState.edgeSide = rawEdge
+        }
+      }
+      if (partial.moodEnergy !== undefined && isValidFinite(partial.moodEnergy)) {
+        motionState.moodEnergy = clampVal(Number(partial.moodEnergy), -1, 1)
+      }
+      return true
+    }
+
+    const setOverlayAction = (actionId, {
+      weight = 1,
+      blendMode = 'override',
+      fadeInMs = 140,
+      fadeOutMs = 180,
+      durationMs = null,
+      boneMask = null,
+      paramMask = null
+    } = {}) => {
+      if (!rig || typeof actionId !== 'string') return false
+      const id = actionId.trim()
+      const anim = id ? rig.animations?.[id] : null
+      if (!id || !anim) return false
+      const rawWeight = weight === undefined || weight === null ? 1 : Number(weight)
+      if (!Number.isFinite(rawWeight) || rawWeight <= 0) {
+        overlayActions.delete(id)
+        return true
+      }
+      const targetWeight = clampVal(rawWeight, 0, 1)
+      const resolvedBlendMode = blendMode === 'additive' ? 'additive' : 'override'
+      const resolvedFadeIn = isValidFinite(fadeInMs) ? Math.max(0, Number(fadeInMs)) : 140
+      const resolvedFadeOut = isValidFinite(fadeOutMs) ? Math.max(0, Number(fadeOutMs)) : 180
+      let resolvedDurationMs = null
+      if (isValidFinite(durationMs) && Number(durationMs) > 0) {
+        resolvedDurationMs = Number(durationMs)
+      } else if (!anim.loop) {
+        resolvedDurationMs = Math.max(1, Number(anim.durationMs) || 1)
+      }
+      const resolvedBoneMask = Array.isArray(boneMask) && boneMask.length > 0
+        ? boneMask.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+        : null
+      const resolvedParamMask = Array.isArray(paramMask) && paramMask.length > 0
+        ? paramMask.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+        : null
+      overlayActions.set(id, {
+        actionId: id,
+        targetWeight,
+        currentWeight: targetWeight,
+        hasEvaluated: false,
+        blendMode: resolvedBlendMode,
+        fadeInMs: resolvedFadeIn,
+        fadeOutMs: resolvedFadeOut,
+        resolvedDurationMs,
+        boneMask: resolvedBoneMask && resolvedBoneMask.length > 0 ? resolvedBoneMask : null,
+        paramMask: resolvedParamMask && resolvedParamMask.length > 0 ? resolvedParamMask : null,
+        startedTs: Date.now()
+      })
+      return true
+    }
+
+    const clearOverlayAction = (actionId) => {
+      if (actionId === undefined || actionId === null || actionId === '') {
+        overlayActions.clear()
+        return true
+      }
+      if (typeof actionId !== 'string') return false
+      const id = actionId.trim()
+      if (!id) {
+        overlayActions.clear()
+        return true
+      }
+      overlayActions.delete(id)
       return true
     }
 
@@ -1083,6 +1329,8 @@
       facing: targetFacing,
       facingScale,
       motionState: snapshotMotionState(),
+      overlayActions: snapshotOverlayActions(),
+      physicsTuning: snapshotPhysicsTuning(),
       parameterOverrides: Object.fromEntries(parameterOverrides),
       runtimeOptions: snapshotRuntimeOptions(),
       expressions: Object.keys(rig?.expressions || {}),
@@ -1104,6 +1352,8 @@
       facing: targetFacing,
       facingScale,
       motionState: snapshotMotionState(),
+      overlayActions: snapshotOverlayActions(),
+      physicsTuning: snapshotPhysicsTuning(),
       runtimeOptions: snapshotRuntimeOptions()
     })
 
@@ -1120,6 +1370,13 @@
       evaluator = null
       rig = null
       images = {}
+      smoothLookAtX = 0
+      smoothLookAtY = 0
+      smoothHeadLookAtX = 0
+      smoothHeadLookAtY = 0
+      smoothBodyLookAtX = 0
+      overlayActions.clear()
+      resetPhysicsTuning()
       parameterOverrides.clear()
       resetMotionAndFacing()
     }
@@ -1128,10 +1385,14 @@
       load,
       renderNow,
       setAction,
+      setOverlayAction,
+      clearOverlayAction,
       setExpression,
       setLookAt,
       setLipSync,
       setPhysicsImpulse,
+      setPhysicsTuning,
+      resetPhysicsTuning,
       setFacing,
       setMotionState,
       setParameterOverride,
@@ -1146,5 +1407,5 @@
     }
   }
 
-  return { createOpenRigStage }
+  return { createOpenRigStage, buildDebugOverlayLines }
 })

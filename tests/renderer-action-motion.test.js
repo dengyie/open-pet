@@ -287,3 +287,64 @@ test('horizontal walk/run supports optional motion.accelMs ramp and preserves co
   assert.equal(hNoAccel.moves.at(-1).x, 10)
   assert.equal(hNoAccel.ticks.at(-1).vx, 200)
 })
+
+test('computeThrowGlideStep applies gravity, drag, speed clamping, and finite fallbacks', () => {
+  const { computeThrowGlideStep } = require('../apps/desktop/src/shared/pet-action-motion')
+
+  const step = computeThrowGlideStep({ vx: 600, vy: -200, dtMs: 33 })
+  assert.ok(Number.isFinite(step.dx) && step.dx > 0)
+  assert.ok(Number.isFinite(step.dy) && step.dy < 0)
+  assert.ok(step.nextVx > 0 && step.nextVx < 600)
+  assert.ok(step.nextVy > -200 && step.nextVy < 0)
+
+  const clamped = computeThrowGlideStep({ vx: 5000, vy: -5000, dtMs: 50, maxSpeed: 1000 })
+  assert.ok(Math.hypot(clamped.nextVx, clamped.nextVy) <= 1000.001)
+  assert.ok(Math.abs(clamped.dx) <= 100 && Math.abs(clamped.dy) <= 100)
+
+  const zero = computeThrowGlideStep({ vx: Number.NaN, vy: Number.POSITIVE_INFINITY, dtMs: -20 })
+  assert.deepEqual(zero, { dx: 0, dy: 0, nextVx: 0, nextVy: 0 })
+})
+
+test('startThrowGlide moves along throw arc, bounces on hitX, settles on duration/low speed, and cancels cleanly', async () => {
+  const h = createMotionControllerHarness()
+  await h.controller.startThrowGlide({ vx: 800, vy: -150, scale: 0.5, maxDurationMs: 200 })
+
+  assert.equal(h.controller.isActive(), true)
+  assert.deepEqual(h.controller.snapshot(), { actionId: 'throw', type: 'throw' })
+  assert.equal(h.ticks[0].type, 'throw')
+  assert.equal(h.ticks[0].phase, 'glide')
+  assert.equal(h.ticks[0].airborne, true)
+  assert.equal(h.ticks[0].direction, 1)
+
+  await h.stepAt(33)
+  assert.ok(h.moves.at(-1).x > 0)
+  assert.ok(h.moves.at(-1).y < 0)
+  assert.equal(h.ticks.at(-1).phase, 'glide')
+
+  h.triggerHitX()
+  await h.stepAt(66)
+  assert.deepEqual(h.turns, [-1])
+  assert.equal(h.ticks.at(-1).phase, 'bounce')
+  assert.equal(h.ticks.at(-1).direction, -1)
+  assert.equal(h.ticks.at(-1).landingImpact, 0.4)
+  assert.ok(h.ticks.at(-1).vx < 0)
+
+  await h.stepAt(210)
+  assert.equal(h.controller.isActive(), false)
+  assert.equal(h.controller.snapshot(), null)
+  assert.equal(h.ticks.at(-1).phase, 'landed')
+  assert.equal(h.ticks.at(-1).airborne, false)
+  assert.equal(h.ticks.at(-1).progress, 1)
+  assert.equal(h.ticks.at(-1).vx, 0)
+  assert.equal(h.ticks.at(-1).vy, 0)
+  assert.deepEqual(h.completes, ['throw'])
+
+  // Stopping mid-glide cancels cleanly without throwing
+  await h.controller.startThrowGlide({ vx: 500, vy: 0, scale: 1, maxDurationMs: 650 })
+  await h.stepAt(243)
+  assert.equal(h.controller.isActive(), true)
+  await h.controller.stop()
+  assert.equal(h.controller.isActive(), false)
+  assert.equal(h.ticks.at(-1).phase, 'stop')
+  await h.controller.stop()
+})

@@ -594,6 +594,7 @@
       bindInvWorld.set(bone.id, invertMat2D(world))
     }
 
+    const partById = new Map((rig.parts || []).map((part) => [part.id, part]))
     const paramById = new Map((rig.parameters || []).map((p) => [p.id, p]))
     const partCheekDeformer = new Map((rig.parts || []).map((part) => [
       part.id,
@@ -693,6 +694,10 @@
 
     let lastEval = null
 
+    const VALID_POSTURES = new Set(['standing', 'sitting', 'sleeping', 'peeking'])
+    const VALID_EDGE_SIDES = new Set(['left', 'right', 'bottom', ''])
+    const isFiniteInput = (val) => val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && Number.isFinite(Number(val))
+
     const step = ({
       timeMs = 0,
       dtMs = 16.67,
@@ -706,6 +711,9 @@
       expressionBlendAlpha = 1,
       lookAtX = 0,
       lookAtY = 0,
+      headLookAtX = null,
+      headLookAtY = null,
+      bodyLookAtX = null,
       lipSync = 0,
       vowel = 'neutral',
       impulseX = 0,
@@ -713,6 +721,8 @@
       facing = 1,
       facingScale = null,
       motionState = null,
+      overlayTracks = null,
+      physicsTuning = null,
       autoBlink = true,
       physicsEnabled = true,
       lookAtEnabled = true,
@@ -746,6 +756,56 @@
       const targetPetting = Number.isFinite(Number(mState.petting)) ? clamp(Number(mState.petting), 0, 1) : 0
       const targetDizzy = Number.isFinite(Number(mState.dizzy)) ? clamp(Number(mState.dizzy), 0, 1) : 0
       const rawImpact = Number.isFinite(Number(mState.landingImpact)) ? clamp(Number(mState.landingImpact), 0, 2) : 0
+      const rawPosture = typeof mState.posture === 'string' ? mState.posture.trim().toLowerCase() : ''
+      const posture = VALID_POSTURES.has(rawPosture) ? rawPosture : 'standing'
+      const rawEdgeSide = typeof mState.edgeSide === 'string' ? mState.edgeSide.trim().toLowerCase() : ''
+      const edgeSide = VALID_EDGE_SIDES.has(rawEdgeSide) ? rawEdgeSide : ''
+      const moodEnergy = isFiniteInput(mState.moodEnergy) ? clamp(Number(mState.moodEnergy), -1, 1) : 0
+      const posMood = moodEnergy > 0 ? moodEnergy : 0
+      const negMood = moodEnergy < 0 ? -moodEnergy : 0
+      const inwardEdgeSign = edgeSide === 'left' ? 1 : (edgeSide === 'right' ? -1 : 0)
+
+      const rawTuning = physicsTuning && typeof physicsTuning === 'object' ? physicsTuning : {}
+      const tuningStiffnessScale = isFiniteInput(rawTuning.stiffnessScale) ? clamp(Number(rawTuning.stiffnessScale), 0.25, 3) : 1
+      const tuningDampingScale = isFiniteInput(rawTuning.dampingScale) ? clamp(Number(rawTuning.dampingScale), 0.25, 3) : 1
+      const tuningGravityScale = isFiniteInput(rawTuning.gravityScale) ? clamp(Number(rawTuning.gravityScale), 0, 2.5) : 1
+      const tuningWindStrength = isFiniteInput(rawTuning.windStrength) ? clamp(Number(rawTuning.windStrength), -2, 2) : 0
+
+      const activeOverlayTracks = []
+      if (Array.isArray(overlayTracks) && overlayTracks.length > 0) {
+        for (const track of overlayTracks) {
+          if (!track || typeof track !== 'object') continue
+          const overlayAnim = track.actionId ? rig.animations?.[track.actionId] : null
+          if (!overlayAnim) continue
+          const rawWeight = track.weight === undefined || track.weight === null ? 1 : Number(track.weight)
+          if (!Number.isFinite(rawWeight) || rawWeight <= 0) continue
+          const weight = clamp(rawWeight, 0, 1)
+          const blendMode = track.blendMode === 'additive' ? 'additive' : 'override'
+          const rawTrackTime = track.timeMs === undefined || track.timeMs === null ? safeTimeMs : Number(track.timeMs)
+          const ovTimeMs = resolveClipTime(overlayAnim, Number.isFinite(rawTrackTime) ? rawTrackTime : safeTimeMs)
+          const interp = overlayAnim.interpolation || 'linear'
+          const boneMaskList = Array.isArray(track.boneMask) && track.boneMask.length > 0
+            ? track.boneMask
+            : (Array.isArray(overlayAnim.boneMask) && overlayAnim.boneMask.length > 0
+                ? overlayAnim.boneMask
+                : Object.keys(overlayAnim.bones || {}))
+          const paramMaskList = Array.isArray(track.paramMask) && track.paramMask.length > 0
+            ? track.paramMask
+            : (Array.isArray(overlayAnim.paramMask) && overlayAnim.paramMask.length > 0
+                ? overlayAnim.paramMask
+                : Object.keys(overlayAnim.parameters || {}))
+          activeOverlayTracks.push({
+            actionId: track.actionId,
+            anim: overlayAnim,
+            weight,
+            blendMode,
+            clipTimeMs: ovTimeMs,
+            interp,
+            boneMask: new Set(boneMaskList),
+            paramMask: new Set(paramMaskList)
+          })
+        }
+      }
 
       if (rawImpact > 0) {
         motionDynamics.squashDisp = clamp(motionDynamics.squashDisp - rawImpact * 0.04, -0.14, 0.14)
@@ -806,17 +866,20 @@
 
       // Ambient breath
       if (Object.hasOwn(params, 'ParamBreath')) {
-        params.ParamBreath = 0.5 + 0.5 * Math.sin((safeTimeMs / 1000) * 1.9)
+        const breathRate = posture === 'sleeping' ? 0.95 : 1.9
+        params.ParamBreath = 0.5 + 0.5 * Math.sin((safeTimeMs / 1000) * breathRate)
       }
 
-      // Gaze & mouth lip-sync (with optional vowel hint)
+      // Gaze & mouth lip-sync (with optional hierarchical headLookAt and vowel hint)
+      const eyeLx = clamp(Number(lookAtX) || 0, -1, 1)
+      const eyeLy = clamp(Number(lookAtY) || 0, -1, 1)
+      const resolvedHeadLx = isFiniteInput(headLookAtX) ? clamp(Number(headLookAtX), -1, 1) : eyeLx
+      const resolvedHeadLy = isFiniteInput(headLookAtY) ? clamp(Number(headLookAtY), -1, 1) : eyeLy
       if (lookAtEnabled !== false) {
-        const lx = clamp(Number(lookAtX) || 0, -1, 1)
-        const ly = clamp(Number(lookAtY) || 0, -1, 1)
-        if (Object.hasOwn(params, 'ParamAngleX')) params.ParamAngleX += lx * 24
-        if (Object.hasOwn(params, 'ParamAngleY')) params.ParamAngleY += ly * 18
-        if (Object.hasOwn(params, 'ParamEyeBallX')) params.ParamEyeBallX = lx
-        if (Object.hasOwn(params, 'ParamEyeBallY')) params.ParamEyeBallY = ly
+        if (Object.hasOwn(params, 'ParamAngleX')) params.ParamAngleX += resolvedHeadLx * 24
+        if (Object.hasOwn(params, 'ParamAngleY')) params.ParamAngleY += resolvedHeadLy * 18
+        if (Object.hasOwn(params, 'ParamEyeBallX')) params.ParamEyeBallX = eyeLx
+        if (Object.hasOwn(params, 'ParamEyeBallY')) params.ParamEyeBallY = eyeLy
       }
 
       const activeLipLevel = lipSyncEnabled !== false ? clamp(Number(lipSync) || 0, 0, 1) : 0
@@ -948,6 +1011,37 @@
         }
       }
 
+      // Overlay parameter blending (after base animation/expression sampling and before explicit parameterOverrides)
+      const overlayDrivenParams = new Set()
+      for (const ov of activeOverlayTracks) {
+        if (!ov.anim.parameters) continue
+        for (const paramId of ov.paramMask) {
+          if (!Object.hasOwn(params, paramId)) continue
+          const pTrack = ov.anim.parameters[paramId]
+          const isArrayTrack = Array.isArray(pTrack) && pTrack.length > 0
+          const isScalarTrack = !Array.isArray(pTrack) && isFiniteInput(pTrack)
+          if (!isArrayTrack && !isScalarTrack) continue
+          const oVal = isArrayTrack
+            ? sampleScalarTrack(pTrack, ov.clipTimeMs, 'value', params[paramId], ov.interp)
+            : Number(pTrack)
+          const paramDef = paramById.get(paramId)
+          const minV = paramDef ? paramDef.min : -Infinity
+          const maxV = paramDef ? paramDef.max : Infinity
+          if (ov.blendMode === 'additive') {
+            const defVal = paramDef?.default ?? 0
+            params[paramId] = clamp((Number(params[paramId]) || 0) + (oVal - defVal) * ov.weight, minV, maxV)
+          } else {
+            params[paramId] = clamp(lerp(Number(params[paramId]) || 0, oVal, ov.weight), minV, maxV)
+          }
+          overlayDrivenParams.add(paramId)
+        }
+      }
+
+      if (posture === 'sleeping') {
+        if (Object.hasOwn(params, 'ParamEyeLOpen')) params.ParamEyeLOpen = 0.08
+        if (Object.hasOwn(params, 'ParamEyeROpen')) params.ParamEyeROpen = 0.08
+      }
+
       // Naturalized auto-blink (suppressed when autoBlink === false or expression closes eyes <= 0.2)
       const exprClosesLeft = Boolean(
         exprDef?.parameters &&
@@ -984,13 +1078,90 @@
       if (isMoving && Math.abs(localMoveVelX) > 1) {
         const leanBody = clamp(5 * Math.tanh(localMoveVelX / 120), -6, 6)
         const leanHead = clamp(4 * Math.tanh(localMoveVelX / 140), -5, 5)
-        if (Object.hasOwn(params, 'ParamBodyAngleX') && !overrideKeys.has('ParamBodyAngleX') && !clipDrivenParams.has('ParamBodyAngleX')) {
+        if (Object.hasOwn(params, 'ParamBodyAngleX') && !overrideKeys.has('ParamBodyAngleX') && !clipDrivenParams.has('ParamBodyAngleX') && !overlayDrivenParams.has('ParamBodyAngleX')) {
           const def = paramById.get('ParamBodyAngleX')
           params.ParamBodyAngleX = clamp((Number(params.ParamBodyAngleX) || 0) + leanBody, def ? def.min : -10, def ? def.max : 10)
         }
-        if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX') && !clipDrivenParams.has('ParamAngleX')) {
+        if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX') && !clipDrivenParams.has('ParamAngleX') && !overlayDrivenParams.has('ParamAngleX')) {
           const def = paramById.get('ParamAngleX')
           params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + leanHead, def ? def.min : -30, def ? def.max : 30)
+        }
+      }
+
+      // Posture & edgeSide parameter modulation (respecting explicit parameterOverrides)
+      if (posture === 'sleeping') {
+        if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY') && !overlayDrivenParams.has('ParamAngleY')) {
+          const def = paramById.get('ParamAngleY')
+          const sleepPitch = -10 + 2.5 * Math.sin((safeTimeMs / 1000) * 0.95)
+          params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + sleepPitch, def ? def.min : -25, def ? def.max : 25)
+        }
+      } else if (posture === 'peeking') {
+        const peekInward = inwardEdgeSign !== 0 ? inwardEdgeSign : facingSign
+        const peekDir = peekInward * facingSign
+        if (edgeSide === 'bottom') {
+          if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY') && !overlayDrivenParams.has('ParamAngleY')) {
+            const def = paramById.get('ParamAngleY')
+            params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + 6, def ? def.min : -25, def ? def.max : 25)
+          }
+          if (lookAtEnabled !== false && Object.hasOwn(params, 'ParamEyeBallY') && !overrideKeys.has('ParamEyeBallY')) {
+            params.ParamEyeBallY = clamp((Number(params.ParamEyeBallY) || 0) + 0.2 * (1 - Math.abs(eyeLy)), -1, 1)
+          }
+        } else {
+          if (Object.hasOwn(params, 'ParamAngleZ') && !overrideKeys.has('ParamAngleZ') && !clipDrivenParams.has('ParamAngleZ') && !overlayDrivenParams.has('ParamAngleZ')) {
+            const def = paramById.get('ParamAngleZ')
+            params.ParamAngleZ = clamp((Number(params.ParamAngleZ) || 0) + peekDir * 8, def ? def.min : -15, def ? def.max : 15)
+          }
+          if (Object.hasOwn(params, 'ParamBodyAngleZ') && !overrideKeys.has('ParamBodyAngleZ') && !clipDrivenParams.has('ParamBodyAngleZ') && !overlayDrivenParams.has('ParamBodyAngleZ')) {
+            const def = paramById.get('ParamBodyAngleZ')
+            params.ParamBodyAngleZ = clamp((Number(params.ParamBodyAngleZ) || 0) + peekDir * 5, def ? def.min : -10, def ? def.max : 10)
+          }
+          if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX') && !clipDrivenParams.has('ParamAngleX') && !overlayDrivenParams.has('ParamAngleX')) {
+            const def = paramById.get('ParamAngleX')
+            params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + peekDir * 7, def ? def.min : -30, def ? def.max : 30)
+          }
+          if (lookAtEnabled !== false && Object.hasOwn(params, 'ParamEyeBallX') && !overrideKeys.has('ParamEyeBallX')) {
+            params.ParamEyeBallX = clamp((Number(params.ParamEyeBallX) || 0) + peekDir * 0.25 * (1 - Math.abs(eyeLx)), -1, 1)
+          }
+        }
+      } else if (edgeSide !== '') {
+        if (inwardEdgeSign !== 0) {
+          const restDir = inwardEdgeSign * facingSign
+          if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX') && !clipDrivenParams.has('ParamAngleX') && !overlayDrivenParams.has('ParamAngleX')) {
+            const def = paramById.get('ParamAngleX')
+            params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + restDir * 4, def ? def.min : -30, def ? def.max : 30)
+          }
+          if (Object.hasOwn(params, 'ParamBodyAngleZ') && !overrideKeys.has('ParamBodyAngleZ') && !clipDrivenParams.has('ParamBodyAngleZ') && !overlayDrivenParams.has('ParamBodyAngleZ')) {
+            const def = paramById.get('ParamBodyAngleZ')
+            params.ParamBodyAngleZ = clamp((Number(params.ParamBodyAngleZ) || 0) + restDir * 2.5, def ? def.min : -10, def ? def.max : 10)
+          }
+          if (lookAtEnabled !== false && Object.hasOwn(params, 'ParamEyeBallX') && !overrideKeys.has('ParamEyeBallX')) {
+            params.ParamEyeBallX = clamp((Number(params.ParamEyeBallX) || 0) + restDir * 0.18 * (1 - Math.abs(eyeLx)), -1, 1)
+          }
+        } else if (edgeSide === 'bottom') {
+          if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY') && !overlayDrivenParams.has('ParamAngleY')) {
+            const def = paramById.get('ParamAngleY')
+            params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + 3, def ? def.min : -25, def ? def.max : 25)
+          }
+          if (lookAtEnabled !== false && Object.hasOwn(params, 'ParamEyeBallY') && !overrideKeys.has('ParamEyeBallY')) {
+            params.ParamEyeBallY = clamp((Number(params.ParamEyeBallY) || 0) + 0.15 * (1 - Math.abs(eyeLy)), -1, 1)
+          }
+        }
+      }
+
+      // MoodEnergy micro-smile warmth / soft drop (always respecting explicit parameterOverrides)
+      if (posMood > 0) {
+        if (Object.hasOwn(params, 'ParamMouthForm') && !overrideKeys.has('ParamMouthForm') && activeLipLevel === 0) {
+          const def = paramById.get('ParamMouthForm')
+          params.ParamMouthForm = clamp((Number(params.ParamMouthForm) || 0) + posMood * 0.28, def ? def.min : -1, def ? def.max : 1)
+        }
+        if (Object.hasOwn(params, 'ParamCheek') && !overrideKeys.has('ParamCheek')) {
+          const def = paramById.get('ParamCheek')
+          params.ParamCheek = clamp(Math.max(Number(params.ParamCheek) || 0, posMood * 0.35), def ? def.min : 0, def ? def.max : 1)
+        }
+      } else if (negMood > 0) {
+        if (Object.hasOwn(params, 'ParamMouthForm') && !overrideKeys.has('ParamMouthForm') && activeLipLevel === 0) {
+          const def = paramById.get('ParamMouthForm')
+          params.ParamMouthForm = clamp((Number(params.ParamMouthForm) || 0) - negMood * 0.15, def ? def.min : -1, def ? def.max : 1)
         }
       }
 
@@ -1005,12 +1176,12 @@
         if (Object.hasOwn(params, 'ParamCheek') && !overrideKeys.has('ParamCheek')) {
           params.ParamCheek = clamp(Math.max(Number(params.ParamCheek) || 0, petLevel * 0.9), 0, 1)
         }
-        if (Object.hasOwn(params, 'ParamAngleZ') && !overrideKeys.has('ParamAngleZ') && !clipDrivenParams.has('ParamAngleZ')) {
+        if (Object.hasOwn(params, 'ParamAngleZ') && !overrideKeys.has('ParamAngleZ') && !clipDrivenParams.has('ParamAngleZ') && !overlayDrivenParams.has('ParamAngleZ')) {
           const def = paramById.get('ParamAngleZ')
           const petTilt = (Math.sin(safeTimeMs * 0.0045) * 5 + 3.5) * petLevel
           params.ParamAngleZ = clamp((Number(params.ParamAngleZ) || 0) + petTilt, def ? def.min : -15, def ? def.max : 15)
         }
-        if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY')) {
+        if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY') && !overlayDrivenParams.has('ParamAngleY')) {
           const def = paramById.get('ParamAngleY')
           params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + 2.5 * petLevel, def ? def.min : -25, def ? def.max : 25)
         }
@@ -1043,6 +1214,7 @@
       const isUnsteeredGaze = Math.abs(Number(lookAtX) || 0) < 0.08 && Math.abs(Number(lookAtY) || 0) < 0.08
       const isIdleMicroLifeActive =
         autonomousMicroLife !== false &&
+        posture !== 'sleeping' &&
         String(actionId || '').toLowerCase() === 'idle' &&
         !isDragging &&
         !isMoving &&
@@ -1050,6 +1222,7 @@
         activeLipLevel === 0 &&
         isUnsteeredGaze &&
         dizzyLevel < 0.05
+      const idleMoodAmp = 1 - negMood * 0.4
       let idleSighBoost = 0
       if (isIdleMicroLifeActive) {
         const tSec = safeTimeMs / 1000
@@ -1069,22 +1242,22 @@
           const sBell = Math.sin(Math.PI * sw)
           idleSighBoost = 0.35 * sBell * sBell
         }
-        if (idleSighBoost > 0 && Object.hasOwn(params, 'ParamBreath') && !overrideKeys.has('ParamBreath') && !clipDrivenParams.has('ParamBreath') && !exprDrivenParams.has('ParamBreath')) {
+        if (idleSighBoost > 0 && Object.hasOwn(params, 'ParamBreath') && !overrideKeys.has('ParamBreath') && !clipDrivenParams.has('ParamBreath') && !exprDrivenParams.has('ParamBreath') && !overlayDrivenParams.has('ParamBreath')) {
           params.ParamBreath = clamp((Number(params.ParamBreath) || 0) + idleSighBoost, 0, 1)
         }
         if (lookAtEnabled !== false) {
-          if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX') && !clipDrivenParams.has('ParamAngleX') && !exprDrivenParams.has('ParamAngleX')) {
+          if (Object.hasOwn(params, 'ParamAngleX') && !overrideKeys.has('ParamAngleX') && !clipDrivenParams.has('ParamAngleX') && !exprDrivenParams.has('ParamAngleX') && !overlayDrivenParams.has('ParamAngleX')) {
             const def = paramById.get('ParamAngleX')
-            params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + 2.2 * Math.sin(tSec * 0.37) + curiousDir * 1.8 * curiousEnvelope, def ? def.min : -30, def ? def.max : 30)
+            params.ParamAngleX = clamp((Number(params.ParamAngleX) || 0) + (2.2 * Math.sin(tSec * 0.37) + curiousDir * 1.8 * curiousEnvelope) * idleMoodAmp, def ? def.min : -30, def ? def.max : 30)
           }
-          if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY') && !exprDrivenParams.has('ParamAngleY')) {
+          if (Object.hasOwn(params, 'ParamAngleY') && !overrideKeys.has('ParamAngleY') && !clipDrivenParams.has('ParamAngleY') && !exprDrivenParams.has('ParamAngleY') && !overlayDrivenParams.has('ParamAngleY')) {
             const def = paramById.get('ParamAngleY')
-            params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + 1.6 * Math.sin(tSec * 0.42) + 1.2 * curiousEnvelope, def ? def.min : -25, def ? def.max : 25)
+            params.ParamAngleY = clamp((Number(params.ParamAngleY) || 0) + (1.6 * Math.sin(tSec * 0.42) + 1.2 * curiousEnvelope) * idleMoodAmp, def ? def.min : -25, def ? def.max : 25)
           }
         }
-        if (Object.hasOwn(params, 'ParamAngleZ') && !overrideKeys.has('ParamAngleZ') && !clipDrivenParams.has('ParamAngleZ') && !exprDrivenParams.has('ParamAngleZ')) {
+        if (Object.hasOwn(params, 'ParamAngleZ') && !overrideKeys.has('ParamAngleZ') && !clipDrivenParams.has('ParamAngleZ') && !exprDrivenParams.has('ParamAngleZ') && !overlayDrivenParams.has('ParamAngleZ')) {
           const def = paramById.get('ParamAngleZ')
-          const headTiltWave = 3.2 * Math.sin(tSec * 0.55) + 1.4 * Math.sin(tSec * 1.35) + curiousDir * 4.2 * curiousEnvelope
+          const headTiltWave = (3.2 * Math.sin(tSec * 0.55) + 1.4 * Math.sin(tSec * 1.35) + curiousDir * 4.2 * curiousEnvelope) * idleMoodAmp
           params.ParamAngleZ = clamp((Number(params.ParamAngleZ) || 0) + headTiltWave, def ? def.min : -15, def ? def.max : 15)
         }
       }
@@ -1094,25 +1267,32 @@
         Object.hasOwn(params, 'ParamBodyAngleX') &&
         !clipDrivenParams.has('ParamBodyAngleX') &&
         !exprDrivenParams.has('ParamBodyAngleX') &&
+        !overlayDrivenParams.has('ParamBodyAngleX') &&
         !overrideKeys.has('ParamBodyAngleX')
       ) {
         const bodyXDef = paramById.get('ParamBodyAngleX')
         const minX = bodyXDef ? bodyXDef.min : -10
         const maxX = bodyXDef ? bodyXDef.max : 10
-        const microBodyX = isIdleMicroLifeActive ? 1.2 * Math.sin((safeTimeMs / 1000) * 0.33) : 0
-        params.ParamBodyAngleX = clamp((Number(params.ParamAngleX) || 0) * 0.25 + microBodyX, minX, maxX)
+        const microBodyX = isIdleMicroLifeActive ? 1.2 * Math.sin((safeTimeMs / 1000) * 0.33) * idleMoodAmp : 0
+        const hasBodyLookAt = lookAtEnabled !== false && isFiniteInput(bodyLookAtX)
+        const bodyTargetX = hasBodyLookAt
+          ? clamp(Number(bodyLookAtX), -1, 1) * 6 + ((Number(params.ParamAngleX) || 0) - resolvedHeadLx * 24) * 0.25
+          : (Number(params.ParamAngleX) || 0) * 0.25
+        params.ParamBodyAngleX = clamp(bodyTargetX + microBodyX, minX, maxX)
       }
       if (
         Object.hasOwn(params, 'ParamBodyAngleZ') &&
         !clipDrivenParams.has('ParamBodyAngleZ') &&
         !exprDrivenParams.has('ParamBodyAngleZ') &&
+        !overlayDrivenParams.has('ParamBodyAngleZ') &&
         !overrideKeys.has('ParamBodyAngleZ')
       ) {
         const bodyZDef = paramById.get('ParamBodyAngleZ')
         const minZ = bodyZDef ? bodyZDef.min : -10
         const maxZ = bodyZDef ? bodyZDef.max : 10
-        const microWeightShift = isIdleMicroLifeActive ? (1.8 * Math.sin((safeTimeMs / 1000) * 0.48) + 0.9 * Math.sin((safeTimeMs / 1000) * 0.23)) : 0
-        params.ParamBodyAngleZ = clamp((Number(params.ParamAngleZ) || 0) * 0.35 + microWeightShift, minZ, maxZ)
+        const microWeightShift = isIdleMicroLifeActive ? (1.8 * Math.sin((safeTimeMs / 1000) * 0.48) + 0.9 * Math.sin((safeTimeMs / 1000) * 0.23)) * idleMoodAmp : 0
+        const existingBodyZ = posture === 'peeking' || edgeSide !== '' ? (Number(params.ParamBodyAngleZ) || 0) : 0
+        params.ParamBodyAngleZ = clamp(existingBodyZ + (Number(params.ParamAngleZ) || 0) * 0.35 + microWeightShift, minZ, maxZ)
       }
 
       // Micro-expression coupling (eye smile squint & gentle mouth warmth)
@@ -1120,6 +1300,7 @@
         Object.hasOwn(params, 'ParamEyeLOpen') &&
         (Number(params.ParamEyeLSmile) || 0) > 0 &&
         !overrideKeys.has('ParamEyeLOpen') &&
+        !overlayDrivenParams.has('ParamEyeLOpen') &&
         !(exprDef?.parameters && Object.hasOwn(exprDef.parameters, 'ParamEyeLOpen'))
       ) {
         const smileL = clamp(Number(params.ParamEyeLSmile) || 0, 0, 1)
@@ -1129,6 +1310,7 @@
         Object.hasOwn(params, 'ParamEyeROpen') &&
         (Number(params.ParamEyeRSmile) || 0) > 0 &&
         !overrideKeys.has('ParamEyeROpen') &&
+        !overlayDrivenParams.has('ParamEyeROpen') &&
         !(exprDef?.parameters && Object.hasOwn(exprDef.parameters, 'ParamEyeROpen'))
       ) {
         const smileR = clamp(Number(params.ParamEyeRSmile) || 0, 0, 1)
@@ -1138,6 +1320,7 @@
         Object.hasOwn(params, 'ParamMouthForm') &&
         !clipDrivenParams.has('ParamMouthForm') &&
         !exprDrivenParams.has('ParamMouthForm') &&
+        !overlayDrivenParams.has('ParamMouthForm') &&
         !overrideKeys.has('ParamMouthForm') &&
         activeLipLevel === 0
       ) {
@@ -1155,16 +1338,18 @@
         ? clamp(Number(params.ParamBreath) || 0, 0, 1) - 0.5
         : 0
       if (
-        breathOffset !== 0 &&
+        (breathOffset !== 0 || posture === 'sleeping') &&
         Object.hasOwn(params, 'ParamBodyAngleY') &&
         !clipDrivenParams.has('ParamBodyAngleY') &&
         !exprDrivenParams.has('ParamBodyAngleY') &&
+        !overlayDrivenParams.has('ParamBodyAngleY') &&
         !overrideKeys.has('ParamBodyAngleY')
       ) {
         const bodyYDef = paramById.get('ParamBodyAngleY')
         const minY = bodyYDef ? bodyYDef.min : -10
         const maxY = bodyYDef ? bodyYDef.max : 10
-        params.ParamBodyAngleY = clamp((Number(params.ParamBodyAngleY) || 0) + breathOffset * 1.5 + idleSighBoost * 1.4, minY, maxY)
+        const breathGain = posture === 'sleeping' ? 2.2 : 1.5
+        params.ParamBodyAngleY = clamp((Number(params.ParamBodyAngleY) || 0) + breathOffset * breathGain + idleSighBoost * 1.4, minY, maxY)
       }
 
       // Multi-segment spring-damper physics chains
@@ -1183,47 +1368,63 @@
           }
         }
       } else {
+        const moodMotionGain = 1 - negMood * 0.45
         for (const chain of rig.physics || []) {
           const st = physicsState.get(chain.id)
           const maxDeg = Math.max(1, Number(chain.maxAngleDeg) || 25)
-          const stiffness = Math.max(1, Number(chain.stiffness) || 22)
-          const damping = clamp(Number(chain.damping) || 0.35, 0.05, 1)
+          const stiffness = Math.max(1, Number(chain.stiffness) || 22) * tuningStiffnessScale
+          const baseDamping = clamp((Number(chain.damping) || 0.35) * tuningDampingScale, 0.05, 1)
+          const damping = negMood > 0 ? clamp(baseDamping * (1 + negMood * 0.35), 0.05, 1) : baseDamping
           const gravity = Number.isFinite(Number(chain.gravity)) ? Number(chain.gravity) : 1
+          const effectiveGravity = tuningGravityScale === 1
+            ? Math.max(0.25, Math.abs(gravity))
+            : Math.max(0.15, Math.abs(gravity * tuningGravityScale))
           const windScale = Number.isFinite(Number(chain.windScale)) ? Number(chain.windScale) : 0
           let rootTargetInput = 0
           for (const inp of chain.inputParams || []) {
             rootTargetInput += (Number(params[inp.id]) || 0) * (Number(inp.weight) || 0)
           }
-          rootTargetInput += clamp(Number(impulseX) || 0, -30, 30) * 0.45
+          rootTargetInput += clamp(Number(impulseX) || 0, -30, 30) * 0.45 * moodMotionGain
           const localDragVelX = isDragging ? velX * facingSign : 0
-          const dragChainTarget = isDragging ? -18 * Math.tanh(localDragVelX / 110) : 0
-          const moveChainTarget = isMoving ? -16 * Math.tanh(localMoveVelX / 140) : 0
+          const dragChainTarget = isDragging ? -18 * Math.tanh(localDragVelX / 110) * moodMotionGain : 0
+          const moveChainTarget = isMoving ? -16 * Math.tanh(localMoveVelX / 140) * moodMotionGain : 0
           const tSecPhys = safeTimeMs / 1000
           const isEarOrTail = /ear|tail/i.test(String(chain.id || ''))
+          const earTailMoodScale = isEarOrTail && posMood > 0 ? (1 + posMood * 0.45) : 1
           const microTwitch = isIdleMicroLifeActive && isEarOrTail
-            ? Math.pow(Math.max(0, Math.sin(tSecPhys * 1.15) * Math.sin(tSecPhys * 2.9)), 6) * 8.5
+            ? Math.pow(Math.max(0, Math.sin(tSecPhys * 1.15) * Math.sin(tSecPhys * 2.9)), 6) * 8.5 * earTailMoodScale * moodMotionGain
+            : 0
+          const happyEarTailWave = isEarOrTail && posMood > 0 && posture !== 'sleeping'
+            ? posMood * Math.sin(tSecPhys * 4.2) * 3.5
             : 0
           const pettingEarSway = petLevel > 0 && /ear/i.test(String(chain.id || ''))
             ? Math.sin(tSecPhys * 9) * 8 * petLevel
             : 0
           const dizzyWhipX = dizzyLevel > 0 ? Math.sin(tSecPhys * 9.5) * 18 * dizzyLevel : 0
           const dizzyWhipY = dizzyLevel > 0 ? Math.cos(tSecPhys * 9.5) * 8 * dizzyLevel : 0
-          rootTargetInput += dragChainTarget + moveChainTarget + microTwitch + pettingEarSway + dizzyWhipX
+          rootTargetInput += dragChainTarget + moveChainTarget + microTwitch + happyEarTailWave + pettingEarSway + dizzyWhipX
           if (windScale !== 0) {
-            rootTargetInput += windScale * Math.sin(safeTimeMs * 0.0023) * 4
+            rootTargetInput += windScale * Math.sin(safeTimeMs * 0.0023) * 4 * moodMotionGain
           }
-          const landingVertPulse = rawImpact > 0 ? rawImpact * 14 : 0
-          const dragVertPulse = isDragging ? clamp(-velY * 0.05, -10, 10) : 0
-          const airborneVertPulse = (isAirborne && !isDragging) ? clamp(-velY * 0.05, -12, 12) : 0
+          const tuningWindForce = tuningWindStrength !== 0
+            ? tuningWindStrength * (windScale || 0.6) * (6 + 4 * Math.sin(safeTimeMs * 0.0021))
+            : 0
+          rootTargetInput += tuningWindForce
+          const landingVertPulse = rawImpact > 0 ? rawImpact * 14 * moodMotionGain : 0
+          const dragVertPulse = isDragging ? clamp(-velY * 0.05, -10, 10) * moodMotionGain : 0
+          const airborneVertPulse = (isAirborne && !isDragging) ? clamp(-velY * 0.05, -12, 12) * moodMotionGain : 0
 
           let angleSum = 0
           for (let sIdx = 0; sIdx < st.segments.length; sIdx += 1) {
             const seg = st.segments[sIdx]
+            const segWindPhase = sIdx > 0 && tuningWindForce !== 0
+              ? tuningWindForce * 0.15 * Math.exp(-sIdx * 0.35) * (0.7 + 0.3 * Math.sin(safeTimeMs * 0.0021 - sIdx * 0.6))
+              : 0
             const segTarget = sIdx === 0
               ? rootTargetInput
-              : st.segments[sIdx - 1].angle * 0.85 + st.segments[sIdx - 1].velocity * 0.02
-            const segStiffness = stiffness * (1 + sIdx * 0.15) * Math.max(0.25, Math.abs(gravity))
-            const accel = -segStiffness * (seg.angle - segTarget) - damping * 14 * seg.velocity + (Number(impulseY) || 0) * 0.1 + landingVertPulse + dragVertPulse + airborneVertPulse + dizzyWhipY
+              : st.segments[sIdx - 1].angle * 0.85 + st.segments[sIdx - 1].velocity * 0.02 + segWindPhase
+            const segStiffness = stiffness * (1 + sIdx * 0.15) * effectiveGravity
+            const accel = -segStiffness * (seg.angle - segTarget) - damping * 14 * seg.velocity + (Number(impulseY) || 0) * 0.1 * moodMotionGain + landingVertPulse + dragVertPulse + airborneVertPulse + dizzyWhipY
             seg.velocity = clamp(seg.velocity + accel * safeDt, -720, 720)
             seg.angle = clamp(seg.angle + seg.velocity * safeDt, -maxDeg, maxDeg)
             if (!Number.isFinite(seg.angle) || !Number.isFinite(seg.velocity)) {
@@ -1260,7 +1461,8 @@
       const hasPelvisBone = boneById.has('pelvis')
       const dragTiltTargetBoneId = hasRootBone ? 'root' : (hasTorsoBone ? 'torso' : '')
       const strideBobBoneId = hasPelvisBone ? 'pelvis' : (hasTorsoBone ? 'torso' : '')
-      const strideBobIntensity = isMoving ? clamp(Math.abs(velX) / 80, 0.25, 1) : 0
+      const peekLeanBoneId = hasPelvisBone ? 'pelvis' : (hasTorsoBone ? 'torso' : (hasRootBone ? 'root' : ''))
+      const strideBobIntensity = isMoving ? clamp(Math.abs(velX) / 80, 0.25, 1) * (1 - negMood * 0.35) : 0
       const boneLocalPose = new Map()
       for (const bone of boneOrder) {
         const track = anim?.bones?.[bone.id]
@@ -1292,9 +1494,84 @@
           shYOffset = lerp(prevShY, nextShY, fadeAlpha)
         }
 
+        let overlayHasRotate = false
+        let overlayHasTranslate = false
+        let overlayHasScale = false
+        for (const ov of activeOverlayTracks) {
+          if (!ov.boneMask.has(bone.id)) continue
+          const oTrack = ov.anim.bones?.[bone.id]
+          if (!oTrack) continue
+          if (oTrack.rotate) {
+            const oRot = sampleScalarTrack(oTrack.rotate, ov.clipTimeMs, 'angle', 0, ov.interp)
+            rotTrack = ov.blendMode === 'additive' ? (rotTrack + oRot * ov.weight) : lerp(rotTrack, oRot, ov.weight)
+            overlayHasRotate = true
+          }
+          if (oTrack.translate) {
+            const [oTx, oTy] = sampleTranslateTrack(oTrack.translate, ov.clipTimeMs, ov.interp, 0, 0)
+            if (ov.blendMode === 'additive') {
+              txOffset += oTx * ov.weight
+              tyOffset += oTy * ov.weight
+            } else {
+              txOffset = lerp(txOffset, oTx, ov.weight)
+              tyOffset = lerp(tyOffset, oTy, ov.weight)
+            }
+            overlayHasTranslate = true
+          }
+          if (oTrack.scale) {
+            const [oSx, oSy] = sampleTranslateTrack(oTrack.scale, ov.clipTimeMs, ov.interp, 1, 1)
+            if (ov.blendMode === 'additive') {
+              sxMul *= lerp(1, oSx, ov.weight)
+              syMul *= lerp(1, oSy, ov.weight)
+            } else {
+              sxMul = lerp(sxMul, oSx, ov.weight)
+              syMul = lerp(syMul, oSy, ov.weight)
+            }
+            overlayHasScale = true
+          }
+          if (oTrack.shear) {
+            const [oShX, oShY] = sampleTranslateTrack(oTrack.shear, ov.clipTimeMs, ov.interp, 0, 0)
+            if (ov.blendMode === 'additive') {
+              shXOffset += oShX * ov.weight
+              shYOffset += oShY * ov.weight
+            } else {
+              shXOffset = lerp(shXOffset, oShX, ov.weight)
+              shYOffset = lerp(shYOffset, oShY, ov.weight)
+            }
+          }
+        }
+
+        if (posture === 'sitting' && !isAirborne) {
+          if (bone.id === strideBobBoneId && !overlayHasTranslate) {
+            tyOffset += 12
+          }
+          if (!track?.rotate && !overlayHasRotate) {
+            if (bone.id === 'thigh_l') rotTrack -= 22
+            else if (bone.id === 'shin_l') rotTrack -= 32
+            else if (bone.id === 'thigh_r') rotTrack += 22
+            else if (bone.id === 'shin_r') rotTrack += 32
+          }
+        } else if (posture === 'sleeping') {
+          if (!track?.rotate && !overlayHasRotate) {
+            if (bone.id === 'head') {
+              rotTrack += 6 + 2 * Math.sin((safeTimeMs / 1000) * 0.95)
+            } else if (bone.id === 'torso') {
+              rotTrack += 1.5 * Math.sin((safeTimeMs / 1000) * 0.95)
+            }
+          }
+        } else if (posture === 'peeking' && bone.id === peekLeanBoneId) {
+          const peekInward = inwardEdgeSign !== 0 ? inwardEdgeSign : facingSign
+          const peekDir = peekInward * facingSign
+          if (edgeSide === 'bottom') {
+            if (!overlayHasTranslate) tyOffset -= 6
+          } else {
+            if (!overlayHasTranslate) txOffset += peekDir * 8
+            if (!track?.rotate && !overlayHasRotate) rotTrack += peekDir * 6
+          }
+        }
+
         const dragBoneTilt = bone.id === dragTiltTargetBoneId ? motionDynamics.dragTiltDeg * facingSign : 0
         const rotOffset = rotTrack + (boneExtraRotation.get(bone.id) || 0) + dragBoneTilt
-        if (isMoving && bone.id === strideBobBoneId && !track?.translate) {
+        if (isMoving && bone.id === strideBobBoneId && !track?.translate && !overlayHasTranslate) {
           tyOffset -= Math.abs(Math.sin(safeTimeMs * 0.011)) * 2.5 * strideBobIntensity
         }
         if (
@@ -1303,6 +1580,8 @@
           breathOffset !== 0 &&
           !track?.translate &&
           !track?.scale &&
+          !overlayHasTranslate &&
+          !overlayHasScale &&
           !(prevAnim && fadeAlpha < 1 && (prevAnim.bones?.[bone.id]?.translate || prevAnim.bones?.[bone.id]?.scale))
         ) {
           tyOffset -= breathOffset * 1.8
@@ -1368,8 +1647,10 @@
       const ch = Math.max(1, Number(rig.canvas?.height) || 256)
       const stageCx = cw * 0.5
       const stageBottomY = ch
-      const stageScaleX = resolvedFacingScale * squashScaleX * dragScaleX
-      const stageScaleY = squashScaleY * dragScaleY
+      const postureScaleX = posture === 'sitting' ? 1.03 : 1
+      const postureScaleY = posture === 'sitting' ? 0.96 : 1
+      const stageScaleX = resolvedFacingScale * squashScaleX * dragScaleX * postureScaleX
+      const stageScaleY = squashScaleY * dragScaleY * postureScaleY
       const fallbackTiltRad = (!dragTiltTargetBoneId ? motionDynamics.dragTiltDeg : 0) * DEG_TO_RAD
       const cosTilt = Math.cos(fallbackTiltRad)
       const sinTilt = Math.sin(fallbackTiltRad)
@@ -1643,11 +1924,71 @@
         }
       })
 
+      const physicsVectors = []
+      if (physicsEnabled !== false) {
+        for (const chain of rig.physics || []) {
+          const pState = resolvedPhysics[chain.id]
+          if (!pState) continue
+          const anchorBoneId = (Array.isArray(chain.boneIds) && chain.boneIds[0]) || chain.boneId || ''
+          const anchorBone = anchorBoneId ? bonesWorld[anchorBoneId] : null
+          const anchorPart = !anchorBone && chain.partId ? partById.get(chain.partId) : null
+          let ax = stageCx
+          let ay = stageBottomY * 0.5
+          if (anchorBone && Number.isFinite(anchorBone.stageX) && Number.isFinite(anchorBone.stageY)) {
+            ax = anchorBone.stageX
+            ay = anchorBone.stageY
+          } else if (anchorPart) {
+            ;[ax, ay] = applyStagePostTransform(Number(anchorPart.x) || 0, Number(anchorPart.y) || 0)
+          }
+          if (Array.isArray(pState.segments) && pState.segments.length > 1) {
+            const segments = []
+            let cxSeg = ax
+            let cySeg = ay
+            for (let sIdx = 0; sIdx < pState.segments.length; sIdx += 1) {
+              const seg = pState.segments[sIdx]
+              const nextBone = Array.isArray(chain.boneIds) && chain.boneIds[sIdx + 1] ? bonesWorld[chain.boneIds[sIdx + 1]] : null
+              let nxSeg = cxSeg + (Number(seg.swayX) || 0) * resolvedFacingScale * 0.65
+              let nySeg = cySeg + 12 * Math.abs(stageScaleY)
+              if (nextBone && Number.isFinite(nextBone.stageX) && Number.isFinite(nextBone.stageY)) {
+                nxSeg = nextBone.stageX + (Number(seg.swayX) || 0) * resolvedFacingScale * 0.35
+                nySeg = nextBone.stageY
+              }
+              segments.push({ x1: cxSeg, y1: cySeg, x2: nxSeg, y2: nySeg })
+              cxSeg = nxSeg
+              cySeg = nySeg
+            }
+            physicsVectors.push({
+              id: chain.id,
+              x: ax,
+              y: ay,
+              tipX: cxSeg,
+              tipY: cySeg,
+              angle: pState.angle,
+              swayX: pState.swayX,
+              segments
+            })
+          } else {
+            const tipX = ax + (Number(pState.swayX) || 0) * resolvedFacingScale
+            const tipY = ay + 16 * Math.abs(stageScaleY)
+            physicsVectors.push({
+              id: chain.id,
+              x: ax,
+              y: ay,
+              tipX,
+              tipY,
+              angle: pState.angle,
+              swayX: pState.swayX
+            })
+          }
+        }
+      }
+
       lastEval = {
         canvas: rig.canvas,
         parameters: params,
         bonesWorld,
         physicsState: resolvedPhysics,
+        physicsVectors,
         drawList,
         hitAreasWorld,
         firedEvents,
@@ -1659,7 +2000,10 @@
           dragTiltDeg: motionDynamics.dragTiltDeg,
           dragElongation: motionDynamics.dragElongation,
           petting: petLevel,
-          dizzy: dizzyLevel
+          dizzy: dizzyLevel,
+          posture,
+          edgeSide,
+          moodEnergy
         },
         bounds: Number.isFinite(minX)
           ? { left: minX, top: minY, right: maxX, bottom: maxY }

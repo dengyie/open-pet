@@ -3,11 +3,12 @@
  *
  * awesome-ui v3.19.0 registry checked (llms.txt): no domain-specific Live2D/Spine rig workbench,
  * 2D XY gaze crosshair pad, or Live2D parameter override studio exists in the 284-component registry;
- * mode/reset/motion icons follow UiIcon (llms.txt #0), facing selector follows SegmentedControl
- * (llms.txt #265), runtime switches follow ToggleSwitch (llms.txt #67), capability & motion pills
- * follow Tag (llms.txt #70), expression chips follow PromptChips (llms.txt #9), parameter slider
- * bars follow StepSlider / MasonryDensityControls (llms.txt #74 / #215), and BYO Cubism Core notice
- * follows AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
+ * mode/reset/motion icons follow UiIcon (llms.txt #0), facing and posture selectors follow
+ * SegmentedControl (llms.txt #265), runtime switches follow ToggleSwitch (llms.txt #67),
+ * capability & motion pills follow Tag (llms.txt #70), expression chips follow PromptChips
+ * (llms.txt #9), parameter & physics tuning sliders follow StepSlider / MasonryDensityControls
+ * (llms.txt #74 / #215), collapsible Rig QA diagnostics follow Accordion (llms.txt #56), and BYO
+ * Cubism Core notice follows AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import type { ActionEntry, PetActionPlaybackOptions } from '@openpet/shared/src/openpet-contracts.ts'
@@ -27,6 +28,49 @@ export interface Live2dRigPreviewCardProps {
 const GAZE_STEP = 0.2
 const GAZE_THROTTLE_MS = 80
 const PARAM_THROTTLE_MS = 80
+const PHYSICS_THROTTLE_MS = 80
+
+type RigPosture = 'standing' | 'sitting' | 'peeking' | 'sleeping'
+
+interface RigPostureOption {
+  id: RigPosture
+  label: string
+}
+
+const RIG_POSTURE_OPTIONS: readonly RigPostureOption[] = [
+  { id: 'standing', label: '站立' },
+  { id: 'sitting', label: '坐姿' },
+  { id: 'peeking', label: '探头' },
+  { id: 'sleeping', label: '打盹' }
+] as const
+
+type RigOverlayId = 'waving' | 'nod'
+
+type RigPhysicsKey = 'stiffnessScale' | 'dampingScale' | 'windStrength'
+
+interface RigPhysicsSliderSpec {
+  id: RigPhysicsKey
+  label: string
+  min: number
+  max: number
+  step: number
+  defaultValue: number
+  decimals: number
+}
+
+const RIG_PHYSICS_SLIDERS: readonly RigPhysicsSliderSpec[] = [
+  { id: 'stiffnessScale', label: '刚度', min: 0.4, max: 2.2, step: 0.1, defaultValue: 1.0, decimals: 1 },
+  { id: 'dampingScale', label: '阻尼', min: 0.4, max: 2.2, step: 0.1, defaultValue: 1.0, decimals: 1 },
+  { id: 'windStrength', label: '微风', min: -1.5, max: 1.5, step: 0.1, defaultValue: 0.0, decimals: 1 }
+] as const
+
+type RigPhysicsValues = Record<RigPhysicsKey, number>
+
+const createDefaultPhysicsValues = (): RigPhysicsValues => ({
+  stiffnessScale: 1.0,
+  dampingScale: 1.0,
+  windStrength: 0.0
+})
 
 type RigParamId =
   | 'ParamAngleX'
@@ -66,8 +110,65 @@ const createDefaultParamValues = (): RigParamValues => ({
 
 const formatParamValue = (value: number, spec: RigParamSliderSpec): string => {
   const rounded = spec.decimals === 0 ? Math.round(value) : Number(value.toFixed(spec.decimals))
-  const text = spec.decimals === 0 ? String(rounded) : rounded.toFixed(spec.decimals)
+  const safeVal = Math.abs(rounded) < 1e-9 ? 0 : rounded
+  const text = spec.decimals === 0 ? String(safeVal) : safeVal.toFixed(spec.decimals)
   return `${text}${spec.unit}`
+}
+
+const formatPhysicsValue = (value: number, spec: RigPhysicsSliderSpec): string => {
+  const rounded = Number(value.toFixed(spec.decimals))
+  const safeVal = Math.abs(rounded) < 1e-9 ? 0 : rounded
+  return safeVal.toFixed(spec.decimals)
+}
+
+function useThrottledPatchDispatch<K extends string>(
+  throttleMs: number,
+  onFlush: (patch: Partial<Record<K, number>>) => void
+) {
+  const onFlushRef = useRef(onFlush)
+  onFlushRef.current = onFlush
+  const timerRef = useRef<number | null>(null)
+  const lastDispatchAtRef = useRef(0)
+  const pendingRef = useRef<Partial<Record<K, number>> | null>(null)
+
+  const clearPending = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    pendingRef.current = null
+  }
+
+  const resetDispatchClock = () => {
+    lastDispatchAtRef.current = 0
+  }
+
+  const dispatch = (key: K, value: number) => {
+    const now = Date.now()
+    const elapsed = now - lastDispatchAtRef.current
+    if (elapsed >= throttleMs && timerRef.current === null) {
+      lastDispatchAtRef.current = now
+      onFlushRef.current({ [key]: value } as Partial<Record<K, number>>)
+      return
+    }
+    pendingRef.current = {
+      ...(pendingRef.current || {}),
+      [key]: value
+    }
+    if (timerRef.current === null) {
+      const waitMs = Math.max(0, throttleMs - elapsed)
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null
+        const trailing = pendingRef.current
+        pendingRef.current = null
+        if (!trailing || Object.keys(trailing).length === 0) return
+        lastDispatchAtRef.current = Date.now()
+        onFlushRef.current(trailing)
+      }, waitMs)
+    }
+  }
+
+  return { dispatch, clearPending, resetDispatchClock }
 }
 
 const nonEmptyText = (value: unknown): string => (
@@ -272,6 +373,64 @@ function WalkIcon({ size = 12 }: { size?: number }) {
   )
 }
 
+function OverlayLayerIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z" />
+      <path d="m4 12 8 4.5 8-4.5" />
+      <path d="m4 16.5 8 4.5 8-4.5" />
+    </svg>
+  )
+}
+
+function ClearOverlayIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </svg>
+  )
+}
+
+function ChevronDownIcon({ size = 12, rotated = false }: { size?: number; rotated?: boolean }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={rotated ? 'rig-qa-chevron rotated' : 'rig-qa-chevron'}
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  )
+}
+
 export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: Live2dRigPreviewCardProps) {
   const renderMode = activePack?.renderMode
   const renderBadge = resolveRenderModeBadge(renderMode)
@@ -307,6 +466,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   const [gaze, setGaze] = useState<{ nx: number; ny: number }>({ nx: 0, ny: 0 })
   const [isDraggingGaze, setIsDraggingGaze] = useState(false)
   const [facing, setFacing] = useState<-1 | 1>(1)
+  const [posture, setPosture] = useState<RigPosture>('standing')
+  const [activeOverlay, setActiveOverlay] = useState<RigOverlayId | ''>('')
   const [walkPreviewActive, setWalkPreviewActive] = useState(false)
   const [runtimeOptions, setRuntimeOptions] = useState({
     autonomousMicroLife: true,
@@ -315,6 +476,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     debugOverlay: false
   })
   const [paramValues, setParamValues] = useState<RigParamValues>(createDefaultParamValues)
+  const [physicsValues, setPhysicsValues] = useState<RigPhysicsValues>(createDefaultPhysicsValues)
+  const [qaExpanded, setQaExpanded] = useState(false)
 
   const onPlayLiveActionRef = useRef(onPlayLiveAction)
   onPlayLiveActionRef.current = onPlayLiveAction
@@ -322,9 +485,13 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   const lastGazeDispatchAtRef = useRef(0)
   const pendingGazeRef = useRef<{ x: number; y: number } | null>(null)
   const lastDispatchedGazeRef = useRef<{ x: number; y: number } | null>(null)
-  const paramThrottleTimerRef = useRef<number | null>(null)
-  const lastParamDispatchAtRef = useRef(0)
-  const pendingParamOverridesRef = useRef<Partial<RigParamValues> | null>(null)
+
+  const paramDispatcher = useThrottledPatchDispatch<RigParamId>(PARAM_THROTTLE_MS, (patch) => {
+    void onPlayLiveActionRef.current?.('', { parameterOverrides: patch as Record<string, number> })
+  })
+  const physicsDispatcher = useThrottledPatchDispatch<RigPhysicsKey>(PHYSICS_THROTTLE_MS, (patch) => {
+    void onPlayLiveActionRef.current?.('', { physicsTuning: patch })
+  })
 
   const clearPendingGazeTimer = () => {
     if (gazeThrottleTimerRef.current !== null) {
@@ -334,34 +501,43 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     pendingGazeRef.current = null
   }
 
-  const clearPendingParamTimer = () => {
-    if (paramThrottleTimerRef.current !== null) {
-      window.clearTimeout(paramThrottleTimerRef.current)
-      paramThrottleTimerRef.current = null
-    }
-    pendingParamOverridesRef.current = null
-  }
-
   useEffect(() => {
     setSelectedExpression(defaultExpression)
   }, [action.id, actionExpression, activePack?.id, defaultExpression])
 
   useEffect(() => {
     clearPendingGazeTimer()
-    clearPendingParamTimer()
+    paramDispatcher.clearPending()
+    physicsDispatcher.clearPending()
     lastDispatchedGazeRef.current = null
-    lastParamDispatchAtRef.current = 0
+    paramDispatcher.resetDispatchClock()
+    physicsDispatcher.resetDispatchClock()
     setGaze({ nx: 0, ny: 0 })
     setIsDraggingGaze(false)
     setFacing(1)
+    setPosture('standing')
+    setActiveOverlay('')
     setWalkPreviewActive(false)
     setRuntimeOptions((prev) => (prev.debugOverlay ? { ...prev, debugOverlay: false } : prev))
     setParamValues(createDefaultParamValues())
+    setPhysicsValues(createDefaultPhysicsValues())
+    setQaExpanded(false)
     return () => {
       clearPendingGazeTimer()
-      clearPendingParamTimer()
+      paramDispatcher.clearPending()
+      physicsDispatcher.clearPending()
     }
   }, [activePack?.id])
+
+  const qaSummary = activePack?.rigSummary?.qaSummary || null
+  const qaGates = Array.isArray(qaSummary?.gates) ? qaSummary.gates : []
+  const qaTotalCount = typeof qaSummary?.totalCount === 'number' ? qaSummary.totalCount : qaGates.length
+  const qaPassedCount = typeof qaSummary?.passedCount === 'number'
+    ? qaSummary.passedCount
+    : qaGates.filter((gate) => Boolean(gate?.ok)).length
+  const qaOk = typeof qaSummary?.ok === 'boolean'
+    ? qaSummary.ok
+    : (qaTotalCount > 0 && qaPassedCount === qaTotalCount)
 
   const showByoCubismNote = shouldShowByoCubismNotice(activePack)
   const simParams = computeSimulatedGazeParams(gaze.nx, gaze.ny, renderMode)
@@ -567,31 +743,44 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     void onPlayLiveAction?.('', { expression: exprName })
   }
 
-  const dispatchParameterOverride = (paramId: RigParamId, nextValue: number) => {
-    const callback = onPlayLiveActionRef.current
-    if (!callback) return
-    const now = Date.now()
-    const elapsed = now - lastParamDispatchAtRef.current
-    if (elapsed >= PARAM_THROTTLE_MS && paramThrottleTimerRef.current === null) {
-      lastParamDispatchAtRef.current = now
-      void callback('', { parameterOverrides: { [paramId]: nextValue } })
-      return
-    }
-    pendingParamOverridesRef.current = {
-      ...(pendingParamOverridesRef.current || {}),
-      [paramId]: nextValue
-    }
-    if (paramThrottleTimerRef.current === null) {
-      const waitMs = Math.max(0, PARAM_THROTTLE_MS - elapsed)
-      paramThrottleTimerRef.current = window.setTimeout(() => {
-        paramThrottleTimerRef.current = null
-        const trailing = pendingParamOverridesRef.current
-        pendingParamOverridesRef.current = null
-        if (!trailing || Object.keys(trailing).length === 0) return
-        lastParamDispatchAtRef.current = Date.now()
-        void onPlayLiveActionRef.current?.('', { parameterOverrides: trailing })
-      }, waitMs)
-    }
+  const handleSelectPosture = (nextPosture: RigPosture) => {
+    setPosture(nextPosture)
+    void onPlayLiveActionRef.current?.('', { motionState: { posture: nextPosture } })
+  }
+
+  const handleOverlayWave = () => {
+    setActiveOverlay('waving')
+    void onPlayLiveActionRef.current?.('', {
+      overlayAction: { actionId: 'waving', weight: 0.9, blendMode: 'override' }
+    })
+  }
+
+  const handleOverlayNod = () => {
+    setActiveOverlay('nod')
+    void onPlayLiveActionRef.current?.('', {
+      overlayAction: { actionId: 'nod', weight: 0.85, blendMode: 'additive' }
+    })
+  }
+
+  const handleOverlayClear = () => {
+    setActiveOverlay('')
+    void onPlayLiveActionRef.current?.('', { clearOverlayAction: true })
+  }
+
+  const handlePhysicsTuningChange = (spec: RigPhysicsSliderSpec, rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    const clamped = clamp(rawValue, spec.min, spec.max)
+    const rounded = Math.round(clamped * 10) / 10
+    const normalized = Math.abs(rounded) < 1e-9 ? 0 : rounded
+    setPhysicsValues((prev) => ({ ...prev, [spec.id]: normalized }))
+    physicsDispatcher.dispatch(spec.id, normalized)
+  }
+
+  const handlePhysicsTuningReset = () => {
+    physicsDispatcher.clearPending()
+    physicsDispatcher.resetDispatchClock()
+    setPhysicsValues(createDefaultPhysicsValues())
+    void onPlayLiveActionRef.current?.('', { physicsTuning: { reset: true } })
   }
 
   const handleParamChange = (spec: RigParamSliderSpec, rawValue: number) => {
@@ -600,13 +789,14 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     const rounded = spec.decimals === 0
       ? Math.round(clamped)
       : Math.round(clamped * 100) / 100
-    setParamValues((prev) => ({ ...prev, [spec.id]: rounded }))
-    dispatchParameterOverride(spec.id, rounded)
+    const normalized = Math.abs(rounded) < 1e-9 ? 0 : rounded
+    setParamValues((prev) => ({ ...prev, [spec.id]: normalized }))
+    paramDispatcher.dispatch(spec.id, normalized)
   }
 
   const handleParamReset = () => {
-    clearPendingParamTimer()
-    lastParamDispatchAtRef.current = 0
+    paramDispatcher.clearPending()
+    paramDispatcher.resetDispatchClock()
     setParamValues(createDefaultParamValues())
     void onPlayLiveActionRef.current?.('', { resetOverrides: true })
   }
@@ -797,6 +987,64 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
             )
           })}
         </div>
+
+        <div className="rig-workbench-subrow">
+          <span className="rig-workbench-sublabel">姿态预设</span>
+          <div className="rig-facing-segmented rig-posture-segmented" role="group" aria-label="姿态预设">
+            {RIG_POSTURE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={posture === opt.id ? 'rig-facing-btn active' : 'rig-facing-btn'}
+                data-testid={`rig-posture-${opt.id}`}
+                aria-pressed={posture === opt.id}
+                onClick={() => handleSelectPosture(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="rig-workbench-subrow">
+          <div className="rig-workbench-subhead">
+            <span className="rig-workbench-sublabel">叠加动作层</span>
+            <span className={`badge ${activeOverlay ? 'badge-accent' : 'badge-neutral'}`} data-testid="rig-overlay-active-badge">
+              {activeOverlay === 'waving' ? 'waving · override' : activeOverlay === 'nod' ? 'nod · additive' : '未叠加'}
+            </span>
+          </div>
+          <div className="rig-physics-actions" role="group" aria-label="叠加动作层">
+            <button
+              type="button"
+              className={activeOverlay === 'waving' ? 'ghost rig-workbench-btn active' : 'ghost rig-workbench-btn'}
+              data-testid="rig-overlay-wave"
+              aria-pressed={activeOverlay === 'waving'}
+              onClick={handleOverlayWave}
+            >
+              <OverlayLayerIcon size={12} />
+              <span>叠加挥手</span>
+            </button>
+            <button
+              type="button"
+              className={activeOverlay === 'nod' ? 'ghost rig-workbench-btn active' : 'ghost rig-workbench-btn'}
+              data-testid="rig-overlay-nod"
+              aria-pressed={activeOverlay === 'nod'}
+              onClick={handleOverlayNod}
+            >
+              <OverlayLayerIcon size={12} />
+              <span>叠加点头</span>
+            </button>
+            <button
+              type="button"
+              className="ghost rig-workbench-btn"
+              data-testid="rig-overlay-clear"
+              onClick={handleOverlayClear}
+            >
+              <ClearOverlayIcon size={12} />
+              <span>清除叠加</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {expressions.length > 0 ? (
@@ -896,6 +1144,53 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
         </div>
       </div>
 
+      <div className="rig-workbench-section rig-param-studio" data-testid="rig-physics-studio">
+        <div className="rig-workbench-section-head">
+          <span className="rig-workbench-label">物理弹性调校</span>
+          <button
+            type="button"
+            className="ghost rig-gaze-reset-btn rig-param-reset-btn"
+            data-testid="rig-physics-reset"
+            onClick={handlePhysicsTuningReset}
+          >
+            <ResetGazeIcon size={12} />
+            <span>重置物理</span>
+          </button>
+        </div>
+
+        <div className="rig-param-list">
+          {RIG_PHYSICS_SLIDERS.map((spec) => {
+            const currentValue = physicsValues[spec.id]
+            const inputId = `rig-physics-input-${spec.id}`
+            return (
+              <div key={spec.id} className="rig-param-row">
+                <div className="rig-param-row-head">
+                  <label className="rig-param-label" htmlFor={inputId}>
+                    <span>{spec.label}</span>
+                    <code className="rig-param-code">{spec.id}</code>
+                  </label>
+                  <span className="rig-param-value" data-testid={`rig-physics-value-${spec.id}`}>
+                    {formatPhysicsValue(currentValue, spec)}
+                  </span>
+                </div>
+                <input
+                  id={inputId}
+                  type="range"
+                  className="rig-param-slider"
+                  data-testid={`rig-physics-slider-${spec.id}`}
+                  min={spec.min}
+                  max={spec.max}
+                  step={spec.step}
+                  value={currentValue}
+                  aria-label={`${spec.label} ${spec.id}`}
+                  onChange={(event) => handlePhysicsTuningChange(spec, Number(event.target.value))}
+                />
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
       <div className="rig-workbench-section rig-param-studio" data-testid="rig-param-studio">
         <div className="rig-workbench-section-head">
           <span className="rig-workbench-label">实时参数覆盖</span>
@@ -942,6 +1237,59 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
           })}
         </div>
       </div>
+
+      {qaSummary ? (
+        <div className="rig-workbench-section rig-qa-diagnostics" data-testid="rig-qa-diagnostics">
+          <div className="rig-workbench-section-head">
+            <div className="rig-qa-summary-head">
+              <span className="rig-workbench-label">Rig QA 诊断</span>
+              <span
+                className={`badge ${qaOk ? 'badge-accent' : 'badge-warning'}`}
+                data-testid="rig-qa-summary-badge"
+              >
+                {`QA ${qaPassedCount}/${qaTotalCount}`}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="ghost rig-qa-toggle-btn"
+              data-testid="rig-qa-toggle"
+              aria-expanded={qaExpanded}
+              aria-controls="rig-qa-gate-list"
+              onClick={() => setQaExpanded((prev) => !prev)}
+            >
+              <span>详情</span>
+              <ChevronDownIcon size={12} rotated={qaExpanded} />
+            </button>
+          </div>
+          {qaExpanded ? (
+            <div
+              id="rig-qa-gate-list"
+              className="rig-qa-gate-list"
+              data-testid="rig-qa-gate-list"
+              role="region"
+              aria-label="Rig QA 门禁详情"
+            >
+              {qaGates.length === 0 ? (
+                <span className="rig-qa-empty">暂无门禁明细</span>
+              ) : qaGates.map((gate, index) => (
+                <div
+                  key={`${gate.id || 'gate'}-${index}`}
+                  className={`rig-qa-gate-row ${gate.ok ? 'ok' : 'error'}`}
+                >
+                  <div className="rig-qa-gate-row-head">
+                    <code className="rig-param-code">{gate.id || `gate-${index + 1}`}</code>
+                    <span className={`badge ${gate.ok ? 'badge-success' : 'badge-danger'}`}>
+                      {gate.ok ? '通过' : '失败'}
+                    </span>
+                  </div>
+                  {gate.detail ? <small className="rig-qa-gate-detail">{gate.detail}</small> : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {showByoCubismNote ? (
         <div className="pet-pack-byo-cubism-note" data-testid="rig-action-preview-byo-cubism-note" role="status">

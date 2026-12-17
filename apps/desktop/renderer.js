@@ -28,6 +28,8 @@ const PET_BASE_SCALE = 0.5                       // UI 100% 对应旧版视觉�
 const BUBBLE_TOP_INSET = 64                      // 给头顶聊天气泡预留窗口空间，避免被宠物裁剪或覆盖。
 const MIN_INLINE_BUBBLE_DURATION = 4000          // 兼容旧配置，避免 1 秒级气泡闪退到不可读。
 const SINGLE_CLICK_ACTION_DELAY_MS = 220         // 延迟执行单击动作，给原生 dblclick 留出取消窗口。
+const IDLE_CURIOUS_MS = 45000
+const IDLE_SLEEPY_MS = 120000
 const FALLBACK_ANIMATION = {
   sprite: '../../cat_anime/sprites/bai_no_bg.png',
   frameWidth: 191,
@@ -105,7 +107,11 @@ const state = {
   expressionResetTimer: 0,
   petStrokeSamples: [],
   pettingActive: false,
-  pettingTimer: 0
+  pettingTimer: 0,
+  moodEnergy: 0,
+  idleCuriousTimer: 0,
+  idleSleepTimer: 0,
+  autonomousPosture: ''
 }
 
 const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
@@ -126,6 +132,23 @@ const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
   },
   onTick: tick => {
     if (!tick || !petStage || petStage.isSpriteMode() || state.drag) return
+    if (tick.type === 'throw') {
+      petStage.setFacing?.(tick.direction)
+      petStage.setMotionState?.({
+        moving: false,
+        airborne: Boolean(tick.airborne),
+        velocityX: tick.vx,
+        velocityY: tick.vy,
+        landingImpact: tick.landingImpact || 0
+      })
+      if (tick.phase === 'bounce') {
+        petStage.setPhysicsImpulse?.(-tick.direction * 14, -4)
+      } else if (tick.phase === 'landed') {
+        petStage.setPhysicsImpulse?.(0, 18)
+        syncScreenEdgePosture()
+      }
+      return
+    }
     if (tick.phase === 'move') {
       petStage.setFacing?.(tick.direction)
       petStage.setMotionState?.({ moving: true, velocityX: tick.vx, velocityY: 0, airborne: false })
@@ -146,6 +169,7 @@ const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
     }
   },
   onComplete: actionId => {
+    if (actionId === 'throw') return
     // Non-looping clips own their return to idle. The independent motion
     // clock can finish before the last sprite has received its display time.
     if (state.action === actionId && state.animations[actionId]?.loop === false) return
@@ -161,7 +185,8 @@ const petStage = window.OpenPetPetStage?.createPetStageController({
     window.petAPI.setViewport?.(viewport)
   },
   onActionComplete: (fallbackAction) => {
-    if (fallbackAction) setAction(fallbackAction, { announce: false })
+    const fromAutonomous = Boolean(state.autonomousPosture)
+    if (fallbackAction) setAction(fallbackAction, { announce: false, resetIdle: !fromAutonomous })
   },
   onDiagnostic: (diag) => {
     if (diag?.event) logPetEvent(diag.event, diag, { level: diag.level || 'info', message: diag.message || diag.event })
@@ -229,6 +254,85 @@ const clearPendingClickAction = () => {
   state.clickActionTimer = 0
 }
 
+const clampMoodEnergy = (value) => {
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return state.moodEnergy
+  return Math.round(Math.max(-1, Math.min(1, numeric)) * 10000) / 10000
+}
+
+const clearIdleBehaviorTimers = () => {
+  if (state.idleCuriousTimer) {
+    window.clearTimeout(state.idleCuriousTimer)
+    state.idleCuriousTimer = 0
+  }
+  if (state.idleSleepTimer) {
+    window.clearTimeout(state.idleSleepTimer)
+    state.idleSleepTimer = 0
+  }
+}
+
+const scheduleIdleBehaviorTimers = ({ wake = true } = {}) => {
+  clearIdleBehaviorTimers()
+  if (!petStage || petStage.isSpriteMode()) return
+  if (wake && state.autonomousPosture) {
+    state.autonomousPosture = ''
+    petStage.setMotionState?.({ posture: 'standing' })
+  }
+  if (state.drag || state.walking) return
+
+  const curiousTimer = window.setTimeout(() => {
+    state.idleCuriousTimer = 0
+    if (state.drag || state.walking || !petStage || petStage.isSpriteMode()) return
+    if (state.action !== state.defaultAction) return
+    state.autonomousPosture = 'sitting'
+    petStage.setMotionState?.({ posture: 'sitting' })
+    if (state.animations.curious) {
+      setAction('curious', { announce: false, expression: 'curious', resetIdle: false })
+    } else {
+      scheduleTemporaryExpression('curious', 2400)
+    }
+  }, IDLE_CURIOUS_MS)
+  curiousTimer?.unref?.()
+  state.idleCuriousTimer = curiousTimer
+
+  const sleepTimer = window.setTimeout(() => {
+    state.idleSleepTimer = 0
+    if (state.drag || state.walking || !petStage || petStage.isSpriteMode()) return
+    if (state.action !== state.defaultAction && state.action !== 'curious') return
+    state.autonomousPosture = 'sleeping'
+    petStage.setMotionState?.({ posture: 'sleeping' })
+    scheduleTemporaryExpression('sleepy', 4000)
+    if (state.animations.stretch) {
+      setAction('stretch', { announce: false, expression: 'sleepy', resetIdle: false })
+    }
+  }, IDLE_SLEEPY_MS)
+  sleepTimer?.unref?.()
+  state.idleSleepTimer = sleepTimer
+}
+
+const syncScreenEdgePosture = () => {
+  if (state.drag || state.walking || !petStage || petStage.isSpriteMode()) return
+  if (typeof window.petAPI?.getMovementState !== 'function') return
+  const revision = state.spriteRequest
+  Promise.resolve(window.petAPI.getMovementState())
+    .then((ms) => {
+      if (revision !== state.spriteRequest) return
+      if (state.drag || state.walking || state.autonomousPosture || !petStage || petStage.isSpriteMode()) return
+      if (ms?.atLeft || ms?.atRight) {
+        petStage.setMotionState?.({
+          edgeSide: ms.atLeft ? 'left' : 'right',
+          posture: 'peeking'
+        })
+      } else {
+        petStage.setMotionState?.({
+          edgeSide: '',
+          posture: 'standing'
+        })
+      }
+    })
+    .catch(() => {})
+}
+
 const forwardCompanionLipSync = (payload = {}) => {
   if (!petStage || petStage.isSpriteMode()) return
   const rawLevel = payload.rms ?? payload.level ?? payload.audioLevel
@@ -242,6 +346,9 @@ const forwardCompanionLipSync = (payload = {}) => {
     : Math.min(4000, Math.max(800, String(payload.text || '').length * 90))
   const vowel = typeof payload.vowel === 'string' && payload.vowel ? payload.vowel : 'neutral'
   petStage.setLipSync(level, durationMs, vowel)
+  if (level > 0 && state.walking && state.animations.nod) {
+    petStage.setOverlayAction?.('nod', { weight: 0.7, blendMode: 'additive', durationMs: 900 })
+  }
 }
 
 const scheduleTemporaryExpression = (expression, durationMs = 1800) => {
@@ -331,7 +438,10 @@ const updateHeadPettingGesture = (event, stageHit) => {
 
   const wasPetting = state.pettingActive
   state.pettingActive = true
-  petStage.setMotionState?.({ petting: 1 })
+  if (!wasPetting) {
+    state.moodEnergy = clampMoodEnergy(state.moodEnergy + 0.15)
+  }
+  petStage.setMotionState?.({ petting: 1, moodEnergy: state.moodEnergy })
   if (!wasPetting || !state.expressionResetTimer) {
     scheduleTemporaryExpression('happy', 1800)
     if (!wasPetting && state.animations.petted && state.action === state.defaultAction) {
@@ -353,6 +463,8 @@ const handleStageHitAreaClick = (event) => {
   const hitResult = event && Number.isFinite(Number(event.clientX)) && Number.isFinite(Number(event.clientY))
     ? petStage.hitTest(event.clientX, event.clientY, { notify: true })
     : null
+  state.moodEnergy = clampMoodEnergy(state.moodEnergy + 0.12)
+  petStage.setMotionState?.({ moodEnergy: state.moodEnergy })
   if (event && isFiniteScalar(event.clientX)) {
     const dxNorm = Math.max(-1, Math.min(1, ((Number(event.clientX) / Math.max(1, window.innerWidth)) - 0.5) * 2))
     const impulseX = (-dxNorm * 16) || 0
@@ -434,6 +546,7 @@ const scheduleClickAction = (event) => {
 }
 
 const handlePetClick = (event) => {
+  scheduleIdleBehaviorTimers()
   scheduleClickAction(event)
 }
 
@@ -820,6 +933,9 @@ const setAction = (action, options = {}) => {
       if (options.scheduleFrame === false || state.walking) actionMotion?.stop().catch(() => {})
       else actionMotion?.start(targetAction, state.scale).catch(() => {})
     }
+    if (options.resetIdle !== false && !state.walking && !state.drag) {
+      scheduleIdleBehaviorTimers()
+    }
     if (options.announce !== false && targetAction.id === state.clickAction && targetAction.id !== state.defaultAction) {
       stopWalk()
       say(targetAction.label)
@@ -987,6 +1103,8 @@ const stopWalk = () => {
   }
   if (wasWalking && petStage && !petStage.isSpriteMode()) {
     petStage.setMotionState?.({ moving: false, velocityX: 0, velocityY: 0 })
+    syncScreenEdgePosture()
+    scheduleIdleBehaviorTimers({ wake: false })
   }
   if (wasWalking) refreshMouseStateFromLastPoint()
 }
@@ -1035,6 +1153,11 @@ const toggleWalk = async () => {
   } else {
     state.walking = true
     state.walkRampTicks = 0
+    state.autonomousPosture = ''
+    clearIdleBehaviorTimers()
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setMotionState?.({ edgeSide: '', posture: 'standing' })
+    }
     if (!state.walkTimer) {
       state.walkTimer = window.setInterval(tickWalk, 40)
     }
@@ -1109,6 +1232,11 @@ const onPointerDown = async (event) => {
     dizzyTriggeredAt: 0
   }
   state.drag = drag
+  state.autonomousPosture = ''
+  clearIdleBehaviorTimers()
+  if (petStage && !petStage.isSpriteMode()) {
+    petStage.setMotionState?.({ edgeSide: '', posture: 'standing' })
+  }
   // Publish capture synchronously so pointerup can cancel this exact gesture
   // while either native motion or the bounds query is still pending.
   const stoppedMotion = actionMotion?.stop({ restore: false }).catch(() => {})
@@ -1178,7 +1306,8 @@ const onPointerMove = (event) => {
     if (reversals >= 4 && (!drag.dizzyTriggeredAt || nowTs - drag.dizzyTriggeredAt >= 2000)) {
       drag.dizzyTriggeredAt = nowTs
       drag.shakeSamples = []
-      petStage.setMotionState?.({ dizzy: 1 })
+      state.moodEnergy = clampMoodEnergy(state.moodEnergy - 0.35)
+      petStage.setMotionState?.({ dizzy: 1, moodEnergy: state.moodEnergy })
       petStage.setPhysicsImpulse?.(Math.sign(drag.vx || 1) * 24, -6)
       if (state.animations.dizzy) {
         window.clearTimeout(state.expressionResetTimer)
@@ -1213,7 +1342,9 @@ const cancelDrag = (event) => {
   clearDrag()
   if (hadMoved && petStage && !petStage.isSpriteMode()) {
     petStage.setMotionState?.({ dragging: false, airborne: false, velocityX: 0, velocityY: 0, landingImpact: 0.25 })
+    syncScreenEdgePosture()
   }
+  scheduleIdleBehaviorTimers({ wake: false })
   refreshMouseStateFromLastPoint()
 }
 
@@ -1230,12 +1361,34 @@ const onPointerUp = (event) => {
   if (wasDrag) {
     window.petAPI.dragEnded?.()
     if (petStage && !petStage.isSpriteMode()) {
-      const impact = Math.min(1, 0.35 + Math.max(Math.abs(dragRef.vy), Math.abs(dragRef.vx)) / 1200)
-      petStage.setMotionState?.({ dragging: false, airborne: false, velocityX: 0, velocityY: 0, landingImpact: impact })
-      petStage.setPhysicsImpulse?.(0, 18)
+      const releaseSpeed = Math.hypot(dragRef.vx, dragRef.vy)
+      if (releaseSpeed >= 420 && typeof actionMotion?.startThrowGlide === 'function') {
+        petStage.setMotionState?.({
+          dragging: false,
+          airborne: true,
+          velocityX: dragRef.vx,
+          velocityY: dragRef.vy,
+          posture: 'standing',
+          edgeSide: ''
+        })
+        Promise.resolve(actionMotion.startThrowGlide({
+          vx: dragRef.vx,
+          vy: dragRef.vy,
+          scale: state.scale
+        })).catch(() => {})
+      } else {
+        const impact = Math.min(1, 0.35 + Math.max(Math.abs(dragRef.vy), Math.abs(dragRef.vx)) / 1200)
+        petStage.setMotionState?.({ dragging: false, airborne: false, velocityX: 0, velocityY: 0, landingImpact: impact })
+        petStage.setPhysicsImpulse?.(0, 18)
+        syncScreenEdgePosture()
+      }
     }
   } else if (hadMoved && petStage && !petStage.isSpriteMode()) {
     petStage.setMotionState?.({ dragging: false, airborne: false, velocityX: 0, velocityY: 0, landingImpact: 0.25 })
+    syncScreenEdgePosture()
+  }
+  if (!wasClick && !state.walking) {
+    scheduleIdleBehaviorTimers({ wake: false })
   }
   updateMousePassthroughFromPoint(event)
   logPetEvent('pet.pointer.up', {
@@ -1266,6 +1419,8 @@ const applyAnimationsConfig = (config = {}) => {
   state.loadedSprites.clear()
   window.clearTimeout(state.expressionResetTimer)
   state.expressionResetTimer = 0
+  clearIdleBehaviorTimers()
+  state.autonomousPosture = ''
   clearHeadPettingState({ resetMotion: false })
   state.walkRampTicks = 0
   state.renderMode = renderMode
@@ -1281,7 +1436,10 @@ const applyAnimationsConfig = (config = {}) => {
   if (petStage && renderMode !== 'sprite-atlas') {
     Promise.resolve(petStage.configure(config, state.scale))
       .then(() => {
+        if (spriteRevision !== state.spriteRequest) return
         if (state.defaultAction) setAction(state.defaultAction, { announce: false })
+        syncScreenEdgePosture()
+        scheduleIdleBehaviorTimers({ wake: false })
       })
       .catch((error) => {
         logPetEvent('pet.stage.configure.failed', {
@@ -1424,7 +1582,27 @@ window.petAPI.onPetAction((payload) => {
     if (payload.physicsImpulse && typeof payload.physicsImpulse === 'object' && isFiniteScalar(payload.physicsImpulse.x) && isFiniteScalar(payload.physicsImpulse.y)) {
       petStage.setPhysicsImpulse?.(Number(payload.physicsImpulse.x), Number(payload.physicsImpulse.y))
     }
+    if (payload.clearOverlayAction === true) {
+      petStage.clearOverlayAction?.()
+    } else if (typeof payload.clearOverlayAction === 'string' && payload.clearOverlayAction.trim()) {
+      petStage.clearOverlayAction?.(payload.clearOverlayAction.trim())
+    }
+    if (payload.overlayAction === null) {
+      petStage.clearOverlayAction?.()
+    } else if (payload.overlayAction && typeof payload.overlayAction === 'object' && !Array.isArray(payload.overlayAction) && typeof payload.overlayAction.actionId === 'string' && payload.overlayAction.actionId.trim()) {
+      petStage.setOverlayAction?.(payload.overlayAction.actionId.trim(), payload.overlayAction)
+    }
+    if (payload.physicsTuning && typeof payload.physicsTuning === 'object' && !Array.isArray(payload.physicsTuning)) {
+      if (payload.physicsTuning.reset === true) {
+        petStage.resetPhysicsTuning?.()
+      } else {
+        petStage.setPhysicsTuning?.(payload.physicsTuning)
+      }
+    }
     if (payload.motionState && typeof payload.motionState === 'object' && !Array.isArray(payload.motionState)) {
+      if (isFiniteScalar(payload.motionState.moodEnergy)) {
+        state.moodEnergy = clampMoodEnergy(payload.motionState.moodEnergy)
+      }
       petStage.setMotionState?.(payload.motionState)
     }
   }
@@ -1435,10 +1613,16 @@ window.petAPI.onPetAction((payload) => {
     }
     stopWalk()
     setAction(payload.actionId, { announce: false, expression: payload.expression })
-  } else if (payload?.expression && isNonSprite) {
-    window.clearTimeout(state.expressionResetTimer)
-    state.expressionResetTimer = 0
-    petStage.setExpression?.(payload.expression)
+  } else {
+    if (isNonSprite) {
+      if (payload?.motionState?.posture) state.autonomousPosture = ''
+      scheduleIdleBehaviorTimers({ wake: !payload?.motionState?.posture })
+    }
+    if (payload?.expression && isNonSprite) {
+      window.clearTimeout(state.expressionResetTimer)
+      state.expressionResetTimer = 0
+      petStage.setExpression?.(payload.expression)
+    }
   }
 })
 
@@ -1462,9 +1646,13 @@ window.addEventListener('focus', () => {
   state.windowFocused = true
   state.cursorFocusRequested = false
   refreshMouseStateFromLastPoint()
+  if (petStage && !petStage.isSpriteMode() && !state.drag && !state.walking && !state.idleCuriousTimer && !state.idleSleepTimer) {
+    scheduleIdleBehaviorTimers({ wake: false })
+  }
 })
 window.addEventListener('blur', () => {
   state.windowFocused = false
+  clearIdleBehaviorTimers()
   const hadMoved = Boolean(state.drag?.lastMove)
   clearDrag()
   if (hadMoved && petStage && !petStage.isSpriteMode()) {
@@ -1473,6 +1661,8 @@ window.addEventListener('blur', () => {
   clearPointerHoverState()
 })  // 窗口失焦时清理 hover 态
 window.addEventListener('resize', refreshMouseStateFromLastPoint)
+window.addEventListener('beforeunload', clearIdleBehaviorTimers)
+window.addEventListener('unload', clearIdleBehaviorTimers)
 
 /**
  * 启动流程：

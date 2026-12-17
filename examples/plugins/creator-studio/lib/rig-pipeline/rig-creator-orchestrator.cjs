@@ -22,8 +22,8 @@ const buildManifestActionsForRig = (rig, creationMode) => {
   const isSpine = creationMode === 'skeleton-spine'
   const animIds = Object.keys(rig.animations || {})
   const preferredOrder = isSpine
-    ? ['idle', 'walking', 'running-right', 'running-left', 'jumping', 'waving', 'petted', 'dragged', 'sleepy', 'speaking', 'happy', 'concerned', 'thinking', 'working', 'waiting', 'failed', 'success']
-    : ['idle', 'speaking', 'thinking', 'working', 'waiting', 'waving', 'happy', 'concerned', 'petted', 'dragged', 'sleepy', 'walking', 'running-right', 'running-left', 'jumping', 'failed', 'success']
+    ? ['idle', 'walking', 'running-right', 'running-left', 'jumping', 'sit', 'peek', 'waving', 'petted', 'dragged', 'sleepy', 'speaking', 'happy', 'concerned', 'thinking', 'working', 'waiting', 'failed', 'success']
+    : ['idle', 'speaking', 'thinking', 'working', 'waiting', 'waving', 'sit', 'peek', 'happy', 'concerned', 'petted', 'dragged', 'sleepy', 'walking', 'running-right', 'running-left', 'jumping', 'failed', 'success']
   const orderedIds = [
     ...preferredOrder.filter((id) => animIds.includes(id)),
     ...animIds.filter((id) => !preferredOrder.includes(id))
@@ -138,7 +138,8 @@ const runRigCreationPipeline = async ({
         ...(layer.clipping !== undefined ? { clipping: Boolean(layer.clipping) } : {}),
         ...(layer.clippingBaseName ? { clippingBaseName: layer.clippingBaseName } : {}),
         ...(Array.isArray(layer.clippingMask) ? { clippingMask: layer.clippingMask } : {}),
-        ...(layer.alphaBbox ? { alphaBbox: layer.alphaBbox } : {})
+        ...(layer.alphaBbox ? { alphaBbox: layer.alphaBbox } : {}),
+        ...(layer.alphaGrid ? { alphaGrid: layer.alphaGrid } : {})
       })
     }
 

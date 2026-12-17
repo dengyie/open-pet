@@ -215,6 +215,60 @@ const toPetPackRenderMode = (value) => (
 )
 
 /**
+ * @param {unknown} value
+ * @param {number} maxLength
+ * @returns {string}
+ */
+const sanitizeQaSummaryText = (value, maxLength) => String(typeof value === 'string' ? value : '')
+  .slice(0, 1024)
+  .replace(/file:\/\/\/?[^\s,;"')\]}]+/gi, '[redacted-path]')
+  .replace(/[A-Za-z]:[\\/][^\s,;"')\]}]*/g, '[redacted-path]')
+  .replace(/\\\\[^\s,;"')\]}]+/g, '[redacted-path]')
+  .replace(/(^|[\s(:="'\[])\/(?:Users|home|opt|var|tmp|private|etc|usr|Volumes|root|srv|mnt|media|app|workspace)(?:\/[^\s,;"')\]}]*)?/gi, '$1[redacted-path]')
+  .replace(/(^|[\s(:="'\[])(?:\/[A-Za-z0-9._-]+){2,}\/?/g, '$1[redacted-path]')
+  .replace(/\\+/g, ' ')
+  .trim()
+  .slice(0, maxLength)
+
+/**
+ * @param {unknown} qaSummary
+ * @returns {PetPackRigSummary['qaSummary']}
+ */
+const createPetPackQaSummaryView = (qaSummary) => {
+  if (!qaSummary || typeof qaSummary !== 'object' || Array.isArray(qaSummary)) return undefined
+  const input = toRecord(qaSummary)
+  if (!Array.isArray(input.gates) || input.gates.length === 0) {
+    if (typeof input.ok !== 'boolean' && input.totalCount === undefined && input.passedCount === undefined) {
+      return undefined
+    }
+    return {
+      ok: Boolean(input.ok),
+      passedCount: toNonNegativeInteger(input.passedCount),
+      totalCount: toNonNegativeInteger(input.totalCount),
+      gates: []
+    }
+  }
+  const gates = input.gates
+    .filter((gate) => Boolean(gate && typeof gate === 'object' && !Array.isArray(gate)))
+    .slice(0, 24)
+    .map((gate) => {
+      const item = toRecord(gate)
+      return {
+        id: sanitizeQaSummaryText(typeof item.id === 'string' || typeof item.id === 'number' ? String(item.id) : '', 64),
+        ok: Boolean(item.ok),
+        detail: typeof item.detail === 'string' ? sanitizeQaSummaryText(item.detail, 160) : ''
+      }
+    })
+  if (gates.length === 0) return undefined
+  return {
+    ok: Boolean(input.ok),
+    passedCount: gates.filter((gate) => gate.ok).length,
+    totalCount: gates.length,
+    gates
+  }
+}
+
+/**
  * @param {unknown} rigSummary
  * @returns {PetPackRigSummary | null | undefined}
  */
@@ -225,6 +279,7 @@ const createPetPackRigSummaryView = (rigSummary) => {
   const rawInterop = input.interopReport && typeof input.interopReport === 'object' && !Array.isArray(input.interopReport)
     ? toRecord(input.interopReport)
     : null
+  const qaSummary = createPetPackQaSummaryView(input.qaSummary)
   return {
     partCount: toNonNegativeInteger(input.partCount),
     boneCount: toNonNegativeInteger(input.boneCount),
@@ -232,7 +287,8 @@ const createPetPackRigSummaryView = (rigSummary) => {
     animationCount: toNonNegativeInteger(input.animationCount),
     requiresCubismCore: Boolean(input.requiresCubismCore),
     ...(input.coreAvailable !== undefined ? { coreAvailable: Boolean(input.coreAvailable) } : {}),
-    ...(rawInterop ? { interopReport: rawInterop } : {})
+    ...(rawInterop ? { interopReport: rawInterop } : {}),
+    ...(qaSummary ? { qaSummary } : {})
   }
 }
 

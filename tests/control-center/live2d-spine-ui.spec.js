@@ -1021,4 +1021,246 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
 
     expect(pageErrors).toEqual([])
   })
+
+  test('dispatches Wave 21 posture presets, overlay actions, throttled physics tuning, QA 12/12 diagnostics, and pack-switch resets', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    const qaGates12 = [
+      { id: 'schema-valid', ok: true, detail: 'openpet-rig-v1 valid' },
+      { id: 'mesh-integrity', ok: true, detail: '8 parts loaded' },
+      { id: 'alpha-coverage', ok: true, detail: 'coverage=32.40% nan=false' },
+      { id: 'motion-distinctness', ok: true, detail: 'lookDiff=4.20%' },
+      { id: 'physics-stability', ok: true, detail: 'maxAngleDeg=14.80' },
+      { id: 'ik-validity', ok: true, detail: '12 bones finite' },
+      { id: 'hit-areas-valid', ok: true, detail: 'centerHit=true(head)' },
+      { id: 'facing-mirror-symmetry', ok: true, detail: 'mirrorCov=32.40%' },
+      { id: 'curve-transition-smoothness', ok: true, detail: 'maxJump=3.10' },
+      { id: 'secondary-motion-response', ok: true, detail: 'peak=12.40' },
+      { id: 'mesh-contour-efficiency', ok: true, detail: 'utilization=78.5% badParts=0' },
+      { id: 'layered-blend-stability', ok: true, detail: 'base=walking overlay=waving diff=3.20%' }
+    ]
+
+    await page.addInitScript(({ previewUrl, qaGates }) => {
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 1, expression: 'happy', durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'hiyori-studio',
+          packs: [
+            {
+              id: 'hiyori-studio',
+              displayName: 'Hiyori Studio',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/hiyori-studio',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 3,
+                requiresCubismCore: true,
+                coreAvailable: true,
+                cubismVersion: 4,
+                expressionCount: 3,
+                expressions: ['normal', 'happy', 'surprised'],
+                motionGroups: ['Idle', 'Wave'],
+                parameterCount: 18,
+                hitAreaCount: 2,
+                hasPhysics: true,
+                hasPose: true,
+                hasDisplayInfo: true,
+                qaSummary: {
+                  ok: true,
+                  passedCount: 12,
+                  totalCount: 12,
+                  gates: qaGates
+                }
+              }
+            },
+            {
+              id: 'mochi-live2d',
+              displayName: 'Mochi Live2D',
+              version: '2.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/mochi-live2d',
+              active: false,
+              renderMode: 'live2d-open',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 16,
+                boneCount: 14,
+                ikCount: 1,
+                animationCount: 2,
+                requiresCubismCore: false
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL, qaGates: qaGates12 })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+
+    // Initial state assertions
+    await expect(page.getByTestId('rig-posture-standing')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('rig-posture-sitting')).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId('rig-posture-peeking')).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId('rig-posture-sleeping')).toHaveAttribute('aria-pressed', 'false')
+
+    const physicsStudio = page.getByTestId('rig-physics-studio')
+    await expect(physicsStudio).toBeVisible()
+    await expect(page.getByTestId('rig-physics-slider-stiffnessScale')).toHaveValue('1')
+    await expect(page.getByTestId('rig-physics-slider-dampingScale')).toHaveValue('1')
+    await expect(page.getByTestId('rig-physics-slider-windStrength')).toHaveValue('0')
+    await expect(page.getByTestId('rig-physics-value-stiffnessScale')).toHaveText('1.0')
+    await expect(page.getByTestId('rig-physics-value-dampingScale')).toHaveText('1.0')
+    await expect(page.getByTestId('rig-physics-value-windStrength')).toHaveText('0.0')
+
+    // Rig QA diagnostics strip renders QA 12/12 and toggles gate list
+    const qaDiag = page.getByTestId('rig-qa-diagnostics')
+    await expect(qaDiag).toBeVisible()
+    await expect(qaDiag).toContainText('QA 12/12')
+    await expect(page.getByTestId('rig-qa-gate-list')).toHaveCount(0)
+    const qaToggle = page.getByTestId('rig-qa-toggle')
+    await expect(qaToggle).toHaveAttribute('aria-expanded', 'false')
+    await qaToggle.click()
+    await expect(qaToggle).toHaveAttribute('aria-expanded', 'true')
+    const qaGateList = page.getByTestId('rig-qa-gate-list')
+    await expect(qaGateList).toBeVisible()
+    await expect(qaGateList).toContainText('schema-valid')
+    await expect(qaGateList).toContainText('layered-blend-stability')
+    await qaToggle.click()
+    await expect(page.getByTestId('rig-qa-gate-list')).toHaveCount(0)
+
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // 1. Posture preset segmented buttons
+    for (const postureId of ['sitting', 'peeking', 'sleeping', 'standing']) {
+      const btn = page.getByTestId(`rig-posture-${postureId}`)
+      await btn.click()
+      await expect(btn).toHaveAttribute('aria-pressed', 'true')
+      const playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+      expect(playbacks.at(-1)?.actionId).toBe('')
+      expect(playbacks.at(-1)?.options).toEqual({
+        motionState: { posture: postureId }
+      })
+    }
+
+    // 2. Overlay action controls
+    await page.getByTestId('rig-overlay-wave').click()
+    await expect(page.getByTestId('rig-overlay-wave')).toHaveAttribute('aria-pressed', 'true')
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      overlayAction: { actionId: 'waving', weight: 0.9, blendMode: 'override' }
+    })
+
+    await page.getByTestId('rig-overlay-nod').click()
+    await expect(page.getByTestId('rig-overlay-nod')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('rig-overlay-wave')).toHaveAttribute('aria-pressed', 'false')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      overlayAction: { actionId: 'nod', weight: 0.85, blendMode: 'additive' }
+    })
+
+    await page.getByTestId('rig-overlay-clear').click()
+    await expect(page.getByTestId('rig-overlay-wave')).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId('rig-overlay-nod')).toHaveAttribute('aria-pressed', 'false')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      clearOverlayAction: true
+    })
+
+    // 3. Throttled Physics Tuning sliders + reset
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+    const stiffnessSlider = page.getByTestId('rig-physics-slider-stiffnessScale')
+    await stiffnessSlider.scrollIntoViewIfNeeded()
+    for (const val of ['1.2', '1.4', '1.6', '1.8']) {
+      await stiffnessSlider.fill(val)
+    }
+    await page.waitForTimeout(140)
+    const rapidPhysicsDispatches = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(rapidPhysicsDispatches.length).toBeGreaterThanOrEqual(1)
+    expect(rapidPhysicsDispatches.length).toBeLessThan(4)
+    expect(rapidPhysicsDispatches.at(-1)?.actionId).toBe('')
+    expect(rapidPhysicsDispatches.at(-1)?.options).toEqual({
+      physicsTuning: { stiffnessScale: 1.8 }
+    })
+    await expect(page.getByTestId('rig-physics-value-stiffnessScale')).toHaveText('1.8')
+
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+    await page.getByTestId('rig-physics-slider-dampingScale').fill('0.7')
+    await page.waitForTimeout(120)
+    await expect(page.getByTestId('rig-physics-value-dampingScale')).toHaveText('0.7')
+    await page.getByTestId('rig-physics-slider-windStrength').fill('-0.8')
+    await page.waitForTimeout(120)
+    await expect(page.getByTestId('rig-physics-value-windStrength')).toHaveText('-0.8')
+
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    const mergedPhysics = playbacks.reduce(
+      (acc, entry) => Object.assign(acc, entry?.options?.physicsTuning || {}),
+      {}
+    )
+    expect(mergedPhysics).toMatchObject({ dampingScale: 0.7, windStrength: -0.8 })
+
+    await page.getByTestId('rig-physics-reset').click()
+    await expect(page.getByTestId('rig-physics-slider-stiffnessScale')).toHaveValue('1')
+    await expect(page.getByTestId('rig-physics-slider-dampingScale')).toHaveValue('1')
+    await expect(page.getByTestId('rig-physics-slider-windStrength')).toHaveValue('0')
+    await expect(page.getByTestId('rig-physics-value-stiffnessScale')).toHaveText('1.0')
+    await expect(page.getByTestId('rig-physics-value-dampingScale')).toHaveText('1.0')
+    await expect(page.getByTestId('rig-physics-value-windStrength')).toHaveText('0.0')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      physicsTuning: { reset: true }
+    })
+
+    // 4. Switching active pack resets posture, overlay, physics sliders, and hides absent qaSummary
+    await page.getByTestId('rig-posture-sitting').click()
+    await page.getByTestId('rig-overlay-wave').click()
+    await stiffnessSlider.fill('1.5')
+    await page.waitForTimeout(120)
+    await qaToggle.click()
+    await expect(page.getByTestId('rig-qa-gate-list')).toBeVisible()
+
+    const mochiRow = page.locator('.pet-pack-row', { hasText: 'Mochi Live2D' })
+    await mochiRow.getByRole('button', { name: '启用' }).click()
+    await expect(page.getByTestId('rig-action-preview-mode')).toHaveText('Live2D')
+    await expect(page.getByTestId('rig-posture-standing')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('rig-overlay-wave')).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId('rig-physics-slider-stiffnessScale')).toHaveValue('1')
+    await expect(page.getByTestId('rig-qa-diagnostics')).toHaveCount(0)
+
+    expect(pageErrors).toEqual([])
+  })
 })

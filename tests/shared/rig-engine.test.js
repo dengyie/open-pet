@@ -9,7 +9,8 @@ const { validateRigDocument } = require('../../packages/shared/runtime/rig/rig-s
 const { normalizePetPackManifest } = require('../../packages/shared/runtime/pet-pack-schema.cjs')
 const { detectCommunityPetPack } = require('../../packages/shared/runtime/rig/pet-pack-importers.cjs')
 const { parseSpineAtlas, importSpineToOpenRig } = require('../../packages/shared/runtime/rig/spine-importer.cjs')
-const { STANDARD_LIVE2D_PARAMETERS, buildLive2DOpenRig, buildSkeletonSpineRig, classifyLayerRole, createSubdividedGridMesh, inferLandmarksFromLayers, resolveRolePivot } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
+const { STANDARD_LIVE2D_PARAMETERS, buildLive2DOpenRig, buildSkeletonSpineRig, classifyLayerRole, computeMultiCapsuleBoneWeights, createSubdividedGridMesh, inferLandmarksFromLayers, resolveRolePivot } = require('../../packages/shared/runtime/rig/auto-rigger.cjs')
+const { computeAlphaOccupancyGrid } = require('../../examples/plugins/creator-studio/lib/rig-pipeline/decompose-backends.cjs')
 const { evaluateRigQa, rasterizeEvaluatedFrame } = require('../../packages/shared/runtime/rig/rig-qa.cjs')
 const { createRigEvaluator, solveTwoBoneIk } = require('../../apps/desktop/src/stage/rig-evaluator.js')
 const { createOpenRigStage } = require('../../apps/desktop/src/stage/open-rig-stage.js')
@@ -140,7 +141,7 @@ test('parseSpineAtlas and importSpineToOpenRig convert Spine 3.8-4.2 atlas + ske
   assert.deepEqual(interopReport.importedAnimations, ['idle'])
 })
 
-test('evaluateRigQa software rasterizes and passes all 10 automated QA gates with contact sheet PNG', async () => {
+test('evaluateRigQa software rasterizes and passes all 12 automated QA gates with contact sheet PNG', async () => {
   const partBuffers = {
     'layers/body.png': await createSolidPartPng(96, 110, { r: 90, g: 140, b: 190, alpha: 1 }),
     'layers/face.png': await createSolidPartPng(96, 96, { r: 255, g: 224, b: 204, alpha: 1 }),
@@ -159,11 +160,14 @@ test('evaluateRigQa software rasterizes and passes all 10 automated QA gates wit
 
   const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
   assert.equal(qa.ok, true, JSON.stringify(qa.gates))
-  assert.equal(qa.gates.length, 10)
+  assert.equal(qa.gates.length, 12)
   assert.equal(typeof qa.metrics.facingMirrorOk, 'boolean')
   assert.ok(Number.isFinite(qa.metrics.transitionMaxCentroidJump))
   assert.ok(Number.isFinite(qa.metrics.impulsePeakAngle))
   assert.ok(Number.isFinite(qa.metrics.impulseSettleRatio))
+  assert.ok(Number.isFinite(qa.metrics.contourUtilization) && qa.metrics.contourUtilization > 0)
+  assert.equal(qa.metrics.layeredBlendFinite, true)
+  assert.ok(Number.isFinite(qa.metrics.layeredDiff) && qa.metrics.layeredDiff > 0)
   assert.ok(Buffer.isBuffer(qa.contactSheetPng) && qa.contactSheetPng.length > 500)
 })
 
@@ -630,7 +634,8 @@ test('auto-rigger supports expanded multilingual roles, 6x6 primary meshes, clip
     ['メガネ', 'glasses'],
     ['face_glow', 'face'],
     ['右目_light', 'eye_r'],
-    ['cape', 'accessory'],
+    ['cape', 'cape'],
+    ['pendant', 'accessory'],
     ['waving', 'accessory']
   ]
   for (const [name, expected] of expandedRoles) {
@@ -1417,7 +1422,9 @@ test('rig-qa rasterizer performs bilinear interpolation and reports locomotionDi
       'hit-areas-valid',
       'facing-mirror-symmetry',
       'curve-transition-smoothness',
-      'secondary-motion-response'
+      'secondary-motion-response',
+      'mesh-contour-efficiency',
+      'layered-blend-stability'
     ]
   )
   assert.ok(Number.isFinite(qa.metrics.locomotionDiff) && qa.metrics.locomotionDiff > 0.002)
@@ -1673,7 +1680,7 @@ test('importSpineToOpenRig preserves bone shearX/shearY and composes accurate bi
   assert.ok(Math.abs(bladePart.mesh.vertices[1] - p0y) < 1e-4)
 })
 
-test('evaluateRigQa handles zero-physics rigs gracefully and passes 10 gates on symmetric fixtures', async () => {
+test('evaluateRigQa handles zero-physics rigs gracefully and passes 12 gates on symmetric fixtures', async () => {
   const partBuffers = {
     'layers/body.png': await createSolidPartPng(80, 80, { r: 100, g: 150, b: 200, alpha: 1 }),
     'layers/face.png': await createSolidPartPng(80, 80, { r: 240, g: 200, b: 180, alpha: 1 })
@@ -1689,11 +1696,287 @@ test('evaluateRigQa handles zero-physics rigs gracefully and passes 10 gates on 
 
   const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
   assert.equal(qa.ok, true, JSON.stringify(qa.gates))
-  assert.equal(qa.gates.length, 10)
+  assert.equal(qa.gates.length, 12)
   const secGate = qa.gates.find((g) => g.id === 'secondary-motion-response')
   assert.equal(secGate.ok, true)
   assert.equal(secGate.detail, 'no physics chains (skipped)')
   assert.equal(qa.metrics.facingMirrorOk, true)
   assert.equal(qa.metrics.impulsePeakAngle, 0)
   assert.equal(qa.metrics.impulseSettleRatio, 0)
+  assert.equal(qa.metrics.layeredBlendFinite, true)
+  assert.ok(Number.isFinite(qa.metrics.contourUtilization) && qa.metrics.contourUtilization > 0)
+})
+
+test('rig-schema validates animation layer, boneMask, paramMask and preserves backward compatibility when omitted', () => {
+  const base = buildSkeletonSpineRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 80, y: 120, width: 96, height: 96 },
+      { id: 'face', image: 'layers/face.png', x: 88, y: 40, width: 80, height: 80 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+
+  // Omitted optional layered fields remain absent on normalized animations
+  assert.equal(Object.hasOwn(base.animations.idle, 'layer'), false)
+  assert.equal(Object.hasOwn(base.animations.idle, 'boneMask'), false)
+  assert.equal(Object.hasOwn(base.animations.idle, 'paramMask'), false)
+
+  for (const layerVal of ['base', 'overlay', 'additive']) {
+    const copy = structuredClone(base)
+    copy.animations.idle.layer = ` ${layerVal} `
+    copy.animations.idle.boneMask = [' head ', 'neck', 'head']
+    copy.animations.idle.paramMask = [' ParamAngleX ', 'ParamMouthOpenY', 'ParamAngleX']
+    const res = validateRigDocument(copy)
+    assert.equal(res.ok, true, JSON.stringify(res.errors))
+    assert.equal(res.rig.animations.idle.layer, layerVal)
+    assert.deepEqual(res.rig.animations.idle.boneMask, ['head', 'neck'])
+    assert.deepEqual(res.rig.animations.idle.paramMask, ['ParamAngleX', 'ParamMouthOpenY'])
+  }
+
+  // Null values are treated as omitted cleanly
+  const withNulls = structuredClone(base)
+  withNulls.animations.idle.layer = null
+  withNulls.animations.idle.boneMask = null
+  withNulls.animations.idle.paramMask = null
+  const nullRes = validateRigDocument(withNulls)
+  assert.equal(nullRes.ok, true)
+  assert.equal(Object.hasOwn(nullRes.rig.animations.idle, 'layer'), false)
+  assert.equal(Object.hasOwn(nullRes.rig.animations.idle, 'boneMask'), false)
+  assert.equal(Object.hasOwn(nullRes.rig.animations.idle, 'paramMask'), false)
+
+  const badLayer = structuredClone(base)
+  badLayer.animations.idle.layer = 'multiply-layer'
+  assert.equal(validateRigDocument(badLayer).ok, false)
+
+  const badEmptyLayer = structuredClone(base)
+  badEmptyLayer.animations.idle.layer = ''
+  assert.equal(validateRigDocument(badEmptyLayer).ok, false)
+
+  const badBoneMaskRef = structuredClone(base)
+  badBoneMaskRef.animations.idle.boneMask = ['nonexistent_bone']
+  assert.equal(validateRigDocument(badBoneMaskRef).ok, false)
+
+  const badBoneMaskType = structuredClone(base)
+  badBoneMaskType.animations.idle.boneMask = 'head'
+  assert.equal(validateRigDocument(badBoneMaskType).ok, false)
+
+  const badParamMaskRef = structuredClone(base)
+  badParamMaskRef.animations.idle.paramMask = ['ParamDoesNotExist']
+  assert.equal(validateRigDocument(badParamMaskRef).ok, false)
+})
+
+test('computeAlphaOccupancyGrid and createSubdividedGridMesh build alpha-fitted contour meshes with <2 triangle guard', () => {
+  // 1) computeAlphaOccupancyGrid marks opaque region + 1-cell Moore dilation and leaves far corner empty
+  const w = 64
+  const h = 64
+  const rgba = Buffer.alloc(w * h * 4, 0)
+  for (let y = 0; y < 16; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      const idx = (y * w + x) * 4
+      rgba[idx] = 255
+      rgba[idx + 3] = 255
+    }
+  }
+  const grid = computeAlphaOccupancyGrid(rgba, w, h, 8, 8)
+  assert.equal(grid.cols, 8)
+  assert.equal(grid.rows, 8)
+  assert.equal(grid.cells.length, 64)
+  // Top-left 2x2 cells dilated by 1 => rows 0..2, cols 0..2 (9 cells = 1)
+  assert.equal(grid.cells[0], 1)
+  assert.equal(grid.cells[2 * 8 + 2], 1)
+  assert.equal(grid.cells[2 * 8 + 3], 0)
+  assert.equal(grid.cells[7 * 8 + 7], 0)
+
+  // Transparent or undersized buffers fall back to all-1 grid
+  const emptyGrid = computeAlphaOccupancyGrid(Buffer.alloc(16 * 16 * 4, 0), 16, 16, 4, 4)
+  assert.deepEqual(emptyGrid, { cols: 4, rows: 4, cells: new Array(16).fill(1) })
+  const shortGrid = computeAlphaOccupancyGrid(Buffer.alloc(10), 16, 16, 4, 4)
+  assert.deepEqual(shortGrid, { cols: 4, rows: 4, cells: new Array(16).fill(1) })
+
+  // 2) alphaBbox fitting + full-layer UV mapping
+  const fitted = createSubdividedGridMesh({
+    x: 50,
+    y: 40,
+    width: 100,
+    height: 100,
+    cols: 4,
+    rows: 4,
+    alphaBbox: { x: 20, y: 10, width: 50, height: 60 }
+  })
+  // Padded by 2 => x in [50+18, 50+72] = [68, 122], y in [40+8, 40+72] = [48, 112]
+  assert.equal(fitted.vertices[0], 68)
+  assert.equal(fitted.vertices[1], 48)
+  assert.ok(Math.abs(fitted.uvs[0] - 0.18) < 1e-6)
+  assert.ok(Math.abs(fitted.uvs[1] - 0.08) < 1e-6)
+  const lastVertIdx = (fitted.vertices.length / 2) - 1
+  assert.equal(fitted.vertices[lastVertIdx * 2], 122)
+  assert.equal(fitted.vertices[lastVertIdx * 2 + 1], 112)
+  assert.ok(Math.abs(fitted.uvs[lastVertIdx * 2] - 0.72) < 1e-6)
+  assert.ok(Math.abs(fitted.uvs[lastVertIdx * 2 + 1] - 0.72) < 1e-6)
+
+  // 3) alphaGrid pruning + vertex/UV/boneWeight compaction
+  const pruned = createSubdividedGridMesh({
+    x: 0,
+    y: 0,
+    width: 80,
+    height: 80,
+    cols: 4,
+    rows: 4,
+    alphaGrid: grid,
+    boneWeightsFn: (vx, vy) => [{ boneId: 'torso', weight: vx >= 0 && vy >= 0 ? 1 : 0 }]
+  })
+  assert.ok(pruned.triangles.length >= 6 && pruned.triangles.length < 4 * 4 * 6)
+  assert.ok(pruned.vertices.length < 25 * 2, 'unreferenced vertices should be compacted')
+  assert.equal(pruned.uvs.length, pruned.vertices.length)
+  assert.equal(pruned.boneWeights.length, pruned.vertices.length / 2)
+  const maxTriIdx = Math.max(...pruned.triangles)
+  assert.ok(maxTriIdx < pruned.vertices.length / 2)
+
+  // 4) Safety guard: never prunes below 2 triangles when alphaGrid is all 0s
+  const allZeroGrid = { cols: 4, rows: 4, cells: new Array(16).fill(0) }
+  const guarded = createSubdividedGridMesh({
+    x: 0,
+    y: 0,
+    width: 64,
+    height: 64,
+    cols: 3,
+    rows: 3,
+    alphaGrid: allZeroGrid
+  })
+  assert.equal(guarded.triangles.length, 3 * 3 * 6)
+  assert.equal(guarded.vertices.length, 16 * 2)
+})
+
+test('computeMultiCapsuleBoneWeights, skirt/cape/scarf/ponytail roles, layered tags, and sit/peek clips work end-to-end', () => {
+  const segs = {
+    a: { ax: 0, ay: 0, bx: 0, by: 50 },
+    b: { ax: 0, ay: 50, bx: 0, by: 100 },
+    c: { ax: 0, ay: 100, bx: 0, by: 150 },
+    d: { ax: 200, ay: 200, bx: 250, by: 250 }
+  }
+  const weights = computeMultiCapsuleBoneWeights(0, 45, ['a', 'b', 'c', 'd'], segs, { maxInfluences: 3 })
+  assert.equal(weights.length, 3)
+  assert.ok(weights[0].weight >= weights[1].weight && weights[1].weight >= weights[2].weight)
+  assert.ok(Math.abs(weights.reduce((s, w) => s + w.weight, 0) - 1) < 1e-6)
+  assert.equal(weights.some((w) => w.boneId === 'd'), false, 'distant 4th bone dropped by maxInfluences=3')
+
+  const fallbackWeights = computeMultiCapsuleBoneWeights(10, 10, ['x', 'y'], {})
+  assert.deepEqual(fallbackWeights, [{ boneId: 'x', weight: 0.5 }, { boneId: 'y', weight: 0.5 }])
+
+  // Multilingual role classification for skirt, cape, scarf, ponytail (and ponytail takes precedence over tail)
+  for (const [name, expected] of [
+    ['skirt', 'skirt'],
+    ['百褶裙', 'skirt'],
+    ['スカート', 'skirt'],
+    ['cape', 'cape'],
+    ['cloak', 'cape'],
+    ['披风', 'cape'],
+    ['斗篷', 'cape'],
+    ['マント', 'cape'],
+    ['scarf', 'scarf'],
+    ['围巾', 'scarf'],
+    ['マフラー', 'scarf'],
+    ['ponytail', 'ponytail'],
+    ['twintail_l', 'ponytail'],
+    ['双马尾', 'ponytail'],
+    ['马尾', 'ponytail'],
+    ['ツインテ', 'ponytail']
+  ]) {
+    assert.equal(classifyLayerRole(name), expected, `expected "${name}" -> ${expected}`)
+  }
+
+  const layers = [
+    { id: 'cape', name: '披风', image: 'layers/cape.png', x: 64, y: 120, width: 128, height: 110 },
+    { id: 'ponytail', name: '双马尾', image: 'layers/ponytail.png', x: 40, y: 30, width: 56, height: 140 },
+    { id: 'leg_l', image: 'layers/leg_l.png', x: 96, y: 190, width: 28, height: 56 },
+    { id: 'leg_r', image: 'layers/leg_r.png', x: 132, y: 190, width: 28, height: 56 },
+    { id: 'skirt', name: '百褶裙', image: 'layers/skirt.png', x: 82, y: 164, width: 92, height: 48 },
+    { id: 'body', image: 'layers/body.png', x: 84, y: 110, width: 88, height: 74 },
+    { id: 'neck', image: 'layers/neck.png', x: 116, y: 98, width: 24, height: 20 },
+    { id: 'scarf', name: '围巾', image: 'layers/scarf.png', x: 94, y: 102, width: 68, height: 34 },
+    { id: 'face', image: 'layers/face.png', x: 84, y: 32, width: 88, height: 74 }
+  ]
+
+  const l2d = buildLive2DOpenRig({ layers, canvas: { width: 256, height: 256 } })
+  const spine = buildSkeletonSpineRig({ layers, canvas: { width: 256, height: 256 } })
+
+  for (const rig of [l2d, spine]) {
+    assert.equal(validateRigDocument(rig).ok, true)
+
+    // New roles receive 3-segment pendulum physics with windScale > 0 and warp grids
+    for (const chainId of ['skirt', 'cape', 'scarf', 'ponytail']) {
+      const chain = rig.physics.find((c) => c.id === chainId)
+      assert.ok(chain, `${rig.rigType} missing physics chain ${chainId}`)
+      assert.equal(chain.segments, 3)
+      assert.ok(chain.windScale > 0)
+    }
+    assert.ok(rig.parts.find((p) => p.id === 'skirt').deformers.some((d) => d.parameterId === 'ParamBodyAngleX' && d.points.some((pt) => pt.warpGrid)))
+    assert.ok(rig.parts.find((p) => p.id === 'cape').deformers.some((d) => d.parameterId === 'ParamHairBack' && d.points.some((pt) => pt.warpGrid)))
+    assert.ok(rig.parts.find((p) => p.id === 'scarf').deformers.some((d) => d.parameterId === 'ParamHairFront' && d.points.some((pt) => pt.warpGrid)))
+    assert.ok(rig.parts.find((p) => p.id === 'ponytail').deformers.some((d) => d.parameterId === 'ParamHairBack' && d.points.some((pt) => pt.warpGrid)))
+    assert.ok(rig.hitAreas.find((h) => h.id === 'head').partIds.includes('ponytail'))
+    assert.ok(rig.hitAreas.find((h) => h.id === 'body').partIds.includes('skirt'))
+
+    // Layered animation tags
+    assert.equal(rig.animations.waving.layer, 'overlay')
+    assert.ok(Array.isArray(rig.animations.waving.boneMask) && rig.animations.waving.boneMask.length > 0)
+    assert.equal(rig.animations.nod.layer, 'additive')
+    assert.ok(Array.isArray(rig.animations.nod.boneMask) && rig.animations.nod.boneMask.length > 0)
+    assert.equal(rig.animations.speaking.layer, 'overlay')
+    assert.deepEqual(rig.animations.speaking.paramMask, ['ParamMouthOpenY', 'ParamMouthForm'])
+    assert.equal(rig.animations.curious.layer, 'overlay')
+    assert.ok(Array.isArray(rig.animations.curious.boneMask) && rig.animations.curious.boneMask.length > 0)
+
+    // sit and peek clips evaluate cleanly
+    const ev = createRigEvaluator(rig)
+    for (const clipId of ['sit', 'peek']) {
+      assert.ok(rig.animations[clipId], `${rig.rigType} missing ${clipId} animation`)
+      const stepRes = ev.step({ timeMs: 300, dtMs: 16.67, actionId: clipId })
+      assert.ok(stepRes.drawList.every((d) => d.vertices.every(Number.isFinite)))
+    }
+  }
+
+  // Spine multi-bone skinning across body, neck, and skirt
+  const spineBody = spine.parts.find((p) => p.id === 'body')
+  const spineNeck = spine.parts.find((p) => p.id === 'neck')
+  const spineSkirt = spine.parts.find((p) => p.id === 'skirt')
+  assert.equal(spineBody.mesh.boneWeights[0].length, 3)
+  assert.equal(spineNeck.mesh.boneWeights[0].length, 3)
+  assert.equal(spineSkirt.mesh.boneWeights[0].length, 3)
+  assert.deepEqual(spineSkirt.mesh.boneWeights[0].map((w) => w.boneId).sort(), ['pelvis', 'thigh_l', 'thigh_r'])
+})
+
+test('evaluateRigQa enforces 12-gate mesh-contour-efficiency and layered-blend-stability checks', async () => {
+  const partBuffers = {
+    'layers/body.png': await createSolidPartPng(80, 80, { r: 100, g: 150, b: 200, alpha: 1 }),
+    'layers/face.png': await createSolidPartPng(80, 80, { r: 240, g: 200, b: 180, alpha: 1 })
+  }
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 88, y: 120, width: 80, height: 80, alphaBbox: { x: 8, y: 8, width: 64, height: 64 } },
+      { id: 'face', image: 'layers/face.png', x: 88, y: 40, width: 80, height: 80 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  const okQa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
+  assert.equal(okQa.ok, true)
+  assert.equal(okQa.gates.length, 12)
+  assert.ok(okQa.metrics.contourUtilization > 0 && okQa.metrics.contourUtilization < 1)
+  assert.equal(okQa.metrics.layeredBlendFinite, true)
+  assert.ok(okQa.metrics.layeredDiff > 0)
+
+  // Out-of-bounds UVs must fail Gate 11 (mesh-contour-efficiency)
+  const badUvRig = structuredClone(rig)
+  badUvRig.parts[0].mesh.uvs[0] = 1.5
+  const badUvQa = await evaluateRigQa({ rig: badUvRig, partBuffers, sampleSize: 96 })
+  assert.equal(badUvQa.ok, false)
+  assert.equal(badUvQa.gates.find((g) => g.id === 'mesh-contour-efficiency')?.ok, false)
+
+  // Degenerate zero-area triangle must fail Gate 11 (mesh-contour-efficiency)
+  const degenTriRig = structuredClone(rig)
+  degenTriRig.parts[0].mesh.vertices[2] = degenTriRig.parts[0].mesh.vertices[0]
+  degenTriRig.parts[0].mesh.vertices[3] = degenTriRig.parts[0].mesh.vertices[1]
+  const degenQa = await evaluateRigQa({ rig: degenTriRig, partBuffers, sampleSize: 96 })
+  assert.equal(degenQa.ok, false)
+  assert.equal(degenQa.gates.find((g) => g.id === 'mesh-contour-efficiency')?.ok, false)
 })

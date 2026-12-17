@@ -35,6 +35,66 @@ const computeAlphaBboxFromRgba = (rgbaData, width, height) => {
   return { x: minX, y: minY, width: bw, height: bh }
 }
 
+/**
+ * Computes a binary 2D alpha occupancy grid over an RGBA pixel buffer and dilates occupied cells by 1 Moore neighbor.
+ * @param {Uint8Array|Buffer} rgbaData
+ * @param {number} width
+ * @param {number} height
+ * @param {number} [cols=8]
+ * @param {number} [rows=8]
+ * @returns {{ cols: number, rows: number, cells: number[] }}
+ */
+const computeAlphaOccupancyGrid = (rgbaData, width, height, cols = 8, rows = 8) => {
+  const c = Math.max(1, Math.round(Number(cols) || 8))
+  const r = Math.max(1, Math.round(Number(rows) || 8))
+  const w = Math.max(1, Math.round(Number(width) || 1))
+  const h = Math.max(1, Math.round(Number(height) || 1))
+  if (!rgbaData || rgbaData.length < w * h * 4) {
+    return { cols: c, rows: r, cells: new Array(c * r).fill(1) }
+  }
+
+  const rawCells = new Uint8Array(c * r)
+  let anyOpaque = false
+  for (let y = 0; y < h; y += 1) {
+    const rowOffset = y * w * 4
+    const row0 = Math.min(r - 1, Math.max(0, Math.floor((y * r) / h)))
+    const row1 = Math.min(r - 1, Math.max(row0, Math.ceil(((y + 1) * r) / h) - 1))
+    for (let x = 0; x < w; x += 1) {
+      if (rgbaData[rowOffset + x * 4 + 3] > 16) {
+        anyOpaque = true
+        const col0 = Math.min(c - 1, Math.max(0, Math.floor((x * c) / w)))
+        const col1 = Math.min(c - 1, Math.max(col0, Math.ceil(((x + 1) * c) / w) - 1))
+        for (let ry = row0; ry <= row1; ry += 1) {
+          for (let cx = col0; cx <= col1; cx += 1) {
+            rawCells[ry * c + cx] = 1
+          }
+        }
+      }
+    }
+  }
+
+  if (!anyOpaque) {
+    return { cols: c, rows: r, cells: new Array(c * r).fill(1) }
+  }
+
+  const dilated = new Array(c * r).fill(0)
+  for (let ry = 0; ry < r; ry += 1) {
+    for (let cx = 0; cx < c; cx += 1) {
+      if (!rawCells[ry * c + cx]) continue
+      const yMin = Math.max(0, ry - 1)
+      const yMax = Math.min(r - 1, ry + 1)
+      const xMin = Math.max(0, cx - 1)
+      const xMax = Math.min(c - 1, cx + 1)
+      for (let ny = yMin; ny <= yMax; ny += 1) {
+        for (let nx = xMin; nx <= xMax; nx += 1) {
+          dilated[ny * c + nx] = 1
+        }
+      }
+    }
+  }
+  return { cols: c, rows: r, cells: dilated }
+}
+
 const computeAlphaBboxFromPng = async (pngBuffer, fallbackWidth = 1, fallbackHeight = 1) => {
   const { data, info } = await sharp(pngBuffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
   const metaW = info?.width || fallbackWidth
@@ -42,7 +102,8 @@ const computeAlphaBboxFromPng = async (pngBuffer, fallbackWidth = 1, fallbackHei
   return {
     width: metaW,
     height: metaH,
-    alphaBbox: computeAlphaBboxFromRgba(data, metaW, metaH)
+    alphaBbox: computeAlphaBboxFromRgba(data, metaW, metaH),
+    alphaGrid: computeAlphaOccupancyGrid(data, metaW, metaH)
   }
 }
 
@@ -75,7 +136,7 @@ const buildFixtureMascotLayers = async () => {
   for (let i = 0; i < specs.length; i += 1) {
     const s = specs[i]
     const pngBuffer = await renderSvgLayer({ width: s.width, height: s.height, svgBody: s.svg })
-    const { alphaBbox } = await computeAlphaBboxFromPng(pngBuffer, s.width, s.height)
+    const { alphaBbox, alphaGrid } = await computeAlphaBboxFromPng(pngBuffer, s.width, s.height)
     layers.push({
       id: s.id,
       name: s.id,
@@ -85,6 +146,7 @@ const buildFixtureMascotLayers = async () => {
       width: s.width,
       height: s.height,
       alphaBbox,
+      alphaGrid,
       zIndex: i,
       pngBuffer
     })
@@ -159,7 +221,7 @@ const normalizeWorkerLayers = async (payload, canvasWidth, canvasHeight) => {
     } else {
       throw new Error(`Decomposed layer "${id}" is missing image bytes`)
     }
-    const { width: metaWidth, height: metaHeight, alphaBbox } = await computeAlphaBboxFromPng(
+    const { width: metaWidth, height: metaHeight, alphaBbox, alphaGrid } = await computeAlphaBboxFromPng(
       pngBuffer,
       entry.width ?? canvasWidth,
       entry.height ?? canvasHeight
@@ -173,6 +235,7 @@ const normalizeWorkerLayers = async (payload, canvasWidth, canvasHeight) => {
       width: Number(entry.width ?? metaWidth ?? canvasWidth),
       height: Number(entry.height ?? metaHeight ?? canvasHeight),
       alphaBbox,
+      alphaGrid,
       zIndex: Number(entry.zIndex ?? i),
       opacity: Number(entry.opacity ?? 1),
       visible: entry.visible !== false,
@@ -293,11 +356,15 @@ const runPsdOrDirectoryImport = async ({ psdPath, layersDir }) => {
     const layers = []
     for (const l of parsed.layers) {
       let alphaBbox = l.alphaBbox
-      if (!alphaBbox) {
+      let alphaGrid = l.alphaGrid
+      if (!alphaBbox || !alphaGrid) {
         if (Buffer.isBuffer(l.rgbaBuffer) && l.rgbaBuffer.length === l.width * l.height * 4) {
-          alphaBbox = computeAlphaBboxFromRgba(l.rgbaBuffer, l.width, l.height)
+          if (!alphaBbox) alphaBbox = computeAlphaBboxFromRgba(l.rgbaBuffer, l.width, l.height)
+          if (!alphaGrid) alphaGrid = computeAlphaOccupancyGrid(l.rgbaBuffer, l.width, l.height)
         } else if (Buffer.isBuffer(l.pngBuffer)) {
-          alphaBbox = (await computeAlphaBboxFromPng(l.pngBuffer, l.width, l.height)).alphaBbox
+          const alphaMetrics = await computeAlphaBboxFromPng(l.pngBuffer, l.width, l.height)
+          if (!alphaBbox) alphaBbox = alphaMetrics.alphaBbox
+          if (!alphaGrid) alphaGrid = alphaMetrics.alphaGrid
         }
       }
       layers.push({
@@ -309,6 +376,7 @@ const runPsdOrDirectoryImport = async ({ psdPath, layersDir }) => {
         width: l.width,
         height: l.height,
         ...(alphaBbox ? { alphaBbox } : {}),
+        ...(alphaGrid ? { alphaGrid } : {}),
         zIndex: l.zIndex,
         opacity: l.opacity,
         visible: l.visible,
@@ -384,6 +452,7 @@ const decomposeCharacterToLayers = async ({
 module.exports = {
   buildFixtureMascotLayers,
   computeAlphaBboxFromRgba,
+  computeAlphaOccupancyGrid,
   decomposeCharacterToLayers,
   normalizeWorkerLayers
 }
