@@ -141,7 +141,7 @@ test('parseSpineAtlas and importSpineToOpenRig convert Spine 3.8-4.2 atlas + ske
   assert.deepEqual(interopReport.importedAnimations, ['idle'])
 })
 
-test('evaluateRigQa software rasterizes and passes all 12 automated QA gates with contact sheet PNG', async () => {
+test('evaluateRigQa software rasterizes and passes all 14 automated QA gates with contact sheet PNG', async () => {
   const partBuffers = {
     'layers/body.png': await createSolidPartPng(96, 110, { r: 90, g: 140, b: 190, alpha: 1 }),
     'layers/face.png': await createSolidPartPng(96, 96, { r: 255, g: 224, b: 204, alpha: 1 }),
@@ -160,7 +160,7 @@ test('evaluateRigQa software rasterizes and passes all 12 automated QA gates wit
 
   const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
   assert.equal(qa.ok, true, JSON.stringify(qa.gates))
-  assert.equal(qa.gates.length, 12)
+  assert.equal(qa.gates.length, 14)
   assert.equal(typeof qa.metrics.facingMirrorOk, 'boolean')
   assert.ok(Number.isFinite(qa.metrics.transitionMaxCentroidJump))
   assert.ok(Number.isFinite(qa.metrics.impulsePeakAngle))
@@ -1424,7 +1424,9 @@ test('rig-qa rasterizer performs bilinear interpolation and reports locomotionDi
       'curve-transition-smoothness',
       'secondary-motion-response',
       'mesh-contour-efficiency',
-      'layered-blend-stability'
+      'layered-blend-stability',
+      'keyform-2d-continuity',
+      'viseme-lip-sync-articulation'
     ]
   )
   assert.ok(Number.isFinite(qa.metrics.locomotionDiff) && qa.metrics.locomotionDiff > 0.002)
@@ -1680,7 +1682,7 @@ test('importSpineToOpenRig preserves bone shearX/shearY and composes accurate bi
   assert.ok(Math.abs(bladePart.mesh.vertices[1] - p0y) < 1e-4)
 })
 
-test('evaluateRigQa handles zero-physics rigs gracefully and passes 12 gates on symmetric fixtures', async () => {
+test('evaluateRigQa handles zero-physics rigs gracefully and passes 14 gates on symmetric fixtures', async () => {
   const partBuffers = {
     'layers/body.png': await createSolidPartPng(80, 80, { r: 100, g: 150, b: 200, alpha: 1 }),
     'layers/face.png': await createSolidPartPng(80, 80, { r: 240, g: 200, b: 180, alpha: 1 })
@@ -1696,7 +1698,7 @@ test('evaluateRigQa handles zero-physics rigs gracefully and passes 12 gates on 
 
   const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
   assert.equal(qa.ok, true, JSON.stringify(qa.gates))
-  assert.equal(qa.gates.length, 12)
+  assert.equal(qa.gates.length, 14)
   const secGate = qa.gates.find((g) => g.id === 'secondary-motion-response')
   assert.equal(secGate.ok, true)
   assert.equal(secGate.detail, 'no physics chains (skipped)')
@@ -1946,7 +1948,7 @@ test('computeMultiCapsuleBoneWeights, skirt/cape/scarf/ponytail roles, layered t
   assert.deepEqual(spineSkirt.mesh.boneWeights[0].map((w) => w.boneId).sort(), ['pelvis', 'thigh_l', 'thigh_r'])
 })
 
-test('evaluateRigQa enforces 12-gate mesh-contour-efficiency and layered-blend-stability checks', async () => {
+test('evaluateRigQa enforces 14-gate mesh-contour-efficiency, layered-blend-stability, keyform-2d-continuity, and viseme-lip-sync-articulation checks', async () => {
   const partBuffers = {
     'layers/body.png': await createSolidPartPng(80, 80, { r: 100, g: 150, b: 200, alpha: 1 }),
     'layers/face.png': await createSolidPartPng(80, 80, { r: 240, g: 200, b: 180, alpha: 1 })
@@ -1960,7 +1962,9 @@ test('evaluateRigQa enforces 12-gate mesh-contour-efficiency and layered-blend-s
   })
   const okQa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
   assert.equal(okQa.ok, true)
-  assert.equal(okQa.gates.length, 12)
+  assert.equal(okQa.gates.length, 14)
+  assert.ok(Number.isFinite(okQa.metrics.keyform2dMaxDelta))
+  assert.equal(okQa.metrics.visemeArticulationOk, true)
   assert.ok(okQa.metrics.contourUtilization > 0 && okQa.metrics.contourUtilization < 1)
   assert.equal(okQa.metrics.layeredBlendFinite, true)
   assert.ok(okQa.metrics.layeredDiff > 0)
@@ -1979,4 +1983,92 @@ test('evaluateRigQa enforces 12-gate mesh-contour-efficiency and layered-blend-s
   const degenQa = await evaluateRigQa({ rig: degenTriRig, partBuffers, sampleSize: 96 })
   assert.equal(degenQa.ok, false)
   assert.equal(degenQa.gates.find((g) => g.id === 'mesh-contour-efficiency')?.ok, false)
+})
+
+test('Wave 22: 2D bilinear keyform deformers, invertedMask, multiply/screen colors, nested community importer, and hitAreaMotionMap', async () => {
+  // 1. 2D keyform grid validation & bilinear interpolation
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'face', image: 'layers/face.png', x: 80, y: 60, width: 100, height: 100 },
+      { id: 'eye_l', image: 'layers/eye_l.png', x: 96, y: 92, width: 24, height: 18 },
+      { id: 'pupil_l', image: 'layers/pupil_l.png', x: 102, y: 95, width: 12, height: 12 },
+      { id: 'mouth', image: 'layers/mouth.png', x: 112, y: 130, width: 32, height: 16 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  assert.equal(validateRigDocument(rig).ok, true)
+
+  const facePart = rig.parts.find((p) => p.id === 'face')
+  const head2d = facePart.deformers.find((d) => Array.isArray(d.parameterIds))
+  assert.ok(head2d, 'face part gets 2D ParamAngleX/Y deformer')
+  assert.ok(head2d.gridPoints.length >= 4)
+
+  const badGrid = structuredClone(rig)
+  const badFace = badGrid.parts.find((p) => p.id === 'face')
+  badFace.deformers.push({
+    parameterIds: ['ParamAngleX', 'ParamAngleY'],
+    gridPoints: [
+      { x: -30, y: -30 },
+      { x: -30, y: -30 },
+      { x: 30, y: -30 },
+      { x: 30, y: 30 }
+    ]
+  })
+  assert.equal(validateRigDocument(badGrid).ok, false)
+
+  // 2. InvertedMask + multiplyColor + screenColor rasterization
+  const partBuffers = {
+    'layers/face.png': await createSolidPartPng(100, 100, { r: 220, g: 200, b: 190, alpha: 1 }),
+    'layers/eye_l.png': await createSolidPartPng(24, 18, { r: 255, g: 255, b: 255, alpha: 1 }),
+    'layers/pupil_l.png': await createSolidPartPng(12, 12, { r: 40, g: 60, b: 120, alpha: 1 }),
+    'layers/mouth.png': await createSolidPartPng(32, 16, { r: 210, g: 100, b: 95, alpha: 1 })
+  }
+  const tintedRig = structuredClone(rig)
+  const tFace = tintedRig.parts.find((p) => p.id === 'face')
+  tFace.multiplyColor = [0.6, 0.7, 0.8, 1]
+  tFace.screenColor = [0.15, 0.05, 0.05, 1]
+  const evBase = createRigEvaluator(rig)
+  const evTint = createRigEvaluator(tintedRig)
+  const decodedParts = {}
+  for (const [k, buf] of Object.entries(partBuffers)) {
+    const { data, info } = await sharp(buf).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    decodedParts[k] = { width: info.width, height: info.height, data }
+  }
+  const baseRgba = rasterizeEvaluatedFrame({ evaluated: evBase.step({ timeMs: 0, actionId: 'idle' }), decodedParts, width: 96, height: 96 })
+  const tintRgba = rasterizeEvaluatedFrame({ evaluated: evTint.step({ timeMs: 0, actionId: 'idle' }), decodedParts, width: 96, height: 96 })
+  assert.equal(Buffer.compare(Buffer.from(baseRgba), Buffer.from(tintRgba)) !== 0, true, 'multiply/screen color changes rendered pixels')
+
+  // 3. Nested community Cubism pack (depth 2) + motionFadeMap + hitAreaMotionMap
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-nested-cubism-'))
+  try {
+    const nestedDir = path.join(tmpRoot, 'Outer', 'Inner')
+    fs.mkdirSync(path.join(nestedDir, 'motions'), { recursive: true })
+    fs.writeFileSync(path.join(nestedDir, 'Hero.model3.json'), JSON.stringify({
+      Version: 4,
+      FileReferences: {
+        Moc: 'Hero.moc3',
+        Textures: ['tex.png'],
+        Motions: {
+          Idle: [{ File: 'motions/idle.motion3.json', FadeInTime: 0.4, FadeOutTime: 0.3 }],
+          TapHead: [{ File: 'motions/tap.motion3.json', FadeInTime: 0.2, FadeOutTime: 0.2 }]
+        }
+      },
+      HitAreas: [{ Id: 'HitAreaHead', Name: 'Head' }]
+    }))
+    fs.writeFileSync(path.join(nestedDir, 'Hero.moc3'), 'MOC3')
+    fs.writeFileSync(path.join(nestedDir, 'tex.png'), await createSolidPartPng(16, 16, { r: 200, g: 120, b: 140, alpha: 1 }))
+    fs.writeFileSync(path.join(nestedDir, 'motions', 'idle.motion3.json'), JSON.stringify({ Meta: { Duration: 1 }, Curves: [] }))
+    fs.writeFileSync(path.join(nestedDir, 'motions', 'tap.motion3.json'), JSON.stringify({ Meta: { Duration: 1 }, Curves: [] }))
+
+    const detected = detectCommunityPetPack(tmpRoot)
+    assert.ok(detected)
+    assert.equal(detected.detectedFormat, 'live2d-cubism-community')
+    assert.equal(detected.manifest.model.motionFadeMap.Idle[0].fadeInMs, 400)
+    assert.equal(detected.manifest.model.hitAreaMotionMap.Head, 'TapHead')
+    const normalized = normalizePetPackManifest(detected.manifest)
+    assert.equal(normalized.model.motionFadeMap.Idle[0].fadeInMs, 400)
+    assert.equal(normalized.model.hitAreaMotionMap.Head, 'TapHead')
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
 })

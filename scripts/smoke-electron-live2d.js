@@ -1385,6 +1385,59 @@ const run = async () => {
     Boolean(postureStandingInspector && postureStandingInspector.motionState && postureStandingInspector.motionState.posture === 'standing'),
     'Expected inspector.motionState.posture=standing, got ' + JSON.stringify(postureStandingInspector && postureStandingInspector.motionState)
   )
+  assertCondition(
+    Array.isArray(postureStandingInspector.parameters) && postureStandingInspector.parameters.length > 0,
+    'Expected Cubism getInspectorState().parameters.length > 0'
+  )
+
+  // Wave 22: diagonal gaze, speechTest (text + vowel), and passive desktop-gaze-tracker on live2d-cubism
+  const cubismDiag1 = await playActionIpcHandler(null, { actionId: '', lookAt: { x: -1, y: 1 } })
+  assertCondition(cubismDiag1 && cubismDiag1.ok === true, 'Expected Cubism diagonal gaze (-1, 1) ok=true')
+  await waitFrames(3)
+  const cubismDiag1Sample = await sampleStage({ checkGlPixels: true })
+  assertCondition(cubismDiag1Sample.glError === 0 && cubismDiag1Sample.nonEmptyPixels > 50, 'Expected Cubism diagonal gaze (-1, 1) glError=0 and visible pixels')
+
+  const cubismDiag2 = await playActionIpcHandler(null, { actionId: '', lookAt: { x: 1, y: -1 } })
+  assertCondition(cubismDiag2 && cubismDiag2.ok === true, 'Expected Cubism diagonal gaze (1, -1) ok=true')
+  await waitFrames(3)
+  const cubismDiag2Sample = await sampleStage({ checkGlPixels: true })
+  assertCondition(cubismDiag2Sample.glError === 0 && cubismDiag2Sample.nonEmptyPixels > 50, 'Expected Cubism diagonal gaze (1, -1) glError=0 and visible pixels')
+
+  const cubismSpeechTextRes = await playActionIpcHandler(null, {
+    actionId: '',
+    speechTest: { text: '你好呀！今天也要元气满满哦～', durationMs: 1800 }
+  })
+  assertCondition(cubismSpeechTextRes && cubismSpeechTextRes.ok === true, 'Expected Cubism speechTest text ok=true')
+  await waitFrames(3)
+  const cubismSpeechTextSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(cubismSpeechTextSample.glError === 0, 'Expected Cubism speechTest text glError=0')
+
+  const cubismSpeechVowelRes = await playActionIpcHandler(null, {
+    actionId: '',
+    speechTest: { vowel: 'i', level: 0.9, durationMs: 900 }
+  })
+  assertCondition(cubismSpeechVowelRes && cubismSpeechVowelRes.ok === true, 'Expected Cubism speechTest vowel ok=true')
+  await waitFrames(2)
+  const cubismVowelInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(cubismVowelInspector && Number(cubismVowelInspector.lipSync) > 0, 'Expected Cubism lipSync > 0 after speechTest vowel')
+
+  await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var petEl = document.getElementById('pet');
+      if (petEl) petEl.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }));
+    })()
+  \`)
+  petWindow.webContents.send(IPC.PET_PLAY_ACTION, {
+    actionId: '',
+    lookAt: { x: 0.65, y: 0.45 },
+    source: 'desktop-gaze-tracker'
+  })
+  await waitFrames(2)
+  const cubismPassiveGazeInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    cubismPassiveGazeInspector && Math.abs(Number(cubismPassiveGazeInspector.lookAtX) - 0.65) < 1e-6 && Math.abs(Number(cubismPassiveGazeInspector.lookAtY) - 0.45) < 1e-6,
+    'Expected passive desktop-gaze-tracker lookAt=(0.65, 0.45) on Cubism, got ' + JSON.stringify(cubismPassiveGazeInspector && { lookAtX: cubismPassiveGazeInspector.lookAtX, lookAtY: cubismPassiveGazeInspector.lookAtY })
+  )
 
   const livePreviewReset = await playActionIpcHandler(null, {
     actionId: '',
@@ -1448,6 +1501,41 @@ const run = async () => {
     openInspectorCleared && Object.keys(openInspectorCleared.parameterOverrides || {}).length === 0,
     'Step 6a expected clearParameterOverrides() to clear parameterOverrides'
   )
+  assertCondition(
+    Array.isArray(openInspectorBefore.parameters) && openInspectorBefore.parameters.length > 0,
+    'Step 6a expected live2d-open getInspectorState().parameters.length > 0'
+  )
+
+  // Wave 22: diagonal gaze and speechTest (text + vowel) on live2d-open
+  const openDiag1 = await playActionIpcHandler(null, { actionId: '', lookAt: { x: -1, y: 1 } })
+  assertCondition(openDiag1 && openDiag1.ok === true, 'Step 6a expected live2d-open diagonal gaze (-1, 1) ok=true')
+  await waitFrames(3)
+  const openDiag1Sample = await sampleStage({ checkGlPixels: true })
+  assertCondition(openDiag1Sample.glError === 0 && openDiag1Sample.nonEmptyPixels > 50, 'Step 6a expected live2d-open diagonal gaze (-1, 1) glError=0')
+
+  const openDiag2 = await playActionIpcHandler(null, { actionId: '', lookAt: { x: 1, y: -1 } })
+  assertCondition(openDiag2 && openDiag2.ok === true, 'Step 6a expected live2d-open diagonal gaze (1, -1) ok=true')
+  await waitFrames(3)
+  const openDiag2Sample = await sampleStage({ checkGlPixels: true })
+  assertCondition(openDiag2Sample.glError === 0 && openDiag2Sample.nonEmptyPixels > 50, 'Step 6a expected live2d-open diagonal gaze (1, -1) glError=0')
+
+  const openSpeechTextRes = await playActionIpcHandler(null, {
+    actionId: '',
+    speechTest: { text: '你好呀！今天也要元气满满哦～', durationMs: 1800 }
+  })
+  assertCondition(openSpeechTextRes && openSpeechTextRes.ok === true, 'Step 6a expected live2d-open speechTest text ok=true')
+  await waitFrames(3)
+  const openSpeechTextSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(openSpeechTextSample.glError === 0, 'Step 6a expected live2d-open speechTest text glError=0')
+
+  const openSpeechVowelRes = await playActionIpcHandler(null, {
+    actionId: '',
+    speechTest: { vowel: 'i', level: 0.9, durationMs: 900 }
+  })
+  assertCondition(openSpeechVowelRes && openSpeechVowelRes.ok === true, 'Step 6a expected live2d-open speechTest vowel ok=true')
+  await waitFrames(2)
+  const openVowelSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(openVowelSample.glError === 0, 'Step 6a expected live2d-open speechTest vowel glError=0')
 
   // 6b. Round-trip back to built-in legacy-cat
   const s6LegacyIndex = recordedLogs.length
@@ -1557,6 +1645,10 @@ const run = async () => {
           disabledGlError: step5bOverlayOffSample.glError,
           disabledFlag: inspector5bOverlayOff.runtimeOptions.debugOverlay
         },
+        cubismParametersCount: postureStandingInspector.parameters.length,
+        cubismDiagonalGazeGlError: Math.max(cubismDiag1Sample.glError, cubismDiag2Sample.glError),
+        cubismSpeechTestGlError: cubismSpeechTextSample.glError,
+        cubismPassiveGazeApplied: { x: cubismPassiveGazeInspector.lookAtX, y: cubismPassiveGazeInspector.lookAtY },
         ...step5bSample
       },
       livePreviewBridge: {
@@ -1585,7 +1677,10 @@ const run = async () => {
         live2dOpen: {
           ...step6OpenSample,
           parameterOverridesApplied: openInspectorBefore.parameterOverrides,
-          parameterOverridesCleared: openInspectorCleared.parameterOverrides
+          parameterOverridesCleared: openInspectorCleared.parameterOverrides,
+          parametersCount: openInspectorBefore.parameters.length,
+          diagonalGazeGlError: Math.max(openDiag1Sample.glError, openDiag2Sample.glError),
+          speechTestGlError: Math.max(openSpeechTextSample.glError, openVowelSample.glError)
         },
         legacyCat: step6LegacySample
       }

@@ -44,6 +44,25 @@ const RIG_POSTURE_OPTIONS: readonly RigPostureOption[] = [
   { id: 'sleeping', label: '打盹' }
 ] as const
 
+type RigVisemeId = 'a' | 'i' | 'u' | 'e' | 'o'
+
+const RIG_VISEME_OPTIONS: readonly { id: RigVisemeId; label: string }[] = [
+  { id: 'a', label: 'A' },
+  { id: 'i', label: 'I' },
+  { id: 'u', label: 'U' },
+  { id: 'e', label: 'E' },
+  { id: 'o', label: 'O' }
+] as const
+
+const RIG_GAZE_CORNERS: readonly { id: string; label: string; nx: number; ny: number }[] = [
+  { id: 'tl', label: '左上', nx: -1, ny: 1 },
+  { id: 'tr', label: '右上', nx: 1, ny: 1 },
+  { id: 'bl', label: '左下', nx: -1, ny: -1 },
+  { id: 'br', label: '右下', nx: 1, ny: -1 }
+] as const
+
+const RIG_SAMPLE_SPEECH_TEXT = '你好呀！今天也要元气满满哦～'
+
 type RigOverlayId = 'waving' | 'nod'
 
 type RigPhysicsKey = 'stiffnessScale' | 'dampingScale' | 'windStrength'
@@ -475,6 +494,9 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     autoBlink: true,
     debugOverlay: false
   })
+  // Independent state keeps Wave 20 runtimeOptions payload strictly 4 keys.
+  const [lookAtEnabled, setLookAtEnabled] = useState(true)
+  const [activeViseme, setActiveViseme] = useState<RigVisemeId | 'sample' | ''>('')
   const [paramValues, setParamValues] = useState<RigParamValues>(createDefaultParamValues)
   const [physicsValues, setPhysicsValues] = useState<RigPhysicsValues>(createDefaultPhysicsValues)
   const [qaExpanded, setQaExpanded] = useState(false)
@@ -519,6 +541,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     setActiveOverlay('')
     setWalkPreviewActive(false)
     setRuntimeOptions((prev) => (prev.debugOverlay ? { ...prev, debugOverlay: false } : prev))
+    setLookAtEnabled(true)
+    setActiveViseme('')
     setParamValues(createDefaultParamValues())
     setPhysicsValues(createDefaultPhysicsValues())
     setQaExpanded(false)
@@ -736,6 +760,26 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     }
     setRuntimeOptions(nextRuntimeOptions)
     void onPlayLiveAction?.('', { runtimeOptions: nextRuntimeOptions })
+  }
+
+  const handleToggleLookAt = () => {
+    const next = !lookAtEnabled
+    setLookAtEnabled(next)
+    void onPlayLiveActionRef.current?.('', { runtimeOptions: { lookAtEnabled: next } })
+  }
+
+  const handleTriggerViseme = (vowel: RigVisemeId) => {
+    setActiveViseme(vowel)
+    void onPlayLiveActionRef.current?.('', {
+      speechTest: { vowel, level: 0.9, durationMs: 900 }
+    })
+  }
+
+  const handleTriggerSampleSpeech = () => {
+    setActiveViseme('sample')
+    void onPlayLiveActionRef.current?.('', {
+      speechTest: { text: RIG_SAMPLE_SPEECH_TEXT, level: 0.88, durationMs: 2800 }
+    })
   }
 
   const handleSelectExpression = (exprName: string) => {
@@ -986,6 +1030,20 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
               </button>
             )
           })}
+          <button
+            type="button"
+            className={lookAtEnabled ? 'rig-toggle-pill active' : 'rig-toggle-pill'}
+            data-testid="rig-toggle-look-at"
+            role="switch"
+            aria-checked={lookAtEnabled}
+            aria-label="全局鼠标跟随"
+            onClick={handleToggleLookAt}
+          >
+            <span>全局跟随</span>
+            <span className={lookAtEnabled ? 'rig-toggle-switch on' : 'rig-toggle-switch'} aria-hidden="true">
+              <span />
+            </span>
+          </button>
         </div>
 
         <div className="rig-workbench-subrow">
@@ -1135,12 +1193,55 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
           />
         </div>
 
+        <div className="rig-gaze-corners" role="group" aria-label="对角视线快捷测试">
+          {RIG_GAZE_CORNERS.map((corner) => (
+            <button
+              key={corner.id}
+              type="button"
+              className="ghost rig-workbench-btn rig-gaze-corner-btn"
+              data-testid={`rig-gaze-corner-${corner.id}`}
+              onClick={() => applyGazePoint(corner.nx, corner.ny, true)}
+            >
+              <span>{corner.label}</span>
+            </button>
+          ))}
+        </div>
+
         <div className="rig-gaze-readout" data-testid="rig-gaze-readout">
           <span><code>nx</code> {gaze.nx.toFixed(2)}</span>
           <span><code>ny</code> {gaze.ny.toFixed(2)}</span>
           <span><code>ParamAngleX</code> {simParams.angleX.toFixed(1)}°</span>
           <span><code>ParamAngleY</code> {simParams.angleY.toFixed(1)}°</span>
           <span><code>ParamBodyAngleX</code> {simParams.bodyAngleX.toFixed(1)}°</span>
+        </div>
+      </div>
+
+      <div className="rig-workbench-section rig-lipsync-studio" data-testid="rig-lipsync-studio">
+        <div className="rig-workbench-section-head">
+          <span className="rig-workbench-label">口型与台词演练</span>
+          <button
+            type="button"
+            className={activeViseme === 'sample' ? 'primary rig-speech-sample-btn' : 'ghost rig-workbench-btn rig-speech-sample-btn'}
+            data-testid="rig-speech-sample-btn"
+            onClick={handleTriggerSampleSpeech}
+          >
+            <PlayLiveIcon size={12} />
+            <span>试听台词口型</span>
+          </button>
+        </div>
+        <div className="rig-viseme-row" role="group" aria-label="元音口型测试">
+          {RIG_VISEME_OPTIONS.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              className={activeViseme === v.id ? 'rig-chip active' : 'rig-chip'}
+              data-testid={`rig-viseme-${v.id}`}
+              aria-pressed={activeViseme === v.id}
+              onClick={() => handleTriggerViseme(v.id)}
+            >
+              {v.label}
+            </button>
+          ))}
         </div>
       </div>
 

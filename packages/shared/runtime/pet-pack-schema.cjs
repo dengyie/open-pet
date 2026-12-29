@@ -250,6 +250,8 @@ const normalizeModelDescriptor = (model, renderMode) => {
   const expressionMap = normalizeOptionalMap(model.expressionMap, 'model.expressionMap')
   const motionMap = normalizeOptionalMap(model.motionMap, 'model.motionMap')
   const hitAreaMap = normalizeOptionalMap(model.hitAreaMap, 'model.hitAreaMap')
+  const motionFadeMap = normalizeOptionalMap(model.motionFadeMap, 'model.motionFadeMap')
+  const hitAreaMotionMap = normalizeOptionalMap(model.hitAreaMotionMap, 'model.hitAreaMotionMap')
   return {
     modelJson,
     canvasWidth,
@@ -259,7 +261,9 @@ const normalizeModelDescriptor = (model, renderMode) => {
     ...(parameterMap ? { parameterMap } : {}),
     ...(expressionMap ? { expressionMap } : {}),
     ...(motionMap ? { motionMap } : {}),
-    ...(hitAreaMap ? { hitAreaMap } : {})
+    ...(hitAreaMap ? { hitAreaMap } : {}),
+    ...(motionFadeMap ? { motionFadeMap } : {}),
+    ...(hitAreaMotionMap ? { hitAreaMotionMap } : {})
   }
 }
 

@@ -15,6 +15,7 @@ const registerRuntimeAppLifecycle = ({
   petService,
   systemCursorService,
   systemTray,
+  desktopGazeTracker,
   sidecarRuntimeCoordinator,
   getPluginService,
   shutdownTimeoutMs = PLUGIN_SHUTDOWN_TIMEOUT_MS
@@ -33,6 +34,7 @@ const registerRuntimeAppLifecycle = ({
       shutdownState = 'shutting-down'
       event?.preventDefault?.()
       systemTray?.dispose?.()
+      desktopGazeTracker?.stop?.()
 
       try {
         triggerRuleRuntimeService?.stop?.()

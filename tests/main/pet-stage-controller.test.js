@@ -2601,3 +2601,181 @@ test('OpenRigStage & PetStageController support overlayActions fade/expiry, phys
   assert.equal(fwdCalls.resetPhys, 1)
   controller.dispose()
 })
+
+test('Wave 22: OpenRigStage supports invertedMask, multiply/screen color uniforms, 2D keyforms, playVisemeTimeline, inspector parameters, and controller forwarding', async () => {
+  const glCalls = []
+  const makeGl = () => ({
+    VERTEX_SHADER: 1,
+    FRAGMENT_SHADER: 2,
+    COMPILE_STATUS: 3,
+    LINK_STATUS: 4,
+    TEXTURE_2D: 5,
+    TEXTURE0: 6,
+    TEXTURE_WRAP_S: 7,
+    TEXTURE_WRAP_T: 8,
+    TEXTURE_MIN_FILTER: 9,
+    TEXTURE_MAG_FILTER: 10,
+    CLAMP_TO_EDGE: 11,
+    LINEAR: 12,
+    RGBA: 13,
+    UNSIGNED_BYTE: 14,
+    ARRAY_BUFFER: 15,
+    ELEMENT_ARRAY_BUFFER: 16,
+    DYNAMIC_DRAW: 17,
+    FLOAT: 18,
+    UNSIGNED_SHORT: 19,
+    TRIANGLES: 20,
+    COLOR_BUFFER_BIT: 21,
+    STENCIL_BUFFER_BIT: 22,
+    BLEND: 23,
+    STENCIL_TEST: 24,
+    ALWAYS: 25,
+    EQUAL: 26,
+    NOTEQUAL: 27,
+    KEEP: 28,
+    REPLACE: 29,
+    FUNC_ADD: 30,
+    SRC_ALPHA: 31,
+    ONE_MINUS_SRC_ALPHA: 32,
+    DST_COLOR: 33,
+    ONE: 34,
+    ONE_MINUS_SRC_COLOR: 35,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: () => {},
+    disable: () => {},
+    colorMask: () => {},
+    stencilFunc: (...a) => glCalls.push(['stencilFunc', ...a]),
+    stencilOp: () => {},
+    blendEquation: () => {},
+    blendFuncSeparate: () => {},
+    useProgram: () => {},
+    uniform1f: () => {},
+    uniform2f: () => {},
+    uniform4f: (loc, r, g, b, a) => glCalls.push(['uniform4f', loc?.name, r, g, b, a]),
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: () => {}
+  })
+
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'eye_l', image: 'layers/eye_l.png', x: 80, y: 80, width: 40, height: 30 },
+      { id: 'face', image: 'layers/face.png', x: 60, y: 40, width: 120, height: 120 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  const face = rig.parts.find((p) => p.id === 'face')
+  face.clippingMask = ['eye_l']
+  face.invertedMask = true
+  face.multiplyColor = [0.9, 0.85, 0.95, 1]
+  face.screenColor = [0.1, 0.05, 0.08, 1]
+
+  const glCanvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? makeGl() : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+  const stage = createOpenRigStage({
+    canvas: glCanvas,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 64, height: 64 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' } })
+  assert.ok(glCalls.some((c) => c[0] === 'stencilFunc' && c[1] === 27), 'invertedMask uses stencil NOTEQUAL')
+  assert.ok(glCalls.some((c) => c[0] === 'uniform4f' && c[1] === 'u_multiplyColor' && Math.abs(c[2] - 0.9) < 1e-4))
+  assert.ok(glCalls.some((c) => c[0] === 'uniform4f' && c[1] === 'u_screenColor' && Math.abs(c[2] - 0.1) < 1e-4))
+
+  assert.equal(stage.playVisemeTimeline([{ startMs: 0, endMs: 500, level: 0.85, vowel: 'a' }]), true)
+  stage.renderNow(Date.now() + 80)
+  assert.ok(stage.getState().lipSync > 0)
+  assert.ok(Array.isArray(stage.getInspectorState().parameters) && stage.getInspectorState().parameters.length > 0)
+  assert.equal(stage.clearVisemeTimeline(), true)
+  assert.equal(stage.getState().lipSync, 0)
+  stage.dispose()
+
+  // Canvas2D invertedMask evenodd clip check
+  const clipModes = []
+  const c2dCanvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === '2d' ? {
+      clearRect: () => {},
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      closePath: () => {},
+      clip: (mode) => clipModes.push(mode || 'nonzero'),
+      transform: () => {},
+      drawImage: () => {},
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over'
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+  const stage2d = createOpenRigStage({
+    canvas: c2dCanvas,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 64, height: 64 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage2d.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' } })
+  assert.ok(clipModes.includes('evenodd'), 'Canvas2D invertedMask uses evenodd clipping')
+  stage2d.dispose()
+
+  // PetStageController forwarding for playVisemeTimeline / clearVisemeTimeline
+  const visemeCalls = []
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      playVisemeTimeline: (...a) => { visemeCalls.push(['play', ...a]); return true },
+      clearVisemeTimeline: () => { visemeCalls.push(['clear']); return true },
+      getState: () => ({ loaded: true }),
+      dispose: () => {}
+    })
+  })
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///', canvasWidth: 256, canvasHeight: 256 }
+  }, 0.5)
+  assert.equal(controller.playVisemeTimeline([{ startMs: 0, endMs: 100, level: 0.7, vowel: 'e' }]), true)
+  assert.equal(controller.clearVisemeTimeline(), true)
+  assert.equal(visemeCalls.length, 2)
+  controller.dispose()
+})

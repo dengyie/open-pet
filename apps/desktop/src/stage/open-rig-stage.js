@@ -24,14 +24,18 @@
     uniform float u_opacity;
     uniform float u_alphaCutoff;
     uniform float u_premultiply;
+    uniform vec4 u_multiplyColor;
+    uniform vec4 u_screenColor;
     out vec4 outColor;
     void main() {
       vec4 c = texture(u_tex, v_uv);
-      float a = c.a * u_opacity;
+      float a = c.a * u_opacity * u_multiplyColor.a;
       if (u_alphaCutoff > 0.0 && c.a <= u_alphaCutoff) {
         discard;
       }
-      outColor = u_premultiply > 0.5 ? vec4(c.rgb * a, a) : vec4(c.rgb, a);
+      vec3 rgb = c.rgb * u_multiplyColor.rgb;
+      rgb = rgb + u_screenColor.rgb - rgb * u_screenColor.rgb;
+      outColor = u_premultiply > 0.5 ? vec4(rgb * a, a) : vec4(rgb, a);
     }
   `
 
@@ -194,6 +198,8 @@
     let opacityLoc = null
     let alphaCutoffLoc = null
     let premultiplyLoc = null
+    let multiplyColorLoc = null
+    let screenColorLoc = null
     let posBuf = null
     let uvBuf = null
     let idxBuf = null
@@ -205,6 +211,32 @@
     let debugResourcesWanted = false
     let contextLost = Boolean(gl.isContextLost?.())
     const textures = new Map()
+    const uvCache = new WeakMap()
+    const idxCache = new WeakMap()
+
+    const toCachedFloat32 = (arr) => {
+      if (arr instanceof Float32Array) return arr
+      if (arr && typeof arr === 'object') {
+        const cached = uvCache.get(arr)
+        if (cached && cached.length === arr.length) return cached
+        const next = new Float32Array(arr)
+        uvCache.set(arr, next)
+        return next
+      }
+      return new Float32Array(arr || [])
+    }
+
+    const toCachedUint16 = (arr) => {
+      if (arr instanceof Uint16Array) return arr
+      if (arr && typeof arr === 'object') {
+        const cached = idxCache.get(arr)
+        if (cached && cached.length === arr.length) return cached
+        const next = new Uint16Array(arr)
+        idxCache.set(arr, next)
+        return next
+      }
+      return new Uint16Array(arr || [])
+    }
 
     const initDebugResources = () => {
       if (debugProgram && debugBuf) return true
@@ -235,6 +267,8 @@
       opacityLoc = gl.getUniformLocation(program, 'u_opacity')
       alphaCutoffLoc = gl.getUniformLocation(program, 'u_alphaCutoff')
       premultiplyLoc = gl.getUniformLocation(program, 'u_premultiply')
+      multiplyColorLoc = gl.getUniformLocation(program, 'u_multiplyColor')
+      screenColorLoc = gl.getUniformLocation(program, 'u_screenColor')
       posBuf = gl.createBuffer()
       uvBuf = gl.createBuffer()
       idxBuf = gl.createBuffer()
@@ -308,11 +342,15 @@
       }
     }
 
-    const drawGeometry = (item, tex, opacity, alphaCutoff) => {
+    const drawGeometry = (item, tex, opacity, alphaCutoff, useColors = true) => {
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, tex)
       gl.uniform1f(opacityLoc, opacity)
       gl.uniform1f(alphaCutoffLoc, alphaCutoff)
+      const mc = useColors && Array.isArray(item.multiplyColor) && item.multiplyColor.length === 4 ? item.multiplyColor : [1, 1, 1, 1]
+      const sc = useColors && Array.isArray(item.screenColor) && item.screenColor.length === 4 ? item.screenColor : [0, 0, 0, 0]
+      if (multiplyColorLoc != null) gl.uniform4f?.(multiplyColorLoc, mc[0], mc[1], mc[2], mc[3])
+      if (screenColorLoc != null) gl.uniform4f?.(screenColorLoc, sc[0], sc[1], sc[2], sc[3])
 
       gl.bindBuffer(gl.ARRAY_BUFFER, posBuf)
       gl.bufferData(gl.ARRAY_BUFFER, item.vertices, gl.DYNAMIC_DRAW)
@@ -320,13 +358,14 @@
       gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0)
 
       gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf)
-      gl.bufferData(gl.ARRAY_BUFFER, item.uvs instanceof Float32Array ? item.uvs : new Float32Array(item.uvs), gl.DYNAMIC_DRAW)
+      gl.bufferData(gl.ARRAY_BUFFER, toCachedFloat32(item.uvs), gl.DYNAMIC_DRAW)
       gl.enableVertexAttribArray(uvLoc)
       gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 0, 0)
 
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf)
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, item.triangles instanceof Uint16Array ? item.triangles : new Uint16Array(item.triangles), gl.DYNAMIC_DRAW)
-      gl.drawElements(gl.TRIANGLES, item.triangles.length, gl.UNSIGNED_SHORT, 0)
+      const tris = toCachedUint16(item.triangles)
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tris, gl.DYNAMIC_DRAW)
+      gl.drawElements(gl.TRIANGLES, tris.length, gl.UNSIGNED_SHORT, 0)
     }
 
     const render = (evaluated, imagesByRelPath, renderOpts = {}) => {
@@ -360,17 +399,17 @@
           gl.uniform1f(premultiplyLoc, 0.0)
           for (const maskItem of maskItems) {
             const maskTex = getTexture(maskItem.image, imagesByRelPath[maskItem.image])
-            drawGeometry(maskItem, maskTex, 1.0, 0.05)
+            drawGeometry(maskItem, maskTex, 1.0, 0.05, false)
           }
           gl.colorMask(true, true, true, true)
-          gl.stencilFunc(gl.EQUAL, 1, 0xFF)
+          gl.stencilFunc(item.invertedMask ? (gl.NOTEQUAL ?? 0x0205) : gl.EQUAL, 1, 0xFF)
           gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
           applyBlendMode(item.blendMode)
-          drawGeometry(item, tex, item.opacity ?? 1, 0.0)
+          drawGeometry(item, tex, item.opacity ?? 1, 0.0, true)
           gl.disable(gl.STENCIL_TEST)
         } else {
           applyBlendMode(item.blendMode)
-          drawGeometry(item, tex, item.opacity ?? 1, 0.0)
+          drawGeometry(item, tex, item.opacity ?? 1, 0.0, true)
         }
       }
 
@@ -463,6 +502,13 @@
           : []
         if (maskItems.length > 0) {
           ctx.beginPath()
+          if (item.invertedMask) {
+            ctx.moveTo(0, 0)
+            ctx.lineTo(canvas.width, 0)
+            ctx.lineTo(canvas.width, canvas.height)
+            ctx.lineTo(0, canvas.height)
+            ctx.closePath()
+          }
           for (const maskItem of maskItems) {
             const mv = maskItem.vertices
             const mt = maskItem.triangles
@@ -476,7 +522,8 @@
               ctx.closePath()
             }
           }
-          ctx.clip()
+          if (item.invertedMask) ctx.clip('evenodd')
+          else ctx.clip()
         }
 
         for (let t = 0; t < tris.length; t += 3) {
@@ -646,6 +693,7 @@
     let lipSync = 0
     let lipVowel = 'neutral'
     let lipDecayTs = 0
+    let visemeTimeline = null
     let impulseX = 0
     let impulseY = 0
     let targetFacing = 1
@@ -827,7 +875,28 @@
       const dtMs = lastTickTs ? Math.min(33, Math.max(1, nowTs - lastTickTs)) : 16.67
       lastTickTs = nowTs
 
-      if (lipSync > 0 && lipDecayTs > 0 && nowTs > lipDecayTs) {
+      if (visemeTimeline) {
+        const tMs = Math.max(0, nowTs - visemeTimeline.startedTs)
+        if (tMs >= visemeTimeline.durationMs) {
+          visemeTimeline = null
+          lipSync = 0
+          lipVowel = 'neutral'
+          lipDecayTs = 0
+        } else {
+          let activeFrame = null
+          for (let i = 0; i < visemeTimeline.frames.length; i += 1) {
+            const f = visemeTimeline.frames[i]
+            if (tMs >= f.startMs && tMs < f.endMs) {
+              activeFrame = f
+              break
+            }
+          }
+          const targetLevel = activeFrame ? clampVal(activeFrame.level * visemeTimeline.baseLevel, 0, 1) : 0
+          const alpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 28) : 1
+          lipSync = lipSync + (targetLevel - lipSync) * alpha
+          lipVowel = activeFrame ? activeFrame.vowel : 'neutral'
+        }
+      } else if (lipSync > 0 && lipDecayTs > 0 && nowTs > lipDecayTs) {
         lipSync = Math.max(0, lipSync * 0.85)
         if (lipSync < 0.02) {
           lipSync = 0
@@ -979,7 +1048,9 @@
         headLookAtX: headGazeX,
         headLookAtY: headGazeY,
         bodyLookAtX: bodyGazeX,
-        lipSync: runtimeOptions.lipSyncEnabled && lipSync > 0 ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync : 0,
+        lipSync: runtimeOptions.lipSyncEnabled && lipSync > 0
+          ? (visemeTimeline ? lipSync : Math.abs(Math.sin(nowTs * 0.024)) * lipSync)
+          : 0,
         vowel: lipVowel,
         impulseX: runtimeOptions.physicsEnabled ? impulseX : 0,
         impulseY: runtimeOptions.physicsEnabled ? impulseY : 0,
@@ -1070,6 +1141,10 @@
       smoothHeadLookAtY = 0
       smoothBodyLookAtX = 0
       overlayActions.clear()
+      visemeTimeline = null
+      lipSync = 0
+      lipVowel = 'neutral'
+      lipDecayTs = 0
       resetPhysicsTuning()
       resetMotionAndFacing()
       parameterOverrides.clear()
@@ -1246,9 +1321,51 @@
     }
 
     const setLipSync = (level, durationMs = 1800, vowel = 'neutral') => {
+      visemeTimeline = null
       lipSync = Math.max(0, Math.min(1, Number(level) || 0))
       lipVowel = typeof vowel === 'string' && vowel ? vowel : 'neutral'
       lipDecayTs = durationMs > 0 ? Date.now() + durationMs : 0
+    }
+
+    const playVisemeTimeline = (timeline, { baseLevel = 1 } = {}) => {
+      const rawFrames = Array.isArray(timeline) ? timeline : (Array.isArray(timeline?.frames) ? timeline.frames : [])
+      const frames = []
+      let maxEndMs = 0
+      for (const item of rawFrames) {
+        const startMs = Number(item?.startMs)
+        const endMs = Number(item?.endMs)
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue
+        const s = Math.max(0, startMs)
+        const e = Math.max(s + 1, endMs)
+        const level = clampVal(Number(item?.level ?? 0), 0, 1)
+        const vowel = typeof item?.vowel === 'string' && item.vowel ? item.vowel : 'neutral'
+        frames.push({ startMs: s, endMs: e, level, vowel })
+        if (e > maxEndMs) maxEndMs = e
+      }
+      if (!frames.length) {
+        visemeTimeline = null
+        lipSync = 0
+        lipVowel = 'neutral'
+        lipDecayTs = 0
+        return false
+      }
+      frames.sort((a, b) => a.startMs - b.startMs)
+      visemeTimeline = {
+        frames,
+        startedTs: Date.now(),
+        baseLevel: clampVal(Number(baseLevel) || 1, 0, 1),
+        durationMs: maxEndMs
+      }
+      lipDecayTs = 0
+      return true
+    }
+
+    const clearVisemeTimeline = () => {
+      visemeTimeline = null
+      lipSync = 0
+      lipVowel = 'neutral'
+      lipDecayTs = 0
+      return true
     }
 
     const setPhysicsImpulse = (vx, vy) => {
@@ -1336,6 +1453,16 @@
       expressions: Object.keys(rig?.expressions || {}),
       animations: Object.keys(rig?.animations || {}),
       parameterIds: Array.isArray(rig?.parameters) ? rig.parameters.map((p) => p.id) : [],
+      parameters: Array.isArray(rig?.parameters)
+        ? rig.parameters.slice(0, 64).map((p) => ({
+            id: p.id,
+            label: p.label || p.id,
+            min: Number(p.min ?? -1),
+            default: Number(p.default ?? 0),
+            max: Number(p.max ?? 1),
+            value: Number(lastEvaluated?.parameters?.[p.id] ?? p.default ?? 0)
+          }))
+        : [],
       bonesWorld: lastEvaluated?.bonesWorld ? { ...lastEvaluated.bonesWorld } : {},
       hitAreasWorld: Array.isArray(lastEvaluated?.hitAreasWorld) ? lastEvaluated.hitAreasWorld.map((a) => ({ ...a })) : []
     })
@@ -1376,6 +1503,10 @@
       smoothHeadLookAtY = 0
       smoothBodyLookAtX = 0
       overlayActions.clear()
+      visemeTimeline = null
+      lipSync = 0
+      lipVowel = 'neutral'
+      lipDecayTs = 0
       resetPhysicsTuning()
       parameterOverrides.clear()
       resetMotionAndFacing()
@@ -1390,6 +1521,8 @@
       setExpression,
       setLookAt,
       setLipSync,
+      playVisemeTimeline,
+      clearVisemeTimeline,
       setPhysicsImpulse,
       setPhysicsTuning,
       resetPhysicsTuning,

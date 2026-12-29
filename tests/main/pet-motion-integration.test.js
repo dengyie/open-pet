@@ -957,3 +957,130 @@ test('renderer wires fast throw-glide, moodEnergy, edge peeking, walking nod ove
   h.apiCallbacks.animationsChanged({ renderMode: 'sprite-atlas', defaultAction: 'idle', actions: [] })
   assert.equal([...h.timers.values()].some((t) => t.delay === 45000 || t.delay === 120000), false)
 })
+
+test('Wave 22: desktop-gaze-tracker skips ineligible windows, preserves renderer timers, and speechTest sanitizes via pet-service', async () => {
+  const { createDesktopGazeTracker } = require('../../apps/desktop/src/services/desktop-gaze-tracker')
+  const { createPetService } = require('../../apps/desktop/src/services/pet-service')
+  const { createEventBus } = require('../../apps/desktop/src/services/event-bus')
+
+  const sent = []
+  let nowMs = 1000
+  let cursor = { x: 800, y: 100 }
+  let visible = true
+  let renderMode = 'live2d-open'
+  const fakeWin = {
+    isDestroyed: () => false,
+    isVisible: () => visible,
+    isMinimized: () => false,
+    getBounds: () => ({ x: 100, y: 200, width: 200, height: 200 }),
+    webContents: {
+      isDestroyed: () => false,
+      send: (channel, payload) => sent.push({ channel, payload })
+    }
+  }
+  const tracker = createDesktopGazeTracker({
+    screen: { getCursorScreenPoint: () => cursor },
+    getPetWindow: () => fakeWin,
+    petService: { getSettings: () => ({ live2d: { enabled: true }, activePackRenderMode: renderMode }) },
+    now: () => nowMs
+  })
+
+  tracker.tick()
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].payload.source, 'desktop-gaze-tracker')
+  assert.ok(sent[0].payload.lookAt.x > 0 && sent[0].payload.lookAt.y > 0)
+
+  // Cursor inside pet window -> skipped
+  cursor = { x: 150, y: 250 }
+  tracker.tick()
+  assert.equal(sent.length, 1)
+
+  // Sprite mode / hidden -> skipped
+  cursor = { x: 900, y: 900 }
+  renderMode = 'sprite-atlas'
+  tracker.tick()
+  assert.equal(sent.length, 1)
+  renderMode = 'live2d-open'
+  visible = false
+  tracker.tick()
+  assert.equal(sent.length, 1)
+
+  // Idle neutral sent once after idleNeutralMs
+  visible = true
+  cursor = { x: 800, y: 100 }
+  nowMs = 2000
+  tracker.tick()
+  nowMs = 6500
+  tracker.tick()
+  assert.deepEqual(sent.at(-1).payload.lookAt, { x: 0, y: 0 })
+  const countAfterNeutral = sent.length
+  nowMs = 9000
+  tracker.tick()
+  assert.equal(sent.length, countAfterNeutral, 'neutral gaze emitted only once')
+
+  // petService sanitizes speechTest
+  const eventBus = createEventBus()
+  const actions = []
+  eventBus.on('pet:action', (p) => actions.push(p))
+  const petService = createPetService({
+    eventBus,
+    settingsService: { getSettings: () => ({}) },
+    actionService: { listActions: () => [] }
+  })
+  petService.playAction({
+    actionId: '',
+    speechTest: {
+      text: 'x'.repeat(240),
+      vowel: 'invalid',
+      level: 5,
+      durationMs: 99999
+    }
+  })
+  assert.equal(actions[0].speechTest.text.length, 160)
+  assert.equal(actions[0].speechTest.vowel, undefined)
+  assert.equal(actions[0].speechTest.level, 1)
+  assert.equal(actions[0].speechTest.durationMs, 6000)
+
+  // petPackService returning sprite-atlas skips gaze even without settings.activePackRenderMode
+  const packSkipped = []
+  const packAwareTracker = createDesktopGazeTracker({
+    screen: { getCursorScreenPoint: () => ({ x: 900, y: 900 }) },
+    getPetWindow: () => fakeWin,
+    petService: { getSettings: () => ({ live2d: { enabled: true } }) },
+    petPackService: { getActivePetPack: () => ({ manifest: { renderMode: 'sprite-atlas' } }) },
+    now: () => 3000
+  })
+  packAwareTracker.tick()
+  assert.equal(packSkipped.length, 0)
+  assert.equal(sent.length, countAfterNeutral)
+
+  // ipc/index.js forwards petService.onSay to sendToPetWindow(getPetWindow, IPC.PET_SAY, payload)
+  const ipcIndexSource = fs.readFileSync(path.join(__dirname, '../../apps/desktop/src/ipc/index.js'), 'utf8')
+  assert.match(
+    ipcIndexSource,
+    /petService\.onSay\?\.\(\(payload\)\s*=>\s*\{[\s\S]*?sendToPetWindow\(getPetWindow,\s*IPC\.PET_SAY,\s*payload\)/,
+    'ipc/index.js must forward petService.onSay to IPC.PET_SAY'
+  )
+
+  // Renderer ignores desktop-gaze-tracker while hovering or sleeping, and does not reset idle timers
+  const h = await createRendererMotionHarness({
+    actions: [{ id: 'idle', label: 'Idle', loop: true, durationMs: 1000 }]
+  })
+  h.apiCallbacks.animationsChanged({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    actions: [{ id: 'idle', label: 'Idle', loop: true, durationMs: 1000 }]
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  h.apiCallbacks.action({ actionId: 'idle' })
+  const timerCountBefore = h.timers.size
+  h.apiCallbacks.action({ actionId: '', lookAt: { x: 0.5, y: 0.4 }, source: 'desktop-gaze-tracker' })
+  assert.deepEqual(h.stageCalls.lookAts.at(-1), [0.5, 0.4])
+  assert.equal(h.timers.size, timerCountBefore)
+
+  h.stageCalls.lookAts.length = 0
+  vm.runInNewContext('state.autonomousPosture = "sleeping"', h.context)
+  h.apiCallbacks.action({ actionId: '', lookAt: { x: -0.5, y: -0.4 }, source: 'desktop-gaze-tracker' })
+  assert.equal(h.stageCalls.lookAts.length, 0)
+})

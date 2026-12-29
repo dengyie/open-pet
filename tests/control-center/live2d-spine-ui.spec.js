@@ -1263,4 +1263,109 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
 
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 22: lookAtEnabled switch, 4 corner gaze buttons, and lip-sync viseme studio dispatch accurately without affecting 4-key runtimeOptions', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+
+    await page.addInitScript(({ previewUrl }) => {
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 0, expression: 'happy', durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'hiyori-wave22',
+          packs: [
+            {
+              id: 'hiyori-wave22',
+              displayName: 'Hiyori Wave 22',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/hiyori-wave22',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 0,
+                ikCount: 0,
+                expressions: ['normal', 'happy'],
+                motionGroups: ['Idle', 'Wave']
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-action-preview')).toBeVisible()
+
+    // Clear recorded playbacks
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // 1. Independent lookAtEnabled toggle
+    const lookAtToggle = page.getByTestId('rig-toggle-look-at')
+    await expect(lookAtToggle).toHaveAttribute('aria-checked', 'true')
+    await lookAtToggle.click()
+    await expect(lookAtToggle).toHaveAttribute('aria-checked', 'false')
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.actionId).toBe('')
+    expect(playbacks.at(-1)?.options).toEqual({
+      runtimeOptions: { lookAtEnabled: false }
+    })
+
+    // 2. 4 diagonal gaze corner buttons
+    const corners = [
+      ['tl', { x: -1, y: 1 }],
+      ['tr', { x: 1, y: 1 }],
+      ['bl', { x: -1, y: -1 }],
+      ['br', { x: 1, y: -1 }]
+    ]
+    for (const [id, vec] of corners) {
+      await page.getByTestId(`rig-gaze-corner-${id}`).click()
+      playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+      expect(playbacks.at(-1)?.actionId).toBe('')
+      expect(playbacks.at(-1)?.options).toEqual({ lookAt: vec })
+    }
+
+    // 3. Lip-sync & viseme studio
+    const lipStudio = page.getByTestId('rig-lipsync-studio')
+    await expect(lipStudio).toBeVisible()
+    await page.getByTestId('rig-viseme-i').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({
+      speechTest: { vowel: 'i', level: 0.9, durationMs: 900 }
+    })
+
+    await page.getByTestId('rig-speech-sample-btn').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options?.speechTest?.text).toBe('你好呀！今天也要元气满满哦～')
+
+    // 4. Existing 4-key runtimeOptions switch remains strictly 4 keys
+    await page.getByTestId('rig-toggle-debug-overlay').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(Object.keys(playbacks.at(-1)?.options?.runtimeOptions || {}).sort()).toEqual([
+      'autoBlink',
+      'autonomousMicroLife',
+      'debugOverlay',
+      'physicsEnabled'
+    ])
+
+    expect(pageErrors).toEqual([])
+  })
 })

@@ -341,8 +341,61 @@
     return [dx, dy]
   }
 
+  const interpolateColorRgba = (c0, c1, t, fallback = null) => {
+    if (!c0 && !c1) return fallback
+    const base0 = Array.isArray(c0) && c0.length === 4 ? c0 : fallback
+    const base1 = Array.isArray(c1) && c1.length === 4 ? c1 : fallback
+    if (!base0 || !base1) return base1 || base0 || fallback
+    return [
+      clamp(lerp(Number(base0[0]), Number(base1[0]), t), 0, 1),
+      clamp(lerp(Number(base0[1]), Number(base1[1]), t), 0, 1),
+      clamp(lerp(Number(base0[2]), Number(base1[2]), t), 0, 1),
+      clamp(lerp(Number(base0[3]), Number(base1[3]), t), 0, 1)
+    ]
+  }
+
+  const blendTwoDeformerPoints = (p0, p1, t) => {
+    let vertexDeltas = null
+    if (Array.isArray(p0.vertexDeltas) && Array.isArray(p1.vertexDeltas)) {
+      vertexDeltas = p0.vertexDeltas.map((v0, idx) => lerp(v0, p1.vertexDeltas[idx] ?? 0, t))
+    } else if (Array.isArray(p0.vertexDeltas)) {
+      vertexDeltas = p0.vertexDeltas.map((v0) => lerp(v0, 0, t))
+    } else if (Array.isArray(p1.vertexDeltas)) {
+      vertexDeltas = p1.vertexDeltas.map((v1) => lerp(0, v1, t))
+    }
+    const warpGrid = (p0.warpGrid || p1.warpGrid)
+      ? interpolateWarpGrid(p0.warpGrid || null, p1.warpGrid || null, t)
+      : null
+    const hasOpacity = p0.opacity != null || p1.opacity != null
+    const opacity = hasOpacity
+      ? clamp(lerp(p0.opacity ?? 1, p1.opacity ?? 1, t), 0, 1)
+      : undefined
+    const zIndexOffset = lerp(Number(p0.zIndexOffset) || 0, Number(p1.zIndexOffset) || 0, t)
+    const multiplyColor = (p0.multiplyColor || p1.multiplyColor)
+      ? interpolateColorRgba(p0.multiplyColor || null, p1.multiplyColor || null, t, [1, 1, 1, 1])
+      : undefined
+    const screenColor = (p0.screenColor || p1.screenColor)
+      ? interpolateColorRgba(p0.screenColor || null, p1.screenColor || null, t, [0, 0, 0, 0])
+      : undefined
+    return {
+      offsetX: lerp(p0.offsetX || 0, p1.offsetX || 0, t),
+      offsetY: lerp(p0.offsetY || 0, p1.offsetY || 0, t),
+      scaleX: lerp(p0.scaleX ?? 1, p1.scaleX ?? 1, t),
+      scaleY: lerp(p0.scaleY ?? 1, p1.scaleY ?? 1, t),
+      rotation: lerp(p0.rotation || 0, p1.rotation || 0, t),
+      vertexDeltas,
+      warpGrid,
+      ...(opacity !== undefined ? { opacity } : {}),
+      ...(zIndexOffset !== 0 ? { zIndexOffset } : {}),
+      ...(multiplyColor ? { multiplyColor } : {}),
+      ...(screenColor ? { screenColor } : {})
+    }
+  }
+
+  const EMPTY_DEFORMER_POINT = { offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, rotation: 0, vertexDeltas: null, warpGrid: null }
+
   const interpolateDeformerPoint = (points, paramVal) => {
-    if (!points.length) return { offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, rotation: 0, vertexDeltas: null, warpGrid: null }
+    if (!points.length) return EMPTY_DEFORMER_POINT
     if (paramVal <= points[0].value) return points[0]
     const last = points[points.length - 1]
     if (paramVal >= last.value) return last
@@ -352,25 +405,70 @@
       if (paramVal >= p0.value && paramVal <= p1.value) {
         const span = Math.max(1e-6, p1.value - p0.value)
         const t = (paramVal - p0.value) / span
-        let vertexDeltas = null
-        if (Array.isArray(p0.vertexDeltas) && Array.isArray(p1.vertexDeltas)) {
-          vertexDeltas = p0.vertexDeltas.map((v0, idx) => lerp(v0, p1.vertexDeltas[idx] ?? 0, t))
-        }
-        const warpGrid = (p0.warpGrid || p1.warpGrid)
-          ? interpolateWarpGrid(p0.warpGrid || null, p1.warpGrid || null, t)
-          : null
-        return {
-          offsetX: lerp(p0.offsetX || 0, p1.offsetX || 0, t),
-          offsetY: lerp(p0.offsetY || 0, p1.offsetY || 0, t),
-          scaleX: lerp(p0.scaleX ?? 1, p1.scaleX ?? 1, t),
-          scaleY: lerp(p0.scaleY ?? 1, p1.scaleY ?? 1, t),
-          rotation: lerp(p0.rotation || 0, p1.rotation || 0, t),
-          vertexDeltas,
-          warpGrid
-        }
+        return blendTwoDeformerPoints(p0, p1, t)
       }
     }
     return points[0]
+  }
+
+  const interpolate2DDeformerGrid = (gridPoints, xVal, yVal) => {
+    if (!Array.isArray(gridPoints) || gridPoints.length === 0) return EMPTY_DEFORMER_POINT
+    const xsSet = new Set()
+    const ysSet = new Set()
+    const lookup = new Map()
+    for (const pt of gridPoints) {
+      const px = Number(pt.x)
+      const py = Number(pt.y)
+      if (!Number.isFinite(px) || !Number.isFinite(py)) continue
+      xsSet.add(px)
+      ysSet.add(py)
+      lookup.set(`${px},${py}`, pt)
+    }
+    const xs = Array.from(xsSet).sort((a, b) => a - b)
+    const ys = Array.from(ysSet).sort((a, b) => a - b)
+    if (xs.length === 0 || ys.length === 0) return EMPTY_DEFORMER_POINT
+
+    const findBracket = (axis, rawVal) => {
+      const v = Number.isFinite(Number(rawVal)) ? Number(rawVal) : 0
+      if (v <= axis[0]) return [axis[0], axis[0], 0]
+      const last = axis[axis.length - 1]
+      if (v >= last) return [last, last, 0]
+      for (let i = 0; i < axis.length - 1; i += 1) {
+        if (v >= axis[i] && v <= axis[i + 1]) {
+          const span = Math.max(1e-6, axis[i + 1] - axis[i])
+          return [axis[i], axis[i + 1], clamp((v - axis[i]) / span, 0, 1)]
+        }
+      }
+      return [axis[0], axis[0], 0]
+    }
+
+    const xSpan = Math.max(1e-6, xs[xs.length - 1] - xs[0])
+    const ySpan = Math.max(1e-6, ys[ys.length - 1] - ys[0])
+    const resolveCorner = (cx, cy) => {
+      const direct = lookup.get(`${cx},${cy}`)
+      if (direct) return direct
+      let best = gridPoints[0]
+      let bestDist = Infinity
+      for (const candidate of gridPoints) {
+        const d = Math.abs((Number(candidate.x) || 0) - cx) / xSpan + Math.abs((Number(candidate.y) || 0) - cy) / ySpan
+        if (d < bestDist) {
+          bestDist = d
+          best = candidate
+        }
+      }
+      return best || EMPTY_DEFORMER_POINT
+    }
+
+    const [x0, x1, tx] = findBracket(xs, xVal)
+    const [y0, y1, ty] = findBracket(ys, yVal)
+    const q00 = resolveCorner(x0, y0)
+    const q10 = x1 === x0 ? q00 : resolveCorner(x1, y0)
+    const q01 = y1 === y0 ? q00 : resolveCorner(x0, y1)
+    const q11 = (x1 === x0 && y1 === y0) ? q00 : (x1 === x0 ? q01 : (y1 === y0 ? q10 : resolveCorner(x1, y1)))
+    const top = tx === 0 ? q00 : blendTwoDeformerPoints(q00, q10, tx)
+    if (ty === 0) return top
+    const bottom = tx === 0 ? q01 : blendTwoDeformerPoints(q01, q11, tx)
+    return blendTwoDeformerPoints(top, bottom, ty)
   }
 
   const pointInTriangle = (px, py, ax, ay, bx, by, cx, cy) => {
@@ -1713,9 +1811,11 @@
       let minY = Infinity
       let maxX = -Infinity
       let maxY = -Infinity
-      const drawList = []
+      const drawEntries = []
+      let hasZOffset = false
 
-      for (const { part, mesh } of orderedPartMeshes) {
+      for (let orderIdx = 0; orderIdx < orderedPartMeshes.length; orderIdx += 1) {
+        const { part, mesh } = orderedPartMeshes[orderIdx]
         const basePartOpacity = part.opacity ?? 1
         const nextAnimOp = sampleAnimPartOpacity(anim, clipTime, animInterp, part, basePartOpacity)
         let animOpacity = nextAnimOp.hasTrack ? nextAnimOp.value : basePartOpacity
@@ -1749,24 +1849,51 @@
             opacity = clamp(Math.max(opacity, effectiveCheek), 0, 1)
           }
         }
-        if (!part.visible || opacity <= 0) continue
 
         let dOffX = 0
         let dOffY = 0
         let dScaleX = 1
         let dScaleY = 1
         let dRot = 0
+        let dOpacity = 1
+        let dZOffset = 0
+        const partMul = Array.isArray(part.multiplyColor) && part.multiplyColor.length === 4
+          ? [part.multiplyColor[0], part.multiplyColor[1], part.multiplyColor[2], part.multiplyColor[3]]
+          : [1, 1, 1, 1]
+        const partScr = Array.isArray(part.screenColor) && part.screenColor.length === 4
+          ? [part.screenColor[0], part.screenColor[1], part.screenColor[2], part.screenColor[3]]
+          : [0, 0, 0, 0]
         const vertCount = mesh.vertices.length / 2
         const accumDeltas = new Float32Array(mesh.vertices.length)
 
         for (const def of part.deformers || []) {
-          const val = params[def.parameterId] ?? 0
-          const sampled = interpolateDeformerPoint(def.points, val)
+          const sampled = Array.isArray(def.parameterIds) && def.parameterIds.length === 2
+            ? interpolate2DDeformerGrid(def.gridPoints, params[def.parameterIds[0]] ?? 0, params[def.parameterIds[1]] ?? 0)
+            : interpolateDeformerPoint(def.points, params[def.parameterId] ?? 0)
           dOffX += sampled.offsetX || 0
           dOffY += sampled.offsetY || 0
           dScaleX *= sampled.scaleX ?? 1
           dScaleY *= sampled.scaleY ?? 1
           dRot += sampled.rotation || 0
+          if (sampled.opacity != null && Number.isFinite(Number(sampled.opacity))) {
+            dOpacity *= clamp(Number(sampled.opacity), 0, 1)
+          }
+          if (sampled.zIndexOffset && Number.isFinite(Number(sampled.zIndexOffset))) {
+            dZOffset += Number(sampled.zIndexOffset)
+          }
+          if (Array.isArray(sampled.multiplyColor) && sampled.multiplyColor.length === 4) {
+            partMul[0] *= sampled.multiplyColor[0]
+            partMul[1] *= sampled.multiplyColor[1]
+            partMul[2] *= sampled.multiplyColor[2]
+            partMul[3] *= sampled.multiplyColor[3]
+          }
+          if (Array.isArray(sampled.screenColor) && sampled.screenColor.length === 4) {
+            const sc = sampled.screenColor
+            partScr[0] = clamp(partScr[0] + sc[0] - partScr[0] * sc[0], 0, 1)
+            partScr[1] = clamp(partScr[1] + sc[1] - partScr[1] * sc[1], 0, 1)
+            partScr[2] = clamp(partScr[2] + sc[2] - partScr[2] * sc[2], 0, 1)
+            partScr[3] = Math.max(partScr[3], sc[3])
+          }
           if (sampled.vertexDeltas) {
             for (let k = 0; k < accumDeltas.length; k += 1) {
               accumDeltas[k] += sampled.vertexDeltas[k] || 0
@@ -1780,6 +1907,49 @@
             }
           }
         }
+
+        opacity = clamp(opacity * dOpacity, 0, 1)
+        if (!part.visible || opacity <= 0) continue
+
+        if (isExprCrossfade) {
+          const prevMul = prevExprDef?.multiplyColor && Object.hasOwn(prevExprDef.multiplyColor, part.id)
+            ? prevExprDef.multiplyColor[part.id]
+            : null
+          const nextMul = exprDef?.multiplyColor && Object.hasOwn(exprDef.multiplyColor, part.id)
+            ? exprDef.multiplyColor[part.id]
+            : null
+          if (prevMul || nextMul) {
+            const blendedMul = interpolateColorRgba(prevMul, nextMul, exprAlpha, [1, 1, 1, 1])
+            for (let c = 0; c < 4; c += 1) partMul[c] *= blendedMul[c]
+          }
+          const prevScr = prevExprDef?.screenColor && Object.hasOwn(prevExprDef.screenColor, part.id)
+            ? prevExprDef.screenColor[part.id]
+            : null
+          const nextScr = exprDef?.screenColor && Object.hasOwn(exprDef.screenColor, part.id)
+            ? exprDef.screenColor[part.id]
+            : null
+          if (prevScr || nextScr) {
+            const blendedScr = interpolateColorRgba(prevScr, nextScr, exprAlpha, [0, 0, 0, 0])
+            for (let c = 0; c < 3; c += 1) partScr[c] = clamp(partScr[c] + blendedScr[c] - partScr[c] * blendedScr[c], 0, 1)
+            partScr[3] = Math.max(partScr[3], blendedScr[3])
+          }
+        } else {
+          const exprMul = exprDef?.multiplyColor && Object.hasOwn(exprDef.multiplyColor, part.id)
+            ? exprDef.multiplyColor[part.id]
+            : null
+          if (Array.isArray(exprMul) && exprMul.length === 4) {
+            for (let c = 0; c < 4; c += 1) partMul[c] *= exprMul[c]
+          }
+          const exprScr = exprDef?.screenColor && Object.hasOwn(exprDef.screenColor, part.id)
+            ? exprDef.screenColor[part.id]
+            : null
+          if (Array.isArray(exprScr) && exprScr.length === 4) {
+            for (let c = 0; c < 3; c += 1) partScr[c] = clamp(partScr[c] + exprScr[c] - partScr[c] * exprScr[c], 0, 1)
+            partScr[3] = Math.max(partScr[3], exprScr[3])
+          }
+        }
+
+        if (dZOffset !== 0) hasZOffset = true
 
         // Spine FFD deform timeline (skin -> slot -> attachment) before LBS
         const nextDeform = sampleDeformTrack(anim, clipTime, animInterp, part, accumDeltas.length, activeSkinName)
@@ -1868,18 +2038,30 @@
           if (finalY > maxY) maxY = finalY
         }
 
-        drawList.push({
-          id: part.id,
-          image: part.image,
-          zIndex: part.zIndex,
-          opacity,
-          blendMode: part.blendMode || 'normal',
-          clippingMask: Array.isArray(part.clippingMask) ? [...part.clippingMask] : [],
-          vertices: outVertices,
-          uvs: mesh.uvs,
-          triangles: mesh.triangles
+        drawEntries.push({
+          orderIdx,
+          effectiveZIndex: orderIdx + dZOffset,
+          item: {
+            id: part.id,
+            image: part.image,
+            zIndex: part.zIndex,
+            opacity,
+            blendMode: part.blendMode || 'normal',
+            clippingMask: Array.isArray(part.clippingMask) ? [...part.clippingMask] : [],
+            invertedMask: part.invertedMask === true,
+            multiplyColor: partMul,
+            screenColor: partScr,
+            vertices: outVertices,
+            uvs: mesh.uvs,
+            triangles: mesh.triangles
+          }
         })
       }
+
+      if (hasZOffset) {
+        drawEntries.sort((a, b) => (a.effectiveZIndex - b.effectiveZIndex) || (a.orderIdx - b.orderIdx))
+      }
+      const drawList = drawEntries.map((entry) => entry.item)
 
       // drawList is already ordered by base zIndex and active anim.drawOrder offsets
       const hitAreasWorld = (rig.hitAreas || []).map((area) => {
@@ -2047,6 +2229,7 @@
     solveTwoBoneIk,
     solveUnitCubicBezier,
     applyInterpolation,
-    composeLocalMatrix
+    composeLocalMatrix,
+    interpolate2DDeformerGrid
   }
 })

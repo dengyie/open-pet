@@ -184,6 +184,12 @@
       resetPhysicsTuning(...args) {
         return forwardAdapterMethod('resetPhysicsTuning', ...args)
       },
+      playVisemeTimeline(...args) {
+        return forwardAdapterMethod('playVisemeTimeline', ...args)
+      },
+      clearVisemeTimeline(...args) {
+        return forwardAdapterMethod('clearVisemeTimeline', ...args)
+      },
       setParameterOverride(...args) {
         return forwardAdapterMethod('setParameterOverride', ...args)
       },
