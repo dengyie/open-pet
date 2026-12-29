@@ -2746,3 +2746,93 @@ test('Live2DCubismStage supports overlayActions, physicsTuning, hierarchical gaz
   assert.equal(stage.getState().motionState.edgeSide, '')
   assert.equal(stage.getState().motionState.moodEnergy, 0)
 })
+
+test('Live2DCubismStage Wave 22: motionFadeMap FadeInTime, hitAreaMotionMap, playVisemeTimeline, inspector parameters, and scratchVerts reuse', async () => {
+  const { core, lifecycle } = createMockCubismCoreStub()
+  const canvas = createWebGl2MockCanvas()
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    loadImage: async () => ({ width: 64, height: 64 }),
+    fetchArrayBuffer: async () => new ArrayBuffer(16),
+    fetchJson: async (url) => {
+      if (url.endsWith('.model3.json')) {
+        return {
+          Version: 4,
+          FileReferences: {
+            Moc: 'model.moc3',
+            Textures: ['tex0.png'],
+            DisplayInfo: 'model.cdi3.json',
+            Motions: {
+              Idle: [{ File: 'idle.motion3.json', FadeInTime: 0.5, FadeOutTime: 0.4 }],
+              TapHead: [{ File: 'tap_head.motion3.json', FadeInTime: 0.25, FadeOutTime: 0.25 }]
+            }
+          },
+          HitAreas: [
+            { Id: 'HitAreaHead', Name: 'Head' },
+            { Id: 'HitAreaBody', Name: 'Body' }
+          ]
+        }
+      }
+      if (url.endsWith('.cdi3.json')) {
+        return { Parameters: [{ Id: 'ParamAngleX', Name: 'Head X' }] }
+      }
+      if (url.endsWith('idle.motion3.json')) {
+        return { Meta: { Duration: 2.0, Loop: true }, Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 2, 0] }] }
+      }
+      if (url.endsWith('tap_head.motion3.json')) {
+        return { Meta: { Duration: 1.0, Loop: false }, Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 20, 0, 1, 20] }] }
+      }
+      return {}
+    },
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({
+    defaultAction: 'Idle',
+    model: {
+      modelJsonUrl: 'file:///pack/model.model3.json',
+      baseUrl: 'file:///pack/',
+      hitAreaMotionMap: { Head: 'TapHead' }
+    }
+  })
+
+  const headHit = stage.hitTest(128, 76, { notify: false })
+  assert.equal(headHit.hit, true)
+  assert.equal(headHit.areaId, 'Head')
+  assert.equal(headHit.matchedMotionGroup, 'TapHead')
+
+  const inspector = stage.getInspectorState()
+  assert.ok(Array.isArray(inspector.parameters) && inspector.parameters.length > 0)
+  const angleXParam = inspector.parameters.find((p) => p.id === 'ParamAngleX')
+  assert.equal(angleXParam.label, 'Head X')
+
+  // TapHead FadeInTime=0.25s crossfade keeps mid-fade angle strictly between 0 and 20
+  stage.setAction('TapHead')
+  const tStart = Date.now()
+  stage.renderNow(tStart + 125)
+  const midAngle = lifecycle.lastModel.parameters.values[0]
+  assert.ok(midAngle > 0 && midAngle < 20, `expected crossfade angle between 0 and 20, got ${midAngle}`)
+
+  // playVisemeTimeline drives mouth open & vowel form smoothly and setLipSync cancels timeline
+  assert.equal(stage.playVisemeTimeline([
+    { startMs: 0, endMs: 400, level: 0.9, vowel: 'i' },
+    { startMs: 400, endMs: 800, level: 0.7, vowel: 'o' }
+  ]), true)
+  stage.renderNow(Date.now() + 80)
+  const mouthOpenIdx = lifecycle.lastModel.parameters.ids.indexOf('ParamMouthOpenY')
+  const mouthFormIdx = lifecycle.lastModel.parameters.ids.indexOf('ParamMouthForm')
+  assert.ok(lifecycle.lastModel.parameters.values[mouthOpenIdx] > 0.1)
+  assert.ok(lifecycle.lastModel.parameters.values[mouthFormIdx] > 0.1)
+  assert.equal(stage.clearVisemeTimeline(), true)
+  assert.equal(stage.getState().lipSync, 0)
+
+  // Multiple renders do not leak/throw with scratchVerts reuse
+  for (let i = 0; i < 6; i += 1) {
+    assert.equal(stage.renderNow(tStart + 1000 + i * 20), true)
+  }
+
+  stage.dispose()
+  assert.equal(lifecycle.mocReleased, 1)
+})

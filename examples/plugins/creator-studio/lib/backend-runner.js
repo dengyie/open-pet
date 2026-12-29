@@ -7,6 +7,7 @@ const { readRun, getRunDir, createGenerationLease, appendRunLog, writeRun, creat
 const { normalizeCreatorBackend, FIXTURE_BACKEND, PROVIDER_BACKEND } = require('./backend-mode')
 const { RIG_CREATION_MODES } = require('./generation-task')
 const { runRigCreationPipeline } = require('./rig-pipeline/rig-creator-orchestrator.cjs')
+const { createRigProviderBridge } = require('./rig-pipeline/rig-provider-bridge.cjs')
 const { isPathInsideRoot } = require('./fs-utils')
 const { createQualityFirstHostRuntime, generateViaHostModelBridge } = require('./host-model-bridge')
 const { getBackendAdapter } = require('./backend-adapters')
@@ -109,6 +110,11 @@ const runRigGenerationStep = async ({
     const qaDir = path.join(runDir, 'qa')
     fs.mkdirSync(qaDir, { recursive: true })
 
+    const resolvedProviderBridge = providerBridge || (
+      (decomposeBackend === 'api-multiscale' || decomposeBackend === 'hybrid-quality')
+        ? createRigProviderBridge()
+        : null
+    )
     const rigResult = await runRigCreationPipeline({
       creationMode,
       decomposeBackend,
@@ -119,7 +125,7 @@ const runRigGenerationStep = async ({
       petId: run.petId,
       displayName: run.input?.petName || 'Creator Studio Pet',
       workerConfig: resolveRigWorkerConfig({ run, workerConfig }),
-      providerBridge,
+      providerBridge: resolvedProviderBridge,
       signal
     })
 

@@ -362,6 +362,14 @@ const registerIpcHandlers = ({ getPetWindow, petService, petPackService, aiServi
 
   petService.onSay?.((payload) => {
     petChatFacade.handlePetSay(payload)
+    const activeRenderMode = (
+      petPackService?.getActivePetPack?.()?.manifest?.renderMode ||
+      petPackService?.getActivePack?.()?.renderMode ||
+      ''
+    )
+    if (activeRenderMode && activeRenderMode !== 'sprite-atlas') {
+      sendToPetWindow(getPetWindow, IPC.PET_SAY, payload)
+    }
   })
   petService.onAction?.((payload) => {
     sendToPetWindow(getPetWindow, IPC.PET_PLAY_ACTION, payload)

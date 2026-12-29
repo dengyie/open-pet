@@ -3528,6 +3528,42 @@ button.creator-asset-thumb-fallback {
   pointer-events: none;
 }
 
+.rig-gaze-corners {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--op-space-2);
+}
+
+.rig-gaze-corner-btn {
+  justify-content: center;
+}
+
+.rig-lipsync-studio {
+  gap: var(--op-space-2);
+}
+
+.rig-viseme-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--op-space-2);
+}
+
+.rig-viseme-row .rig-chip {
+  justify-content: center;
+  text-align: center;
+  font-family: var(--op-font-mono);
+}
+
+.rig-speech-sample-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--op-space-1);
+  min-height: 26px;
+  padding: 0 var(--op-space-3);
+  border-radius: var(--op-radius-sm);
+  font-size: var(--op-font-size-sm);
+}
+
 .rig-gaze-readout {
   display: flex;
   flex-wrap: wrap;

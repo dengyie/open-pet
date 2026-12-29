@@ -1058,6 +1058,31 @@
     let debugResourcesWanted = false
     const glTextures = []
     let glTextureSources = []
+    let scratchVerts = new Float32Array(0)
+    const uvCache = new WeakMap()
+    const idxCache = new WeakMap()
+    const toCachedFloat32 = (arr) => {
+      if (arr instanceof Float32Array) return arr
+      if (arr && typeof arr === 'object') {
+        const cached = uvCache.get(arr)
+        if (cached && cached.length === arr.length) return cached
+        const next = new Float32Array(arr)
+        uvCache.set(arr, next)
+        return next
+      }
+      return new Float32Array(arr || [])
+    }
+    const toCachedUint16 = (arr) => {
+      if (arr instanceof Uint16Array) return arr
+      if (arr && typeof arr === 'object') {
+        const cached = idxCache.get(arr)
+        if (cached && cached.length === arr.length) return cached
+        const next = new Uint16Array(arr)
+        idxCache.set(arr, next)
+        return next
+      }
+      return new Uint16Array(arr || [])
+    }
     let contextLost = Boolean(gl.isContextLost?.())
     const usesPremultipliedUpload = gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL !== undefined
 
@@ -1174,8 +1199,11 @@
       const indices = drawables.indices?.[idx]
       if (!tex || !verts || !uvs || !indices || indices.length === 0) return
 
-      const scaledVerts = new Float32Array(verts.length)
-      for (let i = 0; i < verts.length; i += 1) scaledVerts[i] = verts[i] * ppu
+      if (scratchVerts.length < verts.length) {
+        scratchVerts = new Float32Array(verts.length)
+      }
+      for (let i = 0; i < verts.length; i += 1) scratchVerts[i] = verts[i] * ppu
+      const scaledVerts = scratchVerts.subarray(0, verts.length)
 
       const mc = drawables.multiplyColors
       const sc = drawables.screenColors
@@ -1204,13 +1232,14 @@
       gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0)
 
       gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf)
-      gl.bufferData(gl.ARRAY_BUFFER, uvs instanceof Float32Array ? uvs : new Float32Array(uvs), gl.DYNAMIC_DRAW)
+      gl.bufferData(gl.ARRAY_BUFFER, toCachedFloat32(uvs), gl.DYNAMIC_DRAW)
       gl.enableVertexAttribArray(uvLoc)
       gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 0, 0)
 
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf)
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices instanceof Uint16Array ? indices : new Uint16Array(indices), gl.DYNAMIC_DRAW)
-      gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0)
+      const cachedIndices = toCachedUint16(indices)
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, cachedIndices, gl.DYNAMIC_DRAW)
+      gl.drawElements(gl.TRIANGLES, cachedIndices.length, gl.UNSIGNED_SHORT, 0)
     }
 
     const render = (model, images, renderOpts = {}) => {
@@ -1694,6 +1723,7 @@
     let lipSync = 0
     let lipVowel = 'neutral'
     let lipDecayTs = 0
+    let visemeTimeline = null
     let impulseX = 0
     let impulseY = 0
     let targetFacing = 1
@@ -1750,6 +1780,7 @@
     let expressions = new Map()
     let canonicalExpressionNames = []
     let motions = new Map()
+    let motionMetaByGroup = new Map()
     let motionAliasMap = new Map()
     let motionCycleCursor = new Map()
     let physicsRuntime = null
@@ -1927,8 +1958,13 @@
       expressions = new Map()
       canonicalExpressionNames = []
       motions = new Map()
+      motionMetaByGroup = new Map()
       motionAliasMap = new Map()
       motionCycleCursor = new Map()
+      visemeTimeline = null
+      lipSync = 0
+      lipVowel = 'neutral'
+      lipDecayTs = 0
       physicsRuntime = null
       poseRuntime = null
       eyeBlinkParamIds = ['ParamEyeLOpen', 'ParamEyeROpen']
@@ -2136,7 +2172,28 @@
       const dtMs = lastTickTs ? Math.min(33, Math.max(1, nowTs - lastTickTs)) : 16.67
       lastTickTs = nowTs
 
-      if (lipSync > 0 && lipDecayTs > 0 && nowTs > lipDecayTs) {
+      if (visemeTimeline) {
+        const tMs = Math.max(0, nowTs - visemeTimeline.startedTs)
+        if (tMs >= visemeTimeline.durationMs) {
+          visemeTimeline = null
+          lipSync = 0
+          lipVowel = 'neutral'
+          lipDecayTs = 0
+        } else {
+          let activeFrame = null
+          for (let i = 0; i < visemeTimeline.frames.length; i += 1) {
+            const f = visemeTimeline.frames[i]
+            if (tMs >= f.startMs && tMs < f.endMs) {
+              activeFrame = f
+              break
+            }
+          }
+          const targetLevel = activeFrame ? clamp(activeFrame.level * visemeTimeline.baseLevel, 0, 1) : 0
+          const alpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 28) : 1
+          lipSync = lipSync + (targetLevel - lipSync) * alpha
+          lipVowel = activeFrame ? activeFrame.vowel : 'neutral'
+        }
+      } else if (lipSync > 0 && lipDecayTs > 0 && nowTs > lipDecayTs) {
         lipSync = Math.max(0, lipSync * 0.85)
         if (lipSync < 0.02) {
           lipSync = 0
@@ -2334,7 +2391,7 @@
 
       // Lip-Sync parameter group + vowel shaping + Model/LipSync curve
       const activeMouth = runtimeOptions.lipSyncEnabled && lipSync > 0
-        ? Math.abs(Math.sin(nowTs * 0.024)) * lipSync
+        ? (visemeTimeline ? lipSync : Math.abs(Math.sin(nowTs * 0.024)) * lipSync)
         : 0
       const vowelPreset = VOWEL_MOUTH_PRESETS[String(lipVowel || '').toLowerCase()] || null
       const targetMouthOpen = vowelPreset ? clamp(activeMouth * vowelPreset.openScale, 0, 1) : activeMouth
@@ -2763,6 +2820,24 @@
         if (!isOverridden('ParamBodyAngleZ') && !motionDrivenParams.has('ParamBodyAngleZ') && !exprDrivenParams.has('ParamBodyAngleZ')) {
           setParam('ParamBodyAngleZ', (1.5 * Math.sin(tIdleSec * 0.48) + 0.9 * Math.sin(tIdleSec * 0.23)) * idleMoodAmp, 'Add')
         }
+        // Cubism 5-channel breath harmonics (non-commensurate periods per Cubism SDK defaults)
+        const breathTau = 2 * Math.PI * tIdleSec
+        if (!isOverridden('ParamAngleX') && !motionDrivenParams.has('ParamAngleX') && !exprDrivenParams.has('ParamAngleX')) {
+          setParam('ParamAngleX', 1.5 * Math.sin(breathTau / 6.5345) * idleMoodAmp, 'Add')
+        }
+        if (!isOverridden('ParamAngleY') && !motionDrivenParams.has('ParamAngleY') && !exprDrivenParams.has('ParamAngleY')) {
+          setParam('ParamAngleY', 0.9 * Math.sin(breathTau / 3.5345) * idleMoodAmp, 'Add')
+        }
+        if (!isOverridden('ParamAngleZ') && !motionDrivenParams.has('ParamAngleZ') && !exprDrivenParams.has('ParamAngleZ')) {
+          setParam('ParamAngleZ', 1.2 * Math.sin(breathTau / 5.5345) * idleMoodAmp, 'Add')
+        }
+        if (!isOverridden('ParamBodyAngleX') && !motionDrivenParams.has('ParamBodyAngleX') && !exprDrivenParams.has('ParamBodyAngleX')) {
+          setParam('ParamBodyAngleX', 0.8 * Math.sin(breathTau / 15.5345) * idleMoodAmp, 'Add')
+        }
+        if (sighBoost === 0 && !isOverridden('ParamBreath') && !motionDrivenParams.has('ParamBreath') && !exprDrivenParams.has('ParamBreath')) {
+          const breathWave = 0.5 + 0.5 * Math.sin(breathTau / 3.2345)
+          setParam('ParamBreath', clamp(getParamVal('ParamBreath') * 0.7 + breathWave * 0.3, 0, 1))
+        }
       }
 
       // Apply studio parameter overrides before physics (so physics reacts to manual head/body overrides)
@@ -2976,26 +3051,55 @@
 
         // Load motions
         const motionEntries = new Map()
+        const motionFadeMeta = new Map()
+        const configFadeMap = config?.model?.motionFadeMap && typeof config.model.motionFadeMap === 'object'
+          ? config.model.motionFadeMap
+          : {}
         if (config?.model?.motionUrls && typeof config.model.motionUrls === 'object') {
           for (const [group, urls] of Object.entries(config.model.motionUrls)) {
-            if (Array.isArray(urls)) motionEntries.set(group, urls)
+            if (Array.isArray(urls)) {
+              motionEntries.set(group, urls)
+              const cfgFades = Array.isArray(configFadeMap[group]) ? configFadeMap[group] : []
+              motionFadeMeta.set(group, urls.map((_, idx) => ({ ...(cfgFades[idx] || {}) })))
+            }
           }
         }
         if (fileRefs.Motions && typeof fileRefs.Motions === 'object') {
           for (const [group, items] of Object.entries(fileRefs.Motions)) {
             if (!motionEntries.has(group) && Array.isArray(items)) {
-              motionEntries.set(group, items.filter((m) => m?.File).map((m) => new URL(m.File, baseUrl).toString()))
+              const filtered = items.filter((m) => m?.File)
+              motionEntries.set(group, filtered.map((m) => new URL(m.File, baseUrl).toString()))
+              const cfgFades = Array.isArray(configFadeMap[group]) ? configFadeMap[group] : []
+              motionFadeMeta.set(group, filtered.map((m, idx) => {
+                const meta = { ...(cfgFades[idx] || {}) }
+                const fIn = Number(m?.FadeInTime)
+                const fOut = Number(m?.FadeOutTime)
+                if (meta.fadeInMs == null && m?.FadeInTime != null && Number.isFinite(fIn) && fIn >= 0) {
+                  meta.fadeInMs = Math.round(fIn * 1000)
+                }
+                if (meta.fadeOutMs == null && m?.FadeOutTime != null && Number.isFinite(fOut) && fOut >= 0) {
+                  meta.fadeOutMs = Math.round(fOut * 1000)
+                }
+                return meta
+              }))
             }
           }
         }
         await Promise.all([...motionEntries.entries()].map(async ([group, urls]) => {
           const loadedList = []
-          for (const url of urls) {
+          const loadedMeta = []
+          const rawMetaList = motionFadeMeta.get(group) || []
+          for (let i = 0; i < urls.length; i += 1) {
             try {
-              loadedList.push(await fetchJson(url))
+              const json = await fetchJson(urls[i])
+              loadedList.push(json)
+              loadedMeta.push(rawMetaList[i] || {})
             } catch (_) {}
           }
-          if (loadedList.length > 0) motions.set(group, loadedList)
+          if (loadedList.length > 0) {
+            motions.set(group, loadedList)
+            motionMetaByGroup.set(group, loadedMeta)
+          }
         }))
 
         // Load physics
@@ -3099,11 +3203,48 @@
       else if (previewImg) drawPreviewFallback()
     }
 
+    const resolveHitAreaMotionGroup = (areaId) => {
+      const raw = String(areaId || '').trim()
+      if (!raw || !motions.size) return ''
+      const map = currentConfig?.model?.hitAreaMotionMap
+      if (map && typeof map === 'object') {
+        const direct = map[raw] || map[raw.toLowerCase()]
+        if (direct) {
+          const resolved = resolveMotionGroupKey(direct)
+          if (resolved) return resolved
+        }
+        for (const [k, v] of Object.entries(map)) {
+          if (k.toLowerCase() === raw.toLowerCase() && v) {
+            const resolved = resolveMotionGroupKey(v)
+            if (resolved) return resolved
+          }
+        }
+      }
+      const lower = raw.toLowerCase()
+      const candidates = lower.includes('head') || lower.includes('face')
+        ? ['TapHead', 'FlickHead', 'Flick']
+        : lower.includes('body') || lower.includes('chest')
+          ? ['TapBody', 'Tap']
+          : []
+      for (const candidate of candidates) {
+        const resolved = resolveMotionGroupKey(candidate)
+        if (resolved) return resolved
+      }
+      return ''
+    }
+
     const hitTest = (clientX, clientY, { notify = true } = {}) => {
       const rect = canvas?.getBoundingClientRect?.() || { left: 0, top: 0, width: cssWidth, height: cssHeight }
       const inside = clientX >= rect.left && clientX <= rect.left + rect.width && clientY >= rect.top && clientY <= rect.top + rect.height
       if (!model || !model.drawables || !model.drawables.count) {
-        const res = { hit: inside, areaId: inside ? 'body' : '', partId: '' }
+        const areaId = inside ? 'body' : ''
+        const matchedMotionGroup = areaId ? resolveHitAreaMotionGroup(areaId) : ''
+        const res = {
+          hit: inside,
+          areaId,
+          partId: '',
+          ...(matchedMotionGroup ? { matchedMotionGroup } : {})
+        }
         if (notify && res.hit) notifyHitArea(res)
         return res
       }
@@ -3121,7 +3262,14 @@
         const areaDrawableId = area.Id || area.id || ''
         const dIdx = drawableIds.indexOf(areaDrawableId)
         if (dIdx >= 0 && pointHitsDrawable(mx, my, drawables, dIdx)) {
-          const res = { hit: true, areaId: area.Name || area.name || areaDrawableId, partId: areaDrawableId }
+          const areaId = area.Name || area.name || areaDrawableId
+          const matchedMotionGroup = resolveHitAreaMotionGroup(areaId) || resolveHitAreaMotionGroup(areaDrawableId)
+          const res = {
+            hit: true,
+            areaId,
+            partId: areaDrawableId,
+            ...(matchedMotionGroup ? { matchedMotionGroup } : {})
+          }
           if (notify) notifyHitArea(res)
           return res
         }
@@ -3136,7 +3284,14 @@
         if (pointHitsDrawable(mx, my, drawables, idx)) {
           const id = String(drawableIds[idx] || `drawable_${idx}`)
           const lower = id.toLowerCase()
-          const res = { hit: true, areaId: lower.includes('head') || lower.includes('face') ? 'head' : 'body', partId: id }
+          const areaId = lower.includes('head') || lower.includes('face') ? 'head' : 'body'
+          const matchedMotionGroup = resolveHitAreaMotionGroup(areaId)
+          const res = {
+            hit: true,
+            areaId,
+            partId: id,
+            ...(matchedMotionGroup ? { matchedMotionGroup } : {})
+          }
           if (notify) notifyHitArea(res)
           return res
         }
@@ -3300,6 +3455,23 @@
       for (const [group, list] of motions.entries()) {
         motionGroups[group] = Array.isArray(list) ? list.length : 0
       }
+      const parameters = []
+      const p = model?.parameters
+      if (p?.ids && Number(p.count) > 0) {
+        const limit = Math.min(64, Number(p.count))
+        for (let i = 0; i < limit; i += 1) {
+          const id = String(p.ids[i] || '')
+          if (!id) continue
+          parameters.push({
+            id,
+            label: displayInfoLabels.parameters[id] || id,
+            min: Number(p.minimumValues?.[i] ?? -1),
+            default: Number(p.defaultValues?.[i] ?? 0),
+            max: Number(p.maximumValues?.[i] ?? 1),
+            value: Number(p.values?.[i] ?? p.defaultValues?.[i] ?? 0)
+          })
+        }
+      }
       return {
         ...getState(),
         currentMotionIndex,
@@ -3310,6 +3482,7 @@
         hitAreaIds: hitAreas
           .map((h) => String(h?.Id || h?.id || h?.Name || h?.name || ''))
           .filter(Boolean),
+        parameters,
         displayInfoLabels: {
           parameters: { ...displayInfoLabels.parameters },
           parameterGroups: { ...displayInfoLabels.parameterGroups },
@@ -3350,11 +3523,22 @@
           const prevMotion = Array.isArray(prevList) && prevList.length > 0
             ? (prevList[prevMotionIndex] || prevList[currentMotionIndex] || prevList[0])
             : null
+          const nextMetaList = nextGroupKey ? motionMetaByGroup.get(nextGroupKey) : null
+          const nextMeta = Array.isArray(nextMetaList) && nextMetaList.length > 0 ? nextMetaList[nextMotionIndex] : null
+          const prevGroupKeyForMeta = currentMotionGroupKey || resolveMotionGroupKey(currentAction)
+          const prevMetaList = prevGroupKeyForMeta ? motionMetaByGroup.get(prevGroupKeyForMeta) : null
+          const prevMeta = Array.isArray(prevMetaList) && prevMetaList.length > 0
+            ? (prevMetaList[currentMotionIndex] || prevMetaList[0])
+            : null
           let resolvedFadeMs = 200
           if (opts.fadeInMs != null && Number.isFinite(Number(opts.fadeInMs))) {
             resolvedFadeMs = Math.max(0, Number(opts.fadeInMs))
+          } else if (nextMeta?.fadeInMs != null && Number.isFinite(Number(nextMeta.fadeInMs))) {
+            resolvedFadeMs = Math.max(0, Number(nextMeta.fadeInMs))
           } else if (nextMotion?.Meta?.FadeInTime != null && Number.isFinite(Number(nextMotion.Meta.FadeInTime))) {
             resolvedFadeMs = Math.max(0, Number(nextMotion.Meta.FadeInTime) * 1000)
+          } else if (prevMeta?.fadeOutMs != null && Number.isFinite(Number(prevMeta.fadeOutMs))) {
+            resolvedFadeMs = Math.max(0, Number(prevMeta.fadeOutMs))
           } else if (prevMotion?.Meta?.FadeOutTime != null && Number.isFinite(Number(prevMotion.Meta.FadeOutTime))) {
             resolvedFadeMs = Math.max(0, Number(prevMotion.Meta.FadeOutTime) * 1000)
           }
@@ -3390,9 +3574,49 @@
         lookAtY = clamp(Number(ny) || 0, -1, 1)
       },
       setLipSync(level, durationMs = 1800, vowel = 'neutral') {
+        visemeTimeline = null
         lipSync = clamp(Number(level) || 0, 0, 1)
         lipVowel = typeof vowel === 'string' && vowel ? vowel : 'neutral'
         lipDecayTs = durationMs > 0 ? Date.now() + durationMs : 0
+      },
+      playVisemeTimeline(timeline, { baseLevel = 1 } = {}) {
+        const rawFrames = Array.isArray(timeline) ? timeline : (Array.isArray(timeline?.frames) ? timeline.frames : [])
+        const frames = []
+        let maxEndMs = 0
+        for (const item of rawFrames) {
+          const startMs = Number(item?.startMs)
+          const endMs = Number(item?.endMs)
+          if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue
+          const s = Math.max(0, startMs)
+          const e = Math.max(s + 1, endMs)
+          const level = clamp(Number(item?.level ?? 0), 0, 1)
+          const vowel = typeof item?.vowel === 'string' && item.vowel ? item.vowel : 'neutral'
+          frames.push({ startMs: s, endMs: e, level, vowel })
+          if (e > maxEndMs) maxEndMs = e
+        }
+        if (!frames.length) {
+          visemeTimeline = null
+          lipSync = 0
+          lipVowel = 'neutral'
+          lipDecayTs = 0
+          return false
+        }
+        frames.sort((a, b) => a.startMs - b.startMs)
+        visemeTimeline = {
+          frames,
+          startedTs: Date.now(),
+          baseLevel: clamp(Number(baseLevel) || 1, 0, 1),
+          durationMs: maxEndMs
+        }
+        lipDecayTs = 0
+        return true
+      },
+      clearVisemeTimeline() {
+        visemeTimeline = null
+        lipSync = 0
+        lipVowel = 'neutral'
+        lipDecayTs = 0
+        return true
       },
       setPhysicsImpulse(vx, vy) {
         impulseX = clamp(Number(vx) || 0, -30, 30)

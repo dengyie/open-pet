@@ -12,6 +12,7 @@ const { createCatalogSidecarBridge } = require('../catalog-sidecar-bridge')
 const { createActionsSidecarBridge } = require('../actions-sidecar-bridge')
 const { createSettingsPersistenceQueue } = require('../settings-persistence-queue')
 const { createLive2dCoreCommandHandler } = require('../live2d-core-settings')
+const { createDesktopGazeTracker } = require('../desktop-gaze-tracker')
 
 const createSidecarLogger = ({ appLogService, safeRecordAppLog }) => Object.fromEntries(
   ['info', 'warn', 'error'].map((level) => [level, (message, details) => {
@@ -473,6 +474,7 @@ const createOpenPetRuntime = ({
   }
 
   let pluginService = null
+  let desktopGazeTracker = null
   registerRuntimeAppLifecycle({
     app,
     appLogService,
@@ -483,6 +485,7 @@ const createOpenPetRuntime = ({
     petService,
     systemCursorService,
     systemTray,
+    desktopGazeTracker: { stop: () => desktopGazeTracker?.stop?.() },
     sidecarRuntimeCoordinator,
     getPluginService: () => pluginService
   })
@@ -679,6 +682,16 @@ const createOpenPetRuntime = ({
 
   const petWindow = createPetWindow({ load: false })
   setPetWindow(petWindow)
+  desktopGazeTracker = createDesktopGazeTracker({
+    screen,
+    getPetWindow,
+    petService,
+    petPackService
+  })
+  desktopGazeTracker.start()
+  petWindow?.on?.('closed', () => {
+    desktopGazeTracker?.stop?.()
+  })
 
   registerDisplayLifecycle({
     screen,

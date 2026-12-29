@@ -957,6 +957,161 @@ const buildTriPointWarpDeformer = (role, paramId, bounds, { minVal, maxVal, offs
   }
 }
 
+const HEAD_XY_2D_ROLES = new Set([
+  'face',
+  'front_hair',
+  'back_hair',
+  'hair_side_l',
+  'hair_side_r',
+  'eye_l',
+  'eye_r',
+  'ear_l',
+  'ear_r',
+  'mouth'
+])
+
+const buildHeadXY2DDeformer = (role, bounds) => {
+  if (!bounds || !HEAD_XY_2D_ROLES.has(role)) return null
+  const xs = [-30, 0, 30]
+  const ys = [-25, 0, 25]
+  const gridPoints = []
+  for (const y of ys) {
+    const ny = y / 25
+    for (const x of xs) {
+      const nx = x / 30
+      const cross = nx * ny
+      const point = { x, y }
+      if (role === 'eye_l') {
+        point.scaleX = x < 0 ? 0.84 : (x > 0 ? 1.05 : 1)
+      } else if (role === 'eye_r') {
+        point.scaleX = x > 0 ? 0.84 : (x < 0 ? 1.05 : 1)
+      } else if (role === 'ear_l') {
+        point.scaleX = x < 0 ? 0.86 : (x > 0 ? 1.06 : 1)
+        if (x < 0) point.zIndexOffset = -2
+        else if (x > 0) point.zIndexOffset = 1
+      } else if (role === 'ear_r') {
+        point.scaleX = x > 0 ? 0.86 : (x < 0 ? 1.06 : 1)
+        if (x > 0) point.zIndexOffset = -2
+        else if (x < 0) point.zIndexOffset = 1
+      } else if (role === 'hair_side_l') {
+        if (x < 0) point.zIndexOffset = -1
+        else if (x > 0) point.zIndexOffset = 1
+      } else if (role === 'hair_side_r') {
+        if (x > 0) point.zIndexOffset = -1
+        else if (x < 0) point.zIndexOffset = 1
+      }
+
+      if (Math.abs(cross) > 0) {
+        const isHair = role === 'front_hair' || role === 'back_hair' || role === 'hair_side_l' || role === 'hair_side_r'
+        const isFace = role === 'face'
+        point.warpGrid = createWarpGrid({
+          cols: 3,
+          rows: 3,
+          bounds,
+          dxFn: (u, v) => {
+            if (isFace) return cross * (u - 0.5) * (0.5 - v) * 8
+            if (isHair) return cross * (v - 0.3) * (role === 'back_hair' ? -5.5 : 4.5)
+            return cross * (u - 0.5) * 3.5
+          },
+          dyFn: (u, v) => {
+            if (isFace) return cross * (u - 0.5) * (v - 0.2) * 5.5
+            if (isHair) return cross * (u - 0.5) * v * 4.5
+            return cross * (v - 0.5) * 3
+          }
+        })
+      } else if (role === 'hair_side_l' || role === 'hair_side_r') {
+        const sideSign = role === 'hair_side_l' ? -1 : 1
+        point.warpGrid = createWarpGrid({
+          cols: 3,
+          rows: 3,
+          bounds,
+          dxFn: (_u, v) => nx * sideSign * v * 2.5,
+          dyFn: (u, v) => ny * (u - 0.5) * v * 2
+        })
+      }
+      gridPoints.push(point)
+    }
+  }
+  return {
+    parameterIds: ['ParamAngleX', 'ParamAngleY'],
+    gridPoints
+  }
+}
+
+const buildMouth2DDeformer = (role, bounds) => {
+  if (!bounds || (role !== 'mouth' && role !== 'mouth_inside')) return null
+  const opens = [0, 0.5, 1]
+  const forms = [-1, 0, 1]
+  const gridPoints = []
+  for (const form of forms) {
+    for (const open of opens) {
+      const isInside = role === 'mouth_inside'
+      const point = {
+        x: open,
+        y: form,
+        ...(isInside ? { opacity: open === 0 ? 0 : (open <= 0.5 ? 0.85 : 1) } : {})
+      }
+      point.warpGrid = createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (u, v) => {
+          const cu = u - 0.5
+          const wideFactor = form * (0.6 + open * 0.4)
+          return cu * wideFactor * (isInside ? 3.5 : 4.5) * (1 - v * 0.2)
+        },
+        dyFn: (u, v) => {
+          const cu = u - 0.5
+          const edgeCurl = 4 * cu * cu
+          const smileArc = -form * edgeCurl * (open === 0 ? 3.2 : (1.8 + open * 0.8))
+          const dShapeBottom = open > 0 && form > 0 ? form * open * (1 - edgeCurl) * v * 2.6 : 0
+          const oShapeStretch = open > 0 && form < 0 ? (-form) * open * (1 - edgeCurl) * (v - 0.5) * 3.0 : 0
+          return smileArc + dShapeBottom + oShapeStretch
+        }
+      })
+      gridPoints.push(point)
+    }
+  }
+  return {
+    parameterIds: ['ParamMouthOpenY', 'ParamMouthForm'],
+    gridPoints
+  }
+}
+
+const buildEyeSmile2DDeformer = (role, bounds) => {
+  if (!bounds) return null
+  const isLeft = role === 'eye_l' || role === 'eyelid_l'
+  const isRight = role === 'eye_r' || role === 'eyelid_r'
+  if (!isLeft && !isRight) return null
+  const openId = isLeft ? 'ParamEyeLOpen' : 'ParamEyeROpen'
+  const smileId = isLeft ? 'ParamEyeLSmile' : 'ParamEyeRSmile'
+  const opens = [0, 0.5, 1]
+  const smiles = [0, 1]
+  const gridPoints = []
+  for (const smile of smiles) {
+    for (const open of opens) {
+      const point = { x: open, y: smile }
+      const crescentStrength = smile === 1 ? (open === 0.5 ? 1 : (open === 0 ? 0.5 : 0.35)) : 0
+      point.warpGrid = createWarpGrid({
+        cols: 3,
+        rows: 3,
+        bounds,
+        dxFn: (u, v) => crescentStrength * (u - 0.5) * (0.5 - v) * 2.2,
+        dyFn: (u) => {
+          if (crescentStrength <= 0) return 0
+          const cu = u - 0.5
+          return -crescentStrength * (1 - 4 * cu * cu) * (role.startsWith('eyelid') ? 3.5 : 2.8)
+        }
+      })
+      gridPoints.push(point)
+    }
+  }
+  return {
+    parameterIds: [openId, smileId],
+    gridPoints
+  }
+}
+
 const buildDeformersForRole = (role, bounds = null) => {
   const parallax = DEPTH_PARALLAX_BY_ROLE[role] ?? 0.5
   const angleXWarpNeg = buildWarpGridForRoleParam(role, 'ParamAngleX', -1, bounds)
@@ -1320,6 +1475,12 @@ const buildDeformersForRole = (role, bounds = null) => {
       buildTriPointWarpDeformer(role, 'ParamBodyAngleX', bounds, { minVal: -10, maxVal: 10, offsetX: 3.5, rotation: 4 })
     )
   }
+  const headXY2D = buildHeadXY2DDeformer(role, bounds)
+  if (headXY2D) deformers.push(headXY2D)
+  const mouth2D = buildMouth2DDeformer(role, bounds)
+  if (mouth2D) deformers.push(mouth2D)
+  const eyeSmile2D = buildEyeSmile2DDeformer(role, bounds)
+  if (eyeSmile2D) deformers.push(eyeSmile2D)
   return deformers
 }
 
@@ -1689,11 +1850,13 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
   const { lookup: partLookup, validPartIds } = buildPartIdLookup(layers)
   const roleById = new Map()
   const blushPartIds = []
+  const facePartIds = []
   const parts = layers.map((layer, index) => {
     const id = layer.id || `layer_${index}`
     const role = resolveLayerRole(layer)
     roleById.set(id, role)
     if (role === 'blush') blushPartIds.push(id)
+    if (role === 'face') facePartIds.push(id)
     const lx = Number(layer.x ?? 0)
     const ly = Number(layer.y ?? 0)
     const lw = Math.max(4, Number(layer.width ?? width))
@@ -1738,23 +1901,31 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
   })
 
   const physics = buildPhysicsChainsForParts(parts, roleById)
-  const withBlushOpacity = (expr, blushOpacity) => (
-    blushPartIds.length > 0
-      ? { ...expr, partOpacity: Object.fromEntries(blushPartIds.map((pid) => [pid, blushOpacity])) }
-      : expr
-  )
+  const withBlushOpacity = (expr, blushOpacity, { faceMultiplyColor = null, blushScreenColor = null } = {}) => {
+    const next = { ...expr }
+    if (blushPartIds.length > 0) {
+      next.partOpacity = Object.fromEntries(blushPartIds.map((pid) => [pid, blushOpacity]))
+      if (blushScreenColor) {
+        next.screenColor = Object.fromEntries(blushPartIds.map((pid) => [pid, blushScreenColor]))
+      }
+    }
+    if (faceMultiplyColor && facePartIds.length > 0) {
+      next.multiplyColor = Object.fromEntries(facePartIds.map((pid) => [pid, faceMultiplyColor]))
+    }
+    return next
+  }
 
   const expressions = {
     normal: withBlushOpacity({ parameters: { ParamMouthForm: 0.15, ParamBrowLY: 0, ParamBrowRY: 0, ParamCheek: 0.15 } }, 0.25),
     happy: withBlushOpacity({ parameters: { ParamMouthForm: 0.9, ParamMouthOpenY: 0.35, ParamBrowLY: 0.4, ParamBrowRY: 0.4, ParamEyeLOpen: 0.65, ParamEyeROpen: 0.65, ParamEyeLSmile: 0.85, ParamEyeRSmile: 0.85, ParamCheek: 0.65 } }, 0.85),
-    shy: withBlushOpacity({ parameters: { ParamAngleX: -8, ParamAngleY: -6, ParamAngleZ: 6, ParamBrowLY: 0.25, ParamBrowRY: 0.25, ParamMouthForm: 0.25, ParamEyeLOpen: 0.8, ParamEyeROpen: 0.8, ParamEyeLSmile: 0.45, ParamEyeRSmile: 0.45, ParamCheek: 0.95 } }, 1),
-    love: withBlushOpacity({ parameters: { ParamAngleZ: -8, ParamBrowLY: 0.45, ParamBrowRY: 0.45, ParamMouthForm: 0.85, ParamEyeLOpen: 0.72, ParamEyeROpen: 0.72, ParamEyeLSmile: 0.95, ParamEyeRSmile: 0.95, ParamCheek: 1 } }, 1),
+    shy: withBlushOpacity({ parameters: { ParamAngleX: -8, ParamAngleY: -6, ParamAngleZ: 6, ParamBrowLY: 0.25, ParamBrowRY: 0.25, ParamMouthForm: 0.25, ParamEyeLOpen: 0.8, ParamEyeROpen: 0.8, ParamEyeLSmile: 0.45, ParamEyeRSmile: 0.45, ParamCheek: 0.95 } }, 1, { blushScreenColor: [0.12, 0.04, 0.06, 1] }),
+    love: withBlushOpacity({ parameters: { ParamAngleZ: -8, ParamBrowLY: 0.45, ParamBrowRY: 0.45, ParamMouthForm: 0.85, ParamEyeLOpen: 0.72, ParamEyeROpen: 0.72, ParamEyeLSmile: 0.95, ParamEyeRSmile: 0.95, ParamCheek: 1 } }, 1, { blushScreenColor: [0.12, 0.04, 0.06, 1] }),
     petted: withBlushOpacity({ parameters: { ParamAngleZ: 6, ParamAngleY: 6, ParamEyeLOpen: 0.3, ParamEyeROpen: 0.3, ParamEyeLSmile: 0.95, ParamEyeRSmile: 0.95, ParamMouthForm: 0.9, ParamCheek: 0.9 } }, 0.95),
-    sleepy: withBlushOpacity({ parameters: { ParamAngleY: -8, ParamBrowLY: -0.3, ParamBrowRY: -0.3, ParamEyeLOpen: 0.18, ParamEyeROpen: 0.18, ParamMouthOpenY: 0.15, ParamCheek: 0.15 } }, 0.15),
+    sleepy: withBlushOpacity({ parameters: { ParamAngleY: -8, ParamBrowLY: -0.3, ParamBrowRY: -0.3, ParamEyeLOpen: 0.18, ParamEyeROpen: 0.18, ParamMouthOpenY: 0.15, ParamCheek: 0.15 } }, 0.15, { faceMultiplyColor: [0.93, 0.95, 1.0, 1] }),
     focused: withBlushOpacity({ parameters: { ParamAngleY: -4, ParamBrowLY: -0.25, ParamBrowRY: -0.25, ParamMouthForm: 0 } }, 0.1),
     busy: withBlushOpacity({ parameters: { ParamAngleX: 5, ParamAngleY: -6, ParamBrowLY: -0.15, ParamBrowRY: -0.15 } }, 0.1),
     question: withBlushOpacity({ parameters: { ParamAngleZ: 10, ParamBrowLY: 0.5, ParamBrowRY: -0.15, ParamMouthForm: -0.15 } }, 0.15),
-    concerned: withBlushOpacity({ parameters: { ParamAngleY: -8, ParamBrowLY: -0.5, ParamBrowRY: -0.5, ParamMouthForm: -0.7 } }, 0.1),
+    concerned: withBlushOpacity({ parameters: { ParamAngleY: -8, ParamBrowLY: -0.5, ParamBrowRY: -0.5, ParamMouthForm: -0.7 } }, 0.1, { faceMultiplyColor: [0.93, 0.95, 1.0, 1] }),
     dizzy: withBlushOpacity({ parameters: { ParamAngleZ: -10, ParamAngleY: -4, ParamEyeLOpen: 0.72, ParamEyeROpen: 0.55, ParamEyeBallX: 0.65, ParamEyeBallY: 0.55, ParamBrowLY: 0.35, ParamBrowRY: -0.35, ParamMouthOpenY: 0.35, ParamMouthForm: -0.45, ParamCheek: 0.45 } }, 0.45),
     curious: withBlushOpacity({ parameters: { ParamAngleX: 8, ParamAngleY: 5, ParamAngleZ: 12, ParamBrowLY: 0.6, ParamBrowRY: -0.1, ParamEyeLOpen: 1, ParamEyeROpen: 0.92, ParamEyeBallX: 0.35, ParamEyeBallY: 0.25, ParamMouthForm: 0.2, ParamMouthOpenY: 0.12 } }, 0.2),
     peek: withBlushOpacity({ parameters: { ParamAngleX: 10, ParamAngleZ: 9, ParamEyeBallX: 0.45, ParamBrowLY: 0.35, ParamMouthForm: 0.35 } }, 0.2)

@@ -102,6 +102,16 @@ const rasterizeDrawItem = ({ item, tex, out, width, height, scaleX, scaleY, mask
   const tris = item.triangles
   const partOpacity = Math.max(0, Math.min(1, item.opacity ?? 1))
   const blendMode = item.blendMode || 'normal'
+  const invertedMask = item.invertedMask === true
+  const mulColor = Array.isArray(item.multiplyColor) && item.multiplyColor.length === 4 ? item.multiplyColor : null
+  const scrColor = Array.isArray(item.screenColor) && item.screenColor.length === 4 ? item.screenColor : null
+  const mulR = mulColor ? mulColor[0] : 1
+  const mulG = mulColor ? mulColor[1] : 1
+  const mulB = mulColor ? mulColor[2] : 1
+  const mulA = mulColor ? mulColor[3] : 1
+  const scrR = scrColor ? scrColor[0] : 0
+  const scrG = scrColor ? scrColor[1] : 0
+  const scrB = scrColor ? scrColor[2] : 0
 
   for (let t = 0; t < tris.length; t += 3) {
     const i0 = tris[t]
@@ -142,8 +152,11 @@ const rasterizeDrawItem = ({ item, tex, out, width, height, scaleX, scaleY, mask
         const u = Math.max(0, Math.min(1, w0 * u0 + w1 * u1 + w2 * u2))
         const v = Math.max(0, Math.min(1, w0 * v0 + w1 * v1 + w2 * v2))
         const [texR, texG, texB, texA] = sampleTextureBilinear(tex, u, v)
-        let srcA = (texA / 255) * partOpacity
-        if (maskAlpha) srcA *= maskAlpha[py * width + px] / 255
+        let srcA = (texA / 255) * partOpacity * mulA
+        if (maskAlpha) {
+          const mRaw = maskAlpha[py * width + px]
+          srcA *= (invertedMask ? (255 - mRaw) : mRaw) / 255
+        }
         if (srcA <= 0.004) continue
 
         if (alphaOnlyOut) {
@@ -157,9 +170,18 @@ const rasterizeDrawItem = ({ item, tex, out, width, height, scaleX, scaleY, mask
         const outA = blendMode === 'add' ? Math.min(1, dstA + srcA) : srcA + dstA * (1 - srcA)
         if (outA <= 0) continue
 
-        out[pIdx] = blendChannel(texR, out[pIdx], srcA, dstA, outA, blendMode)
-        out[pIdx + 1] = blendChannel(texG, out[pIdx + 1], srcA, dstA, outA, blendMode)
-        out[pIdx + 2] = blendChannel(texB, out[pIdx + 2], srcA, dstA, outA, blendMode)
+        let cR = texR * mulR
+        let cG = texG * mulG
+        let cB = texB * mulB
+        if (scrColor) {
+          cR = Math.min(255, Math.max(0, cR + scrR * 255 - cR * scrR))
+          cG = Math.min(255, Math.max(0, cG + scrG * 255 - cG * scrG))
+          cB = Math.min(255, Math.max(0, cB + scrB * 255 - cB * scrB))
+        }
+
+        out[pIdx] = blendChannel(cR, out[pIdx], srcA, dstA, outA, blendMode)
+        out[pIdx + 1] = blendChannel(cG, out[pIdx + 1], srcA, dstA, outA, blendMode)
+        out[pIdx + 2] = blendChannel(cB, out[pIdx + 2], srcA, dstA, outA, blendMode)
         out[pIdx + 3] = Math.round(outA * 255)
       }
     }
@@ -675,6 +697,163 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null
     detail: `base=${baseClip} overlay=${overlayClip || 'none'} diff=${(layeredDiff * 100).toFixed(2)}% maxVertPx=${layeredMaxVertDelta.toFixed(2)} finite=${layeredBlendFinite}`
   })
 
+  // Gate 13: 2D keyform grid continuity across head XY corners (and mouth open/form extremes)
+  const rigParamIds = new Set((normalizedRig.parameters || []).map((p) => p.id))
+  const hasHeadXY = rigParamIds.has('ParamAngleX') && rigParamIds.has('ParamAngleY')
+  const hasMouthPair = rigParamIds.has('ParamMouthOpenY') && rigParamIds.has('ParamMouthForm')
+  let keyform2dMaxDelta = 0
+  if (!hasHeadXY) {
+    gates.push({
+      id: 'keyform-2d-continuity',
+      ok: true,
+      detail: 'no-xy-params'
+    })
+  } else {
+    const kfEval = createRigEvaluator(normalizedRig)
+    const sampleCorner = (overrides) => {
+      kfEval.reset()
+      return kfEval.step({
+        timeMs: 0,
+        dtMs: 16.67,
+        actionId: 'idle',
+        autoBlink: false,
+        physicsEnabled: false,
+        autonomousMicroLife: false,
+        parameterOverrides: overrides
+      })
+    }
+    const neutralCorner = sampleCorner({ ParamAngleX: 0, ParamAngleY: 0 })
+    const cornerOverrides = [
+      { ParamAngleX: -30, ParamAngleY: -25 },
+      { ParamAngleX: 30, ParamAngleY: -25 },
+      { ParamAngleX: -30, ParamAngleY: 25 },
+      { ParamAngleX: 30, ParamAngleY: 25 }
+    ]
+    if (hasMouthPair) {
+      cornerOverrides.push({ ParamMouthOpenY: 0.85, ParamMouthForm: 0.9 })
+      cornerOverrides.push({ ParamMouthOpenY: 0.85, ParamMouthForm: -0.9 })
+    }
+    let kfFinite = Array.isArray(neutralCorner?.drawList) && neutralCorner.drawList.length > 0
+    const neutralById = new Map((neutralCorner?.drawList || []).map((entry) => [entry.id, entry]))
+    for (const ov of cornerOverrides) {
+      const sample = sampleCorner(ov)
+      const b = sample?.bounds
+      if (!b || !Number.isFinite(b.left) || !Number.isFinite(b.right) || !Number.isFinite(b.top) || !Number.isFinite(b.bottom) || (b.right - b.left) * (b.bottom - b.top) <= 0) {
+        kfFinite = false
+      }
+      for (const bw of Object.values(sample?.bonesWorld || {})) {
+        if (!Number.isFinite(bw.x) || !Number.isFinite(bw.y) || !Array.isArray(bw.matrix) || bw.matrix.some((v) => !Number.isFinite(v))) {
+          kfFinite = false
+        }
+      }
+      for (const item of sample?.drawList || []) {
+        for (let i = 0; i < item.vertices.length; i += 1) {
+          if (!Number.isFinite(item.vertices[i])) kfFinite = false
+        }
+        const baseItem = neutralById.get(item.id)
+        if (baseItem && baseItem.vertices.length === item.vertices.length) {
+          for (let i = 0; i < item.vertices.length; i += 2) {
+            const d = Math.hypot(item.vertices[i] - baseItem.vertices[i], item.vertices[i + 1] - baseItem.vertices[i + 1])
+            if (Number.isFinite(d)) keyform2dMaxDelta = Math.max(keyform2dMaxDelta, d)
+          }
+        }
+      }
+    }
+    const keyform2dOk = Boolean(kfFinite && keyform2dMaxDelta >= 0.25)
+    gates.push({
+      id: 'keyform-2d-continuity',
+      ok: keyform2dOk,
+      detail: `corners=${cornerOverrides.length} maxVertPx=${keyform2dMaxDelta.toFixed(2)} finite=${kfFinite}`
+    })
+  }
+
+  // Gate 14: Viseme lip-sync articulation (closed vs a/i/u/e/o, distinguishing i vs u)
+  let visemeArticulationOk = true
+  const hasMouthDeformer = (normalizedRig.parts || []).some((part) => (
+    part.role === 'mouth' ||
+    part.id === 'mouth' ||
+    (Array.isArray(part.deformers) && part.deformers.some((d) => {
+      const pids = Array.isArray(d.parameterIds) ? d.parameterIds : [d.parameterId]
+      return pids.includes('ParamMouthOpenY') || pids.includes('ParamMouthForm')
+    }))
+  ))
+  if (!rigParamIds.has('ParamMouthOpenY')) {
+    gates.push({
+      id: 'viseme-lip-sync-articulation',
+      ok: true,
+      detail: 'no-mouth-param'
+    })
+  } else {
+    const vEval = createRigEvaluator(normalizedRig)
+    const sampleViseme = (lipSync, vowel) => {
+      vEval.reset()
+      return vEval.step({
+        timeMs: 0,
+        dtMs: 16.67,
+        actionId: 'idle',
+        lipSync,
+        vowel,
+        autoBlink: false,
+        physicsEnabled: false,
+        autonomousMicroLife: false
+      })
+    }
+    const closed = sampleViseme(0, 'neutral')
+    const visemes = ['a', 'i', 'u', 'e', 'o']
+    const sampled = {}
+    let visemeFinite = true
+    let maxOpenVertDelta = 0
+    const closedById = new Map((closed?.drawList || []).map((entry) => [entry.id, entry]))
+    for (const v of visemes) {
+      const res = sampleViseme(0.9, v)
+      sampled[v] = res
+      for (const item of res?.drawList || []) {
+        for (let i = 0; i < item.vertices.length; i += 1) {
+          if (!Number.isFinite(item.vertices[i])) visemeFinite = false
+        }
+        const baseItem = closedById.get(item.id)
+        if (baseItem && baseItem.vertices.length === item.vertices.length) {
+          for (let i = 0; i < item.vertices.length; i += 2) {
+            const d = Math.hypot(item.vertices[i] - baseItem.vertices[i], item.vertices[i + 1] - baseItem.vertices[i + 1])
+            if (Number.isFinite(d)) maxOpenVertDelta = Math.max(maxOpenVertDelta, d)
+          }
+        }
+      }
+    }
+    const iForm = Number(sampled.i?.parameters?.ParamMouthForm ?? 0)
+    const uForm = Number(sampled.u?.parameters?.ParamMouthForm ?? 0)
+    let iuVertDiff = 0
+    const iById = new Map((sampled.i?.drawList || []).map((entry) => [entry.id, entry]))
+    for (const item of sampled.u?.drawList || []) {
+      const iItem = iById.get(item.id)
+      if (iItem && iItem.vertices.length === item.vertices.length) {
+        for (let i = 0; i < item.vertices.length; i += 2) {
+          const d = Math.hypot(item.vertices[i] - iItem.vertices[i], item.vertices[i + 1] - iItem.vertices[i + 1])
+          if (Number.isFinite(d)) iuVertDiff = Math.max(iuVertDiff, d)
+        }
+      }
+    }
+    const iuDistinct = Math.abs(iForm - uForm) >= 0.05 || iuVertDiff >= 0.1
+    if (!hasMouthDeformer) {
+      visemeArticulationOk = Boolean(visemeFinite && iuDistinct)
+      gates.push({
+        id: 'viseme-lip-sync-articulation',
+        ok: visemeArticulationOk,
+        detail: `no-mouth-part iuFormDelta=${Math.abs(iForm - uForm).toFixed(2)} finite=${visemeFinite}`
+      })
+    } else {
+      const closedRgba = rasterizeEvaluatedFrame({ evaluated: closed, decodedParts, width: sampleSize, height: sampleSize })
+      const aRgba = rasterizeEvaluatedFrame({ evaluated: sampled.a, decodedParts, width: sampleSize, height: sampleSize })
+      const openPixelDiff = computeNormalizedPixelDiff(closedRgba, aRgba)
+      visemeArticulationOk = Boolean(visemeFinite && (maxOpenVertDelta >= 0.25 || openPixelDiff >= 0.0005) && iuDistinct)
+      gates.push({
+        id: 'viseme-lip-sync-articulation',
+        ok: visemeArticulationOk,
+        detail: `openVertPx=${maxOpenVertDelta.toFixed(2)} openDiff=${(openPixelDiff * 100).toFixed(2)}% iuFormDelta=${Math.abs(iForm - uForm).toFixed(2)} iuVertPx=${iuVertDiff.toFixed(2)}`
+      })
+    }
+  }
+
   // Build 3x2 contact sheet PNG
   const cols = 3
   const rows = 2
@@ -739,7 +918,9 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null
       impulseSettleRatio,
       contourUtilization,
       layeredBlendFinite,
-      layeredDiff
+      layeredDiff,
+      keyform2dMaxDelta,
+      visemeArticulationOk
     },
     contactSheetPng
   }

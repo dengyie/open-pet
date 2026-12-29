@@ -56,8 +56,37 @@ const inferCubismActionKind = (group, id) => {
   return 'custom'
 }
 
+const inferHitAreaMotionMap = (hitAreaMap, motionGroups) => {
+  const result = {}
+  const groups = Array.isArray(motionGroups) ? motionGroups : []
+  if (!groups.length || !hitAreaMap || typeof hitAreaMap !== 'object') return result
+  const findGroup = (patterns) => {
+    for (const pat of patterns) {
+      const hit = groups.find((g) => pat.test(g))
+      if (hit) return hit
+    }
+    return ''
+  }
+  for (const [name, id] of Object.entries(hitAreaMap)) {
+    const probe = `${name} ${id}`.toLowerCase()
+    let matched = ''
+    if (/head|face|hair/.test(probe)) {
+      matched = findGroup([/^taphead$/i, /^flickhead$/i, /^tap.*head/i, /^flick.*head/i, /^flick$/i, /^tap$/i])
+    } else if (/body|chest|torso|hand|arm/.test(probe)) {
+      matched = findGroup([/^tapbody$/i, /^tap.*body/i, /^tap$/i, /^flickbody$/i, /^flick$/i])
+    } else {
+      matched = findGroup([/^tap$/i, /^flick$/i])
+    }
+    if (matched) {
+      if (id && !result[id]) result[id] = matched
+      if (name && !result[name]) result[name] = matched
+    }
+  }
+  return result
+}
+
 const detectLive2DCubismDirectory = (rootPath) => {
-  const hit = findFirstMatchingFile(rootPath, (name) => /\.model3\.json$/i.test(name), 1)
+  const hit = findFirstMatchingFile(rootPath, (name) => /\.model3\.json$/i.test(name), 3)
   if (!hit) return null
 
   const sourceRoot = hit.parentDir
@@ -85,14 +114,36 @@ const detectLive2DCubismDirectory = (rootPath) => {
     ? fileRefs.Motions
     : {}
   const motionMap = {}
+  const motionFadeMap = {}
   const rawGroups = Object.keys(motions)
   for (const group of rawGroups) {
     const entries = motions[group]
     if (!Array.isArray(entries)) continue
-    const files = entries
-      .map((entry) => sanitizeSafeRelPath(typeof entry === 'string' ? entry : entry?.File))
-      .filter(Boolean)
-    if (files.length > 0) motionMap[group] = files
+    const files = []
+    const fades = []
+    for (const entry of entries) {
+      const relFile = sanitizeSafeRelPath(typeof entry === 'string' ? entry : entry?.File)
+      if (!relFile) continue
+      files.push(relFile)
+      const fadeInSec = Number(entry?.FadeInTime)
+      const fadeOutSec = Number(entry?.FadeOutTime)
+      const fadeMeta = {}
+      if (entry && typeof entry === 'object') {
+        if (entry.FadeInTime !== undefined && Number.isFinite(fadeInSec) && fadeInSec >= 0) {
+          fadeMeta.fadeInMs = Math.round(fadeInSec * 1000)
+        }
+        if (entry.FadeOutTime !== undefined && Number.isFinite(fadeOutSec) && fadeOutSec >= 0) {
+          fadeMeta.fadeOutMs = Math.round(fadeOutSec * 1000)
+        }
+      }
+      fades.push(fadeMeta)
+    }
+    if (files.length > 0) {
+      motionMap[group] = files
+      if (fades.some((f) => f.fadeInMs !== undefined || f.fadeOutMs !== undefined)) {
+        motionFadeMap[group] = fades
+      }
+    }
   }
 
   const hitAreaMap = {}
@@ -166,6 +217,7 @@ const detectLive2DCubismDirectory = (rootPath) => {
     ? Math.min(5, Math.max(2, parsedVersion))
     : 4
 
+  const hitAreaMotionMap = inferHitAreaMotionMap(hitAreaMap, Object.keys(motionMap))
   const id = slugifyPackId(baseName || path.basename(sourceRoot), 'live2d-cubism-pet')
   return {
     detectedFormat: 'live2d-cubism-community',
@@ -187,7 +239,9 @@ const detectLive2DCubismDirectory = (rootPath) => {
         ...(textures[0] ? { preview: textures[0] } : {}),
         ...(Object.keys(expressionMap).length > 0 ? { expressionMap } : {}),
         ...(Object.keys(motionMap).length > 0 ? { motionMap } : {}),
-        ...(Object.keys(hitAreaMap).length > 0 ? { hitAreaMap } : {})
+        ...(Object.keys(motionFadeMap).length > 0 ? { motionFadeMap } : {}),
+        ...(Object.keys(hitAreaMap).length > 0 ? { hitAreaMap } : {}),
+        ...(Object.keys(hitAreaMotionMap).length > 0 ? { hitAreaMotionMap } : {})
       },
       defaultAction,
       clickAction,
@@ -197,7 +251,7 @@ const detectLive2DCubismDirectory = (rootPath) => {
 }
 
 const detectSpineDirectory = (rootPath) => {
-  const atlasHit = findFirstMatchingFile(rootPath, (name) => /\.atlas(\.txt)?$/i.test(name), 1)
+  const atlasHit = findFirstMatchingFile(rootPath, (name) => /\.atlas(\.txt)?$/i.test(name), 3)
   if (!atlasHit) return null
 
   const sourceRoot = atlasHit.parentDir

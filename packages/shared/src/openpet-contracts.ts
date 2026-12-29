@@ -2560,6 +2560,12 @@ export interface PetActionPlaybackOptions {
     autonomousMicroLife?: boolean
     debugOverlay?: boolean
   }
+  speechTest?: {
+    text?: string
+    vowel?: 'a' | 'i' | 'u' | 'e' | 'o' | 'neutral'
+    level?: number
+    durationMs?: number
+  } | null
 }
 
 export interface PetActionPlaybackResult extends OkResponse {

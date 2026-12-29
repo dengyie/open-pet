@@ -9,6 +9,29 @@ const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && 
 
 const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value)
 
+const normalizeColorRgba = (raw, fieldLabel, defaultColor) => {
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw) || raw.length !== 4) {
+    throw new Error(`${fieldLabel} must be a 4-element RGBA array`)
+  }
+  const out = new Array(4)
+  for (let i = 0; i < 4; i += 1) {
+    const val = raw[i]
+    if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
+      throw new Error(`${fieldLabel}[${i}] must be a finite number`)
+    }
+    const num = Number(val)
+    if (!Number.isFinite(num)) {
+      throw new Error(`${fieldLabel}[${i}] must be a finite number`)
+    }
+    out[i] = Math.min(1, Math.max(0, num))
+  }
+  if (defaultColor && out.every((v, i) => Math.abs(v - defaultColor[i]) < 1e-6)) {
+    return out
+  }
+  return out
+}
+
 /**
  * Validates, trims, and deduplicates an array of non-empty string IDs.
  * @param {unknown} rawList
@@ -191,9 +214,98 @@ const normalizeWarpGrid = (warpGrid, partId, deformerIdx) => {
   }
 }
 
+const normalizeDeformerPayload = (pt, partId, idx, vertexCount, labelPrefix = 'point') => {
+  const normalizedPoint = {
+    offsetX: Number(pt.offsetX ?? 0) || 0,
+    offsetY: Number(pt.offsetY ?? 0) || 0,
+    scaleX: isFiniteNumber(Number(pt.scaleX ?? 1)) ? Number(pt.scaleX ?? 1) : 1,
+    scaleY: isFiniteNumber(Number(pt.scaleY ?? 1)) ? Number(pt.scaleY ?? 1) : 1,
+    rotation: Number(pt.rotation ?? 0) || 0
+  }
+  if (Array.isArray(pt.vertexDeltas)) {
+    if (vertexCount && pt.vertexDeltas.length !== vertexCount * 2) {
+      throw new Error(`part(${partId}).deformers[${idx}].vertexDeltas length mismatch`)
+    }
+    normalizedPoint.vertexDeltas = pt.vertexDeltas.map((n) => Number(n) || 0)
+  }
+  if (pt.warpGrid !== undefined && pt.warpGrid !== null) {
+    normalizedPoint.warpGrid = normalizeWarpGrid(pt.warpGrid, partId, idx)
+  }
+  if (pt.opacity !== undefined && pt.opacity !== null) {
+    if (pt.opacity === '' || typeof pt.opacity === 'boolean' || !Number.isFinite(Number(pt.opacity))) {
+      throw new Error(`part(${partId}).deformers[${idx}] ${labelPrefix}.opacity must be a finite number`)
+    }
+    normalizedPoint.opacity = Math.min(1, Math.max(0, Number(pt.opacity)))
+  }
+  if (pt.zIndexOffset !== undefined && pt.zIndexOffset !== null) {
+    if (pt.zIndexOffset === '' || typeof pt.zIndexOffset === 'boolean' || !Number.isFinite(Number(pt.zIndexOffset))) {
+      throw new Error(`part(${partId}).deformers[${idx}] ${labelPrefix}.zIndexOffset must be a finite number`)
+    }
+    normalizedPoint.zIndexOffset = Math.min(100, Math.max(-100, Number(pt.zIndexOffset)))
+  }
+  const multiplyColor = normalizeColorRgba(pt.multiplyColor, `part(${partId}).deformers[${idx}] ${labelPrefix}.multiplyColor`)
+  if (multiplyColor) normalizedPoint.multiplyColor = multiplyColor
+  const screenColor = normalizeColorRgba(pt.screenColor, `part(${partId}).deformers[${idx}] ${labelPrefix}.screenColor`)
+  if (screenColor) normalizedPoint.screenColor = screenColor
+  return normalizedPoint
+}
+
 const normalizeDeformers = (deformers, partId, paramIds, vertexCount) => {
   if (!Array.isArray(deformers)) return []
   return deformers.map((deformer, idx) => {
+    if (Array.isArray(deformer?.parameterIds)) {
+      if (deformer.parameterIds.length !== 2) {
+        throw new Error(`part(${partId}).deformers[${idx}].parameterIds must contain exactly 2 parameter ids`)
+      }
+      const [paramX, paramY] = deformer.parameterIds
+      if (typeof paramX !== 'string' || typeof paramY !== 'string' || !paramIds.has(paramX) || !paramIds.has(paramY)) {
+        throw new Error(`part(${partId}).deformers[${idx}].parameterIds references missing parameter`)
+      }
+      if (paramX === paramY) {
+        throw new Error(`part(${partId}).deformers[${idx}].parameterIds must reference 2 distinct parameters`)
+      }
+      if (!Array.isArray(deformer.gridPoints) || deformer.gridPoints.length < 4) {
+        throw new Error(`part(${partId}).deformers[${idx}].gridPoints must contain at least 4 points`)
+      }
+      const xs = new Set()
+      const ys = new Set()
+      const coordKeys = new Set()
+      const gridPoints = deformer.gridPoints.map((pt, gIdx) => {
+        if (!isPlainObject(pt)) {
+          throw new Error(`part(${partId}).deformers[${idx}].gridPoints[${gIdx}] must be an object`)
+        }
+        if (pt.x === null || pt.x === undefined || pt.x === '' || typeof pt.x === 'boolean' ||
+            pt.y === null || pt.y === undefined || pt.y === '' || typeof pt.y === 'boolean') {
+          throw new Error(`part(${partId}).deformers[${idx}].gridPoints[${gIdx}] x/y must be finite numbers`)
+        }
+        const x = Number(pt.x)
+        const y = Number(pt.y)
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          throw new Error(`part(${partId}).deformers[${idx}].gridPoints[${gIdx}] x/y must be finite numbers`)
+        }
+        const key = `${x},${y}`
+        if (coordKeys.has(key)) {
+          throw new Error(`part(${partId}).deformers[${idx}].gridPoints has duplicate coordinate (${key})`)
+        }
+        coordKeys.add(key)
+        xs.add(x)
+        ys.add(y)
+        return {
+          x,
+          y,
+          ...normalizeDeformerPayload(pt, partId, idx, vertexCount, `gridPoints[${gIdx}]`)
+        }
+      })
+      if (xs.size < 2 || ys.size < 2) {
+        throw new Error(`part(${partId}).deformers[${idx}].gridPoints must span at least 2 distinct x and 2 distinct y coordinates`)
+      }
+      gridPoints.sort((a, b) => (a.y - b.y) || (a.x - b.x))
+      return {
+        parameterIds: [paramX, paramY],
+        gridPoints
+      }
+    }
+
     if (!paramIds.has(deformer?.parameterId)) {
       throw new Error(`part(${partId}).deformers[${idx}] references missing parameter "${deformer?.parameterId}"`)
     }
@@ -204,24 +316,10 @@ const normalizeDeformers = (deformers, partId, paramIds, vertexCount) => {
         .map((pt) => {
           const value = Number(pt?.value)
           if (!Number.isFinite(value)) throw new Error(`part(${partId}).deformers[${idx}] point.value must be finite`)
-          const normalizedPoint = {
+          return {
             value,
-            offsetX: Number(pt.offsetX ?? 0) || 0,
-            offsetY: Number(pt.offsetY ?? 0) || 0,
-            scaleX: isFiniteNumber(Number(pt.scaleX ?? 1)) ? Number(pt.scaleX ?? 1) : 1,
-            scaleY: isFiniteNumber(Number(pt.scaleY ?? 1)) ? Number(pt.scaleY ?? 1) : 1,
-            rotation: Number(pt.rotation ?? 0) || 0
+            ...normalizeDeformerPayload(pt, partId, idx, vertexCount, 'point')
           }
-          if (Array.isArray(pt.vertexDeltas)) {
-            if (vertexCount && pt.vertexDeltas.length !== vertexCount * 2) {
-              throw new Error(`part(${partId}).deformers[${idx}].vertexDeltas length mismatch`)
-            }
-            normalizedPoint.vertexDeltas = pt.vertexDeltas.map((n) => Number(n) || 0)
-          }
-          if (pt.warpGrid !== undefined && pt.warpGrid !== null) {
-            normalizedPoint.warpGrid = normalizeWarpGrid(pt.warpGrid, partId, idx)
-          }
-          return normalizedPoint
         })
         .sort((a, b) => a.value - b.value)
     }
@@ -251,6 +349,9 @@ const normalizePart = (part, index, boneIds, paramIds) => {
     blendMode = part.blendMode.trim()
   }
   const clippingMask = normalizeStringIdList(part.clippingMask, `part(${id}).clippingMask`)
+  const invertedMask = part.invertedMask === true
+  const multiplyColor = normalizeColorRgba(part.multiplyColor, `part(${id}).multiplyColor`, [1, 1, 1, 1])
+  const screenColor = normalizeColorRgba(part.screenColor, `part(${id}).screenColor`, [0, 0, 0, 0])
   const mesh = normalizeMesh(part.mesh, id, boneIds)
   const vertexCount = mesh ? mesh.vertices.length / 2 : 0
   return {
@@ -262,6 +363,9 @@ const normalizePart = (part, index, boneIds, paramIds) => {
     visible: part.visible !== false,
     blendMode,
     ...(clippingMask && clippingMask.length > 0 ? { clippingMask } : {}),
+    ...(invertedMask ? { invertedMask: true } : {}),
+    ...(multiplyColor ? { multiplyColor } : {}),
+    ...(screenColor ? { screenColor } : {}),
     parentBoneId,
     x: Number(part.x ?? 0) || 0,
     y: Number(part.y ?? 0) || 0,
@@ -368,7 +472,35 @@ const normalizeRigDocument = (rawRig) => {
     }
   })
 
-  const expressions = isPlainObject(rawRig.expressions) ? structuredClone(rawRig.expressions) : {}
+  const expressions = {}
+  if (isPlainObject(rawRig.expressions)) {
+    for (const [exprName, rawExpr] of Object.entries(rawRig.expressions)) {
+      if (!isPlainObject(rawExpr)) {
+        expressions[exprName] = structuredClone(rawExpr)
+        continue
+      }
+      const nextExpr = structuredClone(rawExpr)
+      if (isPlainObject(rawExpr.multiplyColor)) {
+        const nextMul = {}
+        for (const [partKey, col] of Object.entries(rawExpr.multiplyColor)) {
+          const normalizedCol = normalizeColorRgba(col, `expressions.${exprName}.multiplyColor.${partKey}`)
+          if (normalizedCol) nextMul[partKey] = normalizedCol
+        }
+        if (Object.keys(nextMul).length > 0) nextExpr.multiplyColor = nextMul
+        else delete nextExpr.multiplyColor
+      }
+      if (isPlainObject(rawExpr.screenColor)) {
+        const nextScr = {}
+        for (const [partKey, col] of Object.entries(rawExpr.screenColor)) {
+          const normalizedCol = normalizeColorRgba(col, `expressions.${exprName}.screenColor.${partKey}`)
+          if (normalizedCol) nextScr[partKey] = normalizedCol
+        }
+        if (Object.keys(nextScr).length > 0) nextExpr.screenColor = nextScr
+        else delete nextExpr.screenColor
+      }
+      expressions[exprName] = nextExpr
+    }
+  }
   const animations = {}
   if (isPlainObject(rawRig.animations)) {
     for (const [clipId, rawAnim] of Object.entries(rawRig.animations)) {

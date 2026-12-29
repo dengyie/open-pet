@@ -242,7 +242,7 @@ test('Creator Studio full lifecycle create-run -> run-step -> approve-run -> imp
     assert.equal(stepped.run.status, 'ready_for_review')
     assert.equal(stepped.run.reviewStatus, 'pending')
     assert.equal(stepped.run.rigQa.ok, true)
-    assert.equal(stepped.run.rigQa.gates.length, 12)
+    assert.equal(stepped.run.rigQa.gates.length, 14)
     assert.equal(fs.existsSync(stepped.run.artifacts.petJson), true)
     assert.equal(fs.existsSync(stepped.run.artifacts.rigJson), true)
     assert.equal(fs.existsSync(stepped.run.artifacts.previewPng), true)
@@ -605,7 +605,7 @@ test('decompose-backends computes alphaBbox & alphaGrid and orchestrator emits m
 
     const qaReport = JSON.parse(fs.readFileSync(path.join(spineOut, 'qa', 'report.json'), 'utf-8'))
     assert.equal(qaReport.ok, true)
-    assert.equal(qaReport.gates.length, 12)
+    assert.equal(qaReport.gates.length, 14)
     assert.ok(['chibi', 'standard', 'tall'].includes(qaReport.metrics.proportionClass))
     assert.ok(qaReport.metrics.pivotsConfigured > 0)
     assert.ok(Number.isFinite(qaReport.metrics.locomotionDiff) && qaReport.metrics.locomotionDiff > 0)
@@ -619,5 +619,78 @@ test('decompose-backends computes alphaBbox & alphaGrid and orchestrator emits m
 
     const loaded = loadPetPackFromDirectory(spineOut)
     validatePackModelAssets(loaded)
+  })
+})
+
+test('Wave 22: backend-runner supplies default rig-provider-bridge for api-multiscale and hybrid-quality without external injection', async () => {
+  const { runGenerationStep } = require('../../examples/plugins/creator-studio/lib/backend-runner')
+  await withTempDir(async (root) => {
+    const dataDir = path.join(root, 'data')
+    fs.mkdirSync(dataDir, { recursive: true })
+    const portraitPng = await sharp({
+      create: { width: 256, height: 256, channels: 4, background: { r: 140, g: 165, b: 210, alpha: 1 } }
+    }).png().toBuffer()
+    const sourceImagePath = path.join(root, 'portrait.png')
+    fs.writeFileSync(sourceImagePath, portraitPng)
+
+    // 1. api-multiscale via runGenerationStep with NO injected providerBridge
+    const created = runPluginCommand('create-run.js', {
+      petName: 'Auto Bridge Pet',
+      petId: 'auto-bridge-pet',
+      creationMode: 'live2d-rig',
+      decomposeBackend: 'api-multiscale',
+      sourceImagePath
+    }, { dataDir })
+    const result = await runGenerationStep({
+      dataDir,
+      runId: created.run.runId
+    })
+    assert.equal(result.run.status, 'ready_for_review')
+    assert.equal(result.run.decomposeBackend, 'api-multiscale')
+    assert.equal(result.run.rigQa.ok, true, JSON.stringify(result.run.rigQa.gates))
+    assert.equal(result.run.rigQa.gates.length, 14)
+
+    // 2. hybrid-quality via runGenerationStep with mocked worker HTTP & NO injected providerBridge
+    const partBuf = await sharp({
+      create: { width: 64, height: 64, channels: 4, background: { r: 220, g: 180, b: 165, alpha: 1 } }
+    }).png().toBuffer()
+    const workerServer = http.createServer((req, res) => {
+      let body = ''
+      req.on('data', (c) => { body += c })
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({
+          canvas: { width: 256, height: 256 },
+          landmarks: { headCenter: { x: 128, y: 80 } },
+          layers: [
+            { id: 'body', role: 'body', x: 80, y: 110, width: 96, height: 110, zIndex: 1, pngBase64: partBuf.toString('base64') },
+            { id: 'face', role: 'face', x: 84, y: 40, width: 88, height: 84, zIndex: 5, pngBase64: partBuf.toString('base64') }
+          ]
+        }))
+      })
+    })
+    await new Promise((resolve) => workerServer.listen(0, '127.0.0.1', resolve))
+    try {
+      const port = workerServer.address().port
+      const createdHybrid = runPluginCommand('create-run.js', {
+        petName: 'Hybrid Bridge Pet',
+        petId: 'hybrid-bridge-pet',
+        creationMode: 'live2d-rig',
+        decomposeBackend: 'hybrid-quality',
+        sourceImagePath
+      }, { dataDir })
+      const hybridRes = await runGenerationStep({
+        dataDir,
+        runId: createdHybrid.run.runId,
+        workerConfig: { endpointUrl: `http://127.0.0.1:${port}/decompose` }
+      })
+      assert.equal(hybridRes.run.status, 'ready_for_review')
+      assert.equal(hybridRes.run.decomposeBackend, 'hybrid-quality')
+      assert.equal(hybridRes.run.rigQa.ok, true, JSON.stringify(hybridRes.run.rigQa.gates))
+      assert.equal(hybridRes.run.rigQa.gates.length, 14)
+    } finally {
+      workerServer.closeAllConnections?.()
+      workerServer.close()
+    }
   })
 })

@@ -27,6 +27,7 @@ const MAX_OVERLAY_MASK_ENTRIES = 32
 const MOTION_POSTURES = new Set(['standing', 'sitting', 'sleeping', 'peeking'])
 const MOTION_EDGE_SIDES = new Set(['left', 'right', 'bottom', ''])
 const OVERLAY_BLEND_MODES = new Set(['override', 'additive'])
+const SPEECH_TEST_VOWELS = new Set(['a', 'i', 'u', 'e', 'o', 'neutral'])
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const isPlainObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -135,6 +136,24 @@ const sanitizePhysicsTuning = (raw) => {
   return Object.keys(physicsTuning).length > 0 ? physicsTuning : null
 }
 
+const sanitizeSpeechTest = (raw) => {
+  if (!isPlainObject(raw)) return null
+  const speechTest = {}
+  if (hasOwn(raw, 'text') && typeof raw.text === 'string') {
+    const text = normalizeText(raw.text).slice(0, 160)
+    if (text) speechTest.text = text
+  }
+  if (hasOwn(raw, 'vowel') && typeof raw.vowel === 'string') {
+    const vowel = raw.vowel.trim().toLowerCase()
+    if (SPEECH_TEST_VOWELS.has(vowel)) speechTest.vowel = vowel
+  }
+  const level = hasOwn(raw, 'level') ? toFiniteScalar(raw.level) : null
+  if (level !== null) speechTest.level = clampNumber(level, 0, 1)
+  const durationMs = hasOwn(raw, 'durationMs') ? toFiniteScalar(raw.durationMs) : null
+  if (durationMs !== null) speechTest.durationMs = Math.round(clampNumber(durationMs, 120, 6000))
+  return Object.keys(speechTest).length > 0 ? speechTest : null
+}
+
 const sanitizePetActionPreviewOptions = (input = {}) => {
   if (!isPlainObject(input)) return {}
   const out = {}
@@ -197,6 +216,14 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
       }
     }
     if (Object.keys(runtimeOptions).length > 0) out.runtimeOptions = runtimeOptions
+  }
+  if (hasOwn(input, 'speechTest')) {
+    if (input.speechTest === null) {
+      out.speechTest = null
+    } else {
+      const speechTest = sanitizeSpeechTest(input.speechTest)
+      if (speechTest) out.speechTest = speechTest
+    }
   }
   return out
 }

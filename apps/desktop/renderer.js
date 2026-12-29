@@ -339,13 +339,37 @@ const forwardCompanionLipSync = (payload = {}) => {
   const hasExplicitLevel = rawLevel !== undefined && rawLevel !== null && Number.isFinite(Number(rawLevel))
   const level = hasExplicitLevel
     ? Math.max(0, Math.min(1, Number(rawLevel)))
-    : (payload.text ? 0.8 : 0)
+    : (payload.text ? 0.85 : 0)
   if (level <= 0 && !hasExplicitLevel) return
   const durationMs = Number.isFinite(Number(payload.durationMs))
     ? Math.max(80, Number(payload.durationMs))
     : Math.min(4000, Math.max(800, String(payload.text || '').length * 90))
   const vowel = typeof payload.vowel === 'string' && payload.vowel ? payload.vowel : 'neutral'
-  petStage.setLipSync(level, durationMs, vowel)
+  const speechHelper = typeof window !== 'undefined' ? window.OpenPetLive2dSpeechVisemes : null
+  if (payload.text && !hasExplicitLevel && typeof speechHelper?.buildTextVisemeTimeline === 'function' && typeof petStage.playVisemeTimeline === 'function') {
+    const timeline = speechHelper.buildTextVisemeTimeline(payload.text, {
+      totalDurationMs: Number.isFinite(Number(payload.durationMs)) ? durationMs : null,
+      baseLevel: level
+    })
+    if (timeline.length > 0) {
+      petStage.playVisemeTimeline(timeline, { baseLevel: 1 })
+    } else {
+      petStage.setLipSync(level, durationMs, vowel)
+    }
+  } else {
+    petStage.setLipSync(level, durationMs, vowel)
+  }
+  if (
+    payload.text &&
+    !payload.expression &&
+    !state.drag &&
+    typeof speechHelper?.inferCompanionSpeechExpression === 'function'
+  ) {
+    const inferredExpr = speechHelper.inferCompanionSpeechExpression(payload.text)
+    if (inferredExpr) {
+      scheduleTemporaryExpression(inferredExpr, Math.min(3500, Math.max(1200, durationMs)))
+    }
+  }
   if (level > 0 && state.walking && state.animations.nod) {
     petStage.setOverlayAction?.('nod', { weight: 0.7, blendMode: 'additive', durationMs: 900 })
   }
@@ -473,8 +497,22 @@ const handleStageHitAreaClick = (event) => {
   const areaLower = String(hitResult?.areaId || '').toLowerCase()
   const partLower = String(hitResult?.partId || '').toLowerCase()
   const reaction = hitResult?.reaction || null
+  const matchedGroup = typeof hitResult?.matchedMotionGroup === 'string' ? hitResult.matchedMotionGroup.trim() : ''
+  const matchedAnimEntry = matchedGroup
+    ? Object.entries(state.animations || {}).find(([id, anim]) => (
+        id === matchedGroup ||
+        id.toLowerCase() === matchedGroup.toLowerCase() ||
+        String(anim?.motionGroup || '').toLowerCase() === matchedGroup.toLowerCase()
+      ))
+    : null
   if (reaction?.actionId) {
     setAction(reaction.actionId, { expression: reaction.expression })
+  } else if (matchedAnimEntry) {
+    const matchedExpr = (areaLower.includes('head') || areaLower.includes('face') || partLower.includes('head') || partLower.includes('face'))
+      ? 'happy'
+      : 'surprised'
+    scheduleTemporaryExpression(matchedExpr, 1800)
+    setAction(matchedAnimEntry[0], { expression: matchedExpr })
   } else if (areaLower.includes('head') || areaLower.includes('face') || partLower.includes('head') || partLower.includes('face')) {
     scheduleTemporaryExpression('happy', 1800)
     if (state.animations.happy) {
@@ -1555,10 +1593,38 @@ window.petAPI.onCompanionSpeech?.(forwardCompanionLipSync)
 window.petAPI.onSpeechRms?.(forwardCompanionLipSync)
 
 window.petAPI.onPetAction((payload) => {
+  const isNonSprite = Boolean(petStage && !petStage.isSpriteMode())
+  if (payload?.source === 'desktop-gaze-tracker') {
+    if (
+      isNonSprite &&
+      !state.drag &&
+      !state.lastPointerPoint &&
+      state.autonomousPosture !== 'sleeping' &&
+      payload.lookAt &&
+      typeof payload.lookAt === 'object' &&
+      isFiniteScalar(payload.lookAt.x) &&
+      isFiniteScalar(payload.lookAt.y)
+    ) {
+      petStage.setLookAt?.(Number(payload.lookAt.x), Number(payload.lookAt.y))
+    }
+    return
+  }
   if (payload?.rms != null || payload?.level != null || payload?.audioLevel != null) {
     forwardCompanionLipSync(payload)
   }
-  const isNonSprite = Boolean(petStage && !petStage.isSpriteMode())
+  if (isNonSprite && payload?.speechTest && typeof payload.speechTest === 'object') {
+    const st = payload.speechTest
+    if (typeof st.text === 'string' && st.text.trim()) {
+      forwardCompanionLipSync({
+        text: st.text.trim(),
+        ...(Number.isFinite(Number(st.durationMs)) ? { durationMs: Number(st.durationMs) } : {})
+      })
+    } else if (typeof st.vowel === 'string' && st.vowel) {
+      const level = Number.isFinite(Number(st.level)) ? Math.max(0, Math.min(1, Number(st.level))) : 0.85
+      const durationMs = Number.isFinite(Number(st.durationMs)) ? Math.max(120, Number(st.durationMs)) : 900
+      petStage.setLipSync?.(level, durationMs, st.vowel)
+    }
+  }
   if (isNonSprite && payload && typeof payload === 'object') {
     if (payload.resetOverrides === true) {
       petStage.clearParameterOverrides?.()
