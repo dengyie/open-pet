@@ -9,7 +9,9 @@ const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && 
 
 const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value)
 
-const normalizeColorRgba = (raw, fieldLabel, defaultColor) => {
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const normalizeColorRgba = (raw, fieldLabel) => {
   if (raw === undefined || raw === null) return undefined
   if (!Array.isArray(raw) || raw.length !== 4) {
     throw new Error(`${fieldLabel} must be a 4-element RGBA array`)
@@ -25,9 +27,6 @@ const normalizeColorRgba = (raw, fieldLabel, defaultColor) => {
       throw new Error(`${fieldLabel}[${i}] must be a finite number`)
     }
     out[i] = Math.min(1, Math.max(0, num))
-  }
-  if (defaultColor && out.every((v, i) => Math.abs(v - defaultColor[i]) < 1e-6)) {
-    return out
   }
   return out
 }
@@ -483,6 +482,7 @@ const normalizeRigDocument = (rawRig) => {
       if (isPlainObject(rawExpr.multiplyColor)) {
         const nextMul = {}
         for (const [partKey, col] of Object.entries(rawExpr.multiplyColor)) {
+          if (FORBIDDEN_KEYS.has(partKey)) continue
           const normalizedCol = normalizeColorRgba(col, `expressions.${exprName}.multiplyColor.${partKey}`)
           if (normalizedCol) nextMul[partKey] = normalizedCol
         }
@@ -492,6 +492,7 @@ const normalizeRigDocument = (rawRig) => {
       if (isPlainObject(rawExpr.screenColor)) {
         const nextScr = {}
         for (const [partKey, col] of Object.entries(rawExpr.screenColor)) {
+          if (FORBIDDEN_KEYS.has(partKey)) continue
           const normalizedCol = normalizeColorRgba(col, `expressions.${exprName}.screenColor.${partKey}`)
           if (normalizedCol) nextScr[partKey] = normalizedCol
         }

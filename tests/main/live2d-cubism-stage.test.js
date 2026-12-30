@@ -2836,3 +2836,84 @@ test('Live2DCubismStage Wave 22: motionFadeMap FadeInTime, hitAreaMotionMap, pla
   stage.dispose()
   assert.equal(lifecycle.mocReleased, 1)
 })
+
+test('Live2DCubismStage Wave 22 hardening: merges .model3.json FadeInTime into pre-populated motionUrls and decays viseme timeline smoothly', async () => {
+  const { core, lifecycle } = createMockCubismCoreStub()
+  const canvas = createWebGl2MockCanvas()
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    loadImage: async () => ({ width: 64, height: 64 }),
+    fetchArrayBuffer: async () => new ArrayBuffer(16),
+    fetchJson: async (url) => {
+      if (url.endsWith('.model3.json')) {
+        return {
+          Version: 4,
+          FileReferences: {
+            Moc: 'model.moc3',
+            Textures: ['tex0.png'],
+            Motions: {
+              Idle: [{ File: 'idle.motion3.json', FadeInTime: 0.6, FadeOutTime: 0.6 }],
+              TapHead: [{ File: 'tap_head.motion3.json', FadeInTime: 0.5, FadeOutTime: 0.4 }]
+            }
+          }
+        }
+      }
+      if (url.endsWith('idle.motion3.json')) {
+        return { Meta: { Duration: 2.0, Loop: true }, Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 2, 0] }] }
+      }
+      if (url.endsWith('tap_head.motion3.json')) {
+        return { Meta: { Duration: 1.0, Loop: false }, Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 20, 0, 1, 20] }] }
+      }
+      return {}
+    },
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({
+    defaultAction: 'Idle',
+    model: {
+      modelJsonUrl: 'file:///pack/model.model3.json',
+      baseUrl: 'file:///pack/',
+      motionUrls: {
+        Idle: ['file:///pack/idle.motion3.json'],
+        TapHead: ['file:///pack/tap_head.motion3.json']
+      }
+    }
+  })
+
+  // Without merging fileRefs.Motions FadeInTime into motionUrls, TapHead would fall back to 200ms and be 100% done at +250ms.
+  stage.setAction('TapHead')
+  const tStart = Date.now()
+  stage.renderNow(tStart + 250)
+  const midAngle = lifecycle.lastModel.parameters.values[0]
+  assert.ok(midAngle > 0 && midAngle < 20, `expected merged FadeInTime=500ms mid-fade angle between 0 and 20, got ${midAngle}`)
+
+  // Viseme timeline uses O(1) cursor and decays smoothly past durationMs rather than hard-snapping to 0
+  const baseTs = tStart + 1000
+  assert.equal(stage.playVisemeTimeline([
+    { startMs: 0, endMs: 200, level: 0.9, vowel: 'a' },
+    { startMs: 200, endMs: 400, level: 0.85, vowel: 'o' }
+  ], { startedTs: baseTs }), true)
+  stage.renderNow(baseTs + 100)
+  stage.renderNow(baseTs + 260)
+  stage.renderNow(baseTs + 380)
+  const activeLip = stage.getState().lipSync
+  assert.ok(activeLip > 0.3, `expected active lipSync > 0.3, got ${activeLip}`)
+  stage.renderNow(baseTs + 410) // 30ms frame crossing end of timeline
+  const decayedLip = stage.getState().lipSync
+  assert.ok(decayedLip > 0 && decayedLip < activeLip, `expected smooth end-of-speech decay, got ${decayedLip} vs ${activeLip}`)
+  stage.renderNow(baseTs + 800)
+  assert.equal(stage.getState().lipSync, 0)
+
+  // Explicit clearVisemeTimeline zeroes immediately
+  stage.playVisemeTimeline([{ startMs: 0, endMs: 500, level: 0.9, vowel: 'i' }], { startedTs: baseTs + 900 })
+  stage.renderNow(baseTs + 980)
+  assert.ok(stage.getState().lipSync > 0)
+  stage.clearVisemeTimeline()
+  assert.equal(stage.getState().lipSync, 0)
+
+  stage.dispose()
+  assert.equal(lifecycle.mocReleased, 1)
+})

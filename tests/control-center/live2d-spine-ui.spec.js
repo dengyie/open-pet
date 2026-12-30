@@ -1366,6 +1366,11 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
       'physicsEnabled'
     ])
 
+    // 5. Clicking "在桌宠播放" preserves lookAtEnabled: false when toggled off
+    await page.getByTestId('rig-play-live-btn').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options?.runtimeOptions?.lookAtEnabled).toBe(false)
+
     expect(pageErrors).toEqual([])
   })
 })

@@ -32,6 +32,13 @@ const createDesktopGazeTracker = ({
   let hasSentNonZero = false
   let sentIdleNeutral = true
 
+  const resetTrackingState = () => {
+    lastSentX = 0
+    lastSentY = 0
+    hasSentNonZero = false
+    sentIdleNeutral = true
+  }
+
   const isEligibleWindow = (win) => {
     if (!win || win.isDestroyed?.()) return false
     if (win.isVisible?.() === false) return false
@@ -72,8 +79,14 @@ const createDesktopGazeTracker = ({
   const tick = () => {
     if (!screen || typeof screen.getCursorScreenPoint !== 'function') return
     const win = getPetWindow?.()
-    if (!isEligibleWindow(win)) return
-    if (!isLive2dActive()) return
+    if (!isEligibleWindow(win)) {
+      resetTrackingState()
+      return
+    }
+    if (!isLive2dActive()) {
+      resetTrackingState()
+      return
+    }
 
     let cursor
     let bounds
@@ -93,10 +106,12 @@ const createDesktopGazeTracker = ({
       cursor.y <= bounds.y + bounds.height
     )
     if (insideWindow) {
-      // Renderer tracks local pointermove while hovering directly over the pet window.
+      // Renderer tracks local pointermove while hovering directly over the pet window;
+      // reset lastSent so exiting near the pre-hover position still re-acquires global gaze.
       lastCursorX = cursor.x
       lastCursorY = cursor.y
       lastMovedAt = now()
+      resetTrackingState()
       sentIdleNeutral = false
       return
     }
@@ -129,12 +144,14 @@ const createDesktopGazeTracker = ({
 
   const start = () => {
     if (timerId != null) return
+    resetTrackingState()
     lastMovedAt = now()
     timerId = setIntervalFn(tick, Math.max(16, Number(intervalMs) || DEFAULT_INTERVAL_MS))
     timerId?.unref?.()
   }
 
   const stop = () => {
+    resetTrackingState()
     if (timerId == null) return
     clearIntervalFn(timerId)
     timerId = null

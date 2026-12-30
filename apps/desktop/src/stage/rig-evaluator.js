@@ -411,8 +411,9 @@
     return points[0]
   }
 
-  const interpolate2DDeformerGrid = (gridPoints, xVal, yVal) => {
-    if (!Array.isArray(gridPoints) || gridPoints.length === 0) return EMPTY_DEFORMER_POINT
+  const grid2DCache = new WeakMap()
+
+  const buildGrid2DCacheEntry = (gridPoints) => {
     const xsSet = new Set()
     const ysSet = new Set()
     const lookup = new Map()
@@ -426,45 +427,64 @@
     }
     const xs = Array.from(xsSet).sort((a, b) => a - b)
     const ys = Array.from(ysSet).sort((a, b) => a - b)
-    if (xs.length === 0 || ys.length === 0) return EMPTY_DEFORMER_POINT
-
-    const findBracket = (axis, rawVal) => {
-      const v = Number.isFinite(Number(rawVal)) ? Number(rawVal) : 0
-      if (v <= axis[0]) return [axis[0], axis[0], 0]
-      const last = axis[axis.length - 1]
-      if (v >= last) return [last, last, 0]
-      for (let i = 0; i < axis.length - 1; i += 1) {
-        if (v >= axis[i] && v <= axis[i + 1]) {
-          const span = Math.max(1e-6, axis[i + 1] - axis[i])
-          return [axis[i], axis[i + 1], clamp((v - axis[i]) / span, 0, 1)]
-        }
-      }
-      return [axis[0], axis[0], 0]
-    }
-
+    if (xs.length === 0 || ys.length === 0) return null
     const xSpan = Math.max(1e-6, xs[xs.length - 1] - xs[0])
     const ySpan = Math.max(1e-6, ys[ys.length - 1] - ys[0])
-    const resolveCorner = (cx, cy) => {
-      const direct = lookup.get(`${cx},${cy}`)
-      if (direct) return direct
-      let best = gridPoints[0]
-      let bestDist = Infinity
-      for (const candidate of gridPoints) {
-        const d = Math.abs((Number(candidate.x) || 0) - cx) / xSpan + Math.abs((Number(candidate.y) || 0) - cy) / ySpan
-        if (d < bestDist) {
-          bestDist = d
-          best = candidate
+    const cols = xs.length
+    const rows = ys.length
+    const cells = new Array(rows * cols)
+    for (let yi = 0; yi < rows; yi += 1) {
+      const cy = ys[yi]
+      for (let xi = 0; xi < cols; xi += 1) {
+        const cx = xs[xi]
+        let resolved = lookup.get(`${cx},${cy}`)
+        if (!resolved) {
+          let best = gridPoints[0]
+          let bestDist = Infinity
+          for (const candidate of gridPoints) {
+            const d = Math.abs((Number(candidate.x) || 0) - cx) / xSpan + Math.abs((Number(candidate.y) || 0) - cy) / ySpan
+            if (d < bestDist) {
+              bestDist = d
+              best = candidate
+            }
+          }
+          resolved = best || EMPTY_DEFORMER_POINT
         }
+        cells[yi * cols + xi] = resolved
       }
-      return best || EMPTY_DEFORMER_POINT
     }
+    return { len: gridPoints.length, xs, ys, cols, rows, cells }
+  }
 
-    const [x0, x1, tx] = findBracket(xs, xVal)
-    const [y0, y1, ty] = findBracket(ys, yVal)
-    const q00 = resolveCorner(x0, y0)
-    const q10 = x1 === x0 ? q00 : resolveCorner(x1, y0)
-    const q01 = y1 === y0 ? q00 : resolveCorner(x0, y1)
-    const q11 = (x1 === x0 && y1 === y0) ? q00 : (x1 === x0 ? q01 : (y1 === y0 ? q10 : resolveCorner(x1, y1)))
+  const findGridBracket = (axis, rawVal) => {
+    const v = Number.isFinite(Number(rawVal)) ? Number(rawVal) : 0
+    const lastIdx = axis.length - 1
+    if (v <= axis[0]) return [0, 0, 0]
+    if (v >= axis[lastIdx]) return [lastIdx, lastIdx, 0]
+    for (let i = 0; i < lastIdx; i += 1) {
+      if (v >= axis[i] && v <= axis[i + 1]) {
+        const span = Math.max(1e-6, axis[i + 1] - axis[i])
+        return [i, i + 1, clamp((v - axis[i]) / span, 0, 1)]
+      }
+    }
+    return [0, 0, 0]
+  }
+
+  const interpolate2DDeformerGrid = (gridPoints, xVal, yVal) => {
+    if (!Array.isArray(gridPoints) || gridPoints.length === 0) return EMPTY_DEFORMER_POINT
+    let entry = grid2DCache.get(gridPoints)
+    if (!entry || entry.len !== gridPoints.length) {
+      entry = buildGrid2DCacheEntry(gridPoints)
+      if (!entry) return EMPTY_DEFORMER_POINT
+      grid2DCache.set(gridPoints, entry)
+    }
+    const { xs, ys, cols, cells } = entry
+    const [ix0, ix1, tx] = findGridBracket(xs, xVal)
+    const [iy0, iy1, ty] = findGridBracket(ys, yVal)
+    const q00 = cells[iy0 * cols + ix0]
+    const q10 = ix1 === ix0 ? q00 : cells[iy0 * cols + ix1]
+    const q01 = iy1 === iy0 ? q00 : cells[iy1 * cols + ix0]
+    const q11 = (ix1 === ix0 && iy1 === iy0) ? q00 : (ix1 === ix0 ? q01 : (iy1 === iy0 ? q10 : cells[iy1 * cols + ix1]))
     const top = tx === 0 ? q00 : blendTwoDeformerPoints(q00, q10, tx)
     if (ty === 0) return top
     const bottom = tx === 0 ? q01 : blendTwoDeformerPoints(q01, q11, tx)
@@ -662,6 +682,7 @@
 
   const createRigEvaluator = (rig) => {
     const bones = Array.isArray(rig.bones) ? rig.bones : []
+    const partDeltaScratch = new Map()
     const boneById = new Map(bones.map((b) => [b.id, b]))
     const boneOrder = []
     const visited = new Set()
@@ -1864,7 +1885,13 @@
           ? [part.screenColor[0], part.screenColor[1], part.screenColor[2], part.screenColor[3]]
           : [0, 0, 0, 0]
         const vertCount = mesh.vertices.length / 2
-        const accumDeltas = new Float32Array(mesh.vertices.length)
+        let accumDeltas = partDeltaScratch.get(part.id)
+        if (!accumDeltas || accumDeltas.length !== mesh.vertices.length) {
+          accumDeltas = new Float32Array(mesh.vertices.length)
+          partDeltaScratch.set(part.id, accumDeltas)
+        } else {
+          accumDeltas.fill(0)
+        }
 
         for (const def of part.deformers || []) {
           const sampled = Array.isArray(def.parameterIds) && def.parameterIds.length === 2
@@ -1948,6 +1975,8 @@
             partScr[3] = Math.max(partScr[3], exprScr[3])
           }
         }
+
+        if (partMul[3] <= 0) continue
 
         if (dZOffset !== 0) hasZOffset = true
 

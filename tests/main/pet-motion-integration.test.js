@@ -1084,3 +1084,110 @@ test('Wave 22: desktop-gaze-tracker skips ineligible windows, preserves renderer
   h.apiCallbacks.action({ actionId: '', lookAt: { x: -0.5, y: -0.4 }, source: 'desktop-gaze-tracker' })
   assert.equal(h.stageCalls.lookAts.length, 0)
 })
+
+test('Wave 22 hardening: gaze tracker re-acquires after window hover, lifecycle restarts on macOS activate, and renderer routes text+level to playVisemeTimeline', async () => {
+  const { createDesktopGazeTracker } = require('../../apps/desktop/src/services/desktop-gaze-tracker')
+  const { registerPetWindowLifecycle } = require('../../apps/desktop/src/services/bootstrap/runtime-lifecycle')
+
+  // 1. Exiting pet window near pre-hover coordinates still re-emits global gaze
+  const sent = []
+  let cursor = { x: 800, y: 100 }
+  const fakeWin = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    getBounds: () => ({ x: 100, y: 200, width: 200, height: 200 }),
+    webContents: {
+      isDestroyed: () => false,
+      send: (channel, payload) => sent.push({ channel, payload })
+    }
+  }
+  const tracker = createDesktopGazeTracker({
+    screen: { getCursorScreenPoint: () => cursor },
+    getPetWindow: () => fakeWin,
+    petService: { getSettings: () => ({ live2d: { enabled: true }, activePackRenderMode: 'live2d-open' }) },
+    now: () => 5000
+  })
+  tracker.tick()
+  assert.equal(sent.length, 1)
+  cursor = { x: 150, y: 250 } // enter window
+  tracker.tick()
+  cursor = { x: 800, y: 100 } // exit to identical pre-hover coordinate
+  tracker.tick()
+  assert.equal(sent.length, 2, 'global gaze must re-emit after exiting pet window')
+
+  // 2. registerPetWindowLifecycle starts/stops desktopGazeTracker across closed -> activate
+  const appListeners = {}
+  const makeWin = () => {
+    const listeners = {}
+    return {
+      listeners,
+      on: (ev, cb) => { (listeners[ev] ||= []).push(cb) },
+      webContents: { on: () => {}, send: () => {} }
+    }
+  }
+  const win1 = makeWin()
+  const win2 = makeWin()
+  let createdCount = 0
+  let gazeStarts = 0
+  let gazeStops = 0
+  registerPetWindowLifecycle({
+    app: { on: (ev, cb) => { (appListeners[ev] ||= []).push(cb) } },
+    BrowserWindow: { getAllWindows: () => [] },
+    petWindow: win1,
+    getPetWindow: () => (createdCount > 0 ? win2 : win1),
+    setPetWindow: () => {},
+    createWindow: () => { createdCount += 1; return win2 },
+    loadPetWindow: () => {},
+    createSettingsWindow: () => {},
+    petService: { getSettings: () => ({ scale: 1 }) },
+    petPackService: {},
+    petBubbleChatWindowService: {},
+    pluginInstallService: {},
+    pluginService: {},
+    systemCursorService: {},
+    desktopGazeTracker: { start: () => { gazeStarts += 1 }, stop: () => { gazeStops += 1 } },
+    applyWindowScale: () => {},
+    createPetRendererSettings: () => ({})
+  })
+  assert.equal(gazeStarts, 1)
+  win1.listeners.closed[0]()
+  assert.equal(gazeStops, 1)
+  appListeners.activate[0]()
+  assert.equal(gazeStarts, 2)
+  win2.listeners.closed[0]()
+  assert.equal(gazeStops, 2)
+
+  // 3. Renderer routes speechTest { text, level, durationMs } to playVisemeTimeline (not sine setLipSync) and clears on null
+  const h = await createRendererMotionHarness({
+    actions: [{ id: 'idle', label: 'Idle', loop: true, durationMs: 1000 }]
+  })
+  const visemeCalls = []
+  const lipCalls = []
+  h.context.__testVisemeCalls = visemeCalls
+  h.context.__testLipCalls = lipCalls
+  vm.runInNewContext(`
+    window.OpenPetLive2dSpeechVisemes = {
+      buildTextVisemeTimeline: (text, opts) => [{ startMs: 0, endMs: opts.totalDurationMs || 1000, level: opts.baseLevel, vowel: 'a' }],
+      inferCompanionSpeechExpression: () => null
+    };
+    petStage.playVisemeTimeline = (tl, opts) => { __testVisemeCalls.push({ tl, opts }); return true };
+    petStage.clearVisemeTimeline = () => { __testVisemeCalls.push({ cleared: true }); return true };
+    petStage.setLipSync = (...args) => { __testLipCalls.push(args) };
+  `, h.context)
+  h.apiCallbacks.animationsChanged({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    actions: [{ id: 'idle', label: 'Idle', loop: true, durationMs: 1000 }]
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  h.apiCallbacks.action({ actionId: '', speechTest: { text: '你好', level: 0.5, durationMs: 1200 } })
+  assert.equal(visemeCalls.length, 1)
+  assert.equal(visemeCalls[0].tl[0].level, 0.5)
+  assert.equal(lipCalls.length, 0, 'text + level must use viseme timeline instead of sine setLipSync')
+
+  h.apiCallbacks.action({ actionId: '', speechTest: null })
+  assert.deepEqual(JSON.parse(JSON.stringify(visemeCalls.at(-1))), { cleared: true })
+  assert.deepEqual(JSON.parse(JSON.stringify(lipCalls.at(-1))), [0, 0])
+})

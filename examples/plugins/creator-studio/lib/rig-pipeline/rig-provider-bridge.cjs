@@ -71,17 +71,28 @@ const tintRgb = ({ r, g, b }, factor) => ({
   b: clamp(Math.round(b * factor), 16, 248)
 })
 
-const extractFeatheredCrop = async ({ sourcePngBuffer, width, height, x, y, w, h, featherPx = 4 }) => {
+const extractFeatheredCrop = async ({ sourcePngBuffer, rgba = null, width, height, x, y, w, h, featherPx = 4 }) => {
   const left = clamp(Math.round(x), 0, Math.max(0, width - 2))
   const top = clamp(Math.round(y), 0, Math.max(0, height - 2))
   const extractW = clamp(Math.round(w), 2, Math.max(2, width - left))
   const extractH = clamp(Math.round(h), 2, Math.max(2, height - top))
 
-  const { data } = await sharp(sourcePngBuffer)
-    .ensureAlpha()
-    .extract({ left, top, width: extractW, height: extractH })
-    .raw()
-    .toBuffer({ resolveWithObject: true })
+  let data
+  if (rgba && rgba.length >= width * height * 4) {
+    data = Buffer.allocUnsafe(extractW * extractH * 4)
+    const rowBytes = extractW * 4
+    const srcStride = width * 4
+    for (let py = 0; py < extractH; py += 1) {
+      const srcStart = (top + py) * srcStride + left * 4
+      rgba.copy(data, py * rowBytes, srcStart, srcStart + rowBytes)
+    }
+  } else {
+    ({ data } = await sharp(sourcePngBuffer)
+      .ensureAlpha()
+      .extract({ left, top, width: extractW, height: extractH })
+      .raw()
+      .toBuffer({ resolveWithObject: true }))
+  }
 
   let opaqueCount = 0
   const edge = Math.max(1, Math.min(featherPx, Math.floor(Math.min(extractW, extractH) / 4)))
@@ -177,7 +188,13 @@ const buildFacialRefinementLayers = async ({ landmarks, canvas, palette }) => {
   ].map((layer) => ({ ...layer, paletteSkin: skinHex }))
 }
 
+const sourceDecodeCache = new WeakMap()
+
 const derivePaletteAndLandmarks = async (sourcePngBuffer, fallbackCanvas = null) => {
+  const canCache = Boolean(sourcePngBuffer && typeof sourcePngBuffer === 'object')
+  if (canCache && sourceDecodeCache.has(sourcePngBuffer)) {
+    return sourceDecodeCache.get(sourcePngBuffer)
+  }
   const { data, info } = await sharp(sourcePngBuffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
   const width = info?.width || fallbackCanvas?.width || 512
   const height = info?.height || fallbackCanvas?.height || 512
@@ -221,19 +238,23 @@ const derivePaletteAndLandmarks = async (sourcePngBuffer, fallbackCanvas = null)
     accent: { r: 224, g: 122, b: 112 }
   }
 
-  return { width, height, bounds, landmarks, palette }
+  const decoded = { rgba: data, width, height, bounds, landmarks, palette }
+  if (canCache) sourceDecodeCache.set(sourcePngBuffer, decoded)
+  return decoded
 }
 
 const createRigProviderBridge = () => ({
   async detectLandmarks({ sourcePngBuffer, canvas, signal }) {
     if (signal?.aborted) throw new Error('Landmark detection aborted')
     const { landmarks } = await derivePaletteAndLandmarks(sourcePngBuffer, canvas)
+    if (signal?.aborted) throw new Error('Landmark detection aborted')
     return landmarks
   },
 
   async decomposeSingleHopLayers({ sourcePngBuffer, canvas, landmarks: providedLandmarks, signal }) {
     if (signal?.aborted) throw new Error('Single-hop layer decomposition aborted')
     const info = await derivePaletteAndLandmarks(sourcePngBuffer, canvas)
+    if (signal?.aborted) throw new Error('Single-hop layer decomposition aborted')
     const width = canvas?.width || info.width
     const height = canvas?.height || info.height
     const bounds = info.bounds
@@ -260,6 +281,7 @@ const createRigProviderBridge = () => ({
 
     const croppedBody = await extractFeatheredCrop({
       sourcePngBuffer,
+      rgba: info.rgba,
       width,
       height,
       x: bodyX,
@@ -268,6 +290,7 @@ const createRigProviderBridge = () => ({
       h: bodyH,
       featherPx: 6
     })
+    if (signal?.aborted) throw new Error('Single-hop layer decomposition aborted')
     const bodyPng = croppedBody.opaqueRatio >= 0.15
       ? croppedBody.pngBuffer
       : await renderSvgPart(
@@ -303,6 +326,7 @@ const createRigProviderBridge = () => ({
   async refineFacialLayers({ sourcePngBuffer, canvas, landmarks: providedLandmarks, signal }) {
     if (signal?.aborted) throw new Error('Facial refinement aborted')
     const info = await derivePaletteAndLandmarks(sourcePngBuffer, canvas)
+    if (signal?.aborted) throw new Error('Facial refinement aborted')
     const width = canvas?.width || info.width
     const height = canvas?.height || info.height
     const landmarks = {

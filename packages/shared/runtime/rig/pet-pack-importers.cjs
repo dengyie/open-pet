@@ -10,17 +10,27 @@ const slugifyPackId = (raw, fallback = 'community-pet') => {
   return cleaned || fallback
 }
 
-const findFirstMatchingFile = (rootPath, matcher, maxDepth = 1) => {
+const SKIPPED_SCAN_DIRS = new Set(['__MACOSX', 'node_modules'])
+
+const findFirstMatchingFile = (rootPath, matcher, maxDepth = 1, maxDirs = 256) => {
   const queue = [{ dir: rootPath, depth: 0 }]
-  while (queue.length > 0) {
+  let visitedDirs = 0
+  while (queue.length > 0 && visitedDirs < maxDirs) {
     const { dir, depth } = queue.shift()
-    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+    visitedDirs += 1
+    let entries
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+    } catch (_) {
+      continue
+    }
     for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.isSymbolicLink?.()) continue
       const fullPath = path.join(dir, entry.name)
       if (entry.isFile() && matcher(entry.name, fullPath)) {
         return { fullPath, parentDir: dir }
       }
-      if (entry.isDirectory() && depth < maxDepth) {
+      if (entry.isDirectory() && depth < maxDepth && !SKIPPED_SCAN_DIRS.has(entry.name)) {
         queue.push({ dir: fullPath, depth: depth + 1 })
       }
     }
