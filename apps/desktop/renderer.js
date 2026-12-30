@@ -337,6 +337,10 @@ const forwardCompanionLipSync = (payload = {}) => {
   if (!petStage || petStage.isSpriteMode()) return
   const rawLevel = payload.rms ?? payload.level ?? payload.audioLevel
   const hasExplicitLevel = rawLevel !== undefined && rawLevel !== null && Number.isFinite(Number(rawLevel))
+  const hasAudioRms = (
+    (payload.rms !== undefined && payload.rms !== null && Number.isFinite(Number(payload.rms))) ||
+    (payload.audioLevel !== undefined && payload.audioLevel !== null && Number.isFinite(Number(payload.audioLevel)))
+  )
   const level = hasExplicitLevel
     ? Math.max(0, Math.min(1, Number(rawLevel)))
     : (payload.text ? 0.85 : 0)
@@ -346,7 +350,7 @@ const forwardCompanionLipSync = (payload = {}) => {
     : Math.min(4000, Math.max(800, String(payload.text || '').length * 90))
   const vowel = typeof payload.vowel === 'string' && payload.vowel ? payload.vowel : 'neutral'
   const speechHelper = typeof window !== 'undefined' ? window.OpenPetLive2dSpeechVisemes : null
-  if (payload.text && !hasExplicitLevel && typeof speechHelper?.buildTextVisemeTimeline === 'function' && typeof petStage.playVisemeTimeline === 'function') {
+  if (payload.text && !hasAudioRms && typeof speechHelper?.buildTextVisemeTimeline === 'function' && typeof petStage.playVisemeTimeline === 'function') {
     const timeline = speechHelper.buildTextVisemeTimeline(payload.text, {
       totalDurationMs: Number.isFinite(Number(payload.durationMs)) ? durationMs : null,
       baseLevel: level
@@ -1612,11 +1616,15 @@ window.petAPI.onPetAction((payload) => {
   if (payload?.rms != null || payload?.level != null || payload?.audioLevel != null) {
     forwardCompanionLipSync(payload)
   }
-  if (isNonSprite && payload?.speechTest && typeof payload.speechTest === 'object') {
+  if (isNonSprite && payload?.speechTest === null) {
+    petStage.clearVisemeTimeline?.()
+    petStage.setLipSync?.(0, 0)
+  } else if (isNonSprite && payload?.speechTest && typeof payload.speechTest === 'object') {
     const st = payload.speechTest
     if (typeof st.text === 'string' && st.text.trim()) {
       forwardCompanionLipSync({
         text: st.text.trim(),
+        ...(isFiniteScalar(st.level) ? { level: Number(st.level) } : {}),
         ...(Number.isFinite(Number(st.durationMs)) ? { durationMs: Number(st.durationMs) } : {})
       })
     } else if (typeof st.vowel === 'string' && st.vowel) {

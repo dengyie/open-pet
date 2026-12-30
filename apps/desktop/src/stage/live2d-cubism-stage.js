@@ -1059,6 +1059,7 @@
     const glTextures = []
     let glTextureSources = []
     let scratchVerts = new Float32Array(0)
+    let renderOrderScratch = []
     const uvCache = new WeakMap()
     const idxCache = new WeakMap()
     const toCachedFloat32 = (arr) => {
@@ -1268,10 +1269,11 @@
         gl.uniform4f(stageTransformLoc, scaleX, scaleY, anchorY, tiltRad)
       }
 
-      const order = Array.from({ length: drawables.count }, (_, i) => i)
-        .sort((a, b) => (drawables.renderOrders?.[a] ?? a) - (drawables.renderOrders?.[b] ?? b))
+      renderOrderScratch.length = drawables.count
+      for (let i = 0; i < drawables.count; i += 1) renderOrderScratch[i] = i
+      renderOrderScratch.sort((a, b) => (drawables.renderOrders?.[a] ?? a) - (drawables.renderOrders?.[b] ?? b))
 
-      for (const idx of order) {
+      for (const idx of renderOrderScratch) {
         const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
         if ((dynFlag & 1) === 0) continue
         const rawOpacity = drawables.opacities ? drawables.opacities[idx] : 1
@@ -1440,6 +1442,7 @@
   const createCubismCanvas2DRenderer = (canvas) => {
     const ctx = canvas?.getContext?.('2d')
     if (!ctx) return null
+    let renderOrderScratch = []
 
     const render = (model, images, renderOpts = {}) => {
       const drawables = model?.drawables
@@ -1452,10 +1455,11 @@
       const sx = canvas.width / Math.max(1e-6, cw)
       const sy = canvas.height / Math.max(1e-6, ch)
 
-      const order = Array.from({ length: drawables.count }, (_, i) => i)
-        .sort((a, b) => (drawables.renderOrders?.[a] ?? a) - (drawables.renderOrders?.[b] ?? b))
+      renderOrderScratch.length = drawables.count
+      for (let i = 0; i < drawables.count; i += 1) renderOrderScratch[i] = i
+      renderOrderScratch.sort((a, b) => (drawables.renderOrders?.[a] ?? a) - (drawables.renderOrders?.[b] ?? b))
 
-      for (const idx of order) {
+      for (const idx of renderOrderScratch) {
         const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
         if ((dynFlag & 1) === 0) continue
         const rawOpacity = drawables.opacities ? drawables.opacities[idx] : 1
@@ -2174,22 +2178,24 @@
 
       if (visemeTimeline) {
         const tMs = Math.max(0, nowTs - visemeTimeline.startedTs)
+        const alpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 28) : 1
         if (tMs >= visemeTimeline.durationMs) {
-          visemeTimeline = null
-          lipSync = 0
+          lipSync = lipSync + (0 - lipSync) * alpha
           lipVowel = 'neutral'
-          lipDecayTs = 0
-        } else {
-          let activeFrame = null
-          for (let i = 0; i < visemeTimeline.frames.length; i += 1) {
-            const f = visemeTimeline.frames[i]
-            if (tMs >= f.startMs && tMs < f.endMs) {
-              activeFrame = f
-              break
-            }
+          if (lipSync < 0.015) {
+            visemeTimeline = null
+            lipSync = 0
+            lipVowel = 'neutral'
+            lipDecayTs = 0
           }
+        } else {
+          const frames = visemeTimeline.frames
+          let cursor = visemeTimeline.cursor || 0
+          if (cursor >= frames.length || tMs < frames[cursor].startMs) cursor = 0
+          while (cursor < frames.length && tMs >= frames[cursor].endMs) cursor += 1
+          visemeTimeline.cursor = cursor
+          const activeFrame = (cursor < frames.length && tMs >= frames[cursor].startMs) ? frames[cursor] : null
           const targetLevel = activeFrame ? clamp(activeFrame.level * visemeTimeline.baseLevel, 0, 1) : 0
-          const alpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 28) : 1
           lipSync = lipSync + (targetLevel - lipSync) * alpha
           lipVowel = activeFrame ? activeFrame.vowel : 'neutral'
         }
@@ -3066,10 +3072,11 @@
         }
         if (fileRefs.Motions && typeof fileRefs.Motions === 'object') {
           for (const [group, items] of Object.entries(fileRefs.Motions)) {
-            if (!motionEntries.has(group) && Array.isArray(items)) {
-              const filtered = items.filter((m) => m?.File)
+            if (!Array.isArray(items)) continue
+            const filtered = items.filter((m) => m?.File)
+            const cfgFades = Array.isArray(configFadeMap[group]) ? configFadeMap[group] : []
+            if (!motionEntries.has(group)) {
               motionEntries.set(group, filtered.map((m) => new URL(m.File, baseUrl).toString()))
-              const cfgFades = Array.isArray(configFadeMap[group]) ? configFadeMap[group] : []
               motionFadeMeta.set(group, filtered.map((m, idx) => {
                 const meta = { ...(cfgFades[idx] || {}) }
                 const fIn = Number(m?.FadeInTime)
@@ -3082,6 +3089,23 @@
                 }
                 return meta
               }))
+            } else {
+              // Merge missing FadeInTime/FadeOutTime from .model3.json into pre-populated motionUrls metadata.
+              const existingMeta = motionFadeMeta.get(group) || []
+              for (let idx = 0; idx < filtered.length; idx += 1) {
+                const m = filtered[idx]
+                const meta = { ...(existingMeta[idx] || cfgFades[idx] || {}) }
+                const fIn = Number(m?.FadeInTime)
+                const fOut = Number(m?.FadeOutTime)
+                if (meta.fadeInMs == null && m?.FadeInTime != null && Number.isFinite(fIn) && fIn >= 0) {
+                  meta.fadeInMs = Math.round(fIn * 1000)
+                }
+                if (meta.fadeOutMs == null && m?.FadeOutTime != null && Number.isFinite(fOut) && fOut >= 0) {
+                  meta.fadeOutMs = Math.round(fOut * 1000)
+                }
+                existingMeta[idx] = meta
+              }
+              motionFadeMeta.set(group, existingMeta)
             }
           }
         }
@@ -3579,7 +3603,7 @@
         lipVowel = typeof vowel === 'string' && vowel ? vowel : 'neutral'
         lipDecayTs = durationMs > 0 ? Date.now() + durationMs : 0
       },
-      playVisemeTimeline(timeline, { baseLevel = 1 } = {}) {
+      playVisemeTimeline(timeline, { baseLevel = 1, startedTs = null } = {}) {
         const rawFrames = Array.isArray(timeline) ? timeline : (Array.isArray(timeline?.frames) ? timeline.frames : [])
         const frames = []
         let maxEndMs = 0
@@ -3604,7 +3628,8 @@
         frames.sort((a, b) => a.startMs - b.startMs)
         visemeTimeline = {
           frames,
-          startedTs: Date.now(),
+          cursor: 0,
+          startedTs: startedTs != null && Number.isFinite(Number(startedTs)) ? Number(startedTs) : Date.now(),
           baseLevel: clamp(Number(baseLevel) || 1, 0, 1),
           durationMs: maxEndMs
         }

@@ -188,14 +188,20 @@ const normalizeAction = (action) => {
   return normalized
 }
 
+const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 const normalizeOptionalMap = (value, fieldName) => {
   if (value == null) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`pet pack ${fieldName} must be a plain object`)
   }
-  return Object.fromEntries(
-    Object.entries(value).map(([k, v]) => [String(k), typeof v === 'string' ? v : JSON.parse(JSON.stringify(v))])
-  )
+  const out = {}
+  for (const [k, v] of Object.entries(value)) {
+    const key = String(k)
+    if (!key || FORBIDDEN_MAP_KEYS.has(key)) continue
+    out[key] = typeof v === 'string' ? v : JSON.parse(JSON.stringify(v))
+  }
+  return out
 }
 
 const normalizeModelDescriptor = (model, renderMode) => {

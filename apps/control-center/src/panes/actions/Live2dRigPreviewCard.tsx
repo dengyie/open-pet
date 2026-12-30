@@ -695,7 +695,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
       expression: selectedExpression || undefined,
       facing,
       lookAt: { x: gaze.nx, y: gaze.ny },
-      runtimeOptions
+      runtimeOptions: lookAtEnabled ? runtimeOptions : { ...runtimeOptions, lookAtEnabled: false }
     })
   }
 

@@ -489,12 +489,34 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
           .slice(0, 32)
         : []
       const motionUrls = {}
+      const motionFadeMap = {}
       if (refs.Motions && typeof refs.Motions === 'object') {
         for (const [group, items] of Object.entries(refs.Motions)) {
           if (!Array.isArray(items)) continue
-          motionUrls[group] = items
-            .map((item) => (item?.File ? resolvePackFileUrl(spriteRoot, joinModelRel(item.File)) : ''))
-            .filter(Boolean)
+          const urls = []
+          const fades = []
+          for (const item of items) {
+            if (!item?.File) continue
+            const url = resolvePackFileUrl(spriteRoot, joinModelRel(item.File))
+            if (!url) continue
+            urls.push(url)
+            const fadeMeta = {}
+            const fadeInSec = Number(item.FadeInTime)
+            const fadeOutSec = Number(item.FadeOutTime)
+            if (item.FadeInTime !== undefined && Number.isFinite(fadeInSec) && fadeInSec >= 0) {
+              fadeMeta.fadeInMs = Math.round(fadeInSec * 1000)
+            }
+            if (item.FadeOutTime !== undefined && Number.isFinite(fadeOutSec) && fadeOutSec >= 0) {
+              fadeMeta.fadeOutMs = Math.round(fadeOutSec * 1000)
+            }
+            fades.push(fadeMeta)
+          }
+          if (urls.length > 0) {
+            motionUrls[group] = urls
+            if (fades.some((f) => f.fadeInMs !== undefined || f.fadeOutMs !== undefined)) {
+              motionFadeMap[group] = fades
+            }
+          }
         }
       }
       return {
@@ -505,7 +527,8 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
         ...(textureUrls.length > 0 ? { textureUrls } : {}),
         ...(expressionUrls.length > 0 ? { expressionUrls } : {}),
         ...(expressions.length > 0 ? { expressions } : {}),
-        ...(Object.keys(motionUrls).length > 0 ? { motionUrls } : {})
+        ...(Object.keys(motionUrls).length > 0 ? { motionUrls } : {}),
+        ...(Object.keys(motionFadeMap).length > 0 && !model.motionFadeMap ? { motionFadeMap } : {})
       }
     } catch {
       return {}

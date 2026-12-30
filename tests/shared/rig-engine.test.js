@@ -2072,3 +2072,77 @@ test('Wave 22: 2D bilinear keyform deformers, invertedMask, multiply/screen colo
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
 })
+
+test('Wave 22 hardening: ignores __MACOSX AppleDouble files, blocks prototype-pollution color keys, culls multiplyColor alpha=0, and caches 2D deformer grid', async () => {
+  // 1. __MACOSX / ._*.model3.json ignored in favor of real nested model
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-macosx-'))
+  try {
+    const macJunkDir = path.join(tmpRoot, '__MACOSX', 'Hero')
+    const realDir = path.join(tmpRoot, 'Bundle', 'Hero')
+    fs.mkdirSync(macJunkDir, { recursive: true })
+    fs.mkdirSync(realDir, { recursive: true })
+    fs.writeFileSync(path.join(macJunkDir, '._Hero.model3.json'), 'garbage binary')
+    fs.writeFileSync(path.join(realDir, 'Hero.model3.json'), JSON.stringify({
+      Version: 4,
+      FileReferences: { Moc: 'Hero.moc3', Textures: ['tex.png'] }
+    }))
+    fs.writeFileSync(path.join(realDir, 'Hero.moc3'), 'MOC3')
+    fs.writeFileSync(path.join(realDir, 'tex.png'), await createSolidPartPng(16, 16, { r: 200, g: 120, b: 140, alpha: 1 }))
+
+    const detected = detectCommunityPetPack(tmpRoot)
+    assert.ok(detected)
+    assert.equal(detected.manifest.displayName, 'Hero')
+    assert.ok(detected.sourceRoot.endsWith(path.join('Bundle', 'Hero')))
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+
+  // 2. rig-schema skips prototype-pollution keys in expressions.*.multiplyColor/screenColor & pet-pack-schema skips in normalizeOptionalMap
+  const rig = buildLive2DOpenRig({
+    layers: [{ id: 'face', image: 'layers/face.png', x: 80, y: 60, width: 100, height: 100 }],
+    canvas: { width: 256, height: 256 }
+  })
+  const exprMul = JSON.parse('{"face":[0.5,0.5,0.5,1],"__proto__":[0,0,0,0],"constructor":[0,0,0,0]}')
+  rig.expressions.testTint = { multiplyColor: exprMul }
+  const validated = validateRigDocument(rig)
+  assert.equal(validated.ok, true)
+  assert.deepEqual(Object.keys(validated.rig.expressions.testTint.multiplyColor), ['face'])
+  assert.equal(({}).polluted, undefined)
+
+  const unsafePack = normalizePetPackManifest({
+    schemaVersion: 2,
+    renderMode: 'live2d-cubism',
+    id: 'safe-map-test',
+    displayName: 'Safe Map',
+    version: '1.0.0',
+    model: {
+      modelJson: 'Hero.model3.json',
+      hitAreaMotionMap: JSON.parse('{"Head":"TapHead","__proto__":"Evil","prototype":"Bad"}')
+    },
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    actions: [{ id: 'idle', label: 'Idle', kind: 'idle', loop: true }]
+  })
+  assert.deepEqual(Object.keys(unsafePack.model.hitAreaMotionMap), ['Head'])
+
+  // 3. Evaluator culls parts whose multiplyColor alpha multiplies to 0 & caches interpolate2DDeformerGrid consistently
+  rig.parts[0].multiplyColor = [1, 1, 1, 0]
+  const ev = createRigEvaluator(rig)
+  assert.equal(ev.step({ timeMs: 0, actionId: 'idle' }).drawList.length, 0)
+
+  const { interpolate2DDeformerGrid } = require('../../apps/desktop/src/stage/rig-evaluator.js')
+  const grid = [
+    { x: -1, y: -1, offsetX: -10, offsetY: -20 },
+    { x: 1, y: -1, offsetX: 10, offsetY: -20 },
+    { x: -1, y: 1, offsetX: -10, offsetY: 20 },
+    { x: 1, y: 1, offsetX: 10, offsetY: 20 }
+  ]
+  const p1 = interpolate2DDeformerGrid(grid, 0, 0)
+  const p2 = interpolate2DDeformerGrid(grid, 0.5, -0.5)
+  const p3 = interpolate2DDeformerGrid(grid, 0, 0)
+  assert.equal(p1.offsetX, 0)
+  assert.equal(p1.offsetY, 0)
+  assert.equal(p2.offsetX, 5)
+  assert.equal(p2.offsetY, -10)
+  assert.deepEqual(p3, p1)
+})

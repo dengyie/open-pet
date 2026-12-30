@@ -342,13 +342,16 @@
       }
     }
 
+    const IDENTITY_MUL_COLOR = [1, 1, 1, 1]
+    const IDENTITY_SCR_COLOR = [0, 0, 0, 0]
+
     const drawGeometry = (item, tex, opacity, alphaCutoff, useColors = true) => {
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, tex)
       gl.uniform1f(opacityLoc, opacity)
       gl.uniform1f(alphaCutoffLoc, alphaCutoff)
-      const mc = useColors && Array.isArray(item.multiplyColor) && item.multiplyColor.length === 4 ? item.multiplyColor : [1, 1, 1, 1]
-      const sc = useColors && Array.isArray(item.screenColor) && item.screenColor.length === 4 ? item.screenColor : [0, 0, 0, 0]
+      const mc = useColors && Array.isArray(item.multiplyColor) && item.multiplyColor.length === 4 ? item.multiplyColor : IDENTITY_MUL_COLOR
+      const sc = useColors && Array.isArray(item.screenColor) && item.screenColor.length === 4 ? item.screenColor : IDENTITY_SCR_COLOR
       if (multiplyColorLoc != null) gl.uniform4f?.(multiplyColorLoc, mc[0], mc[1], mc[2], mc[3])
       if (screenColorLoc != null) gl.uniform4f?.(screenColorLoc, sc[0], sc[1], sc[2], sc[3])
 
@@ -495,7 +498,10 @@
         const tris = item.triangles
         ctx.save()
         ctx.globalCompositeOperation = mapBlendModeToCompositeOp(item.blendMode)
-        ctx.globalAlpha = Math.max(0, Math.min(1, item.opacity ?? 1))
+        const mulAlpha = Array.isArray(item.multiplyColor) && item.multiplyColor.length === 4
+          ? Math.max(0, Math.min(1, Number(item.multiplyColor[3] ?? 1)))
+          : 1
+        ctx.globalAlpha = Math.max(0, Math.min(1, (item.opacity ?? 1) * mulAlpha))
 
         const maskItems = Array.isArray(item.clippingMask) && item.clippingMask.length > 0
           ? item.clippingMask.map((id) => drawablesById.get(id)).filter(Boolean)
@@ -877,22 +883,24 @@
 
       if (visemeTimeline) {
         const tMs = Math.max(0, nowTs - visemeTimeline.startedTs)
+        const alpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 28) : 1
         if (tMs >= visemeTimeline.durationMs) {
-          visemeTimeline = null
-          lipSync = 0
+          lipSync = lipSync + (0 - lipSync) * alpha
           lipVowel = 'neutral'
-          lipDecayTs = 0
-        } else {
-          let activeFrame = null
-          for (let i = 0; i < visemeTimeline.frames.length; i += 1) {
-            const f = visemeTimeline.frames[i]
-            if (tMs >= f.startMs && tMs < f.endMs) {
-              activeFrame = f
-              break
-            }
+          if (lipSync < 0.015) {
+            visemeTimeline = null
+            lipSync = 0
+            lipVowel = 'neutral'
+            lipDecayTs = 0
           }
+        } else {
+          const frames = visemeTimeline.frames
+          let cursor = visemeTimeline.cursor || 0
+          if (cursor >= frames.length || tMs < frames[cursor].startMs) cursor = 0
+          while (cursor < frames.length && tMs >= frames[cursor].endMs) cursor += 1
+          visemeTimeline.cursor = cursor
+          const activeFrame = (cursor < frames.length && tMs >= frames[cursor].startMs) ? frames[cursor] : null
           const targetLevel = activeFrame ? clampVal(activeFrame.level * visemeTimeline.baseLevel, 0, 1) : 0
-          const alpha = rawDtMs > 0 ? 1 - Math.exp(-(rawDtMs / 1000) * 28) : 1
           lipSync = lipSync + (targetLevel - lipSync) * alpha
           lipVowel = activeFrame ? activeFrame.vowel : 'neutral'
         }
@@ -1327,7 +1335,7 @@
       lipDecayTs = durationMs > 0 ? Date.now() + durationMs : 0
     }
 
-    const playVisemeTimeline = (timeline, { baseLevel = 1 } = {}) => {
+    const playVisemeTimeline = (timeline, { baseLevel = 1, startedTs = null } = {}) => {
       const rawFrames = Array.isArray(timeline) ? timeline : (Array.isArray(timeline?.frames) ? timeline.frames : [])
       const frames = []
       let maxEndMs = 0
@@ -1352,7 +1360,8 @@
       frames.sort((a, b) => a.startMs - b.startMs)
       visemeTimeline = {
         frames,
-        startedTs: Date.now(),
+        cursor: 0,
+        startedTs: startedTs != null && Number.isFinite(Number(startedTs)) ? Number(startedTs) : Date.now(),
         baseLevel: clampVal(Number(baseLevel) || 1, 0, 1),
         durationMs: maxEndMs
       }

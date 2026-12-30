@@ -688,10 +688,6 @@ const createOpenPetRuntime = ({
     petService,
     petPackService
   })
-  desktopGazeTracker.start()
-  petWindow?.on?.('closed', () => {
-    desktopGazeTracker?.stop?.()
-  })
 
   registerDisplayLifecycle({
     screen,
@@ -722,6 +718,7 @@ const createOpenPetRuntime = ({
     pluginInstallService: pluginServices.pluginInstallService,
     pluginService,
     systemCursorService,
+    desktopGazeTracker,
     applyWindowScale,
     createPetRendererSettings,
     maybeRunPackagedRuntimeSmoke,

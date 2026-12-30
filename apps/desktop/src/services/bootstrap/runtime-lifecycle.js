@@ -290,6 +290,7 @@ const registerPetWindowLifecycle = ({
   pluginInstallService,
   pluginService,
   systemCursorService,
+  desktopGazeTracker = null,
   applyWindowScale,
   createPetRendererSettings,
   maybeRunPackagedRuntimeSmoke = noop,
@@ -324,6 +325,10 @@ const registerPetWindowLifecycle = ({
     })
   }
   const loadWithLifecycle = (activePetWindow) => {
+    desktopGazeTracker?.start?.()
+    activePetWindow?.on?.('closed', () => {
+      desktopGazeTracker?.stop?.()
+    })
     activePetWindow.webContents.on('did-finish-load', () => syncLoadedWindow(activePetWindow))
     loadPetWindow(activePetWindow)
   }
