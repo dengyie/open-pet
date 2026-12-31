@@ -230,6 +230,9 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
     if (hasOwn(input.camera, 'reset') && input.camera.reset === true) {
       camera.reset = true
     }
+    if (hasOwn(input.camera, 'autoFrame') && (input.camera.autoFrame === 'full' || input.camera.autoFrame === 'portrait')) {
+      camera.autoFrame = input.camera.autoFrame
+    }
     const zoom = hasOwn(input.camera, 'zoom') ? toFiniteScalar(input.camera.zoom) : null
     if (zoom !== null) camera.zoom = clampNumber(zoom, 0.5, 2.5)
     const offsetX = hasOwn(input.camera, 'offsetX') ? toFiniteScalar(input.camera.offsetX) : null

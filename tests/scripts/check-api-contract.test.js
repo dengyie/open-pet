@@ -52,7 +52,8 @@ const fixtureFiles = [
 	'packages/shared/runtime/plugin-github-import-service.cjs',
 	'packages/shared/runtime/plugin-runtime-safety.cjs',
 	'packages/shared/runtime/plugin-service-state.cjs',
-	'packages/shared/runtime/zip-archive-utils.cjs'
+	'packages/shared/runtime/zip-archive-utils.cjs',
+	'packages/shared/runtime/rig/live2d-presets.cjs'
 ]
 
 const createFixture = (t) => {

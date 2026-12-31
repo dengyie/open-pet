@@ -520,6 +520,8 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
     const hasPose = typeof refs.Pose === 'string' && refs.Pose.trim().length > 0
     const displayInfoRel = typeof refs.DisplayInfo === 'string' ? refs.DisplayInfo.trim() : ''
     const hasDisplayInfo = displayInfoRel.length > 0
+    const userDataRel = typeof refs.UserData === 'string' ? refs.UserData.trim() : ''
+    const hasUserData = userDataRel.length > 0
     const modelBaseDir = path.dirname(String(model.modelJson || ''))
     const joinModelRel = (rel) => {
       const normalized = String(rel || '').replace(/\\/g, '/').trim()
@@ -529,6 +531,8 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
         : normalized
     }
     const displayInfo = hasDisplayInfo ? tryReadJson(joinModelRel(displayInfoRel)) : null
+    const userDataJson = hasUserData ? tryReadJson(joinModelRel(userDataRel)) : null
+    const userDataCount = Array.isArray(userDataJson?.UserData) ? userDataJson.UserData.length : 0
     const parameterCount = Array.isArray(displayInfo?.Parameters) ? displayInfo.Parameters.length : 0
     const partLabelById = {}
     if (Array.isArray(displayInfo?.Parts)) {
@@ -614,6 +618,8 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
       ...(hasPhysics ? { hasPhysics: true } : {}),
       ...(hasPose ? { hasPose: true } : {}),
       ...(hasDisplayInfo ? { hasDisplayInfo: true } : {}),
+      ...(hasUserData ? { hasUserData: true } : {}),
+      ...(userDataCount > 0 ? { userDataCount } : {}),
       ...(cubismVersion > 0 ? { cubismVersion } : {})
     })
   }

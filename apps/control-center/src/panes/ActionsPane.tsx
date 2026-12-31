@@ -8,6 +8,7 @@ import type {
   ActionTriggerRuleUpdateRequest,
   ActionsConfigViewState,
   CompletedActionFrameInspectionResult,
+  Live2dStagePreset,
   PetActionPlaybackOptions,
   PetPackInspectionResult,
   PetPacksViewState
@@ -65,16 +66,22 @@ export interface ActionsPaneProps {
   triggerProposalPreview: ActionTriggerProposalPreviewResult | null
   lastTriggerProposalResult: ActionTriggerProposalAcceptanceResult | null
   onPlayLiveAction?: (actionId: string, options?: PetActionPlaybackOptions) => void | Promise<void>
+  savedLive2dPreset?: Live2dStagePreset | null
+  onSaveLive2dPreset?: (packId: string, preset: Live2dStagePreset | null) => void | Promise<void>
 }
 
 function ActionPreview({
   action,
   activePack,
-  onPlayLiveAction
+  onPlayLiveAction,
+  savedLive2dPreset,
+  onSaveLive2dPreset
 }: {
   action?: ActionEntry
   activePack?: PetPackWithV2
   onPlayLiveAction?: (actionId: string, options?: PetActionPlaybackOptions) => void | Promise<void>
+  savedLive2dPreset?: Live2dStagePreset | null
+  onSaveLive2dPreset?: (packId: string, preset: Live2dStagePreset | null) => void | Promise<void>
 }) {
   const [frameIndex, setFrameIndex] = useState(0)
   const isRigPreview = Boolean(
@@ -109,6 +116,8 @@ function ActionPreview({
         action={action}
         activePack={activePack}
         onPlayLiveAction={onPlayLiveAction}
+        savedPreset={savedLive2dPreset}
+        onSavePreset={onSaveLive2dPreset}
       />
     )
   }
@@ -192,7 +201,9 @@ export function ActionsPane({
   setTriggerProposalNotes,
   triggerProposalPreview,
   lastTriggerProposalResult,
-  onPlayLiveAction
+  onPlayLiveAction,
+  savedLive2dPreset,
+  onSaveLive2dPreset
 }: ActionsPaneProps) {
   const selectedAction = findTargetAction(
     actionsConfig.actions,
@@ -293,7 +304,13 @@ export function ActionsPane({
       </div>
 
       <div className="actions-workspace">
-        <ActionPreview action={selectedAction} activePack={activePack} onPlayLiveAction={onPlayLiveAction} />
+        <ActionPreview
+          action={selectedAction}
+          activePack={activePack}
+          onPlayLiveAction={onPlayLiveAction}
+          savedLive2dPreset={savedLive2dPreset}
+          onSaveLive2dPreset={onSaveLive2dPreset}
+        />
         <div className="action-list">
           {actionsConfig.actions.length === 0 ? (
             <div className="empty-chat">暂无动作</div>

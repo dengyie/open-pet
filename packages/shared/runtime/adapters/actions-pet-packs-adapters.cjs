@@ -398,6 +398,7 @@ const createPetPackRigSummaryView = (rigSummary) => {
   const expressionCount = toNonNegativeInteger(input.expressionCount)
   const parameterCount = toNonNegativeInteger(input.parameterCount)
   const hitAreaCount = toNonNegativeInteger(input.hitAreaCount)
+  const userDataCount = toNonNegativeInteger(input.userDataCount)
   const rawCubismVersion = Number(input.cubismVersion)
   return {
     partCount: toNonNegativeInteger(input.partCount),
@@ -418,6 +419,8 @@ const createPetPackRigSummaryView = (rigSummary) => {
     ...(input.hasPhysics === true ? { hasPhysics: true } : {}),
     ...(input.hasPose === true ? { hasPose: true } : {}),
     ...(input.hasDisplayInfo === true ? { hasDisplayInfo: true } : {}),
+    ...(input.hasUserData === true ? { hasUserData: true } : {}),
+    ...(input.userDataCount !== undefined && userDataCount > 0 ? { userDataCount } : {}),
     ...(Number.isFinite(rawCubismVersion) && rawCubismVersion > 0 ? { cubismVersion: rawCubismVersion } : {}),
     ...(qaSummary ? { qaSummary } : {})
   }

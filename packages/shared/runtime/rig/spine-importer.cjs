@@ -460,20 +460,27 @@ const parseSpineCurve = (kf) => {
 }
 
 const parseHexColorAlpha = (rawColor) => {
-  if (typeof rawColor !== 'string') return { ok: false, alpha: 1, hex: null }
+  if (typeof rawColor !== 'string') return { ok: false, alpha: 1, hex: null, rgba: [1, 1, 1, 1] }
   const cleaned = rawColor.trim().replace(/^#/, '')
   if (/^[0-9a-fA-F]{8}$/.test(cleaned)) {
-    const alphaByte = parseInt(cleaned.slice(6, 8), 16)
+    const r = Number((parseInt(cleaned.slice(0, 2), 16) / 255).toFixed(4))
+    const g = Number((parseInt(cleaned.slice(2, 4), 16) / 255).toFixed(4))
+    const b = Number((parseInt(cleaned.slice(4, 6), 16) / 255).toFixed(4))
+    const alpha = Number((parseInt(cleaned.slice(6, 8), 16) / 255).toFixed(4))
     return {
       ok: true,
-      alpha: Number((alphaByte / 255).toFixed(4)),
-      hex: cleaned.toLowerCase()
+      alpha,
+      hex: cleaned.toLowerCase(),
+      rgba: [r, g, b, alpha]
     }
   }
   if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
-    return { ok: true, alpha: 1, hex: `${cleaned.toLowerCase()}ff` }
+    const r = Number((parseInt(cleaned.slice(0, 2), 16) / 255).toFixed(4))
+    const g = Number((parseInt(cleaned.slice(2, 4), 16) / 255).toFixed(4))
+    const b = Number((parseInt(cleaned.slice(4, 6), 16) / 255).toFixed(4))
+    return { ok: true, alpha: 1, hex: `${cleaned.toLowerCase()}ff`, rgba: [r, g, b, 1] }
   }
-  return { ok: false, alpha: 1, hex: null }
+  return { ok: false, alpha: 1, hex: null, rgba: [1, 1, 1, 1] }
 }
 
 const mapSpineBlendMode = (blend) => {
@@ -557,6 +564,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   const rawSlots = Array.isArray(skeletonJson.slots) ? skeletonJson.slots : []
   const slotSet = new Set()
   let importedWeightedMeshes = 0
+  let importedTintedSlots = 0
 
   rawSlots.forEach((slot, idx) => {
     const slotName = String(slot.name || `slot_${idx}`)
@@ -581,7 +589,13 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     const imageRel = (atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), page.name) : page.name)
     const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
     const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
-    const initialOpacity = slot.color !== undefined ? parseHexColorAlpha(slot.color).alpha : 1
+    const parsedSlotColor = slot.color !== undefined ? parseHexColorAlpha(slot.color) : null
+    const initialOpacity = parsedSlotColor ? parsedSlotColor.alpha : 1
+    const hasRgbTint = Boolean(
+      parsedSlotColor?.ok &&
+      (parsedSlotColor.rgba[0] < 0.999 || parsedSlotColor.rgba[1] < 0.999 || parsedSlotColor.rgba[2] < 0.999)
+    )
+    if (hasRgbTint) importedTintedSlots += 1
 
     let geom = null
     if (attachment.type === 'mesh' || attachment.type === 'weightedmesh') {
@@ -612,6 +626,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       image: imageRel,
       zIndex: idx,
       opacity: initialOpacity,
+      ...(hasRgbTint ? { multiplyColor: [parsedSlotColor.rgba[0], parsedSlotColor.rgba[1], parsedSlotColor.rgba[2], 1] } : {}),
       visible: Boolean(slot.attachment),
       blendMode: mapSpineBlendMode(slot.blend),
       parentBoneId,
@@ -941,6 +956,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       importedParts: parts.length,
       importedIk: ikConstraints.length,
       importedWeightedMeshes,
+      importedTintedSlots,
       rotatedRegions,
       skinsCount,
       availableSkins,

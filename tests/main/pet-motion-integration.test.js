@@ -1310,3 +1310,100 @@ test('Wave 23: createPetPackMutationResult preserves full rigSummary metadata wi
   h.apiCallbacks.action({ actionId: '', camera: { reset: true } })
   assert.equal(JSON.parse(JSON.stringify(calls)).at(-1)[0], 'resetCamera')
 })
+
+test('Wave 24: userData summary parity, camera.autoFrame sanitize/route, action-service Cubism userData/Sound/stagePreset, and spectral audioBins lip-sync routing', async () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const { createPetPackMutationResult } = require('../../packages/shared/runtime/adapters/actions-pet-packs-adapters.cjs')
+  const { sanitizePetActionPreviewOptions } = require('../../apps/desktop/src/services/pet-service')
+  const { createActionService } = require('../../apps/desktop/src/services/action-service')
+
+  // 1. Adapter preserves hasUserData / userDataCount
+  const packInput = {
+    id: 'ud-hero',
+    displayName: 'UD Hero',
+    version: '1.0.0',
+    renderMode: 'live2d-cubism',
+    rigSummary: { partCount: 1, boneCount: 0, ikCount: 0, animationCount: 1, requiresCubismCore: true, hasUserData: true, userDataCount: 3 }
+  }
+  const summary = createPetPackMutationResult({ pack: packInput }, { activePackId: 'ud-hero', packs: [packInput] }).pack.rigSummary
+  assert.equal(summary.hasUserData, true)
+  assert.equal(summary.userDataCount, 3)
+
+  // 2. camera.autoFrame sanitizer allows full/portrait and drops invalid values
+  assert.deepEqual(sanitizePetActionPreviewOptions({ camera: { autoFrame: 'portrait' } }).camera, { autoFrame: 'portrait' })
+  assert.deepEqual(sanitizePetActionPreviewOptions({ camera: { autoFrame: 'full' } }).camera, { autoFrame: 'full' })
+  assert.equal(sanitizePetActionPreviewOptions({ camera: { autoFrame: 'zoom-invalid' } }).camera, undefined)
+
+  // 3. action-service extracts userDataUrl, motionSoundUrls, and sanitized stagePreset
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-w24-as-'))
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'hero.model3.json'), JSON.stringify({
+      Version: 4,
+      FileReferences: {
+        Moc: 'hero.moc3',
+        Textures: ['tex0.png'],
+        UserData: 'hero.userdata3.json',
+        Motions: { Wave: [{ File: 'wave.motion3.json', Sound: 'sounds/wave.wav' }] }
+      }
+    }))
+    const actionService = createActionService({
+      loadPetPack: () => ({
+        rootPath: tmpDir,
+        manifest: {
+          id: 'ud-hero',
+          renderMode: 'live2d-cubism',
+          defaultAction: 'idle',
+          model: { modelJson: 'hero.model3.json' },
+          actions: [{ id: 'idle', label: 'Idle', loop: true }]
+        }
+      }),
+      settingsService: {
+        get: () => ({
+          live2d: {
+            packPresets: {
+              'ud-hero': { camera: { zoom: 1.4, offsetX: 0.1, offsetY: -0.1 }, facing: -1 }
+            }
+          }
+        })
+      }
+    })
+    const cfg = actionService.getConfig()
+    assert.ok(cfg.model.userDataUrl.endsWith('/hero.userdata3.json'))
+    assert.ok(cfg.model.motionSoundUrls.Wave[0].endsWith('/sounds/wave.wav'))
+    assert.deepEqual(cfg.stagePreset, { camera: { zoom: 1.4, offsetX: 0.1, offsetY: -0.1 }, facing: -1 })
+    assert.deepEqual(cfg.camera, { zoom: 1.4, offsetX: 0.1, offsetY: -0.1 })
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  // 4. Renderer routes audioBins to createAudioLipSyncAnalyzer and camera.autoFrame to petStage.autoFrameCamera
+  const h = await createRendererMotionHarness({
+    actions: [{ id: 'idle', label: 'Idle', loop: true, durationMs: 1000 }]
+  })
+  const calls = []
+  h.context.__w24Calls = calls
+  vm.runInNewContext(`
+    window.OpenPetLive2dSpeechVisemes = {
+      createAudioLipSyncAnalyzer: () => ({
+        analyze: (inp) => ({ level: 0.77, vowel: inp.audioBins ? 'i' : 'u', rawRms: 0.3, bandRatios: { low: 0, mid: 0, high: 1 } }),
+        reset: () => {}
+      })
+    };
+    petStage.setLipSync = (lvl, dur, vowel) => __w24Calls.push(['setLipSync', lvl, dur, vowel]);
+    petStage.autoFrameCamera = (mode) => __w24Calls.push(['autoFrameCamera', mode]);
+  `, h.context)
+  h.apiCallbacks.animationsChanged({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    actions: [{ id: 'idle', label: 'Idle', loop: true, durationMs: 1000 }]
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  h.apiCallbacks.say({ audioBins: new Uint8Array([0, 0, 200, 180]), sampleRate: 48000, fftSize: 128 })
+  h.apiCallbacks.action({ actionId: '', camera: { autoFrame: 'portrait' } })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['setLipSync', 0.77, 240, 'i'],
+    ['autoFrameCamera', 'portrait']
+  ])
+})

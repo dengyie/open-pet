@@ -2224,3 +2224,72 @@ test('Wave 23: poseGroups schema, auto-rigger variant grouping, RigEvaluator pos
   assert.equal(qa.metrics.cameraFramingOk, true)
   assert.match(qa.gates.find((g) => g.id === 'part-opacity-and-pose-switching')?.detail || '', /mode=poseGroup/)
 })
+
+test('Wave 24: live2d-presets sanitizer/validator enforces bounds & prototype safety, and Spine importer extracts RGB multiplyColor tinting', () => {
+  const {
+    sanitizeLive2dStagePreset,
+    sanitizeLive2dPackPresets,
+    validateLive2dPackPresetsInput
+  } = require('../../packages/shared/runtime/rig/live2d-presets.cjs')
+  const { importSpineToOpenRig } = require('../../packages/shared/runtime/rig/spine-importer.cjs')
+
+  // 1. Preset clamping and forbidden key rejection
+  const cleaned = sanitizeLive2dStagePreset(JSON.parse(JSON.stringify({
+    camera: { zoom: 9, offsetX: -3, offsetY: 0.4 },
+    expression: '  smile  ',
+    expressionIntensity: 2,
+    facing: -1,
+    posture: 'sitting',
+    poseParts: { 'pose-group-0': 'PartArmB', __proto__: 'evil' },
+    partOpacityOverrides: { face: 1.5, body: -0.2, constructor: 0.5 },
+    physicsTuning: { stiffnessScale: 10, dampingScale: 0.1, gravityScale: 5, windStrength: -5 },
+    parameterOverrides: { ParamAngleX: 5000, prototype: 1 },
+    runtimeOptions: { autoBlink: false, physicsEnabled: true, lookAtEnabled: false, autonomousMicroLife: true, debugOverlay: true }
+  })))
+  assert.deepEqual(cleaned.camera, { zoom: 2.5, offsetX: -1, offsetY: 0.4 })
+  assert.equal(cleaned.expression, 'smile')
+  assert.equal(cleaned.expressionIntensity, 1)
+  assert.equal(cleaned.facing, -1)
+  assert.equal(cleaned.posture, 'sitting')
+  assert.deepEqual(cleaned.poseParts, { 'pose-group-0': 'PartArmB' })
+  assert.deepEqual(cleaned.partOpacityOverrides, { face: 1, body: 0 })
+  assert.deepEqual(cleaned.physicsTuning, { stiffnessScale: 3, dampingScale: 0.25, gravityScale: 2.5, windStrength: -2 })
+  assert.deepEqual(cleaned.parameterOverrides, { ParamAngleX: 1000 })
+  assert.deepEqual(cleaned.runtimeOptions, { autoBlink: false, physicsEnabled: true, lookAtEnabled: false, autonomousMicroLife: true })
+
+  // 2. Pack presets validation & null deletion semantics
+  const okCheck = validateLive2dPackPresetsInput({
+    'hero-pack': { camera: { zoom: 1.2 }, facing: -1 },
+    'old-pack': null
+  })
+  assert.equal(okCheck.ok, true)
+  assert.deepEqual(okCheck.value, { 'hero-pack': { camera: { zoom: 1.2 }, facing: -1 } })
+  assert.equal(validateLive2dPackPresetsInput({ '../bad': {} }).ok, false)
+  assert.equal(validateLive2dPackPresetsInput(JSON.parse('{"__proto__":{}}')).ok, false)
+  const tooMany = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`pack-${i}`, { facing: 1 }]))
+  assert.equal(validateLive2dPackPresetsInput(tooMany).ok, false)
+  assert.deepEqual(sanitizeLive2dPackPresets({ 'valid-1': { facing: -1 }, 'bad/id': { facing: 1 } }), { 'valid-1': { facing: -1 } })
+
+  // 3. Spine slot RGB tinting keeps multiplyColor RGB separate from opacity alpha
+  const spineResult = importSpineToOpenRig({
+    skeletonJson: {
+      skeleton: { width: 256, height: 256, spine: '4.1' },
+      bones: [{ name: 'root' }],
+      slots: [
+        { name: 'tinted', bone: 'root', attachment: 'body', color: '8040c080' },
+        { name: 'white', bone: 'root', attachment: 'body', color: 'ffffff80' }
+      ],
+      skins: [{ name: 'default', attachments: { tinted: { body: { width: 64, height: 64 } }, white: { body: { width: 64, height: 64 } } } }],
+      animations: {}
+    },
+    atlasText: 'atlas.png\nsize: 64,64\nbody\n bounds: 0, 0, 64, 64\n'
+  })
+  assert.equal(spineResult.interopReport.importedTintedSlots, 1)
+  const tintedPart = spineResult.rig.parts.find((p) => p.id === 'tinted')
+  const whitePart = spineResult.rig.parts.find((p) => p.id === 'white')
+  assert.ok(tintedPart.multiplyColor)
+  assert.equal(tintedPart.multiplyColor[3], 1, 'multiplyColor alpha stays 1 while opacity carries slot alpha')
+  assert.ok(Math.abs(tintedPart.multiplyColor[0] - 0x80 / 255) < 0.01)
+  assert.ok(Math.abs(tintedPart.opacity - 0x80 / 255) < 0.01)
+  assert.equal(whitePart.multiplyColor, undefined)
+})

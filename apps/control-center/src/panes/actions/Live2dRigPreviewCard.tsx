@@ -12,7 +12,7 @@
  * follows AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
-import type { ActionEntry, PetActionPlaybackOptions } from '@openpet/shared/src/openpet-contracts.ts'
+import type { ActionEntry, Live2dStagePreset, PetActionPlaybackOptions } from '@openpet/shared/src/openpet-contracts.ts'
 import {
   getRigCapabilityChips,
   resolveRenderModeBadge,
@@ -24,6 +24,8 @@ export interface Live2dRigPreviewCardProps {
   action: ActionEntry
   activePack?: PetPackWithV2
   onPlayLiveAction?: (actionId: string, options?: PetActionPlaybackOptions) => void | Promise<void>
+  savedPreset?: Live2dStagePreset | null
+  onSavePreset?: (packId: string, preset: Live2dStagePreset | null) => void | Promise<void>
 }
 
 const GAZE_STEP = 0.2
@@ -488,7 +490,7 @@ function ChevronDownIcon({ size = 12, rotated = false }: { size?: number; rotate
   )
 }
 
-export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: Live2dRigPreviewCardProps) {
+export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, savedPreset = null, onSavePreset }: Live2dRigPreviewCardProps) {
   const renderMode = activePack?.renderMode
   const renderBadge = resolveRenderModeBadge(renderMode)
   const previewSrc =
@@ -577,6 +579,65 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   const lastGazeDispatchAtRef = useRef(0)
   const pendingGazeRef = useRef<{ x: number; y: number } | null>(null)
   const lastDispatchedGazeRef = useRef<{ x: number; y: number } | null>(null)
+  const presetDirtyRef = useRef(false)
+  const appliedPresetKeyRef = useRef('')
+
+  const applySavedPresetToState = (preset: Live2dStagePreset) => {
+    if (preset.camera) {
+      setCameraValues({
+        zoom: typeof preset.camera.zoom === 'number' && Number.isFinite(preset.camera.zoom) ? clamp(preset.camera.zoom, 0.5, 2.5) : 1,
+        offsetX: typeof preset.camera.offsetX === 'number' && Number.isFinite(preset.camera.offsetX) ? clamp(preset.camera.offsetX, -1, 1) : 0,
+        offsetY: typeof preset.camera.offsetY === 'number' && Number.isFinite(preset.camera.offsetY) ? clamp(preset.camera.offsetY, -1, 1) : 0
+      })
+    }
+    if (typeof preset.expression === 'string' && preset.expression.trim()) {
+      setSelectedExpression(preset.expression.trim())
+    }
+    if (typeof preset.expressionIntensity === 'number' && Number.isFinite(preset.expressionIntensity)) {
+      setExpressionIntensity(clamp(preset.expressionIntensity, 0, 1))
+    }
+    if (preset.facing === -1 || preset.facing === 1) {
+      setFacing(preset.facing)
+    }
+    if (preset.posture && ['standing', 'sitting', 'peeking', 'sleeping'].includes(preset.posture)) {
+      setPosture(preset.posture)
+    }
+    if (preset.poseParts && typeof preset.poseParts === 'object') {
+      setActivePoseParts({ ...preset.poseParts })
+    }
+    if (preset.physicsTuning && typeof preset.physicsTuning === 'object') {
+      setPhysicsValues({
+        stiffnessScale: typeof preset.physicsTuning.stiffnessScale === 'number' && Number.isFinite(preset.physicsTuning.stiffnessScale) ? clamp(preset.physicsTuning.stiffnessScale, 0.4, 2.2) : 1,
+        dampingScale: typeof preset.physicsTuning.dampingScale === 'number' && Number.isFinite(preset.physicsTuning.dampingScale) ? clamp(preset.physicsTuning.dampingScale, 0.4, 2.2) : 1,
+        windStrength: typeof preset.physicsTuning.windStrength === 'number' && Number.isFinite(preset.physicsTuning.windStrength) ? clamp(preset.physicsTuning.windStrength, -1.5, 1.5) : 0
+      })
+    }
+    if (preset.parameterOverrides && typeof preset.parameterOverrides === 'object') {
+      const nextBuiltins = createDefaultParamValues()
+      const nextCustom: Record<string, number> = {}
+      for (const [k, v] of Object.entries(preset.parameterOverrides)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) continue
+        if (BUILTIN_PARAM_ID_SET.has(k)) {
+          nextBuiltins[k as RigParamId] = v
+        } else {
+          nextCustom[k] = v
+        }
+      }
+      setParamValues(nextBuiltins)
+      setCustomParamValues(nextCustom)
+    }
+    if (preset.runtimeOptions && typeof preset.runtimeOptions === 'object') {
+      setRuntimeOptions((prev) => ({
+        ...prev,
+        ...(typeof preset.runtimeOptions?.autoBlink === 'boolean' ? { autoBlink: preset.runtimeOptions.autoBlink } : {}),
+        ...(typeof preset.runtimeOptions?.physicsEnabled === 'boolean' ? { physicsEnabled: preset.runtimeOptions.physicsEnabled } : {}),
+        ...(typeof preset.runtimeOptions?.autonomousMicroLife === 'boolean' ? { autonomousMicroLife: preset.runtimeOptions.autonomousMicroLife } : {})
+      }))
+      if (typeof preset.runtimeOptions.lookAtEnabled === 'boolean') {
+        setLookAtEnabled(preset.runtimeOptions.lookAtEnabled)
+      }
+    }
+  }
 
   const paramDispatcher = useThrottledPatchDispatch<RigParamId>(PARAM_THROTTLE_MS, (patch) => {
     void onPlayLiveActionRef.current?.('', { parameterOverrides: patch as Record<string, number> })
@@ -637,6 +698,13 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     setParamValues(createDefaultParamValues())
     setPhysicsValues(createDefaultPhysicsValues())
     setQaExpanded(false)
+    presetDirtyRef.current = false
+    if (savedPreset && activePack?.id) {
+      applySavedPresetToState(savedPreset)
+      appliedPresetKeyRef.current = `${activePack.id}:${JSON.stringify(savedPreset)}`
+    } else {
+      appliedPresetKeyRef.current = `${activePack?.id || ''}:null`
+    }
     return () => {
       clearPendingGazeTimer()
       paramDispatcher.clearPending()
@@ -646,6 +714,14 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
       customParamDispatcher.clearPending()
     }
   }, [activePack?.id])
+
+  useEffect(() => {
+    if (!activePack?.id || !savedPreset || presetDirtyRef.current) return
+    const nextKey = `${activePack.id}:${JSON.stringify(savedPreset)}`
+    if (nextKey === appliedPresetKeyRef.current) return
+    applySavedPresetToState(savedPreset)
+    appliedPresetKeyRef.current = nextKey
+  }, [activePack?.id, savedPreset])
 
   const qaSummary = activePack?.rigSummary?.qaSummary || null
   const qaGates = Array.isArray(qaSummary?.gates) ? qaSummary.gates : []
@@ -794,6 +870,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   }
 
   const handleChangeFacing = (nextFacing: -1 | 1) => {
+    presetDirtyRef.current = true
     setFacing(nextFacing)
     if (walkPreviewActive) {
       void onPlayLiveAction?.('', {
@@ -848,6 +925,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   }
 
   const handleToggleRuntimeOption = (key: keyof typeof runtimeOptions) => {
+    if (key !== 'debugOverlay') presetDirtyRef.current = true
     const nextRuntimeOptions = {
       ...runtimeOptions,
       [key]: !runtimeOptions[key]
@@ -857,6 +935,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   }
 
   const handleToggleLookAt = () => {
+    presetDirtyRef.current = true
     const next = !lookAtEnabled
     setLookAtEnabled(next)
     void onPlayLiveActionRef.current?.('', { runtimeOptions: { lookAtEnabled: next } })
@@ -877,11 +956,13 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   }
 
   const handleSelectExpression = (exprName: string) => {
+    presetDirtyRef.current = true
     setSelectedExpression(exprName)
     void onPlayLiveAction?.('', { expression: exprName })
   }
 
   const handleSelectPosture = (nextPosture: RigPosture) => {
+    presetDirtyRef.current = true
     setPosture(nextPosture)
     void onPlayLiveActionRef.current?.('', { motionState: { posture: nextPosture } })
   }
@@ -907,6 +988,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
 
   const handlePhysicsTuningChange = (spec: RigPhysicsSliderSpec, rawValue: number) => {
     if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
     const clamped = clamp(rawValue, spec.min, spec.max)
     const rounded = Math.round(clamped * 10) / 10
     const normalized = Math.abs(rounded) < 1e-9 ? 0 : rounded
@@ -923,6 +1005,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
 
   const handleParamChange = (spec: RigParamSliderSpec, rawValue: number) => {
     if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
     const clamped = clamp(rawValue, spec.min, spec.max)
     const rounded = spec.decimals === 0
       ? Math.round(clamped)
@@ -944,6 +1027,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
 
   const handleCameraChange = (spec: RigCameraSliderSpec, rawValue: number) => {
     if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
     const clamped = clamp(rawValue, spec.min, spec.max)
     const rounded = Math.round(clamped * 100) / 100
     const normalized = Math.abs(rounded) < 1e-9 ? 0 : rounded
@@ -952,20 +1036,75 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   }
 
   const handleCameraReset = () => {
+    presetDirtyRef.current = true
     cameraDispatcher.clearPending()
     cameraDispatcher.resetDispatchClock()
     setCameraValues(createDefaultCameraValues())
     void onPlayLiveActionRef.current?.('', { camera: { reset: true } })
   }
 
+  const handleCameraAutoFrame = (mode: 'full' | 'portrait') => {
+    presetDirtyRef.current = true
+    cameraDispatcher.clearPending()
+    cameraDispatcher.resetDispatchClock()
+    void onPlayLiveActionRef.current?.('', { camera: { autoFrame: mode } })
+  }
+
+  const handleSavePreset = () => {
+    if (!activePack?.id || !onSavePreset) return
+    const parameterOverrides: Record<string, number> = {}
+    for (const spec of RIG_PARAM_SLIDERS) {
+      const val = paramValues[spec.id]
+      if (val !== spec.defaultValue) parameterOverrides[spec.id] = val
+    }
+    for (const spec of customParams) {
+      if (Object.prototype.hasOwnProperty.call(customParamValues, spec.id)) {
+        const val = customParamValues[spec.id]
+        if (val !== spec.defaultValue) parameterOverrides[spec.id] = val
+      }
+    }
+    const preset: Live2dStagePreset = {
+      camera: { zoom: cameraValues.zoom, offsetX: cameraValues.offsetX, offsetY: cameraValues.offsetY },
+      ...(selectedExpression ? { expression: selectedExpression } : {}),
+      expressionIntensity,
+      facing,
+      posture,
+      ...(Object.keys(activePoseParts).length > 0 ? { poseParts: { ...activePoseParts } } : {}),
+      physicsTuning: {
+        stiffnessScale: physicsValues.stiffnessScale,
+        dampingScale: physicsValues.dampingScale,
+        windStrength: physicsValues.windStrength
+      },
+      ...(Object.keys(parameterOverrides).length > 0 ? { parameterOverrides } : {}),
+      runtimeOptions: {
+        autoBlink: runtimeOptions.autoBlink,
+        physicsEnabled: runtimeOptions.physicsEnabled,
+        lookAtEnabled,
+        autonomousMicroLife: runtimeOptions.autonomousMicroLife
+      }
+    }
+    presetDirtyRef.current = false
+    appliedPresetKeyRef.current = `${activePack.id}:${JSON.stringify(preset)}`
+    void onSavePreset(activePack.id, preset)
+  }
+
+  const handleClearPreset = () => {
+    if (!activePack?.id || !onSavePreset) return
+    presetDirtyRef.current = false
+    appliedPresetKeyRef.current = `${activePack.id}:null`
+    void onSavePreset(activePack.id, null)
+  }
+
   const handleExpressionIntensityChange = (rawValue: number) => {
     if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
     const normalized = Math.round(clamp(rawValue, 0, 1) * 100) / 100
     setExpressionIntensity(normalized)
     exprIntensityDispatcher.dispatch('intensity', normalized)
   }
 
   const handleSelectPosePart = (groupId: string, partId: string) => {
+    presetDirtyRef.current = true
     setActivePoseParts((prev) => ({ ...prev, [groupId]: partId }))
     void onPlayLiveActionRef.current?.('', { posePart: { groupId, partId } })
   }
@@ -979,6 +1118,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     rawValue: number
   ) => {
     if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
     const clamped = clamp(rawValue, spec.min, spec.max)
     const rounded = spec.decimals === 0 ? Math.round(clamped) : Math.round(clamped * 100) / 100
     const normalized = Math.abs(rounded) < 1e-9 ? 0 : rounded
@@ -1469,15 +1609,33 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
       <div className="rig-workbench-section rig-param-studio rig-camera-studio" data-testid="rig-camera-studio">
         <div className="rig-workbench-section-head">
           <span className="rig-workbench-label">镜头构图与缩放</span>
-          <button
-            type="button"
-            className="ghost rig-gaze-reset-btn rig-param-reset-btn"
-            data-testid="rig-camera-reset"
-            onClick={handleCameraReset}
-          >
-            <ResetGazeIcon size={12} />
-            <span>重置镜头</span>
-          </button>
+          <div className="rig-camera-actions">
+            <button
+              type="button"
+              className="ghost rig-workbench-btn"
+              data-testid="rig-camera-auto-full"
+              onClick={() => handleCameraAutoFrame('full')}
+            >
+              <span>全身居中</span>
+            </button>
+            <button
+              type="button"
+              className="ghost rig-workbench-btn"
+              data-testid="rig-camera-auto-portrait"
+              onClick={() => handleCameraAutoFrame('portrait')}
+            >
+              <span>半身特写</span>
+            </button>
+            <button
+              type="button"
+              className="ghost rig-gaze-reset-btn rig-param-reset-btn"
+              data-testid="rig-camera-reset"
+              onClick={handleCameraReset}
+            >
+              <ResetGazeIcon size={12} />
+              <span>重置镜头</span>
+            </button>
+          </div>
         </div>
 
         <div className="rig-param-list">
@@ -1511,6 +1669,39 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
             )
           })}
         </div>
+
+        {activePack?.id && onSavePreset ? (
+          <div className="rig-preset-bar" data-testid="rig-preset-bar">
+            <div className="rig-preset-bar-meta">
+              <span className="rig-workbench-sublabel">模型默认预设</span>
+              {savedPreset ? (
+                <span className="badge badge-accent" data-testid="rig-preset-saved-badge">
+                  已保存预设
+                </span>
+              ) : null}
+            </div>
+            <div className="rig-preset-bar-actions">
+              <button
+                type="button"
+                className="ghost rig-workbench-btn"
+                data-testid="rig-save-preset-btn"
+                onClick={handleSavePreset}
+              >
+                <span>保存为默认预设</span>
+              </button>
+              {savedPreset ? (
+                <button
+                  type="button"
+                  className="ghost rig-workbench-btn"
+                  data-testid="rig-clear-preset-btn"
+                  onClick={handleClearPreset}
+                >
+                  <span>清除预设</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="rig-workbench-section rig-param-studio" data-testid="rig-physics-studio">

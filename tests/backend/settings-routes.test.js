@@ -515,4 +515,45 @@ describe("T10 settings routes", () => {
 			await new Promise((resolve) => worker.close(resolve))
 		}
 	})
+
+	it("Wave 24: validates live2d.packPresets and supports null deletion semantics", async () => {
+		await withServer(async ({ url }) => {
+			const okRes = await jsonRequest(url + "/settings", {
+				method: "PATCH",
+				body: JSON.stringify({
+					ifVersion: 3,
+					patch: {
+						"live2d.packPresets": {
+							"hero-pack": { camera: { zoom: 9, offsetX: -0.2, offsetY: 0.3 }, facing: -1, posture: "sitting" },
+							"old-pack": null,
+						},
+					},
+				}),
+			})
+			assert.equal(okRes.status, 200)
+			const readRes = await (await fetch(url + "/settings")).json()
+			assert.deepEqual(readRes.data.values["live2d.packPresets"], {
+				"hero-pack": { camera: { zoom: 2.5, offsetX: -0.2, offsetY: 0.3 }, facing: -1, posture: "sitting" },
+			})
+
+			const badId = await jsonRequest(url + "/settings", {
+				method: "PATCH",
+				body: JSON.stringify({ ifVersion: 4, patch: { "live2d.packPresets": { "../escape": { facing: 1 } } } }),
+			})
+			assert.equal(badId.status, 400)
+			assert.equal((await badId.json()).error.code, "VALIDATION_FAILED")
+
+			const badProto = await jsonRequest(url + "/settings", {
+				method: "PATCH",
+				body: '{"ifVersion":4,"patch":{"live2d.packPresets":{"__proto__":{"facing":1}}}}',
+			})
+			assert.equal(badProto.status, 400)
+
+			const badType = await jsonRequest(url + "/settings", {
+				method: "PATCH",
+				body: JSON.stringify({ ifVersion: 4, patch: { "live2d.packPresets": [] } }),
+			})
+			assert.equal(badType.status, 400)
+		})
+	})
 })

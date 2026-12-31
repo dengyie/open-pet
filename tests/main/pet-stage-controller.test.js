@@ -2897,3 +2897,78 @@ test('Wave 23: OpenRigStage camera transform/hitTest alignment, pose switching, 
   assert.equal(fwdCalls.length, 7)
   controller.dispose()
 })
+
+test('Wave 24: OpenRigStage autoFrameCamera, PetStageController autoFrameCamera forwarding, and stagePreset hydration precedence', async () => {
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 98, y: 120, width: 60, height: 100 },
+      { id: 'face', image: 'layers/face.png', x: 98, y: 30, width: 60, height: 60 }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  const stage = createOpenRigStage({
+    canvas: createMockCanvas(),
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 60, height: 60 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' } })
+  const fullCam = stage.autoFrameCamera('full')
+  const portraitCam = stage.autoFrameCamera('portrait')
+  assert.ok(fullCam.zoom >= 0.5 && fullCam.zoom <= 2.5)
+  assert.ok(portraitCam.zoom >= fullCam.zoom)
+  assert.ok(portraitCam.offsetY < 0, `expected head-centered portrait offsetY < 0, got ${portraitCam.offsetY}`)
+  assert.deepEqual(stage.setCamera({ autoFrame: 'full' }), fullCam)
+  stage.dispose()
+
+  const calls = []
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setRuntimeOptions: (v) => calls.push(['runtimeOptions', v]),
+      setFacing: (v) => calls.push(['facing', v]),
+      setMotionState: (v) => calls.push(['motionState', v]),
+      setPhysicsTuning: (v) => calls.push(['physicsTuning', v]),
+      setCamera: (v) => calls.push(['camera', v]),
+      autoFrameCamera: (m) => { calls.push(['autoFrameCamera', m]); return { zoom: 1.5, offsetX: 0, offsetY: -0.2 } },
+      setExpressionIntensity: (v) => calls.push(['expressionIntensity', v]),
+      setExpression: (e, opts) => calls.push(['expression', e, opts]),
+      setPosePart: (p, g) => calls.push(['posePart', p, g]),
+      setPartOpacity: (k, v) => calls.push(['partOpacity', k, v]),
+      setParameterOverride: (k, v) => calls.push(['parameterOverride', k, v]),
+      getState: () => ({ loaded: true }),
+      dispose: () => {}
+    })
+  })
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///', canvasWidth: 256, canvasHeight: 256 },
+    stagePreset: {
+      camera: { zoom: 1.3, offsetX: 0.1, offsetY: -0.1 },
+      expression: 'happy',
+      expressionIntensity: 0.7,
+      facing: -1,
+      posture: 'sitting',
+      poseParts: { outfit: 'outfit_b' },
+      partOpacityOverrides: { face: 0.8 },
+      physicsTuning: { stiffnessScale: 1.4 },
+      parameterOverrides: { ParamAngleZ: 8 },
+      runtimeOptions: { autoBlink: false }
+    },
+    // Explicit top-level camera overrides preset camera
+    camera: { zoom: 1.9, offsetX: 0, offsetY: 0 }
+  }, 0.5)
+  assert.ok(calls.some((c) => c[0] === 'posePart' && c[1] === 'outfit_b' && c[2] === 'outfit'))
+  assert.ok(calls.some((c) => c[0] === 'partOpacity' && c[1] === 'face' && c[2] === 0.8))
+  assert.ok(calls.some((c) => c[0] === 'parameterOverride' && c[1] === 'ParamAngleZ' && c[2] === 8))
+  assert.ok(calls.some((c) => c[0] === 'expression' && c[1] === 'happy'))
+  assert.deepEqual(calls.filter((c) => c[0] === 'camera').at(-1), ['camera', { zoom: 1.9, offsetX: 0, offsetY: 0 }])
+  controller.autoFrameCamera('portrait')
+  assert.deepEqual(calls.at(-1), ['autoFrameCamera', 'portrait'])
+  controller.dispose()
+})

@@ -58,6 +58,9 @@ export function settingsEnvelopeToViewModel(envelope: SettingsSnapshot, runtimeS
     },
     petBubbleChat: { ...defaultSettings.petBubbleChat, ...(values.petBubbleChat || {}) },
     companion: { ...defaultSettings.companion, ...(values.companion || {}) },
+    ...(values.live2d && typeof values.live2d === 'object' && !Array.isArray(values.live2d)
+      ? { live2d: structuredClone(values.live2d) }
+      : {}),
     systemCursorStatus: { ...defaultSettings.systemCursorStatus, ...(runtimeStatus || {}) },
   })
   return next
@@ -150,6 +153,9 @@ const settingsViewToBackendValues = (settings: Partial<ControlCenterSettings>) =
   },
   petBubbleChat: structuredClone(settings.petBubbleChat),
   companion: structuredClone(settings.companion),
+  ...(settings.live2d && typeof settings.live2d === 'object' && !Array.isArray(settings.live2d)
+    ? { live2d: structuredClone(settings.live2d) }
+    : {}),
 })
 
 const persistDemoSettings = (values: Record<string, unknown>) => {
@@ -214,7 +220,7 @@ const demoSettingsApi: SettingsApi = {
   async schema() {
     return {
       version: 1,
-      writablePaths: ['pet.scale', 'scale', 'walkSpeed', 'walkDuration', 'bubbleDuration', 'menuPosition', 'autoStart', 'selectedCursorId', 'customCursor', 'customCursors', 'hiddenCursorIds', 'customCursorScope', 'petBehavior.grounded', 'petBehavior.home.enabled', 'petBehavior.home.radius', 'petBubbleChat.enabled', 'petBubbleChat.autoPopup', 'petBubbleChat.autoHide', 'petBubbleChat.pinOnInteraction', 'companion.enabled', 'companion.focusedSessionKey', 'companion.noticeCooldownMs.completed', 'companion.noticeCooldownMs.waiting', 'companion.noticeCooldownMs.failed', 'companion.quietHours.enabled', 'companion.quietHours.start', 'companion.quietHours.end', 'companion.voice.enabled', 'companion.voice.language', 'companion.voice.volume', 'companion.idleMotion.enabled', 'companion.idleMotion.intensity'],
+      writablePaths: ['pet.scale', 'scale', 'walkSpeed', 'walkDuration', 'bubbleDuration', 'menuPosition', 'autoStart', 'selectedCursorId', 'customCursor', 'customCursors', 'hiddenCursorIds', 'customCursorScope', 'petBehavior.grounded', 'petBehavior.home.enabled', 'petBehavior.home.radius', 'petBubbleChat.enabled', 'petBubbleChat.autoPopup', 'petBubbleChat.autoHide', 'petBubbleChat.pinOnInteraction', 'companion.enabled', 'companion.focusedSessionKey', 'companion.noticeCooldownMs.completed', 'companion.noticeCooldownMs.waiting', 'companion.noticeCooldownMs.failed', 'companion.quietHours.enabled', 'companion.quietHours.start', 'companion.quietHours.end', 'companion.voice.enabled', 'companion.voice.language', 'companion.voice.volume', 'companion.idleMotion.enabled', 'companion.idleMotion.intensity', 'live2d.enabled', 'live2d.packPresets', 'rigWorker.backend', 'rigWorker.seeThroughUrl', 'rigWorker.timeoutMs'],
       trustedPaths: ['petBehavior.home.anchor'],
       scalePreview: { min: 0.5, max: 1.5, step: 0.01 },
       cursorImport: { extensions: ['png', 'webp'], maxBytes: 512_000 },

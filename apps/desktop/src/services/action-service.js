@@ -2,6 +2,7 @@ const { getLegacyPetAnimations, loadLegacyPetPack } = require('../pet/pet-pack/l
 const { resolvePresentation } = require('../pet/pet-pack/schema')
 const { validateCubismCoreFile } = require('./live2d-core-settings')
 const { importSpineToOpenRig } = require('../../../../packages/shared/runtime/rig/spine-importer.cjs')
+const { FORBIDDEN_KEYS: FORBIDDEN_PRESET_KEYS, sanitizeLive2dStagePreset } = require('../../../../packages/shared/runtime/rig/live2d-presets.cjs')
 const fs = require('fs')
 const path = require('path')
 const { pathToFileURL } = require('url')
@@ -474,6 +475,7 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
       const physicsRel = typeof refs.Physics === 'string' ? joinModelRel(refs.Physics) : ''
       const poseRel = typeof refs.Pose === 'string' ? joinModelRel(refs.Pose) : ''
       const displayInfoRel = typeof refs.DisplayInfo === 'string' ? joinModelRel(refs.DisplayInfo) : ''
+      const userDataRel = typeof refs.UserData === 'string' ? joinModelRel(refs.UserData) : ''
       const textureUrls = Array.isArray(refs.Textures)
         ? refs.Textures.map((tex) => resolvePackFileUrl(spriteRoot, joinModelRel(tex))).filter(Boolean)
         : []
@@ -490,16 +492,21 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
         : []
       const motionUrls = {}
       const motionFadeMap = {}
+      const motionSoundUrls = {}
       if (refs.Motions && typeof refs.Motions === 'object') {
         for (const [group, items] of Object.entries(refs.Motions)) {
           if (!Array.isArray(items)) continue
           const urls = []
           const fades = []
+          const sounds = []
           for (const item of items) {
             if (!item?.File) continue
             const url = resolvePackFileUrl(spriteRoot, joinModelRel(item.File))
             if (!url) continue
             urls.push(url)
+            sounds.push(typeof item.Sound === 'string' && item.Sound.trim()
+              ? resolvePackFileUrl(spriteRoot, joinModelRel(item.Sound))
+              : '')
             const fadeMeta = {}
             const fadeInSec = Number(item.FadeInTime)
             const fadeOutSec = Number(item.FadeOutTime)
@@ -513,6 +520,9 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
           }
           if (urls.length > 0) {
             motionUrls[group] = urls
+            if (sounds.some(Boolean)) {
+              motionSoundUrls[group] = sounds
+            }
             if (fades.some((f) => f.fadeInMs !== undefined || f.fadeOutMs !== undefined)) {
               motionFadeMap[group] = fades
             }
@@ -524,10 +534,12 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
         ...(physicsRel ? { physicsUrl: resolvePackFileUrl(spriteRoot, physicsRel) } : {}),
         ...(poseRel ? { poseUrl: resolvePackFileUrl(spriteRoot, poseRel) } : {}),
         ...(displayInfoRel ? { displayInfoUrl: resolvePackFileUrl(spriteRoot, displayInfoRel) } : {}),
+        ...(userDataRel ? { userDataUrl: resolvePackFileUrl(spriteRoot, userDataRel) } : {}),
         ...(textureUrls.length > 0 ? { textureUrls } : {}),
         ...(expressionUrls.length > 0 ? { expressionUrls } : {}),
         ...(expressions.length > 0 ? { expressions } : {}),
         ...(Object.keys(motionUrls).length > 0 ? { motionUrls } : {}),
+        ...(Object.keys(motionSoundUrls).length > 0 ? { motionSoundUrls } : {}),
         ...(Object.keys(motionFadeMap).length > 0 && !model.motionFadeMap ? { motionFadeMap } : {})
       }
     } catch {
@@ -623,10 +635,18 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
           ...(cubismCoreUrl ? { cubismCoreUrl } : {})
         }
       : null
+    const packId = typeof config.id === 'string' ? config.id.trim() : ''
+    const packPresets = settingsService?.get?.()?.live2d?.packPresets
+    const rawStagePreset = packId && !FORBIDDEN_PRESET_KEYS.has(packId) && packPresets && typeof packPresets === 'object' && !Array.isArray(packPresets) && Object.hasOwn(packPresets, packId)
+      ? packPresets[packId]
+      : null
+    const stagePreset = rawStagePreset ? sanitizeLive2dStagePreset(rawStagePreset) : null
     return {
       ...(renderMode !== 'sprite-atlas' ? { renderMode } : {}),
       ...(resolvedModel ? { model: resolvedModel } : {}),
       ...(cubismCoreUrl ? { cubismCoreUrl } : {}),
+      ...(stagePreset ? { stagePreset } : {}),
+      ...(stagePreset?.camera ? { camera: stagePreset.camera } : {}),
       defaultAction: config.defaultAction || '',
       clickAction: config.clickAction || '',
       ...(config.presentation ? { presentation: structuredClone(config.presentation) } : {}),
