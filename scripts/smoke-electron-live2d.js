@@ -1552,9 +1552,13 @@ const run = async () => {
   const hitAreaLogStart = recordedLogs.length
   const cubismHitAreaRes = await playActionIpcHandler(null, { actionId: '', hitAreaTest: 'Head' })
   assertCondition(cubismHitAreaRes && cubismHitAreaRes.ok === true, 'Expected Cubism hitAreaTest=Head ok=true')
-  await waitForLog(
+  const cubismHitAreaLog = await waitForLog(
     (e) => e.event === 'pet.hitarea.clicked' && e.details && String(e.details.areaId || '').toLowerCase() === 'head',
     { sinceIndex: hitAreaLogStart, label: 'Cubism hitAreaTest Head log' }
+  )
+  assertCondition(
+    Boolean(cubismHitAreaLog && cubismHitAreaLog.details && cubismHitAreaLog.details.userData === 'head-meta'),
+    'Step 5b Wave 27 expected pet.hitarea.clicked log userData === head-meta, got ' + JSON.stringify(cubismHitAreaLog && cubismHitAreaLog.details)
   )
 
   // Wave 25: MotionPriority (FORCE -> reject IDLE -> queue NORMAL#1 -> reset FORCE Idle), soundEnabled toggle, Ctrl+Wheel zoom
@@ -1673,6 +1677,32 @@ const run = async () => {
     Boolean(w26CamResetInsp && w26CamResetInsp.camera && Math.abs(Number(w26CamResetInsp.camera.zoom) - 1) < 1e-6),
     'Step 5b Wave 26 expected camera:reset zoom === 1'
   )
+
+  // Wave 27: playback transport (timeScale, paused, seekMotionMs, resume)
+  const w27ScaleRes = await playActionIpcHandler(null, { actionId: '', timeScale: 0.5 })
+  assertCondition(w27ScaleRes && w27ScaleRes.ok === true, 'Step 5b Wave 27 timeScale=0.5 ok=true')
+  await waitFrames(2)
+  const w27ScaleInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(w27ScaleInsp && Math.abs(Number(w27ScaleInsp.timeScale) - 0.5) < 1e-3),
+    'Step 5b Wave 27 expected inspector.timeScale=0.5'
+  )
+  const w27PauseRes = await playActionIpcHandler(null, { actionId: '', paused: true })
+  assertCondition(w27PauseRes && w27PauseRes.ok === true, 'Step 5b Wave 27 paused=true ok=true')
+  await waitFrames(2)
+  const w27PauseInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(Boolean(w27PauseInsp && w27PauseInsp.paused === true), 'Step 5b Wave 27 expected inspector.paused=true')
+  const w27SeekRes = await playActionIpcHandler(null, { actionId: '', seekMotionMs: 250 })
+  assertCondition(w27SeekRes && w27SeekRes.ok === true, 'Step 5b Wave 27 seekMotionMs=250 ok=true')
+  await waitFrames(2)
+  const w27SeekInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(w27SeekInsp && Math.abs(Number(w27SeekInsp.motionElapsedMs) - 250) < 1e-3),
+    'Step 5b Wave 27 expected motionElapsedMs=250 while paused, got ' + JSON.stringify(w27SeekInsp && w27SeekInsp.motionElapsedMs)
+  )
+  const w27ResumeRes = await playActionIpcHandler(null, { actionId: '', paused: false, timeScale: 1 })
+  assertCondition(w27ResumeRes && w27ResumeRes.ok === true, 'Step 5b Wave 27 resume ok=true')
+  await waitFrames(2)
 
   const livePreviewReset = await playActionIpcHandler(null, {
     actionId: '',

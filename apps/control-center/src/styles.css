@@ -3983,3 +3983,13 @@ button.creator-asset-thumb-fallback {
   line-height: var(--op-line-height-normal);
   overflow-wrap: anywhere;
 }
+
+.rig-playback-transport {
+  gap: var(--op-space-2);
+}
+
+.rig-speed-presets {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}

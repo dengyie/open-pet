@@ -316,6 +316,17 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
     const volume = toFiniteScalar(input.soundVolume)
     if (volume !== null) out.soundVolume = clampNumber(volume, 0, 1)
   }
+  if (hasOwn(input, 'timeScale')) {
+    const scale = toFiniteScalar(input.timeScale)
+    if (scale !== null) out.timeScale = clampNumber(scale, 0.1, 4)
+  }
+  if (hasOwn(input, 'paused') && typeof input.paused === 'boolean') {
+    out.paused = input.paused
+  }
+  if (hasOwn(input, 'seekMotionMs')) {
+    const ms = toFiniteScalar(input.seekMotionMs)
+    if (ms !== null) out.seekMotionMs = clampNumber(ms, 0, 600000)
+  }
   return out
 }
 

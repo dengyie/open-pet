@@ -1837,4 +1837,96 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
 
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 27: playback transport pause/resume, replay, speed presets, timeScale slider & preset reload hydration', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 0, durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'wave27-transport-pack',
+          packs: [
+            {
+              id: 'wave27-transport-pack',
+              displayName: 'Wave27 Transport',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave27-transport-pack',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 1,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 2,
+                requiresCubismCore: true,
+                coreAvailable: true
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-playback-transport')).toBeVisible()
+
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // Pause / Resume
+    await page.getByTestId('rig-playback-pause-btn').click()
+    await expect(page.getByTestId('rig-playback-pause-btn')).toHaveAttribute('aria-pressed', 'true')
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ paused: true })
+
+    // Replay resets paused=false and sends seekMotionMs=0
+    await page.getByTestId('rig-playback-replay-btn').click()
+    await expect(page.getByTestId('rig-playback-pause-btn')).toHaveAttribute('aria-pressed', 'false')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ seekMotionMs: 0, paused: false })
+
+    // Speed preset 1.5x
+    await page.getByTestId('rig-speed-preset-1.5').click()
+    await expect(page.getByTestId('rig-speed-preset-1.5')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('rig-time-scale-value')).toHaveText('1.50x')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ timeScale: 1.5 })
+
+    // Fine-grain slider -> 0.75x + preset save & reload hydration
+    await page.getByTestId('rig-time-scale-slider').fill('0.75')
+    await page.getByTestId('rig-time-scale-slider').dispatchEvent('input')
+    await expect(page.getByTestId('rig-time-scale-value')).toHaveText('0.75x')
+    await page.waitForTimeout(120)
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.some((p) => p?.options?.timeScale === 0.75)).toBe(true)
+
+    await page.getByTestId('rig-save-preset-btn').click()
+    await expect(page.getByTestId('rig-preset-saved-badge')).toBeVisible()
+    await page.reload()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-time-scale-value')).toHaveText('0.75x')
+
+    expect(pageErrors).toEqual([])
+  })
 })

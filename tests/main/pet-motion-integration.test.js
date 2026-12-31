@@ -1542,3 +1542,53 @@ test('Wave 26: pet-service sanitization, adapter parts/skins parity, and rendere
   assert.ok(calls.some((c) => c[0] === 'autoFrameCamera' && c[1] === 'portrait'))
   assert.ok(calls.some((c) => c[0] === 'resetCamera'))
 })
+
+test('Wave 27: pet-service transport sanitization, renderer timeScale/paused/seekMotionMs routing, and motion/UserData directive security', async () => {
+  const { sanitizePetActionPreviewOptions } = require('../../apps/desktop/src/services/pet-service')
+  assert.deepEqual(
+    sanitizePetActionPreviewOptions({ timeScale: 1.5, paused: true, seekMotionMs: 250 }),
+    { timeScale: 1.5, paused: true, seekMotionMs: 250 }
+  )
+  assert.equal(sanitizePetActionPreviewOptions({ timeScale: 99 }).timeScale, 4)
+  assert.equal(sanitizePetActionPreviewOptions({ timeScale: 0.01 }).timeScale, 0.1)
+  assert.equal(sanitizePetActionPreviewOptions({ seekMotionMs: -50 }).seekMotionMs, 0)
+
+  const h = await createRendererMotionHarness({
+    actions: [{ id: 'idle', label: 'Idle', loop: true }]
+  })
+  const calls = []
+  h.context.__w27Calls = calls
+  vm.runInNewContext(`
+    petStage.setTimeScale = (v) => { __w27Calls.push(['timeScale', v]); return v; };
+    petStage.setPaused = (v) => { __w27Calls.push(['paused', v]); return v; };
+    petStage.seekMotion = (v) => { __w27Calls.push(['seek', v]); return v; };
+    petStage.setExpression = (e) => { __w27Calls.push(['expr', e]); };
+    petStage.setPhysicsImpulse = (x, y) => { __w27Calls.push(['impulse', x, y]); };
+  `, h.context)
+
+  h.apiCallbacks.animationsChanged({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    stagePreset: { timeScale: 1.25 },
+    actions: [{ id: 'idle', label: 'Idle', loop: true }]
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vm.runInNewContext('state.timeScale', h.context), 1.25)
+
+  h.apiCallbacks.action({ actionId: '', timeScale: 0.5, paused: true, seekMotionMs: 400 })
+  assert.equal(vm.runInNewContext('state.timeScale', h.context), 0.5)
+  assert.equal(vm.runInNewContext('state.paused', h.context), true)
+  assert.ok(calls.some((c) => c[0] === 'timeScale' && c[1] === 0.5))
+  assert.ok(calls.some((c) => c[0] === 'paused' && c[1] === true))
+  assert.ok(calls.some((c) => c[0] === 'seek' && c[1] === 400))
+
+  // Directive parsing: valid expr / impulse / say, rejects __proto__ and plain metadata
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("expr:happy")', h.context) }, { matched: true, kind: 'expression' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("expr:__proto__")', h.context) }, { matched: false })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("impulse:12,-5")', h.context) }, { matched: true, kind: 'impulse' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("say:hi")', h.context) }, { matched: true, kind: 'say' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("head-meta")', h.context) }, { matched: false })
+  assert.ok(calls.some((c) => c[0] === 'expr' && c[1] === 'happy'))
+  assert.ok(calls.some((c) => c[0] === 'impulse' && c[1] === 12 && c[2] === -5))
+})

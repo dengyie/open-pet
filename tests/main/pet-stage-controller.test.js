@@ -3073,3 +3073,59 @@ test('Wave 26: OpenRigStage setSkin preloads skin textures, setSoundVolume clamp
   assert.equal(controller.setSoundVolume(0.6), 0.6)
   controller.dispose()
 })
+
+test('Wave 27: OpenRigStage setTimeScale/setPaused/seekMotion (zero jump on resume) and PetStageController forwarding + stagePreset.timeScale hydration', async () => {
+  const rig = buildLive2DOpenRig({
+    layers: [{ id: 'body', image: 'layers/body.png', x: 98, y: 120, width: 60, height: 100 }],
+    canvas: { width: 256, height: 256 }
+  })
+  rig.animations.wave = { durationMs: 1000, loop: false, bones: {} }
+  const stage = createOpenRigStage({
+    canvas: createMockCanvas(),
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 60, height: 60 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'wave', model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' } })
+  assert.equal(stage.setTimeScale(2), 2)
+  assert.equal(stage.setTimeScale(99), 4)
+  assert.equal(stage.setTimeScale(0.01), 0.1)
+  assert.equal(stage.setTimeScale(2), 2)
+  const t0 = Date.now()
+  stage.renderNow(t0 + 100)
+  assert.ok(Math.abs(stage.getState().motionElapsedMs - 200) < 5)
+  assert.equal(stage.setPaused(true), true)
+  stage.renderNow(t0 + 500)
+  assert.ok(Math.abs(stage.getState().motionElapsedMs - 200) < 5, 'paused clock must not advance')
+  assert.equal(stage.seekMotion(650), 650)
+  assert.equal(stage.getState().motionElapsedMs, 650)
+  assert.equal(stage.setPaused(false), false)
+  assert.equal(stage.getInspectorState().motionDurationMs, 1000)
+  stage.dispose()
+
+  const calls = []
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setTimeScale: (v) => { calls.push(['timeScale', v]); return v },
+      setPaused: (v) => { calls.push(['paused', v]); return v },
+      seekMotion: (v) => { calls.push(['seek', v]); return v },
+      getState: () => ({}),
+      dispose: () => {}
+    })
+  })
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'wave',
+    model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' },
+    stagePreset: { timeScale: 1.5 }
+  }, 0.5)
+  assert.deepEqual(calls, [['timeScale', 1.5]])
+  assert.equal(controller.setPaused(true), true)
+  assert.equal(controller.seekMotion(300), 300)
+  controller.dispose()
+})

@@ -2500,3 +2500,133 @@ test('Wave 26: Spine 3.8/4.x transformConstraints (local/world/relative), multi-
   assert.equal(sanitizeLive2dStagePreset({ skin: '__proto__', soundVolume: -0.5 }).soundVolume, 0)
   assert.equal(sanitizeLive2dStagePreset({ skin: '__proto__' }), null)
 })
+
+test('Wave 27: Spine pathConstraints (open/closed cubic Bezier), slot.dark + animated rgba2/rgb2, bone inherit modes, and live2d-presets timeScale', () => {
+  const { sanitizeLive2dStagePreset } = require('../../packages/shared/runtime/rig/live2d-presets.cjs')
+  const { normalizeRigDocument } = require('../../packages/shared/runtime/rig/rig-schema.cjs')
+  const atlasText = [
+    'sheet.png',
+    'size: 128,128',
+    'seg',
+    '  xy: 0, 0',
+    '  size: 32, 32'
+  ].join('\n')
+
+  // Open cubic Bezier path constraint + bone inherit + static slot.dark + animated rgba2/rgb2
+  const skel = {
+    skeleton: { spine: '4.2.10', width: 256, height: 256 },
+    bones: [
+      { name: 'root', x: 0, y: 0, rotation: 20, scaleX: 2, scaleY: 2 },
+      { name: 'only_t', parent: 'root', x: 10, y: 0, rotation: 0, inherit: 'onlyTranslation' },
+      { name: 'no_s', parent: 'root', x: 10, y: 0, rotation: 0, inherit: 'noScale' },
+      { name: 'p0', parent: 'root', x: 0, y: 0, length: 25 },
+      { name: 'p1', parent: 'root', x: 0, y: 0, length: 25 }
+    ],
+    slots: [
+      { name: 'body_slot', bone: 'root', attachment: 'seg', color: 'ffeeddff', dark: '204060' },
+      { name: 'path_slot', bone: 'root', attachment: 'curve' }
+    ],
+    path: [
+      {
+        name: 'ribbon_path',
+        bones: ['p0', 'p1'],
+        target: 'path_slot',
+        positionMode: 'percent',
+        spacingMode: 'proportional',
+        rotateMode: 'tangent',
+        position: 0,
+        spacing: 0.5,
+        mixRotate: 1,
+        mixX: 1,
+        mixY: 1
+      }
+    ],
+    skins: {
+      default: {
+        body_slot: { seg: { width: 32, height: 32 } },
+        path_slot: {
+          curve: {
+            type: 'path',
+            closed: false,
+            constantSpeed: true,
+            vertexCount: 6,
+            // 2 knots (3 control points each): knot0 at (0,0)->out(30,0), knot1 in(70,40)->at(100,40)
+            vertices: [0, 0, 0, 0, 30, 0, 70, 40, 100, 40, 100, 40]
+          }
+        }
+      }
+    },
+    animations: {
+      tint: {
+        slots: {
+          body_slot: {
+            rgba2: [
+              { time: 0, light: 'ffffffff', dark: '000000' },
+              { time: 1, light: 'ffffff80', dark: 'ff0080' }
+            ]
+          }
+        }
+      }
+    }
+  }
+  const res = importSpineToOpenRig({ skeletonJson: skel, atlasText })
+  assert.equal(validateRigDocument(res.rig).ok, true)
+  assert.equal(res.interopReport.importedPathConstraints, 1)
+  assert.equal(res.interopReport.importedTwoColorSlots, 1)
+  assert.equal(res.interopReport.unsupportedFeatures.includes('path-constraints'), false)
+  // Path slot should NOT produce a fake rectangle part
+  assert.equal(res.rig.parts.some((p) => p.id === 'path_slot'), false)
+  assert.equal(res.rig.bones.find((b) => b.id === 'only_t')?.inherit, 'onlyTranslation')
+  assert.equal(res.rig.bones.find((b) => b.id === 'no_s')?.inherit, 'noScale')
+  assert.ok(Array.isArray(res.rig.parts[0].screenColor))
+  assert.ok(Array.isArray(res.rig.animations.tint.slots.body_slot.dark))
+
+  const ev = createRigEvaluator(res.rig)
+  const s0 = ev.step({ timeMs: 0, dtMs: 16.67, actionId: 'tint' })
+  // onlyTranslation ignores parent rotation (20deg) and scale (2x)
+  assert.ok(Math.abs(s0.bonesWorld.only_t.matrix[0] - 1) < 1e-4)
+  // noScale keeps unit basis magnitude despite parent scaleX=2
+  assert.ok(Math.abs(Math.hypot(s0.bonesWorld.no_s.matrix[0], s0.bonesWorld.no_s.matrix[1]) - 1) < 1e-4)
+  // Path bones p0 & p1 sit at distinct positions along the Bezier curve
+  const dist01 = Math.hypot(s0.bonesWorld.p1.x - s0.bonesWorld.p0.x, s0.bonesWorld.p1.y - s0.bonesWorld.p0.y)
+  assert.ok(dist01 > 20, `expected p1 separated from p0 along curve, got ${dist01}`)
+
+  const sEnd = ev.step({ timeMs: 900, dtMs: 16.67, actionId: 'tint' })
+  const bodyEnd = sEnd.drawList.find((d) => d.id === 'body_slot')
+  assert.ok(bodyEnd.screenColor[0] > 0.85, 'animated rgba2 dark red channel blended into screenColor')
+
+  // Closed path constraint with fixed position mode
+  const closedRig = normalizeRigDocument({
+    schemaVersion: 1,
+    format: 'openpet-rig-v1',
+    rigType: 'skeleton-spine',
+    canvas: { width: 256, height: 256 },
+    parameters: [{ id: 'ParamBreath', min: 0, default: 0, max: 1 }],
+    bones: [
+      { id: 'root', parentId: null, x: 128, y: 128, rotation: 0, scaleX: 1, scaleY: 1 },
+      { id: 'runner', parentId: 'root', x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1 }
+    ],
+    pathConstraints: [{
+      id: 'loop_path',
+      bones: ['runner'],
+      vertices: [0, 0, 0, 0, 50, 0, 50, 0, 100, 0, 100, 50, 100, 100, 100, 100, 50, 100, 50, 100, 0, 100, 0, 50],
+      closed: true,
+      positionMode: 'fixed',
+      spacingMode: 'fixed',
+      position: 50,
+      spacing: 0,
+      rotateMix: 1,
+      translateMix: 1
+    }],
+    parts: [{ id: 'seg', image: 'seg.png', x: 0, y: 0, width: 10, height: 10, parentBoneId: 'runner' }],
+    animations: { idle: { durationMs: 1000, loop: true } }
+  })
+  const closedEv = createRigEvaluator(closedRig)
+  const closedState = closedEv.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  assert.ok(Number.isFinite(closedState.bonesWorld.runner.x) && closedState.bonesWorld.runner.x > 0)
+
+  // live2d-presets timeScale clamping
+  assert.equal(sanitizeLive2dStagePreset({ timeScale: 1.5 }).timeScale, 1.5)
+  assert.equal(sanitizeLive2dStagePreset({ timeScale: 99 }).timeScale, 4)
+  assert.equal(sanitizeLive2dStagePreset({ timeScale: 0.01 }).timeScale, 0.1)
+})

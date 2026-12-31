@@ -516,11 +516,21 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   const rawBones = Array.isArray(skeletonJson.bones) && skeletonJson.bones.length
     ? skeletonJson.bones
     : [{ name: 'root' }]
+  const normalizeSpineBoneInherit = (raw) => {
+    if (typeof raw !== 'string') return ''
+    const lower = raw.trim().toLowerCase()
+    if (lower === 'onlytranslation') return 'onlyTranslation'
+    if (lower === 'norotationorreflection') return 'noRotationOrReflection'
+    if (lower === 'noscale') return 'noScale'
+    if (lower === 'noscaleorreflection') return 'noScaleOrReflection'
+    return ''
+  }
   const bones = rawBones.map((bone, idx) => {
     const hasShearX = bone.shearX !== undefined && bone.shearX !== null && bone.shearX !== '' && typeof bone.shearX !== 'boolean'
     const hasShearY = bone.shearY !== undefined && bone.shearY !== null && bone.shearY !== '' && typeof bone.shearY !== 'boolean'
     const shearX = hasShearX ? Number(bone.shearX) : 0
     const shearY = hasShearY ? Number(bone.shearY) : 0
+    const inherit = normalizeSpineBoneInherit(bone.inherit ?? bone.transform)
     return {
       id: String(bone.name || `bone_${idx}`),
       parentId: bone.parent ? String(bone.parent) : null,
@@ -531,6 +541,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       scaleY: Number(bone.scaleY ?? 1),
       ...(Number.isFinite(shearX) && shearX !== 0 ? { shearX } : {}),
       ...(Number.isFinite(shearY) && shearY !== 0 ? { shearY } : {}),
+      ...(inherit ? { inherit } : {}),
       length: Math.max(0, Number(bone.length || 0))
     }
   })
@@ -580,7 +591,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   if (rawTransforms.length > 0 && transformConstraints.length === 0) {
     unsupportedFeatures.push('transform-constraints')
   }
-  if (Array.isArray(skeletonJson.path) && skeletonJson.path.length) unsupportedFeatures.push('path-constraints')
+  const rawPaths = Array.isArray(skeletonJson.path) ? skeletonJson.path : []
 
   const ikConstraints = (Array.isArray(skeletonJson.ik) ? skeletonJson.ik : [])
     .filter((ik) => Array.isArray(ik.bones) && ik.bones.length === 2 && boneSet.has(ik.bones[0]) && boneSet.has(ik.bones[1]))
@@ -607,6 +618,61 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   const slotSet = new Set()
   let importedWeightedMeshes = 0
   let importedTintedSlots = 0
+  let importedTwoColorSlots = 0
+  const pathAttachmentBySlot = new Map()
+
+  const buildPathVertices = ({ attachment, parentBoneId }) => {
+    const rawVerts = Array.isArray(attachment?.vertices) ? attachment.vertices : []
+    const vertexCount = Math.floor(Number(attachment?.vertexCount) || 0)
+    const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
+    const out = []
+    if (vertexCount > 0 && rawVerts.length === vertexCount * 2) {
+      for (let i = 0; i < vertexCount; i += 1) {
+        const lx = Number(rawVerts[i * 2] || 0)
+        const ly = -Number(rawVerts[i * 2 + 1] || 0)
+        const [wx, wy] = transformPoint(parentMatrix, lx, ly)
+        out.push(Number.isFinite(wx) ? wx : 0, Number.isFinite(wy) ? wy : 0)
+      }
+      return out
+    }
+    if (rawVerts.length >= 6 && vertexCount > 0 && rawVerts.length > vertexCount * 2) {
+      let ptr = 0
+      while (ptr < rawVerts.length) {
+        const count = Math.floor(Number(rawVerts[ptr]) || 0)
+        ptr += 1
+        if (count <= 0) break
+        let wx = 0
+        let wy = 0
+        let wSum = 0
+        for (let b = 0; b < count && ptr + 3 < rawVerts.length; b += 1) {
+          const boneIdx = Math.floor(Number(rawVerts[ptr]) || 0)
+          const lx = Number(rawVerts[ptr + 1] || 0)
+          const ly = -Number(rawVerts[ptr + 2] || 0)
+          const w = Number(rawVerts[ptr + 3] || 0)
+          ptr += 4
+          const bone = bones[boneIdx]
+          const m = (bone && bindWorld.get(bone.id)) || parentMatrix
+          const [twx, twy] = transformPoint(m, lx, ly)
+          wx += twx * w
+          wy += twy * w
+          wSum += w
+        }
+        if (wSum > 0 && Math.abs(wSum - 1) > 1e-4) {
+          wx /= wSum
+          wy /= wSum
+        }
+        out.push(Number.isFinite(wx) ? wx : 0, Number.isFinite(wy) ? wy : 0)
+      }
+      return out
+    }
+    for (let i = 0; i + 1 < rawVerts.length; i += 2) {
+      const lx = Number(rawVerts[i] || 0)
+      const ly = -Number(rawVerts[i + 1] || 0)
+      const [wx, wy] = transformPoint(parentMatrix, lx, ly)
+      out.push(Number.isFinite(wx) ? wx : 0, Number.isFinite(wy) ? wy : 0)
+    }
+    return out
+  }
 
   rawSlots.forEach((slot, idx) => {
     const slotName = String(slot.name || `slot_${idx}`)
@@ -622,6 +688,19 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       }
     }
     const attachment = (attachmentName && attachments[attachmentName]) || {}
+    const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
+    if (attachment.type === 'path') {
+      const vertices = buildPathVertices({ attachment, parentBoneId })
+      if (vertices.length >= 6) {
+        pathAttachmentBySlot.set(slotName, {
+          vertices,
+          closed: Boolean(attachment.closed),
+          constantSpeed: attachment.constantSpeed !== false,
+          boneId: parentBoneId
+        })
+      }
+      return
+    }
     if (attachment.type && !['region', 'mesh', 'weightedmesh'].includes(attachment.type)) {
       warnings.push(`Slot "${slotName}" uses unsupported attachment type "${attachment.type}"; approximated as region`)
     }
@@ -629,7 +708,6 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     const lookup = pageByRegion.get(regionKey)
     const page = lookup?.page || defaultPage
     const imageRel = (atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), page.name) : page.name)
-    const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
     const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
     const parsedSlotColor = slot.color !== undefined ? parseHexColorAlpha(slot.color) : null
     const initialOpacity = parsedSlotColor ? parsedSlotColor.alpha : 1
@@ -638,6 +716,12 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       (parsedSlotColor.rgba[0] < 0.999 || parsedSlotColor.rgba[1] < 0.999 || parsedSlotColor.rgba[2] < 0.999)
     )
     if (hasRgbTint) importedTintedSlots += 1
+    const parsedSlotDark = slot.dark !== undefined ? parseHexColorAlpha(slot.dark) : null
+    const hasDarkTint = Boolean(
+      parsedSlotDark?.ok &&
+      (parsedSlotDark.rgba[0] > 0.001 || parsedSlotDark.rgba[1] > 0.001 || parsedSlotDark.rgba[2] > 0.001)
+    )
+    if (hasDarkTint) importedTwoColorSlots += 1
 
     let geom = null
     if (attachment.type === 'mesh' || attachment.type === 'weightedmesh') {
@@ -669,6 +753,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       zIndex: idx,
       opacity: initialOpacity,
       ...(hasRgbTint ? { multiplyColor: [parsedSlotColor.rgba[0], parsedSlotColor.rgba[1], parsedSlotColor.rgba[2], 1] } : {}),
+      ...(hasDarkTint ? { screenColor: [parsedSlotDark.rgba[0], parsedSlotDark.rgba[1], parsedSlotDark.rgba[2], 1] } : {}),
       visible: Boolean(slot.attachment),
       blendMode: mapSpineBlendMode(slot.blend),
       parentBoneId,
@@ -843,11 +928,47 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       for (const twoColorKey of ['rgba2', 'rgb2']) {
         if (!Array.isArray(channels[twoColorKey]) || channels[twoColorKey].length === 0) continue
         slotTimelinesCount += 1
+        const darkKeyframes = []
+        const lightRgbKeyframes = []
         for (const kf of channels[twoColorKey]) {
           const t = Number(kf?.time || 0)
-          if (Number.isFinite(t) && t > maxTimeSec) maxTimeSec = t
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
+          const timeMs = Math.round(safeT * 1000)
+          const curveMeta = parseSpineCurve(kf)
+          if (kf?.light !== undefined) {
+            const parsedLight = parseHexColorAlpha(kf.light)
+            if (parsedLight.ok) {
+              if (twoColorKey === 'rgba2') {
+                alphaKeyframes.push({ timeMs, value: parsedLight.alpha, ...curveMeta })
+              }
+              lightRgbKeyframes.push({
+                timeMs,
+                color: parsedLight.hex ? parsedLight.hex.slice(0, 6) : 'ffffff',
+                ...curveMeta
+              })
+            }
+          }
+          if (kf?.dark !== undefined) {
+            const parsedDark = parseHexColorAlpha(kf.dark)
+            if (parsedDark.ok) {
+              darkKeyframes.push({
+                timeMs,
+                color: parsedDark.hex ? parsedDark.hex.slice(0, 6) : '000000',
+                ...curveMeta
+              })
+            }
+          }
         }
-        warnings.push(`Animation "${animName}" slot "${slotName}" uses two-color "${twoColorKey}" timeline; tinting is not approximated`)
+        if (lightRgbKeyframes.length > 0 && !slotTrack.rgb) {
+          lightRgbKeyframes.sort((a, b) => a.timeMs - b.timeMs)
+          slotTrack.rgb = lightRgbKeyframes
+        }
+        if (darkKeyframes.length > 0) {
+          darkKeyframes.sort((a, b) => a.timeMs - b.timeMs)
+          slotTrack.dark = darkKeyframes
+        }
+        warnings.push(`Animation "${animName}" slot "${slotName}" uses two-color "${twoColorKey}" timeline; recorded in slot metadata`)
       }
 
       if (Array.isArray(channels.attachment) && channels.attachment.length > 0) {
@@ -1041,6 +1162,43 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     }
   }
 
+  const pathConstraints = []
+  for (let i = 0; i < rawPaths.length; i += 1) {
+    const pc = rawPaths[i]
+    if (!pc || typeof pc !== 'object') continue
+    const rawName = typeof pc.name === 'string' && pc.name.trim() ? pc.name.trim() : `path_${i}`
+    if (rawName === '__proto__' || rawName === 'constructor' || rawName === 'prototype') continue
+    const targetSlot = typeof pc.target === 'string' ? pc.target.trim() : ''
+    const pathInfo = targetSlot ? pathAttachmentBySlot.get(targetSlot) : null
+    if (!pathInfo) continue
+    const validBones = Array.isArray(pc.bones)
+      ? pc.bones.filter((b) => typeof b === 'string' && boneSet.has(b))
+      : []
+    if (validBones.length === 0) continue
+    const rawPosMode = typeof pc.positionMode === 'string' ? pc.positionMode.trim().toLowerCase() : 'percent'
+    const rawSpMode = typeof pc.spacingMode === 'string' ? pc.spacingMode.trim().toLowerCase() : 'length'
+    const rawRotMode = typeof pc.rotateMode === 'string' ? pc.rotateMode.trim().toLowerCase() : 'tangent'
+    pathConstraints.push({
+      id: rawName,
+      bones: validBones,
+      targetBoneId: pathInfo.boneId,
+      vertices: pathInfo.vertices,
+      closed: pathInfo.closed,
+      constantSpeed: pathInfo.constantSpeed,
+      positionMode: rawPosMode === 'fixed' ? 'fixed' : 'percent',
+      spacingMode: ['length', 'fixed', 'percent', 'proportional'].includes(rawSpMode) ? rawSpMode : 'length',
+      rotateMode: rawRotMode === 'chain' ? 'chain' : (rawRotMode === 'chainscale' ? 'chainScale' : 'tangent'),
+      offsetRotation: -finiteOrZero(pc.rotation),
+      position: finiteOrZero(pc.position),
+      spacing: finiteOrZero(pc.spacing),
+      rotateMix: clampMix(pc.mixRotate ?? pc.rotateMix, 1),
+      translateMix: clampMix(pc.mixX ?? pc.mixY ?? pc.translateMix, 1)
+    })
+  }
+  if (rawPaths.length > 0 && pathConstraints.length === 0) {
+    unsupportedFeatures.push('path-constraints')
+  }
+
   const rig = normalizeRigDocument({
     schemaVersion: 1,
     format: 'openpet-rig-v1',
@@ -1054,6 +1212,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     bones,
     ikConstraints,
     ...(transformConstraints.length > 0 ? { transformConstraints } : {}),
+    ...(pathConstraints.length > 0 ? { pathConstraints } : {}),
     parts,
     physics: [],
     expressions: { normal: { parameters: {} } },
@@ -1071,8 +1230,10 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       importedParts: parts.length,
       importedIk: ikConstraints.length,
       importedTransformConstraints: transformConstraints.length,
+      importedPathConstraints: pathConstraints.length,
       importedWeightedMeshes,
       importedTintedSlots,
+      importedTwoColorSlots,
       rotatedRegions,
       skinsCount,
       availableSkins,

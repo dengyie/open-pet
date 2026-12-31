@@ -14,6 +14,7 @@ export interface Live2dStagePreset {
   expressionIntensity?: number
   skin?: string
   soundVolume?: number
+  timeScale?: number
   facing?: -1 | 1
   posture?: 'standing' | 'sitting' | 'sleeping' | 'peeking'
   poseParts?: Record<string, string>
@@ -1084,6 +1085,9 @@ export interface PetPackRigInteropReport {
   importedBones?: number
   importedParts?: number
   importedIk?: number
+  importedTransformConstraints?: number
+  importedPathConstraints?: number
+  importedTwoColorSlots?: number
   importedAnimations?: string[]
   warnings?: string[]
   unsupportedFeatures?: string[]
@@ -2631,6 +2635,9 @@ export interface PetActionPlaybackOptions {
   motionIndex?: number
   skin?: string
   soundVolume?: number
+  timeScale?: number
+  paused?: boolean
+  seekMotionMs?: number
 }
 
 export interface PetActionPlaybackResult extends OkResponse {

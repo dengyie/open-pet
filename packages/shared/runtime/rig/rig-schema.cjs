@@ -4,6 +4,10 @@ const RIG_TYPES = new Set(['live2d-open', 'skeleton-spine'])
 const BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'add'])
 const ANIMATION_INTERPOLATIONS = new Set(['linear', 'ease-in-out', 'ease-in', 'ease-out', 'step', 'bezier'])
 const ANIMATION_LAYERS = new Set(['base', 'overlay', 'additive'])
+const BONE_INHERIT_MODES = new Set(['normal', 'onlyTranslation', 'noRotationOrReflection', 'noScale', 'noScaleOrReflection'])
+const PATH_POSITION_MODES = new Set(['fixed', 'percent'])
+const PATH_SPACING_MODES = new Set(['length', 'fixed', 'percent', 'proportional'])
+const PATH_ROTATE_MODES = new Set(['tangent', 'chain', 'chainScale'])
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
@@ -106,6 +110,8 @@ const normalizeBone = (bone, index) => {
   const hasShearY = bone.shearY !== undefined && bone.shearY !== null && bone.shearY !== '' && typeof bone.shearY !== 'boolean'
   const shearX = hasShearX ? Number(bone.shearX) : 0
   const shearY = hasShearY ? Number(bone.shearY) : 0
+  const rawInherit = typeof bone.inherit === 'string' ? bone.inherit.trim() : ''
+  const inherit = rawInherit && BONE_INHERIT_MODES.has(rawInherit) && rawInherit !== 'normal' ? rawInherit : ''
   return {
     id: bone.id.trim(),
     parentId: typeof bone.parentId === 'string' && bone.parentId.trim() ? bone.parentId.trim() : null,
@@ -116,6 +122,7 @@ const normalizeBone = (bone, index) => {
     scaleY: isFiniteNumber(Number(bone.scaleY ?? 1)) ? Number(bone.scaleY ?? 1) : 1,
     ...(isFiniteNumber(shearX) && shearX !== 0 ? { shearX } : {}),
     ...(isFiniteNumber(shearY) && shearY !== 0 ? { shearY } : {}),
+    ...(inherit ? { inherit } : {}),
     length: Math.max(0, isFiniteNumber(Number(bone.length ?? 0)) ? Number(bone.length ?? 0) : 0)
   }
 }
@@ -690,6 +697,55 @@ const normalizeRigDocument = (rawRig) => {
     }
   }
 
+  let pathConstraints
+  if (Array.isArray(rawRig.pathConstraints) && rawRig.pathConstraints.length > 0) {
+    pathConstraints = []
+    for (let pi = 0; pi < rawRig.pathConstraints.length; pi += 1) {
+      const pc = rawRig.pathConstraints[pi]
+      if (!isPlainObject(pc)) throw new Error(`pathConstraints[${pi}] must be an object`)
+      const id = typeof pc.id === 'string' ? pc.id.trim() : ''
+      if (!id || FORBIDDEN_KEYS.has(id)) {
+        throw new Error(`pathConstraints[${pi}].id must be a non-empty safe string`)
+      }
+      const pcBones = normalizeStringIdList(pc.bones, `pathConstraints[${pi}].bones`, boneIds) || []
+      if (pcBones.length === 0) {
+        throw new Error(`pathConstraints[${pi}].bones must reference at least 1 valid bone`)
+      }
+      const targetBoneId = typeof pc.targetBoneId === 'string' && pc.targetBoneId.trim() ? pc.targetBoneId.trim() : ''
+      if (targetBoneId && !boneIds.has(targetBoneId)) {
+        throw new Error(`pathConstraints[${pi}].targetBoneId references missing bone "${targetBoneId}"`)
+      }
+      if (!Array.isArray(pc.vertices) || pc.vertices.length < 6 || pc.vertices.length % 2 !== 0) {
+        throw new Error(`pathConstraints[${pi}].vertices must be an even-length number array with >= 6 items`)
+      }
+      const vertices = pc.vertices.map((rawVal, vi) => {
+        if (rawVal === null || rawVal === '' || typeof rawVal === 'boolean' || !Number.isFinite(Number(rawVal))) {
+          throw new Error(`pathConstraints[${pi}].vertices[${vi}] must be a finite number`)
+        }
+        return Number(rawVal)
+      })
+      const posMode = typeof pc.positionMode === 'string' && PATH_POSITION_MODES.has(pc.positionMode) ? pc.positionMode : 'percent'
+      const spMode = typeof pc.spacingMode === 'string' && PATH_SPACING_MODES.has(pc.spacingMode) ? pc.spacingMode : 'length'
+      const rotMode = typeof pc.rotateMode === 'string' && PATH_ROTATE_MODES.has(pc.rotateMode) ? pc.rotateMode : 'tangent'
+      pathConstraints.push({
+        id,
+        bones: pcBones,
+        ...(targetBoneId ? { targetBoneId } : {}),
+        vertices,
+        closed: Boolean(pc.closed),
+        constantSpeed: pc.constantSpeed !== false,
+        positionMode: posMode,
+        spacingMode: spMode,
+        rotateMode: rotMode,
+        offsetRotation: finiteOrZero(pc.offsetRotation),
+        position: finiteOrZero(pc.position),
+        spacing: finiteOrZero(pc.spacing),
+        rotateMix: clampUnit(pc.rotateMix, 1),
+        translateMix: clampUnit(pc.translateMix, 1)
+      })
+    }
+  }
+
   let skins
   if (rawRig.skins !== undefined && rawRig.skins !== null) {
     if (!isPlainObject(rawRig.skins)) {
@@ -752,6 +808,7 @@ const normalizeRigDocument = (rawRig) => {
     bones,
     ikConstraints,
     ...(transformConstraints && transformConstraints.length > 0 ? { transformConstraints } : {}),
+    ...(pathConstraints && pathConstraints.length > 0 ? { pathConstraints } : {}),
     parts,
     physics,
     expressions,

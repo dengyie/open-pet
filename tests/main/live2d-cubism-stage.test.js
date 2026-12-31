@@ -3347,3 +3347,77 @@ test('Wave 26: Live2DCubismStage setSoundVolume clamps and hitTest/triggerHitAre
   assert.equal(hit.userData, 'head-meta')
   stage.dispose()
 })
+
+test('Wave 27: Live2DCubismStage setTimeScale, setPaused, and seekMotion freeze curves and reset UserData cleanly', async () => {
+  const model = {
+    canvasinfo: { CanvasWidth: 200, CanvasHeight: 200, CentralPosX: 100, CentralPosY: 100, PixelsPerUnit: 100 },
+    parameters: {
+      count: 1,
+      ids: ['ParamAngleX'],
+      values: new Float32Array([0]),
+      defaultValues: new Float32Array([0]),
+      minimumValues: new Float32Array([-30]),
+      maximumValues: new Float32Array([30])
+    },
+    parts: { count: 1, ids: ['PartHead'], opacities: new Float32Array([1]) },
+    drawables: {
+      count: 1,
+      ids: ['Head'],
+      textureIndices: [0],
+      dynamicFlags: new Uint8Array([1]),
+      constantFlags: new Uint8Array([0]),
+      opacities: new Float32Array([1]),
+      renderOrders: new Int32Array([0]),
+      maskCounts: new Int32Array([0]),
+      masks: [[]],
+      vertexPositions: [new Float32Array([-0.3, -0.3, 0.3, -0.3, 0.3, 0.3, -0.3, 0.3])],
+      vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+      indices: [new Uint16Array([0, 1, 2, 0, 2, 3])],
+      multiplyColors: new Float32Array([1, 1, 1, 1]),
+      screenColors: new Float32Array([0, 0, 0, 0])
+    },
+    update: () => {},
+    release: () => {}
+  }
+  const core = {
+    Moc: { fromArrayBuffer: () => ({ release: () => {} }) },
+    Model: { fromMoc: () => model }
+  }
+  const userDataEvents = []
+  const stage = createLive2DCubismStage({
+    canvas: { width: 200, height: 200, style: {}, getContext: () => null, getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }) },
+    getCubismCore: () => core,
+    fetchJson: async (url) => {
+      if (url.endsWith('.model3.json')) {
+        return {
+          Version: 4,
+          FileReferences: { Moc: 'm.moc3', Textures: ['t.png'], Motions: { Wave: [{ File: 'wave.motion3.json' }] } }
+        }
+      }
+      return {
+        Meta: { Duration: 1.0, Loop: false },
+        Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 1.0, 20] }],
+        UserData: [{ Time: 0.2, Value: 'expr:happy' }]
+      }
+    },
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 32, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {},
+    onUserData: (ev) => userDataEvents.push(ev)
+  })
+  await stage.load({ defaultAction: 'Wave', model: { modelJsonUrl: 'file:///p/m.model3.json', baseUrl: 'file:///p/' } })
+  assert.equal(stage.setTimeScale(0.5), 0.5)
+  assert.equal(stage.getState().motionDurationMs, 1000)
+  const t0 = Date.now()
+  stage.renderNow(t0 + 200)
+  assert.ok(Math.abs(stage.getState().motionElapsedMs - 100) < 5)
+  assert.equal(stage.setPaused(true), true)
+  stage.renderNow(t0 + 800)
+  assert.ok(Math.abs(stage.getState().motionElapsedMs - 100) < 5)
+  assert.equal(stage.seekMotion(500), 500)
+  assert.ok(Math.abs(model.parameters.values[0] - 10) < 0.5, 'seekMotion updates ParamAngleX to midpoint value 10')
+  assert.ok(userDataEvents.some((ev) => ev.value === 'expr:happy'))
+  assert.equal(stage.setPaused(false), false)
+  stage.dispose()
+})
