@@ -113,7 +113,9 @@ const state = {
   idleSleepTimer: 0,
   autonomousPosture: '',
   soundEnabled: true,
-  soundVolume: 0.85
+  soundVolume: 0.85,
+  timeScale: 1,
+  paused: false
 }
 
 const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
@@ -193,6 +195,46 @@ const stageAudioBridge = window.OpenPetStageAudioBridge?.createStageAudioBridge?
   }
 }) || null
 
+const FORBIDDEN_DIRECTIVE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const applyStageDirective = (rawValue, sourceLabel = 'motion-event') => {
+  if (typeof rawValue !== 'string') return { matched: false }
+  const text = rawValue.trim().slice(0, 160)
+  if (!text) return { matched: false }
+  if (!petStage || petStage.isSpriteMode()) return { matched: false }
+  const colonIdx = text.indexOf(':')
+  if (colonIdx <= 0) return { matched: false }
+  const prefix = text.slice(0, colonIdx).trim().toLowerCase()
+  const arg = text.slice(colonIdx + 1).trim()
+  if (!arg) return { matched: false }
+  if (prefix === 'expr' || prefix === 'expression') {
+    const exprName = arg.slice(0, 64)
+    if (!exprName || FORBIDDEN_DIRECTIVE_KEYS.has(exprName)) return { matched: false }
+    scheduleTemporaryExpression(exprName, 1800)
+    logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'expression', value: exprName }, { level: 'debug', message: 'Stage expression directive applied' })
+    return { matched: true, kind: 'expression' }
+  }
+  if (prefix === 'impulse') {
+    const parts = arg.split(',').map((p) => p.trim())
+    if (parts.length !== 2) return { matched: false }
+    const vx = Number(parts[0])
+    const vy = Number(parts[1])
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) return { matched: false }
+    const cx = Math.max(-30, Math.min(30, vx))
+    const cy = Math.max(-30, Math.min(30, vy))
+    petStage.setPhysicsImpulse?.(cx, cy)
+    logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'impulse', x: cx, y: cy }, { level: 'debug', message: 'Stage impulse directive applied' })
+    return { matched: true, kind: 'impulse' }
+  }
+  if (prefix === 'say') {
+    const message = arg.slice(0, 120)
+    say(message)
+    logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'say', chars: message.length }, { level: 'debug', message: 'Stage say directive applied' })
+    return { matched: true, kind: 'say' }
+  }
+  return { matched: false }
+}
+
 const petStage = window.OpenPetPetStage?.createPetStageController({
   canvas: petStageCanvas,
   catEl,
@@ -207,6 +249,20 @@ const petStage = window.OpenPetPetStage?.createPetStageController({
     if (event?.type === 'motion-sound' && event.sound && state.soundEnabled && stageAudioBridge) {
       logPetEvent('pet.motion.sound', { group: event.group || '', index: event.index ?? 0 }, { level: 'debug', message: 'Motion sound triggered' })
       stageAudioBridge.playMotionSound(event.sound).catch(() => {})
+      return
+    }
+    const rawDirective = typeof event?.value === 'string' && event.value.trim()
+      ? event.value
+      : (typeof event?.string === 'string' && event.string.trim()
+          ? event.string
+          : (typeof event?.name === 'string' && event.name.trim() ? event.name : ''))
+    if (rawDirective) {
+      logPetEvent('pet.motion.event', {
+        name: typeof event?.name === 'string' ? event.name.slice(0, 64) : '',
+        action: typeof event?.action === 'string' ? event.action.slice(0, 64) : '',
+        value: rawDirective.slice(0, 128)
+      }, { level: 'debug', message: 'Motion event received' })
+      applyStageDirective(rawDirective, 'motion-event')
     }
   },
   onDiagnostic: (diag) => {
@@ -582,10 +638,16 @@ const handleStageHitAreaClick = (event, precomputedHitResult = null) => {
     scheduleTemporaryExpression('surprised', 1400)
     if (state.clickAction) setAction(state.clickAction)
   }
+  if (typeof hitResult?.userData === 'string' && hitResult.userData.trim()) {
+    applyStageDirective(hitResult.userData, 'hitarea-userdata')
+  }
   logPetEvent('pet.hitarea.clicked', {
     areaId: hitResult?.areaId || '',
     partId: hitResult?.partId || '',
-    hit: Boolean(hitResult?.hit)
+    hit: Boolean(hitResult?.hit),
+    ...(typeof hitResult?.userData === 'string' && hitResult.userData.trim()
+      ? { userData: hitResult.userData.trim().slice(0, 128) }
+      : {})
   }, { level: 'info', actor: 'user', message: 'Pet HitArea clicked' })
 }
 
@@ -1541,6 +1603,10 @@ const applyAnimationsConfig = (config = {}) => {
     ? Math.max(0, Math.min(1, Number(config.stagePreset.soundVolume)))
     : 0.85
   stageAudioBridge?.setVolume?.(state.soundVolume)
+  state.timeScale = isFiniteScalar(config?.stagePreset?.timeScale)
+    ? Math.max(0.1, Math.min(4, Number(config.stagePreset.timeScale)))
+    : 1
+  state.paused = false
   state.walkRampTicks = 0
   state.renderMode = renderMode
   state.expressions = Array.isArray(model?.expressions) ? model.expressions.slice() : []
@@ -1807,6 +1873,19 @@ window.petAPI.onPetAction((payload) => {
     }
     if (typeof payload.skin === 'string' && payload.skin.trim()) {
       petStage.setSkin?.(payload.skin.trim())
+    }
+    if (isFiniteScalar(payload.timeScale)) {
+      const nextScale = Math.max(0.1, Math.min(4, Number(payload.timeScale)))
+      state.timeScale = nextScale
+      petStage.setTimeScale?.(nextScale)
+    }
+    if (typeof payload.paused === 'boolean') {
+      state.paused = payload.paused
+      petStage.setPaused?.(payload.paused)
+    }
+    if (isFiniteScalar(payload.seekMotionMs)) {
+      const nextMs = Math.max(0, Math.min(600000, Number(payload.seekMotionMs)))
+      petStage.seekMotion?.(nextMs)
     }
     if (typeof payload.hitAreaTest === 'string' && payload.hitAreaTest.trim()) {
       const hitResult = petStage.triggerHitArea?.(payload.hitAreaTest.trim(), { notify: true })

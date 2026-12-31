@@ -139,6 +139,9 @@
         if (typeof stagePreset.soundVolume === 'number' && Number.isFinite(stagePreset.soundVolume)) {
           activeAdapter?.setSoundVolume?.(stagePreset.soundVolume)
         }
+        if (typeof stagePreset.timeScale === 'number' && Number.isFinite(stagePreset.timeScale)) {
+          activeAdapter?.setTimeScale?.(stagePreset.timeScale)
+        }
         if (stagePreset.expression) {
           activeAdapter?.setExpression?.(stagePreset.expression, { fadeMs: 0 })
         }
@@ -282,6 +285,15 @@
       },
       setSoundVolume(...args) {
         return forwardAdapterMethod('setSoundVolume', ...args)
+      },
+      setTimeScale(...args) {
+        return forwardAdapterMethod('setTimeScale', ...args)
+      },
+      setPaused(...args) {
+        return forwardAdapterMethod('setPaused', ...args)
+      },
+      seekMotion(...args) {
+        return forwardAdapterMethod('seekMotion', ...args)
       },
       triggerHitArea(...args) {
         return forwardAdapterMethod('triggerHitArea', ...args)

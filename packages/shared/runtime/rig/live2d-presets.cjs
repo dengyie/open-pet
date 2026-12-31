@@ -70,6 +70,11 @@ const sanitizeLive2dStagePreset = (raw) => {
     if (volume !== null) preset.soundVolume = Number(clamp(volume, 0, 1).toFixed(4))
   }
 
+  if (hasOwn(raw, 'timeScale')) {
+    const scale = toFiniteScalar(raw.timeScale)
+    if (scale !== null) preset.timeScale = Number(clamp(scale, 0.1, 4).toFixed(4))
+  }
+
   if (hasOwn(raw, 'facing')) {
     const facing = toFiniteScalar(raw.facing)
     if (facing === -1 || facing === 1) preset.facing = facing

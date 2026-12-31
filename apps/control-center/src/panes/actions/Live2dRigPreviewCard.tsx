@@ -10,8 +10,9 @@
  * physics tuning sliders follow StepSlider / MasonryDensityControls (llms.txt #74 / #215),
  * collapsible Rig QA diagnostics & part opacity studio follow Accordion (llms.txt #56), skin chips
  * follow PromptChips (llms.txt #9), sound volume & part opacity sliders follow StepSlider
- * (llms.txt #74), and BYO Cubism Core notice follows AlertBanner (llms.txt #62), styled solely via
- * OpenPet CSS design tokens.
+ * (llms.txt #74), playback speed/pause controls follow SegmentedControl / StepSlider / UiIcon
+ * (llms.txt #265 / #74 / #0), and BYO Cubism Core notice follows AlertBanner (llms.txt #62),
+ * styled solely via OpenPet CSS design tokens.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import type { ActionEntry, Live2dStagePreset, PetActionPlaybackOptions } from '@openpet/shared/src/openpet-contracts.ts'
@@ -102,6 +103,7 @@ const RIG_GAZE_CORNERS: readonly { id: string; label: string; nx: number; ny: nu
 ] as const
 
 const RIG_SAMPLE_SPEECH_TEXT = '你好呀！今天也要元气满满哦～'
+const RIG_SPEED_PRESETS: readonly number[] = [0.5, 1, 1.5, 2] as const
 
 type RigOverlayId = 'waving' | 'nod'
 
@@ -336,6 +338,44 @@ function PlayLiveIcon({ size = 12 }: { size?: number }) {
       aria-hidden="true"
     >
       <path d="M7 4v16l13-8-13-8Z" />
+    </svg>
+  )
+}
+
+function PauseIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="6" y="4" width="4" height="16" rx="1" />
+      <rect x="14" y="4" width="4" height="16" rx="1" />
+    </svg>
+  )
+}
+
+function ReplayIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
     </svg>
   )
 }
@@ -580,6 +620,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   const [lookAtEnabled, setLookAtEnabled] = useState(true)
   const [soundEnabled, setSoundEnabled] = useState(true)
   const [soundVolume, setSoundVolume] = useState(0.85)
+  const [timeScale, setTimeScale] = useState(1)
+  const [paused, setPaused] = useState(false)
   const [selectedSkin, setSelectedSkin] = useState(skins[0] || '')
   const [partOpacityOverrides, setPartOpacityOverrides] = useState<Record<string, number>>({})
   const [partOpacityExpanded, setPartOpacityExpanded] = useState(false)
@@ -618,6 +660,9 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     }
     if (typeof preset.soundVolume === 'number' && Number.isFinite(preset.soundVolume)) {
       setSoundVolume(clamp(preset.soundVolume, 0, 1))
+    }
+    if (typeof preset.timeScale === 'number' && Number.isFinite(preset.timeScale)) {
+      setTimeScale(clamp(preset.timeScale, 0.1, 4))
     }
     if (preset.partOpacityOverrides && typeof preset.partOpacityOverrides === 'object') {
       const nextOpacities: Record<string, number> = {}
@@ -696,6 +741,11 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       void onPlayLiveActionRef.current?.('', { soundVolume: patch.soundVolume })
     }
   })
+  const timeScaleDispatcher = useThrottledPatchDispatch<'timeScale'>(80, (patch) => {
+    if (typeof patch.timeScale === 'number') {
+      void onPlayLiveActionRef.current?.('', { timeScale: patch.timeScale })
+    }
+  })
   const partOpacityDispatcher = useThrottledPatchDispatch<string>(80, (patch) => {
     void onPlayLiveActionRef.current?.('', { partOpacityOverrides: patch as Record<string, number> })
   })
@@ -724,6 +774,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     exprIntensityDispatcher.clearPending()
     customParamDispatcher.clearPending()
     soundVolumeDispatcher.clearPending()
+    timeScaleDispatcher.clearPending()
     partOpacityDispatcher.clearPending()
     lastDispatchedGazeRef.current = null
     paramDispatcher.resetDispatchClock()
@@ -732,6 +783,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     exprIntensityDispatcher.resetDispatchClock()
     customParamDispatcher.resetDispatchClock()
     soundVolumeDispatcher.resetDispatchClock()
+    timeScaleDispatcher.resetDispatchClock()
     partOpacityDispatcher.resetDispatchClock()
     setGaze({ nx: 0, ny: 0 })
     setIsDraggingGaze(false)
@@ -743,6 +795,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     setLookAtEnabled(true)
     setSoundEnabled(true)
     setSoundVolume(0.85)
+    setTimeScale(1)
+    setPaused(false)
     setSelectedSkin(skins[0] || '')
     setPartOpacityOverrides({})
     setPartOpacityExpanded(false)
@@ -771,6 +825,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       exprIntensityDispatcher.clearPending()
       customParamDispatcher.clearPending()
       soundVolumeDispatcher.clearPending()
+      timeScaleDispatcher.clearPending()
       partOpacityDispatcher.clearPending()
     }
   }, [activePack?.id])
@@ -1150,6 +1205,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       expressionIntensity,
       ...(selectedSkin ? { skin: selectedSkin } : {}),
       soundVolume,
+      timeScale,
       facing,
       posture,
       ...(Object.keys(activePoseParts).length > 0 ? { poseParts: { ...activePoseParts } } : {}),
@@ -1194,6 +1250,33 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     const normalized = Math.round(clamp(rawValue, 0, 1) * 100) / 100
     setSoundVolume(normalized)
     soundVolumeDispatcher.dispatch('soundVolume', normalized)
+  }
+
+  const handleTogglePaused = () => {
+    const next = !paused
+    setPaused(next)
+    void onPlayLiveActionRef.current?.('', { paused: next })
+  }
+
+  const handleReplayMotion = () => {
+    setPaused(false)
+    void onPlayLiveActionRef.current?.('', { seekMotionMs: 0, paused: false })
+  }
+
+  const handleSelectSpeedPreset = (presetSpeed: number) => {
+    presetDirtyRef.current = true
+    timeScaleDispatcher.clearPending()
+    timeScaleDispatcher.resetDispatchClock()
+    setTimeScale(presetSpeed)
+    void onPlayLiveActionRef.current?.('', { timeScale: presetSpeed })
+  }
+
+  const handleTimeScaleChange = (rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
+    const normalized = Math.round(clamp(rawValue, 0.25, 2) * 100) / 100
+    setTimeScale(normalized)
+    timeScaleDispatcher.dispatch('timeScale', normalized)
   }
 
   const handleSelectSkin = (skinName: string) => {
@@ -1508,6 +1591,70 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
             aria-label="动作音量 soundVolume"
             onChange={(event) => handleSoundVolumeChange(Number(event.target.value))}
           />
+        </div>
+
+        <div className="rig-workbench-subrow rig-playback-transport" data-testid="rig-playback-transport">
+          <div className="rig-workbench-subhead">
+            <span className="rig-workbench-sublabel">播放控制</span>
+            <div className="rig-physics-actions" role="group" aria-label="播放暂停与重播">
+              <button
+                type="button"
+                className={paused ? 'ghost rig-workbench-btn active' : 'ghost rig-workbench-btn'}
+                data-testid="rig-playback-pause-btn"
+                aria-pressed={paused}
+                onClick={handleTogglePaused}
+              >
+                {paused ? <PlayLiveIcon size={12} /> : <PauseIcon size={12} />}
+                <span>{paused ? '继续' : '暂停'}</span>
+              </button>
+              <button
+                type="button"
+                className="ghost rig-workbench-btn"
+                data-testid="rig-playback-replay-btn"
+                onClick={handleReplayMotion}
+              >
+                <ReplayIcon size={12} />
+                <span>重播</span>
+              </button>
+            </div>
+          </div>
+          <div className="rig-facing-segmented rig-speed-presets" role="group" aria-label="播放倍速预设">
+            {RIG_SPEED_PRESETS.map((presetSpeed) => (
+              <button
+                key={presetSpeed}
+                type="button"
+                className={Math.abs(timeScale - presetSpeed) < 1e-3 ? 'rig-facing-btn active' : 'rig-facing-btn'}
+                data-testid={`rig-speed-preset-${presetSpeed}`}
+                aria-pressed={Math.abs(timeScale - presetSpeed) < 1e-3}
+                onClick={() => handleSelectSpeedPreset(presetSpeed)}
+              >
+                {`${presetSpeed}x`}
+              </button>
+            ))}
+          </div>
+          <div className="rig-param-row">
+            <div className="rig-param-row-head">
+              <label className="rig-param-label" htmlFor="rig-time-scale-input">
+                <span>播放倍速</span>
+                <code className="rig-param-code">timeScale</code>
+              </label>
+              <span className="rig-param-value" data-testid="rig-time-scale-value">
+                {`${timeScale.toFixed(2)}x`}
+              </span>
+            </div>
+            <input
+              id="rig-time-scale-input"
+              type="range"
+              className="rig-param-slider"
+              data-testid="rig-time-scale-slider"
+              min={0.25}
+              max={2}
+              step={0.05}
+              value={timeScale}
+              aria-label="播放倍速 timeScale"
+              onChange={(event) => handleTimeScaleChange(Number(event.target.value))}
+            />
+          </div>
         </div>
 
         <div className="rig-workbench-subrow">

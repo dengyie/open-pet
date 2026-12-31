@@ -1804,6 +1804,10 @@
     let currentMotionPriority = MOTION_PRIORITY.NONE
     let currentMotionFinished = false
     let pendingMotion = null
+    let timeScale = 1
+    let paused = false
+    let motionElapsedMs = 0
+    let motionClockLastTs = 0
     let prevAction = ''
     let prevMotionGroupKey = ''
     let prevMotionIndex = 0
@@ -2188,6 +2192,10 @@
       partOpacityOverrides.clear()
       modelPartIndexById = new Map()
       soundVolume = 0.85
+      timeScale = 1
+      paused = false
+      motionElapsedMs = 0
+      motionClockLastTs = 0
       expressionIntensity = 1
       resetCamera()
       overlayActions.clear()
@@ -2453,6 +2461,8 @@
       currentMotionPriority = resolvedPriority
       currentMotionFinished = false
       actionStartedTs = now
+      motionElapsedMs = 0
+      motionClockLastTs = now
       resetUserDataTracking()
       if (opts.expression) transitionExpression(opts.expression, opts.fadeInMs === 0 ? { fadeMs: 0 } : {})
       if (opts.facing !== undefined) setFacing(opts.facing)
@@ -2477,6 +2487,15 @@
       const rawDtMs = lastTickTs ? Math.max(0, nowTs - lastTickTs) : 0
       const dtMs = lastTickTs ? Math.min(33, Math.max(1, nowTs - lastTickTs)) : 16.67
       lastTickTs = nowTs
+      if (!motionClockLastTs) {
+        const initialDelta = Math.max(0, nowTs - actionStartedTs)
+        motionClockLastTs = nowTs
+        if (!paused) motionElapsedMs += initialDelta * timeScale
+      } else if (nowTs >= motionClockLastTs) {
+        const rawClockDelta = nowTs - motionClockLastTs
+        motionClockLastTs = nowTs
+        if (!paused) motionElapsedMs += rawClockDelta * timeScale
+      }
 
       if (visemeTimeline) {
         const tMs = Math.max(0, nowTs - visemeTimeline.startedTs)
@@ -2536,7 +2555,7 @@
         ? clamp(currentMotionIndex, 0, motionList.length - 1)
         : 0
       const activeMotion = Array.isArray(motionList) && motionList.length > 0 ? motionList[activeIdx] : null
-      const elapsedMs = Math.max(0, nowTs - actionStartedTs)
+      const elapsedMs = motionElapsedMs
       let activeTSec = 0
       if (activeMotion) {
         const durSec = Math.max(0.01, Number(activeMotion.Meta?.Duration) || 1)
@@ -2657,7 +2676,7 @@
       }
 
       // Pose runtime (.pose3.json mutually-exclusive part opacity transitions)
-      poseRuntime?.evaluate(model, rawDtMs / 1000)
+      poseRuntime?.evaluate(model, paused ? 0 : rawDtMs / 1000)
 
       if (partOpacityOverrides.size > 0 && Array.isArray(model?.parts?.ids) && model.parts.opacities) {
         if (modelPartIndexById.size !== model.parts.ids.length) {
@@ -2873,9 +2892,11 @@
       }
 
       // Facing interpolation, landing squash-stretch spring, drag dangle, locomotion, petting, dizzy spiral
-      const motionStepMs = rawDtMs > 0
-        ? Math.min(rawDtMs, 2000)
-        : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dizzy > 0 || motionState.dragging || motionState.moving) ? 16.67 : dtMs)
+      const motionStepMs = paused
+        ? 0
+        : (rawDtMs > 0
+            ? Math.min(rawDtMs, 2000)
+            : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dizzy > 0 || motionState.dragging || motionState.moving) ? 16.67 : dtMs))
       const motionStepSec = motionStepMs / 1000
       facingScale = advanceFacingScale(facingScale, targetFacing, motionStepSec)
       const facingSign = facingScale < 0 ? -1 : 1
@@ -3206,7 +3227,7 @@
         const stepTuning = negMood > 0
           ? { ...physicsTuning, dampingScale: clamp(physicsTuning.dampingScale * (1 + negMood * 0.35), 0.25, 3) }
           : physicsTuning
-        physicsRuntime?.evaluate(model, paramIndexById, dtMs / 1000, combinedImpX, combinedImpY, stepTuning, nowTs)
+        physicsRuntime?.evaluate(model, paramIndexById, paused ? 0 : dtMs / 1000, combinedImpX, combinedImpY, stepTuning, nowTs)
       }
       impulseX *= 0.72
       impulseY *= 0.72
@@ -3549,6 +3570,8 @@
         }
 
         actionStartedTs = Date.now()
+        motionElapsedMs = 0
+        motionClockLastTs = actionStartedTs
         lastTickTs = actionStartedTs
         renderNow(actionStartedTs)
         rafId = scheduleFrame(loop)
@@ -3842,6 +3865,15 @@
       return true
     }
 
+    const getActiveMotionDurationMs = () => {
+      const motionList = resolveMotionForAction(currentMotionGroupKey || currentAction)
+      if (!Array.isArray(motionList) || motionList.length === 0) return 0
+      const activeIdx = clamp(currentMotionIndex, 0, motionList.length - 1)
+      const activeMotion = motionList[activeIdx]
+      const durSec = Number(activeMotion?.Meta?.Duration)
+      return Number.isFinite(durSec) && durSec > 0 ? Math.round(durSec * 1000) : 0
+    }
+
     const getState = () => ({
       loaded: Boolean(currentConfig),
       modelLoaded: Boolean(model),
@@ -3859,6 +3891,10 @@
       facingScale,
       expressionIntensity,
       soundVolume,
+      timeScale,
+      paused,
+      motionElapsedMs,
+      motionDurationMs: getActiveMotionDurationMs(),
       camera: snapshotCamera(),
       motionState: snapshotMotionState(),
       overlayActions: snapshotOverlayActions(),
@@ -3995,6 +4031,37 @@
         if (!isValidFinite(value)) return soundVolume
         soundVolume = clamp(Number(value), 0, 1)
         return soundVolume
+      },
+      setTimeScale(scale) {
+        if (!isValidFinite(scale)) return timeScale
+        timeScale = clamp(Number(scale), 0.1, 4)
+        return timeScale
+      },
+      setPaused(nextPaused) {
+        const next = Boolean(nextPaused)
+        if (paused && !next) {
+          const now = Date.now()
+          motionClockLastTs = now
+          lastTickTs = now
+        }
+        paused = next
+        return paused
+      },
+      seekMotion(timeMs) {
+        if (!isValidFinite(timeMs)) return motionElapsedMs
+        const motionList = resolveMotionForAction(currentMotionGroupKey || currentAction)
+        const activeIdx = Array.isArray(motionList) && motionList.length > 0 ? clamp(currentMotionIndex, 0, motionList.length - 1) : 0
+        const activeMotion = Array.isArray(motionList) && motionList.length > 0 ? motionList[activeIdx] : null
+        const durMs = Math.max(1, getActiveMotionDurationMs() || 1000)
+        const raw = Math.max(0, Number(timeMs))
+        const loopMotion = activeMotion ? activeMotion.Meta?.Loop !== false : true
+        motionElapsedMs = loopMotion ? (raw % durMs) : clamp(raw, 0, durMs)
+        motionClockLastTs = Date.now()
+        lastTickTs = motionClockLastTs
+        currentMotionFinished = false
+        resetUserDataTracking()
+        if (model) renderNow(motionClockLastTs)
+        return motionElapsedMs
       },
       triggerHitArea(areaId, { notify = true } = {}) {
         if (typeof areaId !== 'string') return { hit: false, areaId: '', partId: '' }

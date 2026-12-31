@@ -739,6 +739,143 @@
     return null
   }
 
+  const sampleAnimSlotDark = (targetAnim, targetClipTimeMs, targetInterp, part) => {
+    const slotEntry = resolveSlotTimelineEntry(targetAnim, part)
+    if (!slotEntry) return null
+    const kfs = Array.isArray(slotEntry.dark)
+      ? slotEntry.dark
+      : (Array.isArray(slotEntry.rgb2)
+          ? slotEntry.rgb2
+          : (Array.isArray(slotEntry.rgba2) ? slotEntry.rgba2 : null))
+    if (!kfs || kfs.length === 0) return null
+    const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
+    const kfDark = (kf) => parseSlotHexRgb(kf?.dark ?? kf?.color ?? kf?.rgb)
+    const firstDark = kfDark(kfs[0])
+    if (targetClipTimeMs <= kfTime(kfs[0])) return firstDark
+    const last = kfs[kfs.length - 1]
+    if (targetClipTimeMs >= kfTime(last)) return kfDark(last)
+    for (let i = 0; i < kfs.length - 1; i += 1) {
+      const k0 = kfs[i]
+      const k1 = kfs[i + 1]
+      const t0 = kfTime(k0)
+      const t1 = kfTime(k1)
+      if (targetClipTimeMs >= t0 && targetClipTimeMs <= t1) {
+        const c0 = kfDark(k0)
+        const c1 = kfDark(k1)
+        if (!c0 || !c1) return c0 || c1
+        const mode = k0.interpolation || (k0.curve === 'stepped' ? 'step' : targetInterp)
+        const handles = Array.isArray(k0.curveHandles) ? k0.curveHandles : null
+        return [
+          clamp(evalKeyframeSegment(t0, t1, c0[0], c1[0], targetClipTimeMs, mode, handles), 0, 1),
+          clamp(evalKeyframeSegment(t0, t1, c0[1], c1[1], targetClipTimeMs, mode, handles), 0, 1),
+          clamp(evalKeyframeSegment(t0, t1, c0[2], c1[2], targetClipTimeMs, mode, handles), 0, 1)
+        ]
+      }
+    }
+    return null
+  }
+
+  const composeBoneWorldMatrix = (parentM, pose, inheritMode = '') => {
+    if (!inheritMode || inheritMode === 'normal') {
+      const local = composeLocalMatrix(pose.x, pose.y, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
+      return mulMat2D(parentM, local)
+    }
+    if (inheritMode === 'onlyTranslation') {
+      const [wx, wy] = transformPoint(parentM, pose.x, pose.y)
+      return composeLocalMatrix(wx, wy, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
+    }
+    if (inheritMode === 'noRotationOrReflection') {
+      const [wx, wy] = transformPoint(parentM, pose.x, pose.y)
+      const pSx = Math.hypot(parentM[0], parentM[1])
+      const pSy = Math.hypot(parentM[2], parentM[3])
+      return composeLocalMatrix(wx, wy, pose.rotation, pose.scaleX * pSx, pose.scaleY * pSy, pose.shearX || 0, pose.shearY || 0)
+    }
+    if (inheritMode === 'noScale' || inheritMode === 'noScaleOrReflection') {
+      const pSx = Math.max(1e-6, Math.hypot(parentM[0], parentM[1]))
+      const pSy = Math.max(1e-6, Math.hypot(parentM[2], parentM[3]))
+      let m2 = parentM[2] / pSy
+      let m3 = parentM[3] / pSy
+      const m0 = parentM[0] / pSx
+      const m1 = parentM[1] / pSx
+      if (inheritMode === 'noScaleOrReflection' && (m0 * m3 - m1 * m2) < 0) {
+        m2 = -m2
+        m3 = -m3
+      }
+      const normParent = [m0, m1, m2, m3, parentM[4], parentM[5]]
+      const local = composeLocalMatrix(pose.x, pose.y, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
+      return mulMat2D(normParent, local)
+    }
+    const local = composeLocalMatrix(pose.x, pose.y, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
+    return mulMat2D(parentM, local)
+  }
+
+  const buildPathArcTable = (verts, closed, stepsPerSeg = 16) => {
+    const knotCount = Math.floor(verts.length / 6)
+    if (knotCount < 2) return null
+    const segCount = closed ? knotCount : knotCount - 1
+    const pts = []
+    let totalLen = 0
+    for (let s = 0; s < segCount; s += 1) {
+      const j = (s + 1) % knotCount
+      const p0x = verts[s * 6 + 2]
+      const p0y = verts[s * 6 + 3]
+      const c1x = verts[s * 6 + 4]
+      const c1y = verts[s * 6 + 5]
+      const c2x = verts[j * 6]
+      const c2y = verts[j * 6 + 1]
+      const p3x = verts[j * 6 + 2]
+      const p3y = verts[j * 6 + 3]
+      const startK = s === 0 ? 0 : 1
+      for (let k = startK; k <= stepsPerSeg; k += 1) {
+        const t = k / stepsPerSeg
+        const u = 1 - t
+        const x = u * u * u * p0x + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * p3x
+        const y = u * u * u * p0y + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * p3y
+        const tx = 3 * u * u * (c1x - p0x) + 6 * u * t * (c2x - c1x) + 3 * t * t * (p3x - c2x)
+        const ty = 3 * u * u * (c1y - p0y) + 6 * u * t * (c2y - c1y) + 3 * t * t * (p3y - c2y)
+        if (pts.length > 0) {
+          const prev = pts[pts.length - 1]
+          totalLen += Math.hypot(x - prev.x, y - prev.y)
+        }
+        pts.push({ x, y, tx, ty, s: totalLen })
+      }
+    }
+    return pts.length >= 2 && totalLen > 1e-6 ? { pts, totalLen } : null
+  }
+
+  const samplePathAtDistance = (table, rawDist, closed) => {
+    const { pts, totalLen } = table
+    let d = Number(rawDist) || 0
+    if (closed) {
+      d = ((d % totalLen) + totalLen) % totalLen
+    } else {
+      d = clamp(d, 0, totalLen)
+    }
+    if (d <= 0) return { x: pts[0].x, y: pts[0].y, tangentDeg: Math.atan2(pts[0].ty, pts[0].tx) * RAD_TO_DEG }
+    if (d >= totalLen) {
+      const last = pts[pts.length - 1]
+      return { x: last.x, y: last.y, tangentDeg: Math.atan2(last.ty, last.tx) * RAD_TO_DEG }
+    }
+    let lo = 0
+    let hi = pts.length - 1
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1
+      if (pts[mid].s <= d) lo = mid
+      else hi = mid
+    }
+    const a = pts[lo]
+    const b = pts[hi]
+    const segLen = Math.max(1e-6, b.s - a.s)
+    const frac = clamp((d - a.s) / segLen, 0, 1)
+    const tx = lerp(a.tx, b.tx, frac)
+    const ty = lerp(a.ty, b.ty, frac)
+    return {
+      x: lerp(a.x, b.x, frac),
+      y: lerp(a.y, b.y, frac),
+      tangentDeg: Math.atan2(ty, tx) * RAD_TO_DEG
+    }
+  }
+
   const sampleAnimSlotAttachment = (targetAnim, targetClipTimeMs, part) => {
     const slotEntry = resolveSlotTimelineEntry(targetAnim, part)
     const kfs = slotEntry && Array.isArray(slotEntry.attachment) ? slotEntry.attachment : null
@@ -780,17 +917,17 @@
     const bindWorld = new Map()
     const bindInvWorld = new Map()
     for (const bone of boneOrder) {
-      const local = composeLocalMatrix(
-        bone.x || 0,
-        bone.y || 0,
-        bone.rotation || 0,
-        bone.scaleX ?? 1,
-        bone.scaleY ?? 1,
-        bone.shearX || 0,
-        bone.shearY || 0
-      )
+      const pose = {
+        x: bone.x || 0,
+        y: bone.y || 0,
+        rotation: bone.rotation || 0,
+        scaleX: bone.scaleX ?? 1,
+        scaleY: bone.scaleY ?? 1,
+        shearX: bone.shearX || 0,
+        shearY: bone.shearY || 0
+      }
       const parentM = bone.parentId ? bindWorld.get(bone.parentId) : createMat2D()
-      const world = mulMat2D(parentM, local)
+      const world = composeBoneWorldMatrix(parentM, pose, bone.inherit)
       bindWorld.set(bone.id, world)
       bindInvWorld.set(bone.id, invertMat2D(world))
     }
@@ -1835,9 +1972,8 @@
       const rebuildFk = () => {
         for (const bone of boneOrder) {
           const pose = boneLocalPose.get(bone.id)
-          const local = composeLocalMatrix(pose.x, pose.y, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
           const parentM = bone.parentId ? worldMatrices.get(bone.parentId) : createMat2D()
-          worldMatrices.set(bone.id, mulMat2D(parentM, local))
+          worldMatrices.set(bone.id, composeBoneWorldMatrix(parentM, pose, bone.inherit))
         }
       }
       rebuildFk()
@@ -1931,6 +2067,65 @@
           }
         }
         if (appliedTransform) rebuildFk()
+      }
+
+      // Spine path constraints pass (after transform constraints, before 2-bone IK)
+      if (Array.isArray(rig.pathConstraints) && rig.pathConstraints.length > 0) {
+        let appliedPath = false
+        for (const pc of rig.pathConstraints) {
+          if (!pc || !Array.isArray(pc.vertices) || pc.vertices.length < 6 || !Array.isArray(pc.bones) || pc.bones.length === 0) continue
+          const targetWorld = pc.targetBoneId ? worldMatrices.get(pc.targetBoneId) : null
+          const targetBindInv = pc.targetBoneId ? bindInvWorld.get(pc.targetBoneId) : null
+          const pathDelta = (targetWorld && targetBindInv) ? mulMat2D(targetWorld, targetBindInv) : null
+          const verts = pathDelta
+            ? pc.vertices.reduce((acc, _v, i) => {
+                if (i % 2 === 0 && i + 1 < pc.vertices.length) {
+                  const [wx, wy] = transformPoint(pathDelta, pc.vertices[i], pc.vertices[i + 1])
+                  acc.push(wx, wy)
+                }
+                return acc
+              }, [])
+            : pc.vertices
+          const table = buildPathArcTable(verts, Boolean(pc.closed), 16)
+          if (!table) continue
+          const rMix = clamp(Number(pc.rotateMix ?? 1), 0, 1)
+          const tMix = clamp(Number(pc.translateMix ?? 1), 0, 1)
+          const offRot = Number(pc.offsetRotation) || 0
+          let cursorDist = pc.positionMode === 'fixed' ? (Number(pc.position) || 0) : (Number(pc.position) || 0) * table.totalLen
+          for (let bi = 0; bi < pc.bones.length; bi += 1) {
+            const bId = pc.bones[bi]
+            const bone = boneById.get(bId)
+            const pose = boneLocalPose.get(bId)
+            if (!bone || !pose) continue
+            const sample = samplePathAtDistance(table, cursorDist, Boolean(pc.closed))
+            const parentM = bone.parentId ? (worldMatrices.get(bone.parentId) || createMat2D()) : createMat2D()
+            if (tMix > 0) {
+              const invParent = invertMat2D(parentM)
+              const [lx, ly] = transformPoint(invParent, sample.x, sample.y)
+              if (Number.isFinite(lx) && Number.isFinite(ly)) {
+                pose.x = lerp(pose.x, lx, tMix)
+                pose.y = lerp(pose.y, ly, tMix)
+              }
+            }
+            if (rMix > 0) {
+              const pDeg = Math.atan2(parentM[1], parentM[0]) * RAD_TO_DEG
+              const desiredLocalRot = (sample.tangentDeg - pDeg) + offRot
+              if (Number.isFinite(desiredLocalRot)) {
+                pose.rotation = lerp(pose.rotation, desiredLocalRot, rMix)
+              }
+            }
+            const stepLen = pc.spacingMode === 'percent'
+              ? (Number(pc.spacing) || 0) * table.totalLen
+              : (pc.spacingMode === 'proportional'
+                  ? table.totalLen / Math.max(1, pc.bones.length)
+                  : (pc.spacingMode === 'fixed'
+                      ? (Number(pc.spacing) || 0)
+                      : (Number(bone.length) || 20) + (Number(pc.spacing) || 0)))
+            cursorDist += stepLen
+            appliedPath = true
+          }
+        }
+        if (appliedPath) rebuildFk()
       }
 
       // 2-bone IK pass
@@ -2235,6 +2430,27 @@
           partMul[0] *= nextSlotRgb[0]
           partMul[1] *= nextSlotRgb[1]
           partMul[2] *= nextSlotRgb[2]
+        }
+
+        const nextSlotDark = sampleAnimSlotDark(anim, clipTime, animInterp, part)
+        if (prevAnim && fadeAlpha < 1) {
+          const prevSlotDark = sampleAnimSlotDark(prevAnim, prevClipTime, prevAnimInterp, part)
+          if (nextSlotDark || prevSlotDark) {
+            const d0 = prevSlotDark || [0, 0, 0]
+            const d1 = nextSlotDark || [0, 0, 0]
+            const dr = clamp(lerp(d0[0], d1[0], fadeAlpha), 0, 1)
+            const dg = clamp(lerp(d0[1], d1[1], fadeAlpha), 0, 1)
+            const db = clamp(lerp(d0[2], d1[2], fadeAlpha), 0, 1)
+            partScr[0] = clamp(partScr[0] + dr - partScr[0] * dr, 0, 1)
+            partScr[1] = clamp(partScr[1] + dg - partScr[1] * dg, 0, 1)
+            partScr[2] = clamp(partScr[2] + db - partScr[2] * db, 0, 1)
+            partScr[3] = Math.max(partScr[3], 1)
+          }
+        } else if (nextSlotDark) {
+          partScr[0] = clamp(partScr[0] + nextSlotDark[0] - partScr[0] * nextSlotDark[0], 0, 1)
+          partScr[1] = clamp(partScr[1] + nextSlotDark[1] - partScr[1] * nextSlotDark[1], 0, 1)
+          partScr[2] = clamp(partScr[2] + nextSlotDark[2] - partScr[2] * nextSlotDark[2], 0, 1)
+          partScr[3] = Math.max(partScr[3], 1)
         }
 
         if (isExprCrossfade) {

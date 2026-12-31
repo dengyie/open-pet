@@ -728,6 +728,10 @@
     let currentMotionPriority = MOTION_PRIORITY.NONE
     let currentMotionFinished = false
     let pendingMotion = null
+    let timeScale = 1
+    let paused = false
+    let motionElapsedMs = 0
+    let motionClockLastTs = 0
     let prevAction = ''
     let prevActionStartedTs = 0
     let fadeStartedTs = 0
@@ -1025,6 +1029,17 @@
       const rawDtMs = lastTickTs ? Math.max(0, nowTs - lastTickTs) : 0
       const dtMs = lastTickTs ? Math.min(33, Math.max(1, nowTs - lastTickTs)) : 16.67
       lastTickTs = nowTs
+      if (!motionClockLastTs) {
+        const initialDelta = Math.max(0, nowTs - actionStartedTs)
+        motionClockLastTs = nowTs
+        if (!paused) motionElapsedMs += initialDelta * timeScale
+      } else if (nowTs >= motionClockLastTs) {
+        const rawClockDelta = nowTs - motionClockLastTs
+        motionClockLastTs = nowTs
+        if (!paused) motionElapsedMs += rawClockDelta * timeScale
+      }
+      const effectiveRawDtMs = paused ? 0 : rawDtMs * timeScale
+      const effectiveDtMs = paused ? 0 : dtMs * timeScale
 
       if (visemeTimeline) {
         const tMs = Math.max(0, nowTs - visemeTimeline.startedTs)
@@ -1059,7 +1074,7 @@
       }
 
       const clip = rig.animations?.[currentAction]
-      const elapsed = Math.max(0, nowTs - actionStartedTs)
+      const elapsed = motionElapsedMs
       if (clip && !clip.loop && elapsed >= clip.durationMs && !currentMotionFinished) {
         currentMotionFinished = true
         currentMotionPriority = MOTION_PRIORITY.NONE
@@ -1156,9 +1171,11 @@
         })
       }
 
-      const motionStepMs = rawDtMs > 0
-        ? Math.min(rawDtMs, 2000)
-        : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dizzy > 0 || motionState.dragging || motionState.moving) ? 16.67 : dtMs)
+      const motionStepMs = paused
+        ? 0
+        : (effectiveRawDtMs > 0
+            ? Math.min(effectiveRawDtMs, 2000)
+            : ((facingScale !== targetFacing || pendingLandingImpact > 0 || motionState.petting > 0 || motionState.dizzy > 0 || motionState.dragging || motionState.moving) ? 16.67 : effectiveDtMs))
       facingScale = advanceFacingScale(facingScale, targetFacing, motionStepMs / 1000)
 
       let activePettingForStep = motionState.petting
@@ -1195,7 +1212,7 @@
 
       const evaluated = evaluator.step({
         timeMs: elapsed,
-        dtMs,
+        dtMs: effectiveDtMs,
         rawDtMs: motionStepMs,
         actionId: currentAction,
         previousActionId: prevAction,
@@ -1341,7 +1358,11 @@
       soundVolume = 0.85
       expressionIntensity = 1
       resetCamera()
+      timeScale = 1
+      paused = false
       actionStartedTs = Date.now()
+      motionElapsedMs = 0
+      motionClockLastTs = actionStartedTs
       lastTickTs = actionStartedTs
       if (rafId) cancelScheduledFrame(rafId)
       renderNow(actionStartedTs)
@@ -1500,6 +1521,8 @@
       currentMotionPriority = resolvedPriority
       currentMotionFinished = false
       actionStartedTs = now
+      motionElapsedMs = 0
+      motionClockLastTs = now
       if (expression) transitionExpression(expression, fadeInMs === 0 ? { fadeMs: 0 } : {}, now)
       if (facing !== undefined) setFacing(facing)
       if (nextMotionState && typeof nextMotionState === 'object') setMotionState(nextMotionState)
@@ -1586,6 +1609,36 @@
       if (!isValidFinite(value)) return soundVolume
       soundVolume = clampVal(Number(value), 0, 1)
       return soundVolume
+    }
+
+    const setTimeScale = (scale) => {
+      if (!isValidFinite(scale)) return timeScale
+      timeScale = clampVal(Number(scale), 0.1, 4)
+      return timeScale
+    }
+
+    const setPaused = (nextPaused) => {
+      const next = Boolean(nextPaused)
+      if (paused && !next) {
+        const now = Date.now()
+        motionClockLastTs = now
+        lastTickTs = now
+      }
+      paused = next
+      return paused
+    }
+
+    const seekMotion = (timeMs) => {
+      if (!rig || !isValidFinite(timeMs)) return motionElapsedMs
+      const clip = rig.animations?.[currentAction]
+      const dur = Math.max(1, Number(clip?.durationMs) || 1000)
+      const raw = Math.max(0, Number(timeMs))
+      motionElapsedMs = clip?.loop ? (raw % dur) : clampVal(raw, 0, dur)
+      motionClockLastTs = Date.now()
+      lastTickTs = motionClockLastTs
+      currentMotionFinished = false
+      renderNow(motionClockLastTs)
+      return motionElapsedMs
     }
 
     const triggerHitArea = (areaId, { notify = true } = {}) => {
@@ -1746,6 +1799,10 @@
       currentSkin,
       availableSkins: rig?.skins && typeof rig.skins === 'object' && !Array.isArray(rig.skins) ? Object.keys(rig.skins) : [],
       soundVolume,
+      timeScale,
+      paused,
+      motionElapsedMs,
+      motionDurationMs: Number(rig?.animations?.[currentAction]?.durationMs) || 0,
       camera: snapshotCamera(),
       facing: targetFacing,
       facingScale,
@@ -1814,6 +1871,10 @@
       currentSkin,
       availableSkins: rig?.skins && typeof rig.skins === 'object' && !Array.isArray(rig.skins) ? Object.keys(rig.skins) : [],
       soundVolume,
+      timeScale,
+      paused,
+      motionElapsedMs,
+      motionDurationMs: Number(rig?.animations?.[currentAction]?.durationMs) || 0,
       camera: snapshotCamera(),
       lookAtX,
       lookAtY,
@@ -1855,6 +1916,10 @@
       partOpacityOverrides.clear()
       currentSkin = ''
       soundVolume = 0.85
+      timeScale = 1
+      paused = false
+      motionElapsedMs = 0
+      motionClockLastTs = 0
       expressionIntensity = 1
       resetCamera()
       currentMotionPriority = MOTION_PRIORITY.NONE
@@ -1879,6 +1944,9 @@
       clearPartOpacityOverrides,
       setSkin,
       setSoundVolume,
+      setTimeScale,
+      setPaused,
+      seekMotion,
       triggerHitArea,
       setLookAt,
       setLipSync,
