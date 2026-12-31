@@ -154,9 +154,168 @@
     }
   }
 
+  const classifySpectralVowel = (lowEnergy, midEnergy, highEnergy) => {
+    const low = Math.max(0, Number.isFinite(Number(lowEnergy)) ? Number(lowEnergy) : 0)
+    const mid = Math.max(0, Number.isFinite(Number(midEnergy)) ? Number(midEnergy) : 0)
+    const high = Math.max(0, Number.isFinite(Number(highEnergy)) ? Number(highEnergy) : 0)
+    const total = low + mid + high
+    if (total <= 1e-6) return 'neutral'
+    const lowR = low / total
+    const midR = mid / total
+    const highR = high / total
+    if (highR >= 0.42 && lowR <= 0.34) return 'i'
+    if (lowR >= 0.58 && highR <= 0.16) return 'u'
+    if (lowR >= 0.44 && midR >= 0.24 && highR <= 0.24) return 'o'
+    if (midR >= 0.42) return 'a'
+    return 'e'
+  }
+
+  const createAudioLipSyncAnalyzer = ({
+    sampleRate = 48000,
+    noiseFloor = 0.02,
+    gain = 2.6,
+    attackMs = 35,
+    releaseMs = 110
+  } = {}) => {
+    const defaultSampleRate = Number.isFinite(Number(sampleRate)) && Number(sampleRate) > 0 ? Number(sampleRate) : 48000
+    const safeNoiseFloor = Math.max(0, Number.isFinite(Number(noiseFloor)) ? Number(noiseFloor) : 0.02)
+    const safeGain = Math.max(0.1, Number.isFinite(Number(gain)) ? Number(gain) : 2.6)
+    const safeAttackMs = Math.max(0, Number.isFinite(Number(attackMs)) ? Number(attackMs) : 35)
+    const safeReleaseMs = Math.max(0, Number.isFinite(Number(releaseMs)) ? Number(releaseMs) : 110)
+
+    let envelope = 0
+    const bandRatios = { low: 0, mid: 0, high: 0 }
+    const result = { level: 0, vowel: 'neutral', rawRms: 0, bandRatios }
+
+    const reset = () => {
+      envelope = 0
+      bandRatios.low = 0
+      bandRatios.mid = 0
+      bandRatios.high = 0
+      result.level = 0
+      result.vowel = 'neutral'
+      result.rawRms = 0
+      return result
+    }
+
+    const analyze = ({
+      pcm,
+      audioBins,
+      sampleRate: srOverride,
+      fftSize,
+      dtMs = 16.67,
+      rms
+    } = {}) => {
+      const sr = Number.isFinite(Number(srOverride)) && Number(srOverride) > 0 ? Number(srOverride) : defaultSampleRate
+      const safeDtMs = Math.max(0, Number.isFinite(Number(dtMs)) ? Number(dtMs) : 16.67)
+      let rawRms = 0
+      let lowEnergy = 0
+      let midEnergy = 0
+      let highEnergy = 0
+      let hasSpectrum = false
+
+      const hasPcm = Boolean(pcm && typeof pcm.length === 'number' && pcm.length > 0)
+      const hasBins = Boolean(audioBins && typeof audioBins.length === 'number' && audioBins.length > 0)
+
+      if (hasBins) {
+        const binCount = audioBins.length
+        let maxVal = 0
+        let sumSq = 0
+        for (let i = 0; i < binCount; i += 1) {
+          const raw = Number(audioBins[i])
+          const val = Number.isFinite(raw) && raw > 0 ? raw : 0
+          if (val > maxVal) maxVal = val
+        }
+        const scale = maxVal > 1.5 ? 1 / 255 : 1
+        const effectiveFftSize = Number.isFinite(Number(fftSize)) && Number(fftSize) > 0 ? Number(fftSize) : binCount * 2
+        const hzPerBin = sr / Math.max(2, effectiveFftSize)
+        for (let i = 0; i < binCount; i += 1) {
+          const raw = Number(audioBins[i])
+          const mag = Number.isFinite(raw) && raw > 0 ? raw * scale : 0
+          const power = mag * mag
+          sumSq += power
+          const freq = i * hzPerBin
+          if (freq >= 150 && freq < 700) lowEnergy += power
+          else if (freq >= 700 && freq < 1800) midEnergy += power
+          else if (freq >= 1800 && freq <= 4500) highEnergy += power
+        }
+        rawRms = Math.sqrt(sumSq / binCount)
+        hasSpectrum = (lowEnergy + midEnergy + highEnergy) > 1e-9
+      }
+
+      if (hasPcm) {
+        const len = pcm.length
+        let sumSq = 0
+        let diffSq = 0
+        let zeroCrossings = 0
+        let prev = Number(pcm[0])
+        if (!Number.isFinite(prev)) prev = 0
+        sumSq += prev * prev
+        for (let i = 1; i < len; i += 1) {
+          let cur = Number(pcm[i])
+          if (!Number.isFinite(cur)) cur = 0
+          sumSq += cur * cur
+          const d = cur - prev
+          diffSq += d * d
+          if ((prev >= 0 && cur < 0) || (prev < 0 && cur >= 0)) zeroCrossings += 1
+          prev = cur
+        }
+        const pcmRms = Math.sqrt(sumSq / len)
+        if (!hasBins) rawRms = pcmRms
+        if (!hasSpectrum && len > 1 && pcmRms > 1e-6) {
+          const diffRms = Math.sqrt(diffSq / (len - 1))
+          const sinArg = Math.min(1, diffRms / (2 * pcmRms))
+          const fDiff = Math.asin(sinArg) * (sr / Math.PI)
+          const fZcr = (zeroCrossings / (len - 1)) * (sr * 0.5)
+          const fEst = 0.65 * fDiff + 0.35 * fZcr
+          // Soft triangular response centered across 320 Hz (low), 1150 Hz (mid), 2900 Hz (high)
+          const lowDist = Math.abs(fEst - 320) / 700
+          const midDist = Math.abs(fEst - 1150) / 900
+          const highDist = Math.abs(fEst - 2900) / 1600
+          lowEnergy = Math.max(0, 1 - lowDist)
+          midEnergy = Math.max(0, 1 - midDist)
+          highEnergy = Math.max(0, 1 - highDist)
+          if (fEst > 4500) highEnergy = Math.max(highEnergy, 0.85)
+          if (fEst < 220) lowEnergy = Math.max(lowEnergy, 0.85)
+          hasSpectrum = (lowEnergy + midEnergy + highEnergy) > 1e-9
+        }
+      }
+
+      if (rms !== undefined && rms !== null && Number.isFinite(Number(rms)) && Number(rms) >= 0) {
+        rawRms = Number(rms)
+      }
+
+      const target = rawRms <= safeNoiseFloor ? 0 : Math.min(1, (rawRms - safeNoiseFloor) * safeGain)
+      const tauMs = target > envelope ? safeAttackMs : safeReleaseMs
+      const alpha = tauMs > 0 ? 1 - Math.exp(-safeDtMs / tauMs) : 1
+      envelope += (target - envelope) * alpha
+      if (envelope < 0.001) envelope = 0
+
+      if (hasSpectrum) {
+        const total = lowEnergy + midEnergy + highEnergy
+        bandRatios.low = lowEnergy / total
+        bandRatios.mid = midEnergy / total
+        bandRatios.high = highEnergy / total
+      } else {
+        bandRatios.low = 0
+        bandRatios.mid = 0
+        bandRatios.high = 0
+      }
+
+      result.rawRms = rawRms
+      result.level = envelope > 1 ? 1 : envelope
+      result.vowel = result.level <= 0.01 ? 'neutral' : classifySpectralVowel(lowEnergy, midEnergy, highEnergy)
+      return result
+    }
+
+    return { analyze, reset }
+  }
+
   return {
     buildTextVisemeTimeline,
     inferCompanionSpeechExpression,
-    computeGlobalDesktopGaze
+    computeGlobalDesktopGaze,
+    classifySpectralVowel,
+    createAudioLipSyncAnalyzer
   }
 })

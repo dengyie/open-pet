@@ -4,6 +4,33 @@ export interface JsonObject {
   [key: string]: JsonValue
 }
 
+export interface Live2dStagePreset {
+  camera?: {
+    zoom?: number
+    offsetX?: number
+    offsetY?: number
+  }
+  expression?: string
+  expressionIntensity?: number
+  facing?: -1 | 1
+  posture?: 'standing' | 'sitting' | 'sleeping' | 'peeking'
+  poseParts?: Record<string, string>
+  partOpacityOverrides?: Record<string, number>
+  physicsTuning?: {
+    stiffnessScale?: number
+    dampingScale?: number
+    gravityScale?: number
+    windStrength?: number
+  }
+  parameterOverrides?: Record<string, number>
+  runtimeOptions?: {
+    autoBlink?: boolean
+    physicsEnabled?: boolean
+    lookAtEnabled?: boolean
+    autonomousMicroLife?: boolean
+  }
+}
+
 export interface ControlCenterSettings {
   scale: number
   walkSpeed: number
@@ -21,6 +48,10 @@ export interface ControlCenterSettings {
   home: ControlCenterPetHomeSettings
   petBubbleChat: PetBubbleChatSettings
   companion: CompanionSettings
+  live2d?: {
+    enabled?: boolean
+    packPresets?: Record<string, Live2dStagePreset>
+  }
 }
 
 export interface CompanionSettings {
@@ -1071,6 +1102,8 @@ export interface PetPackRigSummary {
   hasPhysics?: boolean
   hasPose?: boolean
   hasDisplayInfo?: boolean
+  hasUserData?: boolean
+  userDataCount?: number
   cubismVersion?: number
   poseGroups?: Array<{
     id: string
@@ -2579,6 +2612,7 @@ export interface PetActionPlaybackOptions {
     offsetX?: number
     offsetY?: number
     reset?: boolean
+    autoFrame?: 'full' | 'portrait'
   }
   posePart?: string | { groupId?: string; partId: string }
   partOpacityOverrides?: Record<string, number>

@@ -772,10 +772,73 @@
     const setCamera = (opts = {}) => {
       if (opts && typeof opts === 'object') {
         if (opts.reset === true) return resetCamera()
+        if (opts.autoFrame === 'full' || opts.autoFrame === 'portrait') {
+          return autoFrameCamera(opts.autoFrame)
+        }
         if (isValidFinite(opts.zoom)) camera.zoom = clampVal(Number(opts.zoom), 0.5, 2.5)
         if (isValidFinite(opts.offsetX)) camera.offsetX = clampVal(Number(opts.offsetX), -1, 1)
         if (isValidFinite(opts.offsetY)) camera.offsetY = clampVal(Number(opts.offsetY), -1, 1)
       }
+      return snapshotCamera()
+    }
+    const autoFrameCamera = (mode = 'full') => {
+      if (!rig || !rig.canvas) return snapshotCamera()
+      const cw = Math.max(1, Number(rig.canvas.width) || 512)
+      const ch = Math.max(1, Number(rig.canvas.height) || 512)
+      const rawBounds = lastEvaluated?.bounds
+      const hasBounds = Boolean(
+        rawBounds &&
+        [rawBounds.left, rawBounds.top, rawBounds.right, rawBounds.bottom].every(Number.isFinite) &&
+        rawBounds.right > rawBounds.left &&
+        rawBounds.bottom > rawBounds.top
+      )
+      const bounds = hasBounds
+        ? { left: rawBounds.left, top: rawBounds.top, right: rawBounds.right, bottom: rawBounds.bottom }
+        : { left: 0, top: 0, right: cw, bottom: ch }
+      let box = bounds
+      const isPortrait = mode === 'portrait'
+      if (isPortrait) {
+        const hitList = Array.isArray(lastEvaluated?.hitAreasWorld) && lastEvaluated.hitAreasWorld.length > 0
+          ? lastEvaluated.hitAreasWorld
+          : (Array.isArray(rig.hitAreas) ? rig.hitAreas : [])
+        const headArea = hitList.find((a) => (
+          a &&
+          /head|face/i.test(String(a.id || '')) &&
+          Number.isFinite(Number(a.x)) &&
+          Number.isFinite(Number(a.y)) &&
+          Number(a.width) > 0 &&
+          Number(a.height) > 0
+        ))
+        if (headArea) {
+          const ax = Number(headArea.x)
+          const ay = Number(headArea.y)
+          const aw = Number(headArea.width)
+          const ah = Number(headArea.height)
+          box = {
+            left: ax - aw * 0.175,
+            top: ay - ah * 0.225,
+            right: ax + aw * 1.175,
+            bottom: ay + ah * 1.225
+          }
+        } else {
+          const bh = bounds.bottom - bounds.top
+          box = {
+            left: bounds.left,
+            top: bounds.top,
+            right: bounds.right,
+            bottom: bounds.top + bh * 0.45
+          }
+        }
+      }
+      const boxW = Math.max(1, box.right - box.left)
+      const boxH = Math.max(1, box.bottom - box.top)
+      const targetFill = isPortrait ? 0.78 : 0.84
+      const nextZoom = clampVal(Math.min(cw / boxW, ch / boxH) * targetFill, 0.5, 2.5)
+      const cxNorm = ((box.left + box.right) * 0.5) / cw
+      const cyNorm = ((box.top + box.bottom) * 0.5) / ch
+      camera.zoom = Number(nextZoom.toFixed(4))
+      camera.offsetX = Number(clampVal(-(cxNorm - 0.5) * 2 * camera.zoom, -1, 1).toFixed(4))
+      camera.offsetY = Number(clampVal((cyNorm - 0.5) * 2 * camera.zoom, -1, 1).toFixed(4))
       return snapshotCamera()
     }
     let autonomousMicroLifeExplicit = false
@@ -1677,6 +1740,7 @@
       setExpressionIntensity,
       setCamera,
       resetCamera,
+      autoFrameCamera,
       setPosePart,
       setPartOpacity,
       clearPartOpacityOverrides,

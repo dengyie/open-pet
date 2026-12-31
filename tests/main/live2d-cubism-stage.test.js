@@ -3054,3 +3054,113 @@ test('Wave 23: Cubism camera framing + hitTest inverse alignment, manual poseGro
   stage.dispose()
   assert.equal(lifecycle.mocReleased, 1)
 })
+
+test('Wave 24: Cubism autoFrameCamera (full/portrait), .userdata3.json loading & cleanup, and motion-sound event emission', async () => {
+  const lifecycle = { mocReleased: 0 }
+  const model = {
+    canvasinfo: { CanvasWidth: 200, CanvasHeight: 200, CentralPosX: 100, CentralPosY: 100, PixelsPerUnit: 100 },
+    parameters: {
+      count: 1,
+      ids: ['ParamAngleX'],
+      values: new Float32Array([0]),
+      defaultValues: new Float32Array([0]),
+      minimumValues: new Float32Array([-30]),
+      maximumValues: new Float32Array([30])
+    },
+    parts: { count: 1, ids: ['PartHead'], opacities: new Float32Array([1]) },
+    drawables: {
+      count: 2,
+      ids: ['HitAreaBody', 'HitAreaHead'],
+      textureIndices: [0, 0],
+      dynamicFlags: new Uint8Array([1, 1]),
+      constantFlags: new Uint8Array([0, 0]),
+      opacities: new Float32Array([1, 1]),
+      renderOrders: new Int32Array([0, 1]),
+      maskCounts: new Int32Array([0, 0]),
+      masks: [[], []],
+      vertexPositions: [
+        new Float32Array([-0.5, 0.0, 0.5, 0.0, 0.5, -0.8, -0.5, -0.8]),
+        new Float32Array([-0.3, 0.85, 0.3, 0.85, 0.3, 0.25, -0.3, 0.25])
+      ],
+      vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+      indices: [new Uint16Array([0, 1, 2, 0, 2, 3]), new Uint16Array([0, 1, 2, 0, 2, 3])],
+      multiplyColors: new Float32Array([1, 1, 1, 1, 1, 1, 1, 1]),
+      screenColors: new Float32Array([0, 0, 0, 0, 0, 0, 0, 0])
+    },
+    update: () => {},
+    release: () => {}
+  }
+  const core = {
+    Moc: { fromArrayBuffer: () => ({ release: () => { lifecycle.mocReleased += 1 } }) },
+    Model: { fromMoc: () => model }
+  }
+  const motionEvents = []
+  const canvas = {
+    width: 200,
+    height: 200,
+    style: {},
+    getContext: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 })
+  }
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => {
+      if (url.endsWith('.model3.json')) {
+        return {
+          Version: 4,
+          FileReferences: {
+            Moc: 'hero.moc3',
+            Textures: ['tex.png'],
+            UserData: 'hero.userdata3.json',
+            Motions: {
+              Wave: [{ File: 'wave.motion3.json', Sound: 'sounds/wave.wav' }]
+            }
+          },
+          HitAreas: [{ Id: 'HitAreaHead', Name: 'Head' }]
+        }
+      }
+      if (url.endsWith('.userdata3.json')) {
+        return { Version: 3, UserData: [{ Target: 'ArtMesh', Id: 'HitAreaHead', Value: 'head-tag' }] }
+      }
+      return { Meta: { Duration: 1 }, Curves: [] }
+    },
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 32, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {},
+    onMotionEvent: (ev) => motionEvents.push(ev)
+  })
+  await stage.load({
+    defaultAction: 'idle',
+    model: {
+      modelJsonUrl: 'file:///pack/hero.model3.json',
+      baseUrl: 'file:///pack/'
+    }
+  })
+
+  // 1. UserData loaded into inspector
+  const insp = stage.getInspectorState()
+  assert.deepEqual(insp.drawableUserData, [{ target: 'ArtMesh', id: 'HitAreaHead', value: 'head-tag' }])
+
+  // 2. autoFrameCamera full vs portrait zoom strictly higher for head portrait
+  const fullCam = stage.autoFrameCamera('full')
+  const portraitCam = stage.autoFrameCamera('portrait')
+  assert.ok(fullCam.zoom >= 0.5 && fullCam.zoom <= 2.5)
+  assert.ok(portraitCam.zoom > fullCam.zoom, `expected portrait zoom (${portraitCam.zoom}) > full zoom (${fullCam.zoom})`)
+  assert.ok(portraitCam.offsetY < 0, `expected head near top -> negative offsetY, got ${portraitCam.offsetY}`)
+
+  // 3. setAction emits motion-sound event
+  stage.setAction('Wave')
+  assert.deepEqual(motionEvents, [{
+    type: 'motion-sound',
+    group: 'Wave',
+    index: 0,
+    sound: 'file:///pack/sounds/wave.wav'
+  }])
+
+  // 4. dispose clears drawableUserData
+  stage.dispose()
+  assert.deepEqual(stage.getInspectorState().drawableUserData, [])
+  assert.equal(lifecycle.mocReleased, 1)
+})

@@ -197,13 +197,14 @@ const buildEnrichedCommunityCubismPack = (sourceDir, targetDir) => {
       Physics: 'Mascot.physics3.json',
       Pose: 'Mascot.pose3.json',
       DisplayInfo: 'Mascot.cdi3.json',
+      UserData: 'Mascot.userdata3.json',
       Expressions: [
         { Name: 'happy', File: 'expressions/happy.exp3.json' }
       ],
       Motions: {
         Idle: [{ File: 'motions/idle.motion3.json' }],
         Wave: [
-          { File: 'motions/wave.motion3.json' },
+          { File: 'motions/wave.motion3.json', Sound: 'sounds/wave.wav' },
           { File: 'motions/wave_alt.motion3.json' }
         ]
       }
@@ -281,6 +282,14 @@ const buildEnrichedCommunityCubismPack = (sourceDir, targetDir) => {
           { Position: { X: 0, Y: -22 }, Mobility: 1.1, Delay: 1.0, Acceleration: 1.5, Radius: 12 }
         ]
       }
+    ]
+  }, null, 2)}\n`, 'utf8')
+
+  fs.writeFileSync(path.join(targetDir, 'Mascot.userdata3.json'), `${JSON.stringify({
+    Version: 3,
+    Meta: { UserDataCount: 1 },
+    UserData: [
+      { Target: 'ArtMesh', Id: 'HitAreaHead', Value: 'head-meta' }
     ]
   }, null, 2)}\n`, 'utf8')
 
@@ -1046,6 +1055,8 @@ const run = async () => {
   const enrichedRigSummary = enrichedPack.inspected && enrichedPack.inspected.pack && enrichedPack.inspected.pack.rigSummary
   assertCondition(Boolean(enrichedRigSummary), 'Step 5b expected enriched rigSummary')
   assertCondition(enrichedRigSummary.hasDisplayInfo === true, 'Step 5b expected hasDisplayInfo=true')
+  assertCondition(enrichedRigSummary.hasUserData === true, 'Step 5b expected hasUserData=true')
+  assertCondition(enrichedRigSummary.userDataCount === 1, 'Step 5b expected userDataCount=1, got ' + enrichedRigSummary.userDataCount)
   assertCondition(enrichedRigSummary.hasPhysics === true, 'Step 5b expected hasPhysics=true')
   assertCondition(enrichedRigSummary.hasPose === true, 'Step 5b expected hasPose=true')
   assertCondition(enrichedRigSummary.parameterCount === 4, 'Step 5b expected parameterCount=4, got ' + enrichedRigSummary.parameterCount)
@@ -1077,6 +1088,12 @@ const run = async () => {
   assertCondition(
     inspectorWave0.displayInfoLabels && inspectorWave0.displayInfoLabels.parameters && inspectorWave0.displayInfoLabels.parameters.ParamAngleX === 'Head Yaw',
     'Step 5b expected .cdi3.json DisplayInfo label for ParamAngleX'
+  )
+  assertCondition(
+    Array.isArray(inspectorWave0.drawableUserData)
+      && inspectorWave0.drawableUserData.length === 1
+      && inspectorWave0.drawableUserData[0].id === 'HitAreaHead',
+    'Step 5b expected .userdata3.json drawableUserData entry for HitAreaHead'
   )
 
   // Dispatch Wave motionIndex=1 with lookAt so 2D pendulum physics + Pose PartArmB crossfade + Model curves evaluate
@@ -1467,6 +1484,19 @@ const run = async () => {
     'Expected Cubism camera reset to defaults'
   )
 
+  const cubismAutoPortraitRes = await playActionIpcHandler(null, { actionId: '', camera: { autoFrame: 'portrait' } })
+  assertCondition(cubismAutoPortraitRes && cubismAutoPortraitRes.ok === true, 'Expected Cubism autoFrame portrait ok=true')
+  await waitFrames(2)
+  const cubismAutoPortraitInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    cubismAutoPortraitInsp && cubismAutoPortraitInsp.camera && cubismAutoPortraitInsp.camera.zoom >= 0.5 && cubismAutoPortraitInsp.camera.zoom <= 2.5,
+    'Expected Cubism autoFrame portrait zoom in bounds'
+  )
+  await playActionIpcHandler(null, { actionId: '', camera: { autoFrame: 'full' } })
+  await waitFrames(2)
+  await playActionIpcHandler(null, { actionId: '', camera: { reset: true } })
+  await waitFrames(2)
+
   const cubismPoseRes = await playActionIpcHandler(null, { actionId: '', posePart: 'PartArmB' })
   assertCondition(cubismPoseRes && cubismPoseRes.ok === true, 'Expected Cubism posePart=PartArmB ok=true')
   await waitFrames(18)
@@ -1601,6 +1631,51 @@ const run = async () => {
   await waitFrames(2)
   const openVowelSample = await sampleStage({ checkGlPixels: true })
   assertCondition(openVowelSample.glError === 0, 'Step 6a expected live2d-open speechTest vowel glError=0')
+
+  // Wave 24: autoFrame portrait/full/reset + stagePreset hydration on live2d-open-mascot
+  await playActionIpcHandler(null, { actionId: '', camera: { autoFrame: 'portrait' } })
+  await waitFrames(2)
+  const openAutoPortraitInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    openAutoPortraitInsp && openAutoPortraitInsp.camera && openAutoPortraitInsp.camera.zoom >= 0.5 && openAutoPortraitInsp.camera.zoom <= 2.5,
+    'Step 6a expected live2d-open autoFrame portrait zoom in bounds'
+  )
+  await playActionIpcHandler(null, { actionId: '', camera: { autoFrame: 'full' } })
+  await waitFrames(2)
+  await playActionIpcHandler(null, { actionId: '', camera: { reset: true } })
+  await waitFrames(2)
+
+  const prevLive2dSettings = settingsService.get()
+  const presetIndex = recordedLogs.length
+  settingsService.save({
+    ...prevLive2dSettings,
+    live2d: {
+      ...(prevLive2dSettings.live2d || {}),
+      packPresets: {
+        [openPack.packId]: {
+          camera: { zoom: 1.35, offsetX: 0.1, offsetY: -0.05 },
+          facing: -1,
+          expressionIntensity: 0.65
+        }
+      }
+    }
+  })
+  reloadAndSendAnimations(getPetWindow, petService)
+  await waitForLog((e) => e.event === 'rig.stage.loaded', { sinceIndex: presetIndex, label: 'wave24 stagePreset rig.stage.loaded' })
+  await waitFrames(2)
+  const presetInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    presetInsp
+      && presetInsp.camera
+      && Math.abs(Number(presetInsp.camera.zoom) - 1.35) < 1e-3
+      && presetInsp.facing === -1
+      && Math.abs(Number(presetInsp.expressionIntensity) - 0.65) < 1e-3,
+    'Step 6a expected stagePreset hydration on live2d-open-mascot, got ' + JSON.stringify(presetInsp && { camera: presetInsp.camera, facing: presetInsp.facing, expressionIntensity: presetInsp.expressionIntensity })
+  )
+  settingsService.save({
+    ...settingsService.get(),
+    live2d: { ...(prevLive2dSettings.live2d || {}), packPresets: {} }
+  })
 
   // 6b. Round-trip back to built-in legacy-cat
   const s6LegacyIndex = recordedLogs.length

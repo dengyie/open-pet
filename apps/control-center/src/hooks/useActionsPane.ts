@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { backendClient } from '../api/backend-client.ts'
 import { controlCenterAPI } from '../api/control-center-api.ts'
 import { actionsHttpApi, nextActionsEventId, resolveActionImportJob } from '../features/actions/api.ts'
 import { nextPetPackActivationEventId, petPackApi, resolvePetPackJob, type PetPackJobKind } from '../features/pet-packs/api.ts'
+import { createSettingsApi } from '../features/settings/api.ts'
 import { useJob } from './useJob.ts'
 import { useSse } from './useSse.ts'
 import { cloneActionsConfig, clonePetPacks, defaultActionsConfig, defaultPetPacks } from '../lib/defaults.ts'
@@ -15,6 +17,7 @@ import type {
   ActionTriggerProposalType,
   ActionsConfigViewState,
   CompletedActionFrameInspectionResult,
+  Live2dStagePreset,
   PetActionPlaybackOptions,
   PetPackExportResult,
   PetPackInspectionResult,
@@ -46,6 +49,11 @@ export function useActionsPane() {
   const petPackEvents = useSse(['pet'])
   const lastHandledPetPackEventIdRef = useRef<string | null>(null)
   const lastHandledActionsEventIdRef = useRef<string | null>(null)
+  const settingsHttpApi = useMemo(() => createSettingsApi(backendClient), [])
+  const settingsVersionRef = useRef<number>(0)
+  const [live2dPackPresets, setLive2dPackPresets] = useState<Record<string, Live2dStagePreset>>({})
+  const live2dPackPresetsRef = useRef<Record<string, Live2dStagePreset>>({})
+  live2dPackPresetsRef.current = live2dPackPresets
 
   const finishActionImport = useCallback((response: ActionFrameImportResult, actionId: string) => {
     if (response.ok === false) {
@@ -88,8 +96,21 @@ export function useActionsPane() {
       setStatus(messageFromError(error, '动作与 Pet pack 加载失败'))
       setLoading(false)
     })
+    settingsHttpApi.get().then((envelope) => {
+      if (!mounted) return
+      if (Number.isInteger(envelope.version)) settingsVersionRef.current = envelope.version
+      const rawLive2d = (envelope.values as Record<string, any>)?.live2d
+      const rawPresets = rawLive2d && typeof rawLive2d === 'object' && !Array.isArray(rawLive2d)
+        ? rawLive2d.packPresets
+        : null
+      if (rawPresets && typeof rawPresets === 'object' && !Array.isArray(rawPresets)) {
+        setLive2dPackPresets(structuredClone(rawPresets as Record<string, Live2dStagePreset>))
+      }
+    }).catch(() => {
+      // Settings lookup is best-effort for Live2D preset hydration.
+    })
     return () => { mounted = false }
-  }, [])
+  }, [settingsHttpApi])
 
   useEffect(() => {
     if (!rejectingProposalId) return
@@ -610,6 +631,53 @@ export function useActionsPane() {
     }
   }, [])
 
+  const onSaveLive2dPreset = useCallback(async (packId: string, preset: Live2dStagePreset | null) => {
+    if (!packId) return
+    const buildNextPresets = (source: Record<string, Live2dStagePreset>) => {
+      const next: Record<string, Live2dStagePreset> = structuredClone(source || {})
+      if (preset === null) {
+        delete next[packId]
+      } else {
+        next[packId] = structuredClone(preset)
+      }
+      return next
+    }
+    try {
+      let nextPresets = buildNextPresets(live2dPackPresetsRef.current)
+      let res
+      try {
+        res = await settingsHttpApi.patch({
+          ifVersion: settingsVersionRef.current,
+          patch: { 'live2d.packPresets': nextPresets }
+        })
+      } catch (error) {
+        const conflict = error as { code?: string; status?: number } | null
+        if (conflict?.code !== 'CONFLICT' && conflict?.status !== 409) throw error
+        const fresh = await settingsHttpApi.get()
+        settingsVersionRef.current = fresh.version
+        const rawFresh = (fresh.values as Record<string, any>)?.live2d?.packPresets
+        const freshPresets = rawFresh && typeof rawFresh === 'object' && !Array.isArray(rawFresh)
+          ? (rawFresh as Record<string, Live2dStagePreset>)
+          : {}
+        nextPresets = buildNextPresets(freshPresets)
+        res = await settingsHttpApi.patch({
+          ifVersion: fresh.version,
+          patch: { 'live2d.packPresets': nextPresets }
+        })
+      }
+      settingsVersionRef.current = res.version
+      setLive2dPackPresets(nextPresets)
+      setStatus(preset === null ? '已清除模型默认预设' : '已保存模型默认预设')
+    } catch (error) {
+      setStatus(messageFromError(error, '模型默认预设保存失败'))
+    }
+  }, [settingsHttpApi])
+
+  const activePackId = petPacks.activePackId || petPacks.packs.find((pack) => pack.active)?.id || ''
+  const savedLive2dPreset = activePackId && Object.prototype.hasOwnProperty.call(live2dPackPresets, activePackId)
+    ? live2dPackPresets[activePackId]
+    : null
+
   const paneProps = {
     actionsConfig,
     petPacks,
@@ -651,7 +719,9 @@ export function useActionsPane() {
     setTriggerProposalNotes: onChangeTriggerProposalNotes,
     triggerProposalPreview,
     lastTriggerProposalResult,
-    onPlayLiveAction
+    onPlayLiveAction,
+    savedLive2dPreset,
+    onSaveLive2dPreset
   } satisfies ActionsPaneProps
 
   return { loading, paneProps }

@@ -1,6 +1,10 @@
+import { createRequire } from "node:module"
 import { EVENT_SETTINGS_CHANGED, SETTINGS_CANONICAL_PATHS, SETTINGS_TRUSTED_PATHS, settingsCursorImportResultSchema, settingsPatchRequestSchema, settingsPreviewScaleRequestSchema, settingsPreviewScaleResponseSchema, settingsSchemaResponseSchema } from "@openpet/contracts"
 
 import { ApiError, sendSuccess } from "../http/middleware.js"
+
+const require = createRequire(import.meta.url)
+const { validateLive2dPackPresetsInput } = require("../../../packages/shared/runtime/rig/live2d-presets.cjs")
 
 const SETTINGS_ROUTES = Object.freeze([
 	["GET", "/settings"],
@@ -123,6 +127,13 @@ export function parsePatch(body, { trusted = false } = {}) {
 			throw new ApiError("PERMISSION_DENIED", "home anchor 只能由 Shell 进程持久化", { details: { path } })
 		}
 		validateRigWorkerPatchPath(path, parsed.data.patch[path])
+		if (path === "live2d.packPresets") {
+			const checked = validateLive2dPackPresetsInput(parsed.data.patch[path])
+			if (!checked.ok) {
+				throw new ApiError("VALIDATION_FAILED", checked.error || "live2d.packPresets 无效", { details: { path } })
+			}
+			parsed.data.patch[path] = checked.value
+		}
 	}
 	return parsed.data
 }

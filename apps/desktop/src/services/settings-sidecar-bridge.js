@@ -10,7 +10,7 @@ const CANONICAL_PATHS = Object.freeze([
 	"companion.quietHours.enabled", "companion.quietHours.start", "companion.quietHours.end",
 	"companion.voice.enabled", "companion.voice.language", "companion.voice.volume",
 	"companion.idleMotion.enabled", "companion.idleMotion.intensity",
-	"live2d.enabled",
+	"live2d.enabled", "live2d.packPresets",
 	"rigWorker.backend", "rigWorker.seeThroughUrl", "rigWorker.timeoutMs",
 ])
 const PERSISTABLE_PATHS = CANONICAL_PATHS

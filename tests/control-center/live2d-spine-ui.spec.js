@@ -1537,4 +1537,93 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
 
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 24: autoFrame buttons, per-pack default preset save/reload hydration/clear', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 0, expression: 'smile', durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'wave24-hero-pack',
+          packs: [
+            {
+              id: 'wave24-hero-pack',
+              displayName: 'Wave24 Hero',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave24-hero-pack',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 2,
+                requiresCubismCore: true,
+                coreAvailable: true,
+                expressionCount: 2,
+                expressions: ['normal', 'smile'],
+                motionGroups: ['Idle', 'Wave']
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-camera-studio')).toBeVisible()
+    await expect(page.getByTestId('rig-preset-bar')).toBeVisible()
+
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // 1. Auto-frame full & portrait buttons dispatch camera.autoFrame
+    await page.getByTestId('rig-camera-auto-full').click()
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ camera: { autoFrame: 'full' } })
+
+    await page.getByTestId('rig-camera-auto-portrait').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ camera: { autoFrame: 'portrait' } })
+
+    // 2. Customize camera & facing, save preset, verify saved badge
+    await page.getByTestId('rig-camera-slider-zoom').fill('1.35')
+    await page.getByTestId('rig-facing-left').click()
+    await page.getByTestId('rig-save-preset-btn').click()
+    await expect(page.getByTestId('rig-preset-saved-badge')).toBeVisible()
+
+    // 3. Reload persists preset from sessionStorage and hydrates UI cleanly
+    await page.reload()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-preset-saved-badge')).toBeVisible()
+    await expect(page.getByTestId('rig-camera-value-zoom')).toHaveText('1.35x')
+    await expect(page.getByTestId('rig-facing-left')).toHaveAttribute('aria-pressed', 'true')
+
+    // 4. Clear preset removes saved badge
+    await page.getByTestId('rig-clear-preset-btn').click()
+    await expect(page.getByTestId('rig-preset-saved-badge')).toHaveCount(0)
+
+    expect(pageErrors).toEqual([])
+  })
 })

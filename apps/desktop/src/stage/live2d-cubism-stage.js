@@ -939,6 +939,33 @@
     }
   `
 
+  const computeCubismActiveBounds = (model, stageFrame, modelOpacity = 1) => {
+    const drawables = model?.drawables
+    if (!drawables || !drawables.count || !stageFrame) return null
+    const { ppu } = stageFrame
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (let idx = 0; idx < drawables.count; idx += 1) {
+      const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
+      if ((dynFlag & 1) === 0) continue
+      const opacity = (drawables.opacities ? drawables.opacities[idx] : 1) * modelOpacity
+      if (opacity <= 0) continue
+      const verts = drawables.vertexPositions?.[idx]
+      if (!verts || verts.length < 2) continue
+      for (let i = 0; i < verts.length; i += 2) {
+        const [px, py] = projectStagePoint(verts[i] * ppu, verts[i + 1] * ppu, stageFrame)
+        if (px < minX) minX = px
+        if (py < minY) minY = py
+        if (px > maxX) maxX = px
+        if (py > maxY) maxY = py
+      }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY) || maxX <= minX || maxY <= minY) return null
+    return { left: minX, top: minY, right: maxX, bottom: maxY, width: maxX - minX, height: maxY - minY }
+  }
+
   const computeCubismDebugOverlay = (model, hitAreas, stageFrame, modelOpacity = 1, physicsVectors = []) => {
     const drawables = model?.drawables
     const { cx, cy, ppu, anchorY } = stageFrame
@@ -1833,6 +1860,7 @@
     let canonicalExpressionNames = []
     let motions = new Map()
     let motionMetaByGroup = new Map()
+    let motionSoundByGroup = new Map()
     let motionAliasMap = new Map()
     let motionCycleCursor = new Map()
     let physicsRuntime = null
@@ -1843,6 +1871,7 @@
     let paramIndexById = new Map()
     let modelLayout = null
     let displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+    let drawableUserData = []
     const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
     const parameterOverrides = new Map()
     const partOpacityOverrides = new Map()
@@ -1856,9 +1885,79 @@
       cameraState.offsetY = 0
       return snapshotCamera()
     }
+    const autoFrameCamera = (mode = 'full') => {
+      if (!model) return snapshotCamera()
+      const baseFrame = resolveModelFrameTransform(model, modelLayout, getCurrentMotionTransform(), null)
+      const cw = Math.max(1e-6, baseFrame.cw)
+      const ch = Math.max(1e-6, baseFrame.ch)
+      const activeBounds = computeCubismActiveBounds(model, baseFrame, lastModelOpacity) || {
+        left: 0,
+        top: 0,
+        right: cw,
+        bottom: ch,
+        width: cw,
+        height: ch
+      }
+      let box = activeBounds
+      const isPortrait = mode === 'portrait'
+      if (isPortrait) {
+        const drawableIds = model?.drawables?.ids || []
+        let headBox = null
+        for (const area of hitAreas || []) {
+          const areaLabel = String(area?.Name || area?.name || area?.Id || area?.id || '')
+          if (!/head|face/i.test(areaLabel)) continue
+          const dIdx = drawableIds.indexOf(area?.Id || area?.id || '')
+          const verts = dIdx >= 0 ? model?.drawables?.vertexPositions?.[dIdx] : null
+          if (!verts || verts.length < 2) continue
+          let minX = Infinity
+          let minY = Infinity
+          let maxX = -Infinity
+          let maxY = -Infinity
+          for (let i = 0; i < verts.length; i += 2) {
+            const [px, py] = projectStagePoint(verts[i] * baseFrame.ppu, verts[i + 1] * baseFrame.ppu, baseFrame)
+            if (px < minX) minX = px
+            if (py < minY) minY = py
+            if (px > maxX) maxX = px
+            if (py > maxY) maxY = py
+          }
+          if (Number.isFinite(minX) && Number.isFinite(minY) && maxX > minX && maxY > minY) {
+            const hw = maxX - minX
+            const hh = maxY - minY
+            headBox = {
+              left: minX - hw * 0.175,
+              top: minY - hh * 0.225,
+              right: maxX + hw * 0.175,
+              bottom: maxY + hh * 0.225
+            }
+            break
+          }
+        }
+        box = headBox || {
+          left: activeBounds.left,
+          top: activeBounds.top,
+          right: activeBounds.right,
+          bottom: activeBounds.top + activeBounds.height * 0.45
+        }
+      }
+      const boxW = Math.max(1e-3, box.right - box.left)
+      const boxH = Math.max(1e-3, box.bottom - box.top)
+      const targetFill = isPortrait ? 0.78 : 0.84
+      const nextZoom = clamp(Math.min(cw / boxW, ch / boxH) * targetFill, 0.5, 2.5)
+      const boxCx = (box.left + box.right) * 0.5
+      const boxCy = (box.top + box.bottom) * 0.5
+      const nextOffX = ((cw * 0.5 - baseFrame.cx) - (boxCx - baseFrame.cx) * nextZoom) / (cw * 0.5)
+      const nextOffY = ((baseFrame.cy - ch * 0.5) + (boxCy - baseFrame.cy) * nextZoom) / (ch * 0.5)
+      cameraState.zoom = Number(nextZoom.toFixed(4))
+      cameraState.offsetX = Number(clamp(nextOffX, -1, 1).toFixed(4))
+      cameraState.offsetY = Number(clamp(nextOffY, -1, 1).toFixed(4))
+      return snapshotCamera()
+    }
     const setCamera = (opts = {}) => {
       if (opts && typeof opts === 'object') {
         if (opts.reset === true) return resetCamera()
+        if (opts.autoFrame === 'full' || opts.autoFrame === 'portrait') {
+          return autoFrameCamera(opts.autoFrame)
+        }
         if (isValidFinite(opts.zoom)) cameraState.zoom = clamp(Number(opts.zoom), 0.5, 2.5)
         if (isValidFinite(opts.offsetX)) cameraState.offsetX = clamp(Number(opts.offsetX), -1, 1)
         if (isValidFinite(opts.offsetY)) cameraState.offsetY = clamp(Number(opts.offsetY), -1, 1)
@@ -2032,6 +2131,7 @@
       canonicalExpressionNames = []
       motions = new Map()
       motionMetaByGroup = new Map()
+      motionSoundByGroup = new Map()
       motionAliasMap = new Map()
       motionCycleCursor = new Map()
       visemeTimeline = null
@@ -2046,6 +2146,7 @@
       paramIndexById = new Map()
       modelLayout = null
       displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+      drawableUserData = []
       parameterOverrides.clear()
       partOpacityOverrides.clear()
       modelPartIndexById = new Map()
@@ -3156,6 +3257,10 @@
         // Load motions
         const motionEntries = new Map()
         const motionFadeMeta = new Map()
+        const motionSoundEntries = new Map()
+        const configSoundMap = config?.model?.motionSoundUrls && typeof config.model.motionSoundUrls === 'object'
+          ? config.model.motionSoundUrls
+          : {}
         const configFadeMap = config?.model?.motionFadeMap && typeof config.model.motionFadeMap === 'object'
           ? config.model.motionFadeMap
           : {}
@@ -3164,7 +3269,9 @@
             if (Array.isArray(urls)) {
               motionEntries.set(group, urls)
               const cfgFades = Array.isArray(configFadeMap[group]) ? configFadeMap[group] : []
+              const cfgSounds = Array.isArray(configSoundMap[group]) ? configSoundMap[group] : []
               motionFadeMeta.set(group, urls.map((_, idx) => ({ ...(cfgFades[idx] || {}) })))
+              motionSoundEntries.set(group, urls.map((_, idx) => (typeof cfgSounds[idx] === 'string' ? cfgSounds[idx] : '')))
             }
           }
         }
@@ -3173,8 +3280,13 @@
             if (!Array.isArray(items)) continue
             const filtered = items.filter((m) => m?.File)
             const cfgFades = Array.isArray(configFadeMap[group]) ? configFadeMap[group] : []
+            const cfgSounds = Array.isArray(configSoundMap[group]) ? configSoundMap[group] : []
             if (!motionEntries.has(group)) {
               motionEntries.set(group, filtered.map((m) => new URL(m.File, baseUrl).toString()))
+              motionSoundEntries.set(group, filtered.map((m, idx) => {
+                if (typeof cfgSounds[idx] === 'string' && cfgSounds[idx]) return cfgSounds[idx]
+                return typeof m?.Sound === 'string' && m.Sound.trim() ? new URL(m.Sound.trim(), baseUrl).toString() : ''
+              }))
               motionFadeMeta.set(group, filtered.map((m, idx) => {
                 const meta = { ...(cfgFades[idx] || {}) }
                 const fIn = Number(m?.FadeInTime)
@@ -3188,8 +3300,9 @@
                 return meta
               }))
             } else {
-              // Merge missing FadeInTime/FadeOutTime from .model3.json into pre-populated motionUrls metadata.
+              // Merge missing FadeInTime/FadeOutTime and Sound from .model3.json into pre-populated motionUrls metadata.
               const existingMeta = motionFadeMeta.get(group) || []
+              const existingSounds = motionSoundEntries.get(group) || []
               for (let idx = 0; idx < filtered.length; idx += 1) {
                 const m = filtered[idx]
                 const meta = { ...(existingMeta[idx] || cfgFades[idx] || {}) }
@@ -3202,25 +3315,35 @@
                   meta.fadeOutMs = Math.round(fOut * 1000)
                 }
                 existingMeta[idx] = meta
+                if (!existingSounds[idx] && typeof m?.Sound === 'string' && m.Sound.trim()) {
+                  existingSounds[idx] = new URL(m.Sound.trim(), baseUrl).toString()
+                }
               }
               motionFadeMeta.set(group, existingMeta)
+              motionSoundEntries.set(group, existingSounds)
             }
           }
         }
         await Promise.all([...motionEntries.entries()].map(async ([group, urls]) => {
           const loadedList = []
           const loadedMeta = []
+          const loadedSounds = []
           const rawMetaList = motionFadeMeta.get(group) || []
+          const rawSoundList = motionSoundEntries.get(group) || []
           for (let i = 0; i < urls.length; i += 1) {
             try {
               const json = await fetchJson(urls[i])
               loadedList.push(json)
               loadedMeta.push(rawMetaList[i] || {})
+              loadedSounds.push(rawSoundList[i] || '')
             } catch (_) {}
           }
           if (loadedList.length > 0) {
             motions.set(group, loadedList)
             motionMetaByGroup.set(group, loadedMeta)
+            if (loadedSounds.some(Boolean)) {
+              motionSoundByGroup.set(group, loadedSounds)
+            }
           }
         }))
 
@@ -3250,6 +3373,25 @@
             displayInfoLabels = parseDisplayInfoLabels(cdiJson)
           } catch (_) {
             displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+          }
+        }
+
+        // Load optional UserData (.userdata3.json) cleanly without failing on 404 or invalid JSON
+        const userDataUrl = config?.model?.userDataUrl || (fileRefs.UserData ? new URL(fileRefs.UserData, baseUrl).toString() : '')
+        if (userDataUrl) {
+          try {
+            const udJson = await fetchJson(userDataUrl)
+            const entries = Array.isArray(udJson?.UserData) ? udJson.UserData : []
+            drawableUserData = entries
+              .filter((item) => item && typeof item === 'object' && typeof item.Id === 'string' && item.Id.trim())
+              .slice(0, 64)
+              .map((item) => ({
+                target: typeof item.Target === 'string' ? item.Target.trim() : 'ArtMesh',
+                id: item.Id.trim(),
+                value: typeof item.Value === 'string' ? item.Value : String(item.Value ?? '')
+              }))
+          } catch (_) {
+            drawableUserData = []
           }
         }
 
@@ -3628,7 +3770,8 @@
           parameters: { ...displayInfoLabels.parameters },
           parameterGroups: { ...displayInfoLabels.parameterGroups },
           parts: { ...displayInfoLabels.parts }
-        }
+        },
+        drawableUserData: drawableUserData.map((d) => ({ ...d }))
       }
     }
 
@@ -3705,6 +3848,18 @@
         if (opts.expression) transitionExpression(opts.expression, opts.fadeInMs === 0 ? { fadeMs: 0 } : {})
         if (opts.facing !== undefined) setFacing(opts.facing)
         if (opts.motionState && typeof opts.motionState === 'object') setMotionState(opts.motionState)
+        const soundList = nextGroupKey ? motionSoundByGroup.get(nextGroupKey) : null
+        const matchedSound = Array.isArray(soundList) && typeof soundList[nextMotionIndex] === 'string'
+          ? soundList[nextMotionIndex]
+          : ''
+        if (matchedSound) {
+          notifyMotionEvent?.({
+            type: 'motion-sound',
+            group: nextGroupKey,
+            index: nextMotionIndex,
+            sound: matchedSound
+          })
+        }
         return true
       },
       setExpression(expr, opts = {}) {
@@ -3720,6 +3875,7 @@
       },
       setCamera,
       resetCamera,
+      autoFrameCamera,
       setPosePart(partIdOrOpts, maybeGroupId = null) {
         if (!poseRuntime?.setActivePart) return false
         const isObj = Boolean(partIdOrOpts && typeof partIdOrOpts === 'object')

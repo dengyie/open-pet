@@ -111,6 +111,51 @@
 
       applyStageLayout(loadConfig, scale)
       await activeAdapter.load(loadConfig)
+      const stagePreset = loadConfig?.stagePreset && typeof loadConfig.stagePreset === 'object' && !Array.isArray(loadConfig.stagePreset)
+        ? loadConfig.stagePreset
+        : null
+      if (stagePreset) {
+        if (stagePreset.runtimeOptions && typeof stagePreset.runtimeOptions === 'object') {
+          activeAdapter?.setRuntimeOptions?.(stagePreset.runtimeOptions)
+        }
+        if (stagePreset.facing === -1 || stagePreset.facing === 1) {
+          activeAdapter?.setFacing?.(stagePreset.facing)
+        }
+        if (stagePreset.posture) {
+          activeAdapter?.setMotionState?.({ posture: stagePreset.posture })
+        }
+        if (stagePreset.physicsTuning && typeof stagePreset.physicsTuning === 'object') {
+          activeAdapter?.setPhysicsTuning?.(stagePreset.physicsTuning)
+        }
+        if (stagePreset.camera && typeof stagePreset.camera === 'object') {
+          activeAdapter?.setCamera?.(stagePreset.camera)
+        }
+        if (typeof stagePreset.expressionIntensity === 'number') {
+          activeAdapter?.setExpressionIntensity?.(stagePreset.expressionIntensity)
+        }
+        if (stagePreset.expression) {
+          activeAdapter?.setExpression?.(stagePreset.expression, { fadeMs: 0 })
+        }
+        if (stagePreset.poseParts && typeof stagePreset.poseParts === 'object') {
+          for (const [groupId, partId] of Object.entries(stagePreset.poseParts)) {
+            if (typeof partId === 'string' && partId) activeAdapter?.setPosePart?.(partId, groupId)
+          }
+        }
+        if (stagePreset.partOpacityOverrides && typeof stagePreset.partOpacityOverrides === 'object') {
+          for (const [partId, opacity] of Object.entries(stagePreset.partOpacityOverrides)) {
+            if (typeof opacity === 'number' && Number.isFinite(opacity)) {
+              activeAdapter?.setPartOpacity?.(partId, opacity)
+            }
+          }
+        }
+        if (stagePreset.parameterOverrides && typeof stagePreset.parameterOverrides === 'object') {
+          for (const [paramId, value] of Object.entries(stagePreset.parameterOverrides)) {
+            if (typeof value === 'number' && Number.isFinite(value)) {
+              activeAdapter?.setParameterOverride?.(paramId, value)
+            }
+          }
+        }
+      }
       if (loadConfig?.runtimeOptions && typeof loadConfig.runtimeOptions === 'object') {
         activeAdapter?.setRuntimeOptions?.(loadConfig.runtimeOptions)
       }
@@ -210,6 +255,9 @@
       },
       resetCamera(...args) {
         return forwardAdapterMethod('resetCamera', ...args)
+      },
+      autoFrameCamera(...args) {
+        return forwardAdapterMethod('autoFrameCamera', ...args)
       },
       setPosePart(...args) {
         return forwardAdapterMethod('setPosePart', ...args)

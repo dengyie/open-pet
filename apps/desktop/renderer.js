@@ -333,8 +333,38 @@ const syncScreenEdgePosture = () => {
     .catch(() => {})
 }
 
+let audioLipSyncAnalyzer = null
+let audioLipSyncLastTs = 0
+
 const forwardCompanionLipSync = (payload = {}) => {
   if (!petStage || petStage.isSpriteMode()) return
+  const speechHelper = typeof window !== 'undefined' ? window.OpenPetLive2dSpeechVisemes : null
+  const hasSpectralAudio = Boolean(
+    (payload.audioBins && typeof payload.audioBins.length === 'number' && payload.audioBins.length > 0) ||
+    (payload.pcm && typeof payload.pcm.length === 'number' && payload.pcm.length > 0)
+  )
+  if (hasSpectralAudio && typeof speechHelper?.createAudioLipSyncAnalyzer === 'function') {
+    if (!audioLipSyncAnalyzer) audioLipSyncAnalyzer = speechHelper.createAudioLipSyncAnalyzer()
+    const nowTs = Date.now()
+    const dtMs = Number.isFinite(Number(payload.dtMs))
+      ? Math.max(0, Number(payload.dtMs))
+      : (audioLipSyncLastTs > 0 ? Math.min(200, Math.max(1, nowTs - audioLipSyncLastTs)) : 16.67)
+    audioLipSyncLastTs = nowTs
+    const analyzed = audioLipSyncAnalyzer.analyze({
+      pcm: payload.pcm,
+      audioBins: payload.audioBins,
+      sampleRate: payload.sampleRate,
+      fftSize: payload.fftSize,
+      dtMs,
+      rms: payload.rms ?? payload.audioLevel
+    })
+    const durationMs = Number.isFinite(Number(payload.durationMs)) ? Math.max(80, Number(payload.durationMs)) : 240
+    petStage.setLipSync?.(analyzed.level, durationMs, analyzed.vowel)
+    if (analyzed.level > 0 && state.walking && state.animations.nod) {
+      petStage.setOverlayAction?.('nod', { weight: 0.7, blendMode: 'additive', durationMs: 900 })
+    }
+    return
+  }
   const rawLevel = payload.rms ?? payload.level ?? payload.audioLevel
   const hasExplicitLevel = rawLevel !== undefined && rawLevel !== null && Number.isFinite(Number(rawLevel))
   const hasAudioRms = (
@@ -349,7 +379,6 @@ const forwardCompanionLipSync = (payload = {}) => {
     ? Math.max(80, Number(payload.durationMs))
     : Math.min(4000, Math.max(800, String(payload.text || '').length * 90))
   const vowel = typeof payload.vowel === 'string' && payload.vowel ? payload.vowel : 'neutral'
-  const speechHelper = typeof window !== 'undefined' ? window.OpenPetLive2dSpeechVisemes : null
   if (payload.text && !hasAudioRms && typeof speechHelper?.buildTextVisemeTimeline === 'function' && typeof petStage.playVisemeTimeline === 'function') {
     const timeline = speechHelper.buildTextVisemeTimeline(payload.text, {
       totalDurationMs: Number.isFinite(Number(payload.durationMs)) ? durationMs : null,
@@ -1684,6 +1713,8 @@ window.petAPI.onPetAction((payload) => {
     if (payload.camera && typeof payload.camera === 'object' && !Array.isArray(payload.camera)) {
       if (payload.camera.reset === true) {
         petStage.resetCamera?.()
+      } else if (payload.camera.autoFrame === 'full' || payload.camera.autoFrame === 'portrait') {
+        petStage.autoFrameCamera?.(payload.camera.autoFrame)
       } else {
         petStage.setCamera?.(payload.camera)
       }
