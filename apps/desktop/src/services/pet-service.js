@@ -20,7 +20,8 @@ const PET_ACTION_RUNTIME_OPTION_KEYS = [
   'lookAtEnabled',
   'lipSyncEnabled',
   'autonomousMicroLife',
-  'debugOverlay'
+  'debugOverlay',
+  'soundEnabled'
 ]
 const MAX_PARAMETER_OVERRIDE_ENTRIES = 32
 const MAX_OVERLAY_MASK_ENTRIES = 32
@@ -283,6 +284,21 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
   if (hasOwn(input, 'hitAreaTest') && typeof input.hitAreaTest === 'string') {
     const areaId = normalizeText(input.hitAreaTest).slice(0, 64)
     if (areaId && !FORBIDDEN_OBJECT_KEYS.has(areaId)) out.hitAreaTest = areaId
+  }
+  if (hasOwn(input, 'priority')) {
+    if (typeof input.priority === 'string') {
+      const normalized = input.priority.trim().toLowerCase()
+      if (normalized === 'none') out.priority = 0
+      else if (normalized === 'idle') out.priority = 1
+      else if (normalized === 'normal') out.priority = 2
+      else if (normalized === 'force') out.priority = 3
+    } else {
+      const num = toFiniteScalar(input.priority)
+      if (num !== null) out.priority = Math.round(clampNumber(num, 0, 3))
+    }
+  }
+  if (hasOwn(input, 'queueIfBusy') && typeof input.queueIfBusy === 'boolean') {
+    out.queueIfBusy = input.queueIfBusy
   }
   return out
 }

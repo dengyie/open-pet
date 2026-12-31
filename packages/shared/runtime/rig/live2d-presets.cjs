@@ -3,7 +3,7 @@
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const VALID_PACK_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 const VALID_POSTURES = new Set(['standing', 'sitting', 'sleeping', 'peeking'])
-const RUNTIME_OPTION_KEYS = ['autoBlink', 'physicsEnabled', 'lookAtEnabled', 'autonomousMicroLife']
+const RUNTIME_OPTION_KEYS = ['autoBlink', 'physicsEnabled', 'lookAtEnabled', 'autonomousMicroLife', 'soundEnabled']
 
 const MAX_PACK_PRESETS = 32
 const MAX_POSE_PARTS = 16

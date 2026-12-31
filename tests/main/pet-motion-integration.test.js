@@ -1407,3 +1407,63 @@ test('Wave 24: userData summary parity, camera.autoFrame sanitize/route, action-
     ['autoFrameCamera', 'portrait']
   ])
 })
+
+test('Wave 25: priority/queueIfBusy sanitization, rejected action preserves state.action, soundEnabled mute, motion-sound bridge routing, and Ctrl+Wheel zoom', async () => {
+  const { sanitizePetActionPreviewOptions } = require('../../apps/desktop/src/services/pet-service')
+  assert.equal(sanitizePetActionPreviewOptions({ priority: 'idle' }).priority, 1)
+  assert.equal(sanitizePetActionPreviewOptions({ priority: 'normal' }).priority, 2)
+  assert.equal(sanitizePetActionPreviewOptions({ priority: 'force' }).priority, 3)
+  assert.equal(sanitizePetActionPreviewOptions({ priority: 99 }).priority, 3)
+  assert.equal(sanitizePetActionPreviewOptions({ queueIfBusy: true }).queueIfBusy, true)
+  assert.equal(sanitizePetActionPreviewOptions({ runtimeOptions: { soundEnabled: false } }).runtimeOptions.soundEnabled, false)
+
+  const h = await createRendererMotionHarness({
+    actions: [
+      { id: 'idle', label: 'Idle', loop: true },
+      { id: 'wave', label: 'Wave', loop: false, durationMs: 500 }
+    ]
+  })
+  const calls = []
+  h.context.__w25Calls = calls
+  vm.runInNewContext(`
+    const origSetAction = petStage.setAction;
+    petStage.setAction = (id, opts) => {
+      __w25Calls.push(['setAction', id, opts?.priority, opts?.queueIfBusy]);
+      if (opts && opts.priority === 1) return false;
+      return origSetAction(id, opts);
+    };
+    let camZoom = 1;
+    petStage.getInspectorState = () => ({ camera: { zoom: camZoom } });
+    petStage.setCamera = (c) => { camZoom = c.zoom; __w25Calls.push(['setCamera', c.zoom]); return { zoom: camZoom }; };
+  `, h.context)
+
+  h.apiCallbacks.animationsChanged({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'wave',
+    actions: [
+      { id: 'idle', label: 'Idle', loop: true },
+      { id: 'wave', label: 'Wave', loop: false, durationMs: 500 }
+    ]
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  h.apiCallbacks.action({ actionId: 'wave', priority: 3 })
+  assert.equal(vm.runInNewContext('state.action', h.context), 'wave')
+
+  // Lower-priority rejection leaves state.action unchanged
+  h.apiCallbacks.action({ actionId: 'idle', priority: 1, queueIfBusy: true })
+  assert.equal(vm.runInNewContext('state.action', h.context), 'wave')
+
+  // soundEnabled sync
+  h.apiCallbacks.action({ actionId: '', runtimeOptions: { soundEnabled: false } })
+  assert.equal(vm.runInNewContext('state.soundEnabled', h.context), false)
+
+  // Ctrl+Wheel zoom on #pet
+  const wheelListeners = h.elements.pet.listeners.wheel || []
+  assert.equal(wheelListeners.length, 1)
+  let prevented = false
+  wheelListeners[0]({ ctrlKey: true, altKey: false, deltaY: -120, preventDefault: () => { prevented = true } })
+  assert.equal(prevented, true)
+  assert.ok(calls.some((c) => c[0] === 'setCamera' && c[1] > 1))
+})

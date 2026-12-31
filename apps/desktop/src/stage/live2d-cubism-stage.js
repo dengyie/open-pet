@@ -5,6 +5,27 @@
     root.OpenPetLive2DCubismStage = factory()
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window, function () {
+  const MOTION_PRIORITY = Object.freeze({
+    NONE: 0,
+    IDLE: 1,
+    NORMAL: 2,
+    FORCE: 3
+  })
+
+  const resolveMotionPriority = (raw) => {
+    if (raw === undefined || raw === null || raw === '') return MOTION_PRIORITY.FORCE
+    if (typeof raw === 'string') {
+      const normalized = raw.trim().toLowerCase()
+      if (normalized === 'none') return MOTION_PRIORITY.NONE
+      if (normalized === 'idle') return MOTION_PRIORITY.IDLE
+      if (normalized === 'normal') return MOTION_PRIORITY.NORMAL
+      if (normalized === 'force') return MOTION_PRIORITY.FORCE
+    }
+    const n = Number(raw)
+    if (!Number.isFinite(n)) return MOTION_PRIORITY.FORCE
+    return clamp(Math.round(n), MOTION_PRIORITY.NONE, MOTION_PRIORITY.FORCE)
+  }
+
   const coreScriptPromises = new Map()
 
   const VOWEL_MOUTH_PRESETS = {
@@ -1780,6 +1801,9 @@
     let currentAction = 'idle'
     let currentMotionGroupKey = ''
     let currentMotionIndex = 0
+    let currentMotionPriority = MOTION_PRIORITY.NONE
+    let currentMotionFinished = false
+    let pendingMotion = null
     let prevAction = ''
     let prevMotionGroupKey = ''
     let prevMotionIndex = 0
@@ -1966,13 +1990,15 @@
     }
     let autonomousMicroLifeExplicit = false
     let debugOverlayExplicit = false
+    let soundEnabledExplicit = false
     const runtimeOptions = {
       autoBlink: true,
       physicsEnabled: true,
       lookAtEnabled: true,
       lipSyncEnabled: true,
       autonomousMicroLife: true,
-      debugOverlay: false
+      debugOverlay: false,
+      soundEnabled: true
     }
 
     const snapshotRuntimeOptions = () => {
@@ -1997,6 +2023,16 @@
       } else {
         Object.defineProperty(snap, 'debugOverlay', {
           value: runtimeOptions.debugOverlay,
+          enumerable: false,
+          configurable: true,
+          writable: true
+        })
+      }
+      if (soundEnabledExplicit) {
+        snap.soundEnabled = runtimeOptions.soundEnabled
+      } else {
+        Object.defineProperty(snap, 'soundEnabled', {
+          value: runtimeOptions.soundEnabled,
           enumerable: false,
           configurable: true,
           writable: true
@@ -2165,6 +2201,9 @@
       resetMotionAndFacing()
       currentMotionGroupKey = ''
       currentMotionIndex = 0
+      currentMotionPriority = MOTION_PRIORITY.NONE
+      currentMotionFinished = false
+      pendingMotion = null
       prevAction = ''
       prevMotionGroupKey = ''
       prevMotionIndex = 0
@@ -2344,6 +2383,93 @@
       }
     }
 
+    const applyActionInternal = (actionId, opts = {}, resolvedPriority = MOTION_PRIORITY.FORCE) => {
+      const now = Date.now()
+      const nextAction = actionId || currentAction
+      const nextGroupKey = resolveMotionGroupKey(opts.motionGroup || nextAction)
+      const nextList = nextGroupKey ? motions.get(nextGroupKey) : null
+
+      let nextMotionIndex = 0
+      if (Array.isArray(nextList) && nextList.length > 0) {
+        const len = nextList.length
+        if (opts.motionIndex != null && Number.isFinite(Number(opts.motionIndex))) {
+          nextMotionIndex = ((Math.floor(Number(opts.motionIndex)) % len) + len) % len
+        } else if (len > 1) {
+          const cursor = motionCycleCursor.get(nextGroupKey) ?? 0
+          nextMotionIndex = cursor % len
+        }
+        motionCycleCursor.set(nextGroupKey, (nextMotionIndex + 1) % len)
+      }
+
+      const isMotionChanged =
+        nextAction !== currentAction ||
+        nextGroupKey !== currentMotionGroupKey ||
+        nextMotionIndex !== currentMotionIndex
+
+      if (isMotionChanged) {
+        const nextMotion = Array.isArray(nextList) && nextList.length > 0 ? nextList[nextMotionIndex] : null
+        const prevList = resolveMotionForAction(currentMotionGroupKey || currentAction)
+        const prevMotion = Array.isArray(prevList) && prevList.length > 0
+          ? (prevList[prevMotionIndex] || prevList[currentMotionIndex] || prevList[0])
+          : null
+        const nextMetaList = nextGroupKey ? motionMetaByGroup.get(nextGroupKey) : null
+        const nextMeta = Array.isArray(nextMetaList) && nextMetaList.length > 0 ? nextMetaList[nextMotionIndex] : null
+        const prevGroupKeyForMeta = currentMotionGroupKey || resolveMotionGroupKey(currentAction)
+        const prevMetaList = prevGroupKeyForMeta ? motionMetaByGroup.get(prevGroupKeyForMeta) : null
+        const prevMeta = Array.isArray(prevMetaList) && prevMetaList.length > 0
+          ? (prevMetaList[currentMotionIndex] || prevMetaList[0])
+          : null
+        let resolvedFadeMs = 200
+        if (opts.fadeInMs != null && Number.isFinite(Number(opts.fadeInMs))) {
+          resolvedFadeMs = Math.max(0, Number(opts.fadeInMs))
+        } else if (nextMeta?.fadeInMs != null && Number.isFinite(Number(nextMeta.fadeInMs))) {
+          resolvedFadeMs = Math.max(0, Number(nextMeta.fadeInMs))
+        } else if (nextMotion?.Meta?.FadeInTime != null && Number.isFinite(Number(nextMotion.Meta.FadeInTime))) {
+          resolvedFadeMs = Math.max(0, Number(nextMotion.Meta.FadeInTime) * 1000)
+        } else if (prevMeta?.fadeOutMs != null && Number.isFinite(Number(prevMeta.fadeOutMs))) {
+          resolvedFadeMs = Math.max(0, Number(prevMeta.fadeOutMs))
+        } else if (prevMotion?.Meta?.FadeOutTime != null && Number.isFinite(Number(prevMotion.Meta.FadeOutTime))) {
+          resolvedFadeMs = Math.max(0, Number(prevMotion.Meta.FadeOutTime) * 1000)
+        }
+        if (resolvedFadeMs > 0) {
+          prevAction = currentAction
+          prevMotionGroupKey = currentMotionGroupKey
+          prevMotionIndex = currentMotionIndex
+          prevActionStartedTs = actionStartedTs
+          motionFadeStartedTs = now
+          motionFadeDurationMs = resolvedFadeMs
+        } else {
+          prevAction = ''
+          prevMotionGroupKey = ''
+          prevMotionIndex = 0
+          motionFadeDurationMs = 0
+        }
+      }
+      currentAction = nextAction
+      currentMotionGroupKey = nextGroupKey
+      currentMotionIndex = nextMotionIndex
+      currentMotionPriority = resolvedPriority
+      currentMotionFinished = false
+      actionStartedTs = now
+      resetUserDataTracking()
+      if (opts.expression) transitionExpression(opts.expression, opts.fadeInMs === 0 ? { fadeMs: 0 } : {})
+      if (opts.facing !== undefined) setFacing(opts.facing)
+      if (opts.motionState && typeof opts.motionState === 'object') setMotionState(opts.motionState)
+      const soundList = nextGroupKey ? motionSoundByGroup.get(nextGroupKey) : null
+      const matchedSound = Array.isArray(soundList) && typeof soundList[nextMotionIndex] === 'string'
+        ? soundList[nextMotionIndex]
+        : ''
+      if (matchedSound) {
+        notifyMotionEvent?.({
+          type: 'motion-sound',
+          group: nextGroupKey,
+          index: nextMotionIndex,
+          sound: matchedSound
+        })
+      }
+      return true
+    }
+
     const renderNow = (nowTs = Date.now()) => {
       if (disposed || !model) return false
       const rawDtMs = lastTickTs ? Math.max(0, nowTs - lastTickTs) : 0
@@ -2416,8 +2542,16 @@
         const cycleIndex = loopMotion ? Math.floor((elapsedMs / 1000) / durSec) : 0
         activeTSec = loopMotion ? ((elapsedMs / 1000) % durSec) : clamp(elapsedMs / 1000, 0, durSec)
         dispatchMotionUserData(activeMotion, cycleIndex, activeTSec, durSec, activeIdx)
-        if (!loopMotion && elapsedMs >= durSec * 1000) {
-          onActionComplete(currentAction)
+        if (!loopMotion && elapsedMs >= durSec * 1000 && !currentMotionFinished) {
+          currentMotionFinished = true
+          currentMotionPriority = MOTION_PRIORITY.NONE
+          if (pendingMotion) {
+            const next = pendingMotion
+            pendingMotion = null
+            applyActionInternal(next.actionId, next.opts, next.priority)
+          } else {
+            onActionComplete(currentAction)
+          }
         }
       }
 
@@ -3702,6 +3836,9 @@
       coreAvailable,
       rendererKind: renderer?.kind || 'none',
       currentAction,
+      currentMotionPriority,
+      motionFinished: currentMotionFinished,
+      hasPendingMotion: Boolean(pendingMotion),
       currentExpression,
       lookAtX,
       lookAtY,
@@ -3779,88 +3916,26 @@
       load,
       renderNow,
       setAction(actionId, opts = {}) {
-        const now = Date.now()
-        const nextAction = actionId || currentAction
-        const nextGroupKey = resolveMotionGroupKey(opts.motionGroup || nextAction)
-        const nextList = nextGroupKey ? motions.get(nextGroupKey) : null
-
-        let nextMotionIndex = 0
-        if (Array.isArray(nextList) && nextList.length > 0) {
-          const len = nextList.length
-          if (opts.motionIndex != null && Number.isFinite(Number(opts.motionIndex))) {
-            nextMotionIndex = ((Math.floor(Number(opts.motionIndex)) % len) + len) % len
-          } else if (len > 1) {
-            const cursor = motionCycleCursor.get(nextGroupKey) ?? 0
-            nextMotionIndex = cursor % len
+        const resolvedPriority = resolveMotionPriority(opts?.priority)
+        if (resolvedPriority === MOTION_PRIORITY.FORCE) {
+          pendingMotion = null
+        } else if (
+          currentMotionPriority > MOTION_PRIORITY.NONE &&
+          !currentMotionFinished &&
+          resolvedPriority < currentMotionPriority
+        ) {
+          if (opts?.queueIfBusy === true) {
+            if (!pendingMotion || resolvedPriority >= pendingMotion.priority) {
+              pendingMotion = {
+                actionId,
+                opts: { ...opts },
+                priority: resolvedPriority
+              }
+            }
           }
-          motionCycleCursor.set(nextGroupKey, (nextMotionIndex + 1) % len)
+          return false
         }
-
-        const isMotionChanged =
-          nextAction !== currentAction ||
-          nextGroupKey !== currentMotionGroupKey ||
-          nextMotionIndex !== currentMotionIndex
-
-        if (isMotionChanged) {
-          const nextMotion = Array.isArray(nextList) && nextList.length > 0 ? nextList[nextMotionIndex] : null
-          const prevList = resolveMotionForAction(currentMotionGroupKey || currentAction)
-          const prevMotion = Array.isArray(prevList) && prevList.length > 0
-            ? (prevList[prevMotionIndex] || prevList[currentMotionIndex] || prevList[0])
-            : null
-          const nextMetaList = nextGroupKey ? motionMetaByGroup.get(nextGroupKey) : null
-          const nextMeta = Array.isArray(nextMetaList) && nextMetaList.length > 0 ? nextMetaList[nextMotionIndex] : null
-          const prevGroupKeyForMeta = currentMotionGroupKey || resolveMotionGroupKey(currentAction)
-          const prevMetaList = prevGroupKeyForMeta ? motionMetaByGroup.get(prevGroupKeyForMeta) : null
-          const prevMeta = Array.isArray(prevMetaList) && prevMetaList.length > 0
-            ? (prevMetaList[currentMotionIndex] || prevMetaList[0])
-            : null
-          let resolvedFadeMs = 200
-          if (opts.fadeInMs != null && Number.isFinite(Number(opts.fadeInMs))) {
-            resolvedFadeMs = Math.max(0, Number(opts.fadeInMs))
-          } else if (nextMeta?.fadeInMs != null && Number.isFinite(Number(nextMeta.fadeInMs))) {
-            resolvedFadeMs = Math.max(0, Number(nextMeta.fadeInMs))
-          } else if (nextMotion?.Meta?.FadeInTime != null && Number.isFinite(Number(nextMotion.Meta.FadeInTime))) {
-            resolvedFadeMs = Math.max(0, Number(nextMotion.Meta.FadeInTime) * 1000)
-          } else if (prevMeta?.fadeOutMs != null && Number.isFinite(Number(prevMeta.fadeOutMs))) {
-            resolvedFadeMs = Math.max(0, Number(prevMeta.fadeOutMs))
-          } else if (prevMotion?.Meta?.FadeOutTime != null && Number.isFinite(Number(prevMotion.Meta.FadeOutTime))) {
-            resolvedFadeMs = Math.max(0, Number(prevMotion.Meta.FadeOutTime) * 1000)
-          }
-          if (resolvedFadeMs > 0) {
-            prevAction = currentAction
-            prevMotionGroupKey = currentMotionGroupKey
-            prevMotionIndex = currentMotionIndex
-            prevActionStartedTs = actionStartedTs
-            motionFadeStartedTs = now
-            motionFadeDurationMs = resolvedFadeMs
-          } else {
-            prevAction = ''
-            prevMotionGroupKey = ''
-            prevMotionIndex = 0
-            motionFadeDurationMs = 0
-          }
-        }
-        currentAction = nextAction
-        currentMotionGroupKey = nextGroupKey
-        currentMotionIndex = nextMotionIndex
-        actionStartedTs = now
-        resetUserDataTracking()
-        if (opts.expression) transitionExpression(opts.expression, opts.fadeInMs === 0 ? { fadeMs: 0 } : {})
-        if (opts.facing !== undefined) setFacing(opts.facing)
-        if (opts.motionState && typeof opts.motionState === 'object') setMotionState(opts.motionState)
-        const soundList = nextGroupKey ? motionSoundByGroup.get(nextGroupKey) : null
-        const matchedSound = Array.isArray(soundList) && typeof soundList[nextMotionIndex] === 'string'
-          ? soundList[nextMotionIndex]
-          : ''
-        if (matchedSound) {
-          notifyMotionEvent?.({
-            type: 'motion-sound',
-            group: nextGroupKey,
-            index: nextMotionIndex,
-            sound: matchedSound
-          })
-        }
-        return true
+        return applyActionInternal(actionId, opts, resolvedPriority)
       },
       setExpression(expr, opts = {}) {
         if (opts && typeof opts === 'object' && isValidFinite(opts.intensity)) {
@@ -4017,6 +4092,10 @@
             runtimeOptions.debugOverlay = Boolean(opts.debugOverlay)
             debugOverlayExplicit = true
           }
+          if (opts.soundEnabled !== undefined) {
+            runtimeOptions.soundEnabled = Boolean(opts.soundEnabled)
+            soundEnabledExplicit = true
+          }
         }
         return snapshotRuntimeOptions()
       },
@@ -4036,6 +4115,8 @@
 
   return {
     createLive2DCubismStage,
-    resetCoreScriptCache: () => coreScriptPromises.clear()
+    resetCoreScriptCache: () => coreScriptPromises.clear(),
+    MOTION_PRIORITY,
+    resolveMotionPriority
   }
 })

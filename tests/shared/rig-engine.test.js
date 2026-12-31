@@ -2293,3 +2293,96 @@ test('Wave 24: live2d-presets sanitizer/validator enforces bounds & prototype sa
   assert.ok(Math.abs(tintedPart.opacity - 0x80 / 255) < 0.01)
   assert.equal(whitePart.multiplyColor, undefined)
 })
+
+test('Wave 25: Spine animated slot RGB & attachment step timelines and Cubism importer userDataFile/motionSoundMap', () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const { detectCommunityPetPack } = require('../../packages/shared/runtime/rig/pet-pack-importers.cjs')
+  const { normalizeModelDescriptor } = require('../../packages/shared/runtime/pet-pack-schema.cjs')
+
+  // 1. Evaluator animated slot rgb (no double-alpha) and attachment step visibility
+  const rig = {
+    rigType: 'skeleton-spine',
+    canvas: { width: 128, height: 128 },
+    bones: [{ id: 'root', parentId: null, x: 64, y: 64, length: 0 }],
+    parameters: [],
+    parts: [{
+      id: 'badge',
+      slot: 'badge_slot',
+      image: 'badge.png',
+      x: 64,
+      y: 64,
+      width: 32,
+      height: 32,
+      pivotX: 0.5,
+      pivotY: 0.5,
+      zIndex: 0,
+      visible: true,
+      opacity: 0.6,
+      parentBoneId: 'root'
+    }],
+    expressions: {},
+    animations: {
+      flash: {
+        durationMs: 1000,
+        loop: false,
+        slots: {
+          badge_slot: {
+            rgb: [
+              { timeMs: 0, color: 'ff000080' },
+              { timeMs: 500, color: '0000ff80' }
+            ],
+            attachment: [
+              { timeMs: 0, name: 'badge' },
+              { timeMs: 600, name: null }
+            ]
+          }
+        }
+      }
+    }
+  }
+  const ev = createRigEvaluator(rig)
+  const s0 = ev.step({ timeMs: 0, dtMs: 16.67, actionId: 'flash' })
+  assert.equal(s0.drawList.length, 1)
+  assert.ok(Math.abs(s0.drawList[0].multiplyColor[0] - 1) < 1e-3)
+  assert.ok(Math.abs(s0.drawList[0].multiplyColor[2] - 0) < 1e-3)
+  assert.equal(s0.drawList[0].multiplyColor[3], 1, 'slot RGB timeline must not double-multiply alpha')
+  assert.ok(Math.abs(s0.drawList[0].opacity - 0.6) < 1e-3)
+
+  const sMid = ev.step({ timeMs: 250, dtMs: 16.67, actionId: 'flash' })
+  assert.equal(sMid.drawList.length, 1)
+  assert.ok(Math.abs(sMid.drawList[0].multiplyColor[0] - 0.5) < 0.02)
+  assert.ok(Math.abs(sMid.drawList[0].multiplyColor[2] - 0.5) < 0.02)
+
+  const sHidden = ev.step({ timeMs: 650, dtMs: 16.67, actionId: 'flash' })
+  assert.equal(sHidden.drawList.length, 0, 'attachment=null hides slot')
+
+  // 2. Community Cubism importer extracts safe userDataFile & motionSoundMap, schema preserves them
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-w25-imp-'))
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'Cat.model3.json'), JSON.stringify({
+      Version: 4,
+      FileReferences: {
+        Moc: 'Cat.moc3',
+        Textures: ['tex.png'],
+        UserData: 'Cat.userdata3.json',
+        Motions: {
+          Wave: [
+            { File: 'motions/wave.motion3.json', Sound: 'sounds/wave.wav' },
+            { File: 'motions/wave2.motion3.json', Sound: '../escape.wav' }
+          ]
+        }
+      }
+    }))
+    const detected = detectCommunityPetPack(tmpDir)
+    assert.equal(detected.manifest.model.userDataFile, 'Cat.userdata3.json')
+    assert.deepEqual(detected.manifest.model.motionSoundMap, { Wave: ['sounds/wave.wav', ''] })
+
+    const normalized = normalizeModelDescriptor(detected.manifest.model, 'live2d-cubism')
+    assert.equal(normalized.userDataFile, 'Cat.userdata3.json')
+    assert.deepEqual(normalized.motionSoundMap, { Wave: ['sounds/wave.wav', ''] })
+    assert.throws(() => normalizeModelDescriptor({ modelJson: 'a.model3.json', userDataFile: '../evil.json' }, 'live2d-cubism'))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

@@ -3645,6 +3645,13 @@ button.creator-asset-thumb-fallback {
   gap: var(--op-space-3);
 }
 
+.rig-play-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--op-space-2);
+}
+
 .rig-play-live-btn {
   display: inline-flex;
   align-items: center;

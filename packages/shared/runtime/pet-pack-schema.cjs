@@ -257,7 +257,11 @@ const normalizeModelDescriptor = (model, renderMode) => {
   const motionMap = normalizeOptionalMap(model.motionMap, 'model.motionMap')
   const hitAreaMap = normalizeOptionalMap(model.hitAreaMap, 'model.hitAreaMap')
   const motionFadeMap = normalizeOptionalMap(model.motionFadeMap, 'model.motionFadeMap')
+  const motionSoundMap = normalizeOptionalMap(model.motionSoundMap, 'model.motionSoundMap')
   const hitAreaMotionMap = normalizeOptionalMap(model.hitAreaMotionMap, 'model.hitAreaMotionMap')
+  const userDataFile = model.userDataFile != null && String(model.userDataFile).trim() !== ''
+    ? assertSafeRelativePath(model.userDataFile, 'model.userDataFile')
+    : undefined
   return {
     modelJson,
     canvasWidth,
@@ -269,6 +273,8 @@ const normalizeModelDescriptor = (model, renderMode) => {
     ...(motionMap ? { motionMap } : {}),
     ...(hitAreaMap ? { hitAreaMap } : {}),
     ...(motionFadeMap ? { motionFadeMap } : {}),
+    ...(motionSoundMap ? { motionSoundMap } : {}),
+    ...(userDataFile ? { userDataFile } : {}),
     ...(hitAreaMotionMap ? { hitAreaMotionMap } : {})
   }
 }
