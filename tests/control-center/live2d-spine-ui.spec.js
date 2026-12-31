@@ -1373,4 +1373,168 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
 
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 23: camera framing studio, expression intensity, pose groups, hit-area test, custom params, and pack-switch reset', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript(({ previewUrl }) => {
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 0, expression: 'smile', durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'wave23-hero-pack',
+          packs: [
+            {
+              id: 'wave23-hero-pack',
+              displayName: 'Wave23 Hero',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave23-hero-pack',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 2,
+                requiresCubismCore: true,
+                coreAvailable: true,
+                expressionCount: 2,
+                expressions: ['normal', 'smile'],
+                motionGroups: ['Idle', 'TapHead'],
+                parameterCount: 6,
+                hitAreaCount: 2,
+                hasPhysics: true,
+                hasPose: true,
+                hasDisplayInfo: true,
+                cubismVersion: 4,
+                poseGroups: [
+                  {
+                    id: 'pose-group-0',
+                    label: 'Arms',
+                    partIds: ['PartArmA', 'PartArmB'],
+                    partLabels: { PartArmA: 'Arm A', PartArmB: 'Arm B' }
+                  }
+                ],
+                hitAreas: [
+                  { id: 'Head', label: 'Head' },
+                  { id: 'Body', label: 'Body' }
+                ],
+                parameters: [
+                  { id: 'ParamAngleX', label: 'Head Yaw', min: -30, default: 0, max: 30 },
+                  { id: 'ParamHairWave', label: 'Hair Wave', min: -1, default: 0, max: 1 }
+                ]
+              }
+            },
+            {
+              id: 'mochi-clean-pack',
+              displayName: 'Mochi Clean',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/mochi-clean-pack',
+              active: false,
+              renderMode: 'live2d-open',
+              actionCount: 1,
+              defaultAction: 'idle',
+              clickAction: 'idle',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 4,
+                ikCount: 0,
+                expressions: ['normal'],
+                animationCount: 1
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-camera-studio')).toBeVisible()
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // 1. Camera zoom / offset / reset
+    await page.getByTestId('rig-camera-slider-zoom').fill('1.45')
+    await page.waitForTimeout(120)
+    await expect(page.getByTestId('rig-camera-value-zoom')).toHaveText('1.45x')
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ camera: { zoom: 1.45 } })
+
+    await page.getByTestId('rig-camera-slider-offsetX').fill('0.25')
+    await page.waitForTimeout(120)
+    await expect(page.getByTestId('rig-camera-value-offsetX')).toHaveText('0.25')
+    await page.getByTestId('rig-camera-reset').click()
+    await expect(page.getByTestId('rig-camera-value-zoom')).toHaveText('1.00x')
+    await expect(page.getByTestId('rig-camera-value-offsetX')).toHaveText('0.00')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ camera: { reset: true } })
+
+    // 2. Expression intensity slider
+    await page.getByTestId('rig-expression-intensity-slider').fill('0.55')
+    await page.waitForTimeout(120)
+    await expect(page.getByTestId('rig-expression-intensity-value')).toHaveText('55%')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ expressionIntensity: 0.55 })
+
+    // 3. Pose group switching
+    await expect(page.getByTestId('rig-pose-groups')).toBeVisible()
+    await page.getByTestId('rig-pose-part-PartArmB').click()
+    await expect(page.getByTestId('rig-pose-part-PartArmB')).toHaveAttribute('aria-pressed', 'true')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({
+      posePart: { groupId: 'pose-group-0', partId: 'PartArmB' }
+    })
+
+    // 4. Hit area trigger button
+    await expect(page.getByTestId('rig-hitarea-studio')).toBeVisible()
+    await page.getByTestId('rig-hitarea-btn-Head').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ hitAreaTest: 'Head' })
+
+    // 5. Custom pack parameter override & reset
+    await expect(page.getByTestId('rig-custom-params')).toBeVisible()
+    await page.getByTestId('rig-custom-param-slider-ParamHairWave').fill('0.75')
+    await page.waitForTimeout(120)
+    await expect(page.getByTestId('rig-custom-param-value-ParamHairWave')).toHaveText('0.75')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ parameterOverrides: { ParamHairWave: 0.75 } })
+
+    await page.getByTestId('rig-param-reset').click()
+    await expect(page.getByTestId('rig-custom-param-value-ParamHairWave')).toHaveText('0.00')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ resetOverrides: true })
+
+    // 6. Pack-switch resets camera, expression intensity, pose groups, hit areas, and custom params
+    await page.getByTestId('rig-camera-slider-zoom').fill('1.6')
+    await page.getByTestId('rig-expression-intensity-slider').fill('0.4')
+    const cleanRow = page.locator('.pet-pack-row', { hasText: 'Mochi Clean' })
+    await cleanRow.getByRole('button', { name: '启用' }).click()
+    await expect(page.getByTestId('rig-camera-value-zoom')).toHaveText('1.00x')
+    await expect(page.getByTestId('rig-expression-intensity-value')).toHaveText('100%')
+    await expect(page.getByTestId('rig-pose-groups')).toHaveCount(0)
+    await expect(page.getByTestId('rig-hitarea-studio')).toHaveCount(0)
+    await expect(page.getByTestId('rig-custom-params')).toHaveCount(0)
+
+    expect(pageErrors).toEqual([])
+  })
 })

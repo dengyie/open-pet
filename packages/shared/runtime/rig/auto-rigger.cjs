@@ -1831,6 +1831,44 @@ const buildAutoHitAreas = ({ parts, roleById, lm, width, height, headRect, bodyR
   ]
 }
 
+const buildPoseGroupsFromLayers = (layers = [], parts = []) => {
+  if (!Array.isArray(layers) || layers.length === 0 || !Array.isArray(parts) || parts.length === 0) {
+    return []
+  }
+  const partById = new Map(parts.map((part) => [part.id, part]))
+  const grouped = new Map()
+  for (const layer of layers) {
+    if (!layer || typeof layer !== 'object') continue
+    const rawGroup = typeof layer.poseGroup === 'string' ? layer.poseGroup.trim() : ''
+    if (!rawGroup) continue
+    const candidateId = typeof layer.id === 'string' ? layer.id.trim() : ''
+    const matchedPart = candidateId && partById.has(candidateId)
+      ? partById.get(candidateId)
+      : parts.find((p) => p.id === candidateId || (layer.name && p.slot === layer.name))
+    if (!matchedPart) continue
+    const slug = rawGroup.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'pose-group'
+    if (slug === '__proto__' || slug === 'constructor' || slug === 'prototype') continue
+    let entry = grouped.get(slug)
+    if (!entry) {
+      entry = { id: slug, label: rawGroup, partIds: [], fadeInMs: 220 }
+      grouped.set(slug, entry)
+    }
+    if (!entry.partIds.includes(matchedPart.id)) {
+      entry.partIds.push(matchedPart.id)
+    }
+  }
+  const poseGroups = []
+  for (const entry of grouped.values()) {
+    if (entry.partIds.length < 2) continue
+    entry.partIds.forEach((pid, idx) => {
+      const part = partById.get(pid)
+      if (part && !(part.opacity > 0)) part.opacity = 1
+    })
+    poseGroups.push(entry)
+  }
+  return poseGroups
+}
+
 const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512, height: 512 } } = {}) => {
   if (!Array.isArray(layers) || !layers.length) {
     throw new Error('buildLive2DOpenRig requires at least one semantic layer')
@@ -2478,6 +2516,8 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
     }, boneIds)
   }
 
+  const poseGroups = buildPoseGroupsFromLayers(layers, parts)
+
   return normalizeRigDocument({
     schemaVersion: 1,
     format: 'openpet-rig-v1',
@@ -2498,7 +2538,8 @@ const buildLive2DOpenRig = ({ layers = [], landmarks = {}, canvas = { width: 512
       height,
       headRect: { xOffset: 0.22, yOffset: 0.22, w: 0.44, h: 0.42 },
       bodyRect: { xOffset: 0.24, w: 0.48, h: 0.42 }
-    })
+    }),
+    ...(poseGroups.length > 0 ? { poseGroups } : {})
   })
 }
 
@@ -3507,6 +3548,8 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
     }, boneIds)
   }
 
+  const poseGroups = buildPoseGroupsFromLayers(layers, parts)
+
   return normalizeRigDocument({
     schemaVersion: 1,
     format: 'openpet-rig-v1',
@@ -3541,7 +3584,8 @@ const buildSkeletonSpineRig = ({ layers = [], landmarks = {}, canvas = { width: 
       height,
       headRect: { xOffset: 0.2, yOffset: 0.2, w: 0.4, h: 0.36 },
       bodyRect: { xOffset: 0.24, w: 0.48, h: 0.52 }
-    })
+    }),
+    ...(poseGroups.length > 0 ? { poseGroups } : {})
   })
 }
 

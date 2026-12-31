@@ -1072,6 +1072,14 @@ export interface PetPackRigSummary {
   hasPose?: boolean
   hasDisplayInfo?: boolean
   cubismVersion?: number
+  poseGroups?: Array<{
+    id: string
+    label?: string
+    partIds: string[]
+    partLabels?: Record<string, string>
+  }>
+  hitAreas?: Array<{ id: string; label?: string }>
+  parameters?: Array<{ id: string; label?: string; min?: number; default?: number; max?: number }>
   qaSummary?: {
     ok: boolean
     passedCount: number
@@ -2566,6 +2574,17 @@ export interface PetActionPlaybackOptions {
     level?: number
     durationMs?: number
   } | null
+  camera?: {
+    zoom?: number
+    offsetX?: number
+    offsetY?: number
+    reset?: boolean
+  }
+  posePart?: string | { groupId?: string; partId: string }
+  partOpacityOverrides?: Record<string, number>
+  resetPartOpacities?: boolean
+  expressionIntensity?: number
+  hitAreaTest?: string
 }
 
 export interface PetActionPlaybackResult extends OkResponse {

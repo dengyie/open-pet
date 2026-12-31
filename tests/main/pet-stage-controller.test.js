@@ -2779,3 +2779,121 @@ test('Wave 22: OpenRigStage supports invertedMask, multiply/screen color uniform
   assert.equal(visemeCalls.length, 2)
   controller.dispose()
 })
+
+test('Wave 23: OpenRigStage camera transform/hitTest alignment, pose switching, partOpacity, expressionIntensity, triggerHitArea, and PetStageController forwarding', async () => {
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 88, y: 120, width: 80, height: 80 },
+      { id: 'face', image: 'layers/face.png', x: 88, y: 40, width: 80, height: 80 },
+      { id: 'outfit_a', image: 'layers/outfit_a.png', x: 88, y: 120, width: 80, height: 80, poseGroup: 'Outfit' },
+      { id: 'outfit_b', image: 'layers/outfit_b.png', x: 88, y: 120, width: 80, height: 80, poseGroup: 'Outfit' }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  rig.expressions.smile = { parameters: { ParamMouthForm: 1 } }
+
+  const transforms = []
+  const c2dCanvas = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === '2d' ? {
+      clearRect: () => {},
+      save: () => {},
+      restore: () => {},
+      translate: (...a) => transforms.push(['translate', ...a]),
+      scale: (...a) => transforms.push(['scale', ...a]),
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      closePath: () => {},
+      clip: () => {},
+      transform: () => {},
+      drawImage: () => {},
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over'
+    } : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+  }
+  const hitEvents = []
+  const stage = createOpenRigStage({
+    canvas: c2dCanvas,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 80, height: 80 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {},
+    onHitArea: (ev) => hitEvents.push(ev)
+  })
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' } })
+
+  // Camera framing shifts center & hitTest inverse matches
+  assert.deepEqual(stage.setCamera({ zoom: 1.5, offsetX: 0.4, offsetY: 0.2 }), { zoom: 1.5, offsetX: 0.4, offsetY: 0.2 })
+  stage.renderNow(Date.now() + 20)
+  assert.ok(transforms.some((t) => t[0] === 'scale' && Math.abs(t[1] - 1.5) < 1e-6))
+  // Center (128, 128) shifted by offsetX=+0.4 (+51.2px) and offsetY=+0.2 (-25.6px) => (179.2, 102.4)
+  assert.equal(stage.hitTest(179, 102, { notify: false }).hit, true)
+  assert.equal(stage.hitTest(20, 230, { notify: false }).hit, false)
+  assert.deepEqual(stage.resetCamera(), { zoom: 1, offsetX: 0, offsetY: 0 })
+
+  // Pose group switching & partOpacity
+  assert.equal(stage.setPosePart('outfit_b'), true)
+  assert.equal(stage.setPosePart('__proto__'), false)
+  const t0 = Date.now() + 100
+  for (let i = 0; i < 20; i += 1) stage.renderNow(t0 + i * 20)
+  const inspPose = stage.getInspectorState()
+  assert.equal(inspPose.poseGroups[0].activePartId, 'outfit_b')
+
+  assert.equal(stage.setPartOpacity('face', 0), true)
+  assert.equal(stage.setPartOpacity('constructor', 0), false)
+  stage.renderNow(t0 + 450)
+  assert.equal(stage.getInspectorState().parts.find((p) => p.id === 'face')?.opacity, 0)
+  stage.clearPartOpacityOverrides()
+  stage.renderNow(t0 + 480)
+  assert.equal(stage.getInspectorState().parts.find((p) => p.id === 'face')?.opacity, 1)
+
+  // expressionIntensity
+  stage.setExpression('smile', { fadeMs: 0, intensity: 0.5 })
+  stage.renderNow(t0 + 500)
+  const mouthParam = stage.getInspectorState().parameters.find((p) => p.id === 'ParamMouthForm')
+  assert.ok(Math.abs(mouthParam.value - 0.5) < 1e-3)
+
+  // triggerHitArea
+  const headHit = stage.triggerHitArea('head', { notify: true })
+  assert.equal(headHit.hit, true)
+  assert.equal(hitEvents.length, 1)
+  stage.dispose()
+
+  // PetStageController forwarding
+  const fwdCalls = []
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setCamera: (...a) => { fwdCalls.push(['setCamera', ...a]); return a[0] },
+      resetCamera: () => { fwdCalls.push(['resetCamera']); return { zoom: 1, offsetX: 0, offsetY: 0 } },
+      setPosePart: (...a) => { fwdCalls.push(['setPosePart', ...a]); return true },
+      setPartOpacity: (...a) => { fwdCalls.push(['setPartOpacity', ...a]); return true },
+      clearPartOpacityOverrides: () => { fwdCalls.push(['clearPartOpacityOverrides']); return true },
+      setExpressionIntensity: (...a) => { fwdCalls.push(['setExpressionIntensity', ...a]); return a[0] },
+      triggerHitArea: (...a) => { fwdCalls.push(['triggerHitArea', ...a]); return { hit: true, areaId: a[0] } },
+      getState: () => ({ loaded: true }),
+      dispose: () => {}
+    })
+  })
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///', canvasWidth: 256, canvasHeight: 256 }
+  }, 0.5)
+  controller.setCamera({ zoom: 1.2 })
+  controller.resetCamera()
+  controller.setPosePart({ groupId: 'outfit', partId: 'outfit_b' })
+  controller.setPartOpacity('face', 0.4)
+  controller.clearPartOpacityOverrides()
+  controller.setExpressionIntensity(0.6)
+  controller.triggerHitArea('head')
+  assert.equal(fwdCalls.length, 7)
+  controller.dispose()
+})

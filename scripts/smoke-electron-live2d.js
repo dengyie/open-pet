@@ -1439,6 +1439,71 @@ const run = async () => {
     'Expected passive desktop-gaze-tracker lookAt=(0.65, 0.45) on Cubism, got ' + JSON.stringify(cubismPassiveGazeInspector && { lookAtX: cubismPassiveGazeInspector.lookAtX, lookAtY: cubismPassiveGazeInspector.lookAtY })
   )
 
+  // Wave 23: camera framing + hitTest alignment, posePart switch, partOpacityOverrides, expressionIntensity, and hitAreaTest on live2d-cubism
+  const cubismCamRes = await playActionIpcHandler(null, {
+    actionId: '',
+    camera: { zoom: 1.4, offsetX: 0.15, offsetY: -0.1 }
+  })
+  assertCondition(cubismCamRes && cubismCamRes.ok === true, 'Expected Cubism camera framing ok=true')
+  await waitFrames(3)
+  const cubismCamSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(cubismCamSample.glError === 0 && cubismCamSample.nonEmptyPixels > 50, 'Expected Cubism camera framing glError=0 and visible pixels')
+  const cubismCamInspector = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    cubismCamInspector
+      && cubismCamInspector.camera
+      && Math.abs(Number(cubismCamInspector.camera.zoom) - 1.4) < 1e-6
+      && Math.abs(Number(cubismCamInspector.camera.offsetX) - 0.15) < 1e-6
+      && Math.abs(Number(cubismCamInspector.camera.offsetY) - (-0.1)) < 1e-6,
+    'Expected Cubism inspector camera match, got ' + JSON.stringify(cubismCamInspector && cubismCamInspector.camera)
+  )
+
+  const cubismCamResetRes = await playActionIpcHandler(null, { actionId: '', camera: { reset: true } })
+  assertCondition(cubismCamResetRes && cubismCamResetRes.ok === true, 'Expected Cubism camera reset ok=true')
+  await waitFrames(2)
+  const cubismCamResetInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    cubismCamResetInsp && cubismCamResetInsp.camera && cubismCamResetInsp.camera.zoom === 1 && cubismCamResetInsp.camera.offsetX === 0 && cubismCamResetInsp.camera.offsetY === 0,
+    'Expected Cubism camera reset to defaults'
+  )
+
+  const cubismPoseRes = await playActionIpcHandler(null, { actionId: '', posePart: 'PartArmB' })
+  assertCondition(cubismPoseRes && cubismPoseRes.ok === true, 'Expected Cubism posePart=PartArmB ok=true')
+  await waitFrames(18)
+  const cubismPoseInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    cubismPoseInsp && Array.isArray(cubismPoseInsp.poseGroups) && cubismPoseInsp.poseGroups[0] && cubismPoseInsp.poseGroups[0].activePartId === 'PartArmB',
+    'Expected Cubism poseGroups[0].activePartId=PartArmB, got ' + JSON.stringify(cubismPoseInsp && cubismPoseInsp.poseGroups)
+  )
+
+  const cubismOpacityRes = await playActionIpcHandler(null, {
+    actionId: '',
+    partOpacityOverrides: { PartArmB: 0.3 },
+    expressionIntensity: 0.5
+  })
+  assertCondition(cubismOpacityRes && cubismOpacityRes.ok === true, 'Expected Cubism partOpacityOverrides + expressionIntensity ok=true')
+  await waitFrames(2)
+  const cubismOpacityInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    cubismOpacityInsp && cubismOpacityInsp.partOpacityOverrides && Math.abs(Number(cubismOpacityInsp.partOpacityOverrides.PartArmB) - 0.3) < 1e-6 && Math.abs(Number(cubismOpacityInsp.expressionIntensity) - 0.5) < 1e-6,
+    'Expected Cubism partOpacityOverrides.PartArmB=0.3 and expressionIntensity=0.5'
+  )
+
+  const cubismOpacityResetRes = await playActionIpcHandler(null, {
+    actionId: '',
+    resetPartOpacities: true,
+    expressionIntensity: 1
+  })
+  assertCondition(cubismOpacityResetRes && cubismOpacityResetRes.ok === true, 'Expected Cubism resetPartOpacities ok=true')
+
+  const hitAreaLogStart = recordedLogs.length
+  const cubismHitAreaRes = await playActionIpcHandler(null, { actionId: '', hitAreaTest: 'Head' })
+  assertCondition(cubismHitAreaRes && cubismHitAreaRes.ok === true, 'Expected Cubism hitAreaTest=Head ok=true')
+  await waitForLog(
+    (e) => e.event === 'pet.hitarea.clicked' && e.details && String(e.details.areaId || '').toLowerCase() === 'head',
+    { sinceIndex: hitAreaLogStart, label: 'Cubism hitAreaTest Head log' }
+  )
+
   const livePreviewReset = await playActionIpcHandler(null, {
     actionId: '',
     facing: 1,

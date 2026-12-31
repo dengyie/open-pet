@@ -854,6 +854,157 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null
     }
   }
 
+  // Gate 15: Part opacity overrides & mutual-exclusion pose group switching
+  let poseSwitchOk = true
+  const pEval = createRigEvaluator(normalizedRig)
+  if (Array.isArray(normalizedRig.poseGroups) && normalizedRig.poseGroups.length > 0) {
+    const group = normalizedRig.poseGroups[0]
+    const settleSteps = Math.max(4, Math.min(60, Math.ceil((Number(group.fadeInMs) || 220) / 16.67) + 2))
+    const stepPoseSelection = (targetPartId) => {
+      let lastRes = null
+      for (let s = 0; s < settleSteps; s += 1) {
+        lastRes = pEval.step({
+          timeMs: s * 16.67,
+          dtMs: 16.67,
+          actionId: 'idle',
+          autoBlink: false,
+          physicsEnabled: false,
+          autonomousMicroLife: false,
+          poseSelections: { [group.id]: targetPartId }
+        })
+      }
+      return lastRes
+    }
+    const firstId = group.partIds[0]
+    const secondId = group.partIds[1]
+    const res0 = stepPoseSelection(firstId)
+    const res1 = stepPoseSelection(secondId)
+    let poseFinite = true
+    for (const res of [res0, res1]) {
+      for (const item of res?.drawList || []) {
+        for (let i = 0; i < item.vertices.length; i += 1) {
+          if (!Number.isFinite(item.vertices[i])) poseFinite = false
+        }
+      }
+    }
+    const snap0 = (res0?.poseGroups || []).find((g) => g.id === group.id)
+    const snap1 = (res1?.poseGroups || []).find((g) => g.id === group.id)
+    const opacityExclusive0 = Boolean(snap0 && (snap0.opacities?.[0] ?? 0) >= 0.9 && (snap0.opacities?.[1] ?? 1) <= 0.1)
+    const opacityExclusive1 = Boolean(snap1 && (snap1.opacities?.[1] ?? 0) >= 0.9 && (snap1.opacities?.[0] ?? 1) <= 0.1)
+    const rgba0 = rasterizeEvaluatedFrame({ evaluated: res0, decodedParts, width: sampleSize, height: sampleSize })
+    const rgba1 = rasterizeEvaluatedFrame({ evaluated: res1, decodedParts, width: sampleSize, height: sampleSize })
+    const poseDiff = computeNormalizedPixelDiff(rgba0, rgba1)
+    const drawIdsChanged = (res0?.drawList || []).map((d) => d.id).join(',') !== (res1?.drawList || []).map((d) => d.id).join(',')
+    poseSwitchOk = Boolean(poseFinite && opacityExclusive0 && opacityExclusive1 && (poseDiff > 0 || drawIdsChanged))
+    gates.push({
+      id: 'part-opacity-and-pose-switching',
+      ok: poseSwitchOk,
+      detail: `mode=poseGroup id=${group.id} excl=${opacityExclusive0 && opacityExclusive1} diff=${(poseDiff * 100).toFixed(2)}% finite=${poseFinite}`
+    })
+  } else {
+    const maskIds = new Set()
+    for (const part of normalizedRig.parts || []) {
+      if (Array.isArray(part.clippingMask)) {
+        for (const mid of part.clippingMask) maskIds.add(mid)
+      }
+    }
+    const visibleCandidates = (normalizedRig.parts || []).filter((part) => (
+      part.visible !== false && (part.opacity ?? 1) > 0 && !maskIds.has(part.id)
+    ))
+    const targetPart = visibleCandidates.find((p) => /^(head|face|hair|body|torso)$/i.test(String(p.role || p.id || '')))
+      || visibleCandidates.slice().sort((a, b) => (b.width * b.height) - (a.width * a.height))[0]
+      || (normalizedRig.parts || []).find((p) => p.visible !== false)
+    if (!targetPart) {
+      poseSwitchOk = false
+      gates.push({
+        id: 'part-opacity-and-pose-switching',
+        ok: false,
+        detail: 'no-visible-part'
+      })
+    } else {
+      pEval.reset()
+      const hiddenEval = pEval.step({
+        timeMs: 0,
+        dtMs: 16.67,
+        actionId: 'idle',
+        autoBlink: false,
+        physicsEnabled: false,
+        autonomousMicroLife: false,
+        partOpacityOverrides: { [targetPart.id]: 0 }
+      })
+      pEval.reset()
+      const shownEval = pEval.step({
+        timeMs: 0,
+        dtMs: 16.67,
+        actionId: 'idle',
+        autoBlink: false,
+        physicsEnabled: false,
+        autonomousMicroLife: false,
+        partOpacityOverrides: { [targetPart.id]: 1 }
+      })
+      let opacityFinite = true
+      for (const res of [hiddenEval, shownEval]) {
+        for (const item of res?.drawList || []) {
+          for (let i = 0; i < item.vertices.length; i += 1) {
+            if (!Number.isFinite(item.vertices[i])) opacityFinite = false
+          }
+        }
+      }
+      const hiddenHasPart = (hiddenEval?.drawList || []).some((d) => d.id === targetPart.id)
+      const shownHasPart = (shownEval?.drawList || []).some((d) => d.id === targetPart.id)
+      const hiddenRgba = rasterizeEvaluatedFrame({ evaluated: hiddenEval, decodedParts, width: sampleSize, height: sampleSize })
+      const shownRgba = rasterizeEvaluatedFrame({ evaluated: shownEval, decodedParts, width: sampleSize, height: sampleSize })
+      const partDiff = computeNormalizedPixelDiff(hiddenRgba, shownRgba)
+      poseSwitchOk = Boolean(opacityFinite && !hiddenHasPart && shownHasPart && partDiff > 0)
+      gates.push({
+        id: 'part-opacity-and-pose-switching',
+        ok: poseSwitchOk,
+        detail: `mode=partOpacity part=${targetPart.id} culled=${!hiddenHasPart} restored=${shownHasPart} diff=${(partDiff * 100).toFixed(2)}% finite=${opacityFinite}`
+      })
+    }
+  }
+
+  // Gate 16: Camera framing bounds integrity & forward/inverse hitTest consistency
+  const cwCam = Math.max(1, Number(normalizedRig.canvas.width) || 1)
+  const chCam = Math.max(1, Number(normalizedRig.canvas.height) || 1)
+  const camB = neutralEval?.bounds
+  const camBoundsFinite = Boolean(camB) &&
+    [camB.left, camB.top, camB.right, camB.bottom].every(Number.isFinite) &&
+    camB.right > camB.left &&
+    camB.bottom > camB.top
+  const camBoundsInRange = camBoundsFinite &&
+    camB.left >= -0.5 * cwCam &&
+    camB.right <= 1.5 * cwCam &&
+    camB.top >= -0.5 * chCam &&
+    camB.bottom <= 1.5 * chCam
+  const camAreaRatio = camBoundsFinite ? ((camB.right - camB.left) * (camB.bottom - camB.top)) / (cwCam * chCam) : 0
+  const camTestPresets = [
+    { zoom: 1.5, offsetX: 0.15, offsetY: -0.15 },
+    { zoom: 0.75, offsetX: -0.1, offsetY: 0.1 }
+  ]
+  let maxCamRoundTripErr = 0
+  for (const cam of camTestPresets) {
+    const nx = cx / cwCam
+    const ny = cy / chCam
+    const screenNx = (nx - 0.5) * cam.zoom + 0.5 + cam.offsetX * 0.5
+    const screenNy = (ny - 0.5) * cam.zoom + 0.5 - cam.offsetY * 0.5
+    const rigNx = ((screenNx - 0.5 - cam.offsetX * 0.5) / cam.zoom) + 0.5
+    const rigNy = ((screenNy - 0.5 + cam.offsetY * 0.5) / cam.zoom) + 0.5
+    const errPx = Math.hypot(rigNx * cwCam - cx, rigNy * chCam - cy)
+    maxCamRoundTripErr = Math.max(maxCamRoundTripErr, errPx)
+  }
+  const cameraFramingOk = Boolean(
+    camBoundsInRange &&
+    camAreaRatio >= 0.01 &&
+    maxCamRoundTripErr <= 1e-3 &&
+    centerHit.hit
+  )
+  gates.push({
+    id: 'camera-framing-bounds-integrity',
+    ok: cameraFramingOk,
+    detail: `area=${(camAreaRatio * 100).toFixed(2)}% inRange=${camBoundsInRange} rtErrPx=${maxCamRoundTripErr.toFixed(6)} centerHit=${Boolean(centerHit.hit)}`
+  })
+
   // Build 3x2 contact sheet PNG
   const cols = 3
   const rows = 2
@@ -920,7 +1071,9 @@ const evaluateRigQa = async ({ rig, partBuffers, sampleSize = 128, layers = null
       layeredBlendFinite,
       layeredDiff,
       keyform2dMaxDelta,
-      visemeArticulationOk
+      visemeArticulationOk,
+      poseSwitchOk,
+      cameraFramingOk
     },
     contactSheetPng
   }

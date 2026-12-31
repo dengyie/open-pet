@@ -758,6 +758,22 @@
       createPhysicsChainState(chain)
     ]))
 
+    const FORBIDDEN_POSE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+    const poseGroupsState = (Array.isArray(rig.poseGroups) ? rig.poseGroups : [])
+      .filter((group) => group && typeof group.id === 'string' && Array.isArray(group.partIds) && group.partIds.length >= 2)
+      .map((group) => {
+        const opacities = new Float32Array(group.partIds.length)
+        opacities[0] = 1
+        return {
+          id: group.id,
+          label: group.label || group.id,
+          partIds: group.partIds.slice(),
+          fadeInMs: Number.isFinite(Number(group.fadeInMs)) ? Math.max(0, Number(group.fadeInMs)) : 220,
+          activeIndex: 0,
+          opacities
+        }
+      })
+
     const motionDynamics = {
       squashDisp: 0,
       squashVel: 0,
@@ -792,6 +808,11 @@
       motionDynamics.dizzyLevel = 0
       lastEventActionId = ''
       lastEventClipTimeMs = null
+      for (const group of poseGroupsState) {
+        group.activeIndex = 0
+        group.opacities.fill(0)
+        if (group.opacities.length > 0) group.opacities[0] = 1
+      }
     }
 
     const resolveClipTime = (anim, tMs) => {
@@ -847,7 +868,10 @@
       lookAtEnabled = true,
       lipSyncEnabled = true,
       autonomousMicroLife = true,
-      parameterOverrides = {}
+      parameterOverrides = {},
+      poseSelections = null,
+      partOpacityOverrides = null,
+      expressionIntensity = 1
     } = {}) => {
       const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0
       const safeDt = clamp((Number.isFinite(dtMs) ? dtMs : 16.67) / 1000, 0.001, 0.033)
@@ -1086,7 +1110,8 @@
         }
       }
 
-      // Expression layer overrides (with optional smooth crossfade)
+      // Expression layer overrides (with optional smooth crossfade & intensity scaling)
+      const exprIntensity = isFiniteInput(expressionIntensity) ? clamp(Number(expressionIntensity), 0, 1) : 1
       const exprDef = expression ? rig.expressions?.[expression] : null
       const exprAlpha = expressionBlendAlpha == null || !Number.isFinite(Number(expressionBlendAlpha))
         ? 1
@@ -1111,20 +1136,25 @@
           const baseVal = Number(params[paramId] ?? 0)
           const prevVal = resolveMicroExprParam(previousExpression, prevExprDef, paramId, baseVal)
           const nextVal = resolveMicroExprParam(expression, exprDef, paramId, baseVal)
-          params[paramId] = lerp(prevVal, nextVal, exprAlpha)
+          const targetVal = lerp(prevVal, nextVal, exprAlpha)
+          params[paramId] = exprIntensity === 1 ? targetVal : lerp(baseVal, targetVal, exprIntensity)
         }
       } else {
         if (exprDef?.parameters) {
           for (const [paramId, val] of Object.entries(exprDef.parameters)) {
             exprDrivenParams.add(paramId)
-            params[paramId] = Number(val)
+            const baseVal = Number(params[paramId] ?? 0)
+            const targetVal = Number(val)
+            params[paramId] = exprIntensity === 1 ? targetVal : lerp(baseVal, targetVal, exprIntensity)
           }
         }
         const microPreset = MICRO_EXPRESSION_PRESETS[String(expression || '').toLowerCase()]
         if (microPreset) {
           for (const paramId of microKeys) {
             if (Object.hasOwn(params, paramId) && !exprDrivenParams.has(paramId)) {
-              params[paramId] = microPreset[paramId]
+              const baseVal = Number(params[paramId] ?? 0)
+              const targetVal = microPreset[paramId]
+              params[paramId] = exprIntensity === 1 ? targetVal : lerp(baseVal, targetVal, exprIntensity)
             }
           }
         }
@@ -1828,6 +1858,59 @@
         : baseSortedPartMeshes
       const activeSkinName = rig.skin || rig.activeSkin || ''
 
+      // Update mutual-exclusion pose groups before evaluating parts
+      const partPoseWeight = poseGroupsState.length > 0 ? new Map() : null
+      if (partPoseWeight) {
+        const isMapSel = poseSelections instanceof Map
+        const isArrSel = Array.isArray(poseSelections)
+        const isSetSel = poseSelections instanceof Set
+        const isObjSel = Boolean(poseSelections && typeof poseSelections === 'object' && !isMapSel && !isArrSel && !isSetSel)
+        for (const group of poseGroupsState) {
+          let requestedPartId = ''
+          if (isMapSel && poseSelections.has(group.id)) {
+            requestedPartId = String(poseSelections.get(group.id) || '')
+          } else if (isObjSel && Object.hasOwn(poseSelections, group.id) && !FORBIDDEN_POSE_KEYS.has(group.id)) {
+            requestedPartId = String(poseSelections[group.id] || '')
+          } else if (isArrSel) {
+            requestedPartId = group.partIds.find((pid) => poseSelections.includes(pid)) || ''
+          } else if (isSetSel) {
+            requestedPartId = group.partIds.find((pid) => poseSelections.has(pid)) || ''
+          }
+          if (requestedPartId) {
+            const matchedIdx = group.partIds.indexOf(requestedPartId)
+            if (matchedIdx >= 0) group.activeIndex = matchedIdx
+          }
+          const fadeStep = group.fadeInMs <= 0 ? 1 : clamp(effectiveDtMs / group.fadeInMs, 0, 1)
+          for (let pi = 0; pi < group.partIds.length; pi += 1) {
+            const targetOp = pi === group.activeIndex ? 1 : 0
+            if (fadeStep >= 1) {
+              group.opacities[pi] = targetOp
+            } else if (group.opacities[pi] < targetOp) {
+              group.opacities[pi] = Math.min(targetOp, group.opacities[pi] + fadeStep)
+            } else if (group.opacities[pi] > targetOp) {
+              group.opacities[pi] = Math.max(targetOp, group.opacities[pi] - fadeStep)
+            }
+            const pid = group.partIds[pi]
+            const prevWeight = partPoseWeight.has(pid) ? partPoseWeight.get(pid) : 1
+            partPoseWeight.set(pid, prevWeight * group.opacities[pi])
+          }
+        }
+      }
+
+      const resolvePartOpacityOverride = (partId) => {
+        if (!partOpacityOverrides || FORBIDDEN_POSE_KEYS.has(partId)) return null
+        if (partOpacityOverrides instanceof Map) {
+          if (!partOpacityOverrides.has(partId)) return null
+          const v = partOpacityOverrides.get(partId)
+          return isFiniteInput(v) ? clamp(Number(v), 0, 1) : null
+        }
+        if (typeof partOpacityOverrides === 'object' && Object.hasOwn(partOpacityOverrides, partId)) {
+          const v = partOpacityOverrides[partId]
+          return isFiniteInput(v) ? clamp(Number(v), 0, 1) : null
+        }
+        return null
+      }
+
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
@@ -1850,7 +1933,7 @@
             )
           }
         }
-        let opacity = exprDef?.partOpacity && Object.hasOwn(exprDef.partOpacity, part.id)
+        let targetExprOpacity = exprDef?.partOpacity && Object.hasOwn(exprDef.partOpacity, part.id)
           ? Number(exprDef.partOpacity[part.id])
           : animOpacity
         if (isExprCrossfade) {
@@ -1860,8 +1943,9 @@
           const nextOpacity = exprDef?.partOpacity && Object.hasOwn(exprDef.partOpacity, part.id)
             ? Number(exprDef.partOpacity[part.id])
             : animOpacity
-          opacity = clamp(lerp(prevOpacity, nextOpacity, exprAlpha), 0, 1)
+          targetExprOpacity = clamp(lerp(prevOpacity, nextOpacity, exprAlpha), 0, 1)
         }
+        let opacity = exprIntensity === 1 ? targetExprOpacity : clamp(lerp(animOpacity, targetExprOpacity, exprIntensity), 0, 1)
         const effectiveCheek = overrideKeys.has('ParamCheek')
           ? clamp(Number(params.ParamCheek) || 0, 0, 1)
           : clamp(Math.max(Number(params.ParamCheek) || 0, petLevel * 0.9), 0, 1)
@@ -1936,6 +2020,13 @@
         }
 
         opacity = clamp(opacity * dOpacity, 0, 1)
+        if (partPoseWeight && partPoseWeight.has(part.id)) {
+          opacity = clamp(opacity * partPoseWeight.get(part.id), 0, 1)
+        }
+        const manualPartOpacity = resolvePartOpacityOverride(part.id)
+        if (manualPartOpacity !== null) {
+          opacity = manualPartOpacity
+        }
         if (!part.visible || opacity <= 0) continue
 
         if (isExprCrossfade) {
@@ -1947,7 +2038,10 @@
             : null
           if (prevMul || nextMul) {
             const blendedMul = interpolateColorRgba(prevMul, nextMul, exprAlpha, [1, 1, 1, 1])
-            for (let c = 0; c < 4; c += 1) partMul[c] *= blendedMul[c]
+            for (let c = 0; c < 4; c += 1) {
+              const effMul = exprIntensity === 1 ? blendedMul[c] : lerp(1, blendedMul[c], exprIntensity)
+              partMul[c] *= effMul
+            }
           }
           const prevScr = prevExprDef?.screenColor && Object.hasOwn(prevExprDef.screenColor, part.id)
             ? prevExprDef.screenColor[part.id]
@@ -1957,22 +2051,37 @@
             : null
           if (prevScr || nextScr) {
             const blendedScr = interpolateColorRgba(prevScr, nextScr, exprAlpha, [0, 0, 0, 0])
-            for (let c = 0; c < 3; c += 1) partScr[c] = clamp(partScr[c] + blendedScr[c] - partScr[c] * blendedScr[c], 0, 1)
-            partScr[3] = Math.max(partScr[3], blendedScr[3])
+            const scR = blendedScr[0] * exprIntensity
+            const scG = blendedScr[1] * exprIntensity
+            const scB = blendedScr[2] * exprIntensity
+            const scA = blendedScr[3] * exprIntensity
+            partScr[0] = clamp(partScr[0] + scR - partScr[0] * scR, 0, 1)
+            partScr[1] = clamp(partScr[1] + scG - partScr[1] * scG, 0, 1)
+            partScr[2] = clamp(partScr[2] + scB - partScr[2] * scB, 0, 1)
+            partScr[3] = Math.max(partScr[3], scA)
           }
         } else {
           const exprMul = exprDef?.multiplyColor && Object.hasOwn(exprDef.multiplyColor, part.id)
             ? exprDef.multiplyColor[part.id]
             : null
           if (Array.isArray(exprMul) && exprMul.length === 4) {
-            for (let c = 0; c < 4; c += 1) partMul[c] *= exprMul[c]
+            for (let c = 0; c < 4; c += 1) {
+              const effMul = exprIntensity === 1 ? exprMul[c] : lerp(1, exprMul[c], exprIntensity)
+              partMul[c] *= effMul
+            }
           }
           const exprScr = exprDef?.screenColor && Object.hasOwn(exprDef.screenColor, part.id)
             ? exprDef.screenColor[part.id]
             : null
           if (Array.isArray(exprScr) && exprScr.length === 4) {
-            for (let c = 0; c < 3; c += 1) partScr[c] = clamp(partScr[c] + exprScr[c] - partScr[c] * exprScr[c], 0, 1)
-            partScr[3] = Math.max(partScr[3], exprScr[3])
+            const scR = exprScr[0] * exprIntensity
+            const scG = exprScr[1] * exprIntensity
+            const scB = exprScr[2] * exprIntensity
+            const scA = exprScr[3] * exprIntensity
+            partScr[0] = clamp(partScr[0] + scR - partScr[0] * scR, 0, 1)
+            partScr[1] = clamp(partScr[1] + scG - partScr[1] * scG, 0, 1)
+            partScr[2] = clamp(partScr[2] + scB - partScr[2] * scB, 0, 1)
+            partScr[3] = Math.max(partScr[3], scA)
           }
         }
 
@@ -2218,7 +2327,19 @@
         },
         bounds: Number.isFinite(minX)
           ? { left: minX, top: minY, right: maxX, bottom: maxY }
-          : { left: 0, top: 0, right: rig.canvas.width, bottom: rig.canvas.height }
+          : { left: 0, top: 0, right: rig.canvas.width, bottom: rig.canvas.height },
+        ...(poseGroupsState.length > 0
+          ? {
+              poseGroups: poseGroupsState.map((g) => ({
+                id: g.id,
+                label: g.label,
+                activeIndex: g.activeIndex,
+                activePartId: g.partIds[g.activeIndex] || '',
+                partIds: g.partIds.slice(),
+                opacities: Array.from(g.opacities)
+              }))
+            }
+          : {})
       }
       return lastEval
     }

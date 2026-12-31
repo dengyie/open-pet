@@ -9,10 +9,12 @@
     in vec2 a_pos;
     in vec2 a_uv;
     uniform vec2 u_res;
+    uniform vec3 u_camera;
     out vec2 v_uv;
     void main() {
-      vec2 clip = (a_pos / u_res) * 2.0 - 1.0;
-      gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+      vec2 centered = (a_pos / u_res) * 2.0 - 1.0;
+      vec2 clip = vec2(centered.x * u_camera.x + u_camera.y, -centered.y * u_camera.x + u_camera.z);
+      gl_Position = vec4(clip, 0.0, 1.0);
       v_uv = a_uv;
     }
   `
@@ -42,9 +44,11 @@
   const LINE_VS_SOURCE = `#version 300 es
     in vec2 a_pos;
     uniform vec2 u_res;
+    uniform vec3 u_camera;
     void main() {
-      vec2 clip = (a_pos / u_res) * 2.0 - 1.0;
-      gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+      vec2 centered = (a_pos / u_res) * 2.0 - 1.0;
+      vec2 clip = vec2(centered.x * u_camera.x + u_camera.y, -centered.y * u_camera.x + u_camera.z);
+      gl_Position = vec4(clip, 0.0, 1.0);
     }
   `
 
@@ -195,6 +199,7 @@
     let posLoc = -1
     let uvLoc = -1
     let resLoc = null
+    let cameraLoc = null
     let opacityLoc = null
     let alphaCutoffLoc = null
     let premultiplyLoc = null
@@ -206,6 +211,7 @@
     let debugProgram = null
     let debugPosLoc = -1
     let debugResLoc = null
+    let debugCameraLoc = null
     let debugColorLoc = null
     let debugBuf = null
     let debugResourcesWanted = false
@@ -252,6 +258,7 @@
       debugProgram = nextDebugProgram
       debugPosLoc = gl.getAttribLocation(debugProgram, 'a_pos')
       debugResLoc = gl.getUniformLocation(debugProgram, 'u_res')
+      debugCameraLoc = gl.getUniformLocation(debugProgram, 'u_camera')
       debugColorLoc = gl.getUniformLocation(debugProgram, 'u_color')
       debugBuf = gl.createBuffer()
       return Boolean(debugBuf)
@@ -264,6 +271,7 @@
       posLoc = gl.getAttribLocation(program, 'a_pos')
       uvLoc = gl.getAttribLocation(program, 'a_uv')
       resLoc = gl.getUniformLocation(program, 'u_res')
+      cameraLoc = gl.getUniformLocation(program, 'u_camera')
       opacityLoc = gl.getUniformLocation(program, 'u_opacity')
       alphaCutoffLoc = gl.getUniformLocation(program, 'u_alphaCutoff')
       premultiplyLoc = gl.getUniformLocation(program, 'u_premultiply')
@@ -293,6 +301,7 @@
       debugProgram = null
       debugPosLoc = -1
       debugResLoc = null
+      debugCameraLoc = null
       debugColorLoc = null
       debugBuf = null
       notifyContextLost?.()
@@ -380,8 +389,12 @@
       gl.enable(gl.BLEND)
       gl.disable(gl.STENCIL_TEST)
       if (gl.CULL_FACE !== undefined) gl.disable?.(gl.CULL_FACE)
+      const camZoom = Number.isFinite(Number(renderOpts?.camera?.zoom)) ? Math.max(0.5, Math.min(2.5, Number(renderOpts.camera.zoom))) : 1
+      const camOffX = Number.isFinite(Number(renderOpts?.camera?.offsetX)) ? Math.max(-1, Math.min(1, Number(renderOpts.camera.offsetX))) : 0
+      const camOffY = Number.isFinite(Number(renderOpts?.camera?.offsetY)) ? Math.max(-1, Math.min(1, Number(renderOpts.camera.offsetY))) : 0
       gl.useProgram(program)
       gl.uniform2f(resLoc, evaluated.canvas.width, evaluated.canvas.height)
+      if (cameraLoc != null) gl.uniform3f?.(cameraLoc, camZoom, camOffX, camOffY)
 
       const drawablesById = new Map(evaluated.drawList.map((d) => [d.id, d]))
 
@@ -438,6 +451,7 @@
           gl.disable(gl.STENCIL_TEST)
           gl.useProgram(debugProgram)
           if (debugResLoc != null) gl.uniform2f?.(debugResLoc, evaluated.canvas.width, evaluated.canvas.height)
+          if (debugCameraLoc != null) gl.uniform3f?.(debugCameraLoc, camZoom, camOffX, camOffY)
           gl.blendEquation?.(gl.FUNC_ADD)
           gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
           drawLineBatch(boundsBoxLines, 0.35, 0.72, 1.0, 0.75)
@@ -472,6 +486,7 @@
       debugProgram = null
       debugPosLoc = -1
       debugResLoc = null
+      debugCameraLoc = null
       debugColorLoc = null
       debugBuf = null
       debugResourcesWanted = false
@@ -488,7 +503,14 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       const sx = canvas.width / Math.max(1, evaluated.canvas.width)
       const sy = canvas.height / Math.max(1, evaluated.canvas.height)
+      const camZoom = Number.isFinite(Number(renderOpts?.camera?.zoom)) ? Math.max(0.5, Math.min(2.5, Number(renderOpts.camera.zoom))) : 1
+      const camOffX = Number.isFinite(Number(renderOpts?.camera?.offsetX)) ? Math.max(-1, Math.min(1, Number(renderOpts.camera.offsetX))) : 0
+      const camOffY = Number.isFinite(Number(renderOpts?.camera?.offsetY)) ? Math.max(-1, Math.min(1, Number(renderOpts.camera.offsetY))) : 0
       const drawablesById = new Map(evaluated.drawList.map((d) => [d.id, d]))
+      ctx.save()
+      ctx.translate?.(canvas.width * (0.5 + camOffX * 0.5), canvas.height * (0.5 - camOffY * 0.5))
+      ctx.scale?.(camZoom, camZoom)
+      ctx.translate?.(-canvas.width * 0.5, -canvas.height * 0.5)
 
       for (const item of evaluated.drawList) {
         const img = imagesByRelPath[item.image]
@@ -638,6 +660,7 @@
         }
         ctx.restore()
       }
+      ctx.restore()
     }
 
     return { kind: 'canvas2d', render, dispose() {} }
@@ -733,7 +756,28 @@
     let pendingLandingImpact = 0
     let cssWidth = 256
     let cssHeight = 256
+    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
     const parameterOverrides = new Map()
+    const poseSelections = new Map()
+    const partOpacityOverrides = new Map()
+    let expressionIntensity = 1
+    const camera = { zoom: 1, offsetX: 0, offsetY: 0 }
+    const snapshotCamera = () => ({ zoom: camera.zoom, offsetX: camera.offsetX, offsetY: camera.offsetY })
+    const resetCamera = () => {
+      camera.zoom = 1
+      camera.offsetX = 0
+      camera.offsetY = 0
+      return snapshotCamera()
+    }
+    const setCamera = (opts = {}) => {
+      if (opts && typeof opts === 'object') {
+        if (opts.reset === true) return resetCamera()
+        if (isValidFinite(opts.zoom)) camera.zoom = clampVal(Number(opts.zoom), 0.5, 2.5)
+        if (isValidFinite(opts.offsetX)) camera.offsetX = clampVal(Number(opts.offsetX), -1, 1)
+        if (isValidFinite(opts.offsetY)) camera.offsetY = clampVal(Number(opts.offsetY), -1, 1)
+      }
+      return snapshotCamera()
+    }
     let autonomousMicroLifeExplicit = false
     let debugOverlayExplicit = false
     const runtimeOptions = {
@@ -1077,7 +1121,10 @@
         lookAtEnabled: runtimeOptions.lookAtEnabled,
         lipSyncEnabled: runtimeOptions.lipSyncEnabled,
         autonomousMicroLife: runtimeOptions.autonomousMicroLife,
-        parameterOverrides: Object.fromEntries(parameterOverrides)
+        parameterOverrides: Object.fromEntries(parameterOverrides),
+        poseSelections,
+        partOpacityOverrides,
+        expressionIntensity
       })
       impulseX *= 0.72
       impulseY *= 0.72
@@ -1091,7 +1138,7 @@
         }
       }
 
-      ensureRenderer()?.render(evaluated, images, { debugOverlay: runtimeOptions.debugOverlay })
+      ensureRenderer()?.render(evaluated, images, { debugOverlay: runtimeOptions.debugOverlay, camera: snapshotCamera() })
       return evaluated
     }
 
@@ -1156,6 +1203,10 @@
       resetPhysicsTuning()
       resetMotionAndFacing()
       parameterOverrides.clear()
+      poseSelections.clear()
+      partOpacityOverrides.clear()
+      expressionIntensity = 1
+      resetCamera()
       actionStartedTs = Date.now()
       lastTickTs = actionStartedTs
       if (rafId) cancelScheduledFrame(rafId)
@@ -1320,7 +1371,62 @@
     }
 
     const setExpression = (expression, opts = {}) => {
+      if (opts && typeof opts === 'object' && isValidFinite(opts.intensity)) {
+        expressionIntensity = clampVal(Number(opts.intensity), 0, 1)
+      }
       transitionExpression(expression, opts)
+    }
+
+    const setExpressionIntensity = (value) => {
+      if (!isValidFinite(value)) return expressionIntensity
+      expressionIntensity = clampVal(Number(value), 0, 1)
+      return expressionIntensity
+    }
+
+    const setPosePart = (partIdOrOpts, maybeGroupId = '') => {
+      if (!rig || !Array.isArray(rig.poseGroups) || rig.poseGroups.length === 0) return false
+      const isObj = Boolean(partIdOrOpts && typeof partIdOrOpts === 'object')
+      const rawPartId = isObj ? partIdOrOpts.partId : partIdOrOpts
+      const rawGroupId = isObj ? (partIdOrOpts.groupId || '') : maybeGroupId
+      const partId = typeof rawPartId === 'string' ? rawPartId.trim() : ''
+      const groupId = typeof rawGroupId === 'string' ? rawGroupId.trim() : ''
+      if (!partId || FORBIDDEN_KEYS.has(partId) || (groupId && FORBIDDEN_KEYS.has(groupId))) return false
+      const candidateGroups = groupId
+        ? rig.poseGroups.filter((g) => g.id === groupId)
+        : rig.poseGroups
+      const matchedGroup = candidateGroups.find((g) => Array.isArray(g.partIds) && g.partIds.includes(partId))
+      if (!matchedGroup) return false
+      poseSelections.set(matchedGroup.id, partId)
+      return true
+    }
+
+    const setPartOpacity = (partId, opacity) => {
+      if (typeof partId !== 'string') return false
+      const id = partId.trim()
+      if (!id || FORBIDDEN_KEYS.has(id) || !isValidFinite(opacity)) return false
+      partOpacityOverrides.set(id, clampVal(Number(opacity), 0, 1))
+      return true
+    }
+
+    const clearPartOpacityOverrides = () => {
+      partOpacityOverrides.clear()
+      return true
+    }
+
+    const triggerHitArea = (areaId, { notify = true } = {}) => {
+      if (!rig || typeof areaId !== 'string') return { hit: false, areaId: '', partId: '' }
+      const target = areaId.trim().toLowerCase()
+      if (!target) return { hit: false, areaId: '', partId: '' }
+      const area = (rig.hitAreas || []).find((a) => String(a?.id || '').trim().toLowerCase() === target)
+      if (!area) return { hit: false, areaId: '', partId: '' }
+      const result = {
+        hit: true,
+        areaId: area.id,
+        partId: Array.isArray(area.partIds) && area.partIds[0] ? area.partIds[0] : '',
+        ...(area.reaction ? { reaction: area.reaction } : {})
+      }
+      if (notify) notifyHitArea(result)
+      return result
     }
 
     const setLookAt = (nx, ny) => {
@@ -1387,7 +1493,9 @@
       const rect = canvas?.getBoundingClientRect?.() || { left: 0, top: 0, width: cssWidth, height: cssHeight }
       const nx = (clientX - rect.left) / Math.max(1, rect.width)
       const ny = (clientY - rect.top) / Math.max(1, rect.height)
-      const result = evaluator.hitTest(nx * rig.canvas.width, ny * rig.canvas.height)
+      const rigNx = ((nx - 0.5 - camera.offsetX * 0.5) / camera.zoom) + 0.5
+      const rigNy = ((ny - 0.5 + camera.offsetY * 0.5) / camera.zoom) + 0.5
+      const result = evaluator.hitTest(rigNx * rig.canvas.width, rigNy * rig.canvas.height)
       if (notify && result?.hit) notifyHitArea(result)
       return result
     }
@@ -1452,12 +1560,44 @@
       rigType: rig?.rigType || '',
       currentAction,
       currentExpression,
+      expressionIntensity,
+      camera: snapshotCamera(),
       facing: targetFacing,
       facingScale,
       motionState: snapshotMotionState(),
       overlayActions: snapshotOverlayActions(),
       physicsTuning: snapshotPhysicsTuning(),
       parameterOverrides: Object.fromEntries(parameterOverrides),
+      partOpacityOverrides: Object.fromEntries(partOpacityOverrides),
+      poseGroups: Array.isArray(lastEvaluated?.poseGroups)
+        ? lastEvaluated.poseGroups.map((g) => ({
+            id: g.id,
+            label: g.label,
+            activeIndex: g.activeIndex,
+            activePartId: g.activePartId,
+            partIds: g.partIds.slice(),
+            opacities: Array.from(g.opacities || [])
+          }))
+        : (Array.isArray(rig?.poseGroups)
+          ? rig.poseGroups.map((g) => ({
+              id: g.id,
+              label: g.label || g.id,
+              activeIndex: 0,
+              activePartId: g.partIds?.[0] || '',
+              partIds: Array.isArray(g.partIds) ? g.partIds.slice() : [],
+              opacities: (g.partIds || []).map((_, idx) => (idx === 0 ? 1 : 0))
+            }))
+          : []),
+      parts: Array.isArray(rig?.parts)
+        ? rig.parts.slice(0, 64).map((p) => {
+            const evalItem = lastEvaluated?.drawList?.find?.((d) => d.id === p.id)
+            return {
+              id: p.id,
+              label: p.slot || p.id,
+              opacity: evalItem ? Number(evalItem.opacity ?? 1) : (partOpacityOverrides.has(p.id) ? partOpacityOverrides.get(p.id) : Number(p.opacity ?? 1))
+            }
+          })
+        : [],
       runtimeOptions: snapshotRuntimeOptions(),
       expressions: Object.keys(rig?.expressions || {}),
       animations: Object.keys(rig?.animations || {}),
@@ -1482,6 +1622,8 @@
       rendererKind: renderer?.kind || 'none',
       currentAction,
       currentExpression,
+      expressionIntensity,
+      camera: snapshotCamera(),
       lookAtX,
       lookAtY,
       lipSync,
@@ -1518,6 +1660,10 @@
       lipDecayTs = 0
       resetPhysicsTuning()
       parameterOverrides.clear()
+      poseSelections.clear()
+      partOpacityOverrides.clear()
+      expressionIntensity = 1
+      resetCamera()
       resetMotionAndFacing()
     }
 
@@ -1528,6 +1674,13 @@
       setOverlayAction,
       clearOverlayAction,
       setExpression,
+      setExpressionIntensity,
+      setCamera,
+      resetCamera,
+      setPosePart,
+      setPartOpacity,
+      clearPartOpacityOverrides,
+      triggerHitArea,
       setLookAt,
       setLipSync,
       playVisemeTimeline,
