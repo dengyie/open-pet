@@ -32,7 +32,9 @@ const EXPECTED_QA_GATES = [
   'mesh-contour-efficiency',
   'layered-blend-stability',
   'keyform-2d-continuity',
-  'viseme-lip-sync-articulation'
+  'viseme-lip-sync-articulation',
+  'part-opacity-and-pose-switching',
+  'camera-framing-bounds-integrity'
 ]
 
 const withTempDir = async (fn) => {
@@ -338,7 +340,7 @@ test('POST /settings/rig-worker/test /health handshake handles authenticated, 40
   }
 })
 
-test('see-through-http and hybrid-quality run end-to-end through runRigCreationPipeline and pass all 14 QA gates', async () => {
+test('see-through-http and hybrid-quality run end-to-end through runRigCreationPipeline and pass all 16 QA gates', async () => {
   const token = 'e2e-worker-token-5511'
   const worker = await startMockSeeThroughWorker({ apiToken: token, mode: 'full', vramMb: 24576 })
 
@@ -350,7 +352,7 @@ test('see-through-http and hybrid-quality run end-to-end through runRigCreationP
       }).png().toBuffer()
       fs.writeFileSync(sourceImagePath, sourcePng)
 
-      // 1. Direct see-through-http -> live2d-rig -> 14-gate QA
+      // 1. Direct see-through-http -> live2d-rig -> 16-gate QA
       const l2dOut = path.join(root, 'live2d-seethrough')
       const l2dRes = await runRigCreationPipeline({
         creationMode: 'live2d-rig',
@@ -370,13 +372,13 @@ test('see-through-http and hybrid-quality run end-to-end through runRigCreationP
       assert.equal(l2dRes.ok, true)
       assert.equal(l2dRes.renderMode, 'live2d-open')
       assert.equal(l2dRes.decomposeBackend, 'see-through-http')
-      assert.equal(l2dRes.qa.gates.length, 14)
+      assert.equal(l2dRes.qa.gates.length, 16)
       assert.deepEqual(l2dRes.qa.gates.map((g) => g.id), EXPECTED_QA_GATES)
       assert.equal(l2dRes.qa.gates.every((g) => g.ok), true)
 
       const qaReport = JSON.parse(fs.readFileSync(path.join(l2dOut, 'qa', 'report.json'), 'utf8'))
       assert.equal(qaReport.ok, true)
-      assert.equal(qaReport.gates.length, 14)
+      assert.equal(qaReport.gates.length, 16)
       assert.equal(fs.existsSync(path.join(l2dOut, 'qa', 'contact-sheet.png')), true)
       assert.equal(fs.existsSync(path.join(l2dOut, 'rig.json')), true)
       assert.equal(fs.existsSync(path.join(l2dOut, 'pet.json')), true)
