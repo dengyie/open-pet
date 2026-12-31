@@ -8,8 +8,10 @@
  * capability & motion pills follow Tag (llms.txt #70), expression chips follow PromptChips
  * (llms.txt #9), camera framing controls follow ZoomControlBar (llms.txt #155), parameter &
  * physics tuning sliders follow StepSlider / MasonryDensityControls (llms.txt #74 / #215),
- * collapsible Rig QA diagnostics follow Accordion (llms.txt #56), and BYO Cubism Core notice
- * follows AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
+ * collapsible Rig QA diagnostics & part opacity studio follow Accordion (llms.txt #56), skin chips
+ * follow PromptChips (llms.txt #9), sound volume & part opacity sliders follow StepSlider
+ * (llms.txt #74), and BYO Cubism Core notice follows AlertBanner (llms.txt #62), styled solely via
+ * OpenPet CSS design tokens.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import type { ActionEntry, Live2dStagePreset, PetActionPlaybackOptions } from '@openpet/shared/src/openpet-contracts.ts'
@@ -519,6 +521,14 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   const capabilityChips = getRigCapabilityChips(activePack?.rigSummary)
   const expressions = normalizeStringList(activePack?.rigSummary?.expressions)
   const motionGroups = normalizeStringList(activePack?.rigSummary?.motionGroups)
+  const skins = normalizeStringList(activePack?.rigSummary?.skins)
+  const rigParts = (Array.isArray(activePack?.rigSummary?.parts) ? activePack.rigSummary.parts : [])
+    .filter((p) => p && typeof p.id === 'string' && p.id.trim().length > 0)
+    .slice(0, 24)
+    .map((p) => ({
+      id: p.id.trim(),
+      label: nonEmptyText(p.label) || p.id.trim()
+    }))
   const poseGroups = Array.isArray(activePack?.rigSummary?.poseGroups)
     ? activePack.rigSummary.poseGroups.filter((g) => g && typeof g.id === 'string' && Array.isArray(g.partIds) && g.partIds.length >= 2)
     : []
@@ -569,6 +579,11 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   // Independent states keep Wave 20 runtimeOptions payload strictly 4 keys.
   const [lookAtEnabled, setLookAtEnabled] = useState(true)
   const [soundEnabled, setSoundEnabled] = useState(true)
+  const [soundVolume, setSoundVolume] = useState(0.85)
+  const [selectedSkin, setSelectedSkin] = useState(skins[0] || '')
+  const [partOpacityOverrides, setPartOpacityOverrides] = useState<Record<string, number>>({})
+  const [partOpacityExpanded, setPartOpacityExpanded] = useState(false)
+  const [activeMotionGroup, setActiveMotionGroup] = useState(motionGroup)
   const [motionPriority, setMotionPriority] = useState<'force' | 'queued'>('force')
   const [activeViseme, setActiveViseme] = useState<RigVisemeId | 'sample' | ''>('')
   const [paramValues, setParamValues] = useState<RigParamValues>(createDefaultParamValues)
@@ -597,6 +612,21 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     }
     if (typeof preset.expressionIntensity === 'number' && Number.isFinite(preset.expressionIntensity)) {
       setExpressionIntensity(clamp(preset.expressionIntensity, 0, 1))
+    }
+    if (typeof preset.skin === 'string' && preset.skin.trim()) {
+      setSelectedSkin(preset.skin.trim())
+    }
+    if (typeof preset.soundVolume === 'number' && Number.isFinite(preset.soundVolume)) {
+      setSoundVolume(clamp(preset.soundVolume, 0, 1))
+    }
+    if (preset.partOpacityOverrides && typeof preset.partOpacityOverrides === 'object') {
+      const nextOpacities: Record<string, number> = {}
+      for (const [k, v] of Object.entries(preset.partOpacityOverrides)) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          nextOpacities[k] = clamp(v, 0, 1)
+        }
+      }
+      setPartOpacityOverrides(nextOpacities)
     }
     if (preset.facing === -1 || preset.facing === 1) {
       setFacing(preset.facing)
@@ -661,6 +691,14 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   const customParamDispatcher = useThrottledPatchDispatch<string>(PARAM_THROTTLE_MS, (patch) => {
     void onPlayLiveActionRef.current?.('', { parameterOverrides: patch as Record<string, number> })
   })
+  const soundVolumeDispatcher = useThrottledPatchDispatch<'soundVolume'>(80, (patch) => {
+    if (typeof patch.soundVolume === 'number') {
+      void onPlayLiveActionRef.current?.('', { soundVolume: patch.soundVolume })
+    }
+  })
+  const partOpacityDispatcher = useThrottledPatchDispatch<string>(80, (patch) => {
+    void onPlayLiveActionRef.current?.('', { partOpacityOverrides: patch as Record<string, number> })
+  })
 
   const clearPendingGazeTimer = () => {
     if (gazeThrottleTimerRef.current !== null) {
@@ -675,18 +713,26 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   }, [action.id, actionExpression, activePack?.id, defaultExpression])
 
   useEffect(() => {
+    setActiveMotionGroup(motionGroup)
+  }, [motionGroup, activePack?.id])
+
+  useEffect(() => {
     clearPendingGazeTimer()
     paramDispatcher.clearPending()
     physicsDispatcher.clearPending()
     cameraDispatcher.clearPending()
     exprIntensityDispatcher.clearPending()
     customParamDispatcher.clearPending()
+    soundVolumeDispatcher.clearPending()
+    partOpacityDispatcher.clearPending()
     lastDispatchedGazeRef.current = null
     paramDispatcher.resetDispatchClock()
     physicsDispatcher.resetDispatchClock()
     cameraDispatcher.resetDispatchClock()
     exprIntensityDispatcher.resetDispatchClock()
     customParamDispatcher.resetDispatchClock()
+    soundVolumeDispatcher.resetDispatchClock()
+    partOpacityDispatcher.resetDispatchClock()
     setGaze({ nx: 0, ny: 0 })
     setIsDraggingGaze(false)
     setFacing(1)
@@ -696,6 +742,11 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     setRuntimeOptions((prev) => (prev.debugOverlay ? { ...prev, debugOverlay: false } : prev))
     setLookAtEnabled(true)
     setSoundEnabled(true)
+    setSoundVolume(0.85)
+    setSelectedSkin(skins[0] || '')
+    setPartOpacityOverrides({})
+    setPartOpacityExpanded(false)
+    setActiveMotionGroup(motionGroup)
     setMotionPriority('force')
     setActiveViseme('')
     setExpressionIntensity(1)
@@ -719,6 +770,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       cameraDispatcher.clearPending()
       exprIntensityDispatcher.clearPending()
       customParamDispatcher.clearPending()
+      soundVolumeDispatcher.clearPending()
+      partOpacityDispatcher.clearPending()
     }
   }, [activePack?.id])
 
@@ -1085,13 +1138,22 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
         if (val !== spec.defaultValue) parameterOverrides[spec.id] = val
       }
     }
+    const nonDefaultPartOpacities: Record<string, number> = {}
+    for (const [partId, opacity] of Object.entries(partOpacityOverrides)) {
+      if (typeof opacity === 'number' && Number.isFinite(opacity) && Math.abs(opacity - 1) > 1e-4) {
+        nonDefaultPartOpacities[partId] = Number(clamp(opacity, 0, 1).toFixed(4))
+      }
+    }
     const preset: Live2dStagePreset = {
       camera: { zoom: cameraValues.zoom, offsetX: cameraValues.offsetX, offsetY: cameraValues.offsetY },
       ...(selectedExpression ? { expression: selectedExpression } : {}),
       expressionIntensity,
+      ...(selectedSkin ? { skin: selectedSkin } : {}),
+      soundVolume,
       facing,
       posture,
       ...(Object.keys(activePoseParts).length > 0 ? { poseParts: { ...activePoseParts } } : {}),
+      ...(Object.keys(nonDefaultPartOpacities).length > 0 ? { partOpacityOverrides: nonDefaultPartOpacities } : {}),
       physicsTuning: {
         stiffnessScale: physicsValues.stiffnessScale,
         dampingScale: physicsValues.dampingScale,
@@ -1124,6 +1186,44 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     const normalized = Math.round(clamp(rawValue, 0, 1) * 100) / 100
     setExpressionIntensity(normalized)
     exprIntensityDispatcher.dispatch('intensity', normalized)
+  }
+
+  const handleSoundVolumeChange = (rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
+    const normalized = Math.round(clamp(rawValue, 0, 1) * 100) / 100
+    setSoundVolume(normalized)
+    soundVolumeDispatcher.dispatch('soundVolume', normalized)
+  }
+
+  const handleSelectSkin = (skinName: string) => {
+    presetDirtyRef.current = true
+    setSelectedSkin(skinName)
+    void onPlayLiveActionRef.current?.('', { skin: skinName })
+  }
+
+  const handlePartOpacityChange = (partId: string, rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
+    const normalized = Math.round(clamp(rawValue, 0, 1) * 100) / 100
+    setPartOpacityOverrides((prev) => ({ ...prev, [partId]: normalized }))
+    partOpacityDispatcher.dispatch(partId, normalized)
+  }
+
+  const handlePartOpacityReset = () => {
+    presetDirtyRef.current = true
+    partOpacityDispatcher.clearPending()
+    partOpacityDispatcher.resetDispatchClock()
+    setPartOpacityOverrides({})
+    void onPlayLiveActionRef.current?.('', { resetPartOpacities: true })
+  }
+
+  const handleTriggerMotionGroup = (group: string) => {
+    setActiveMotionGroup(group)
+    void onPlayLiveActionRef.current?.('', {
+      motionGroup: group,
+      ...(motionPriority === 'queued' ? { priority: 2, queueIfBusy: true } : {})
+    })
   }
 
   const handleSelectPosePart = (groupId: string, partId: string) => {
@@ -1386,6 +1486,30 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
           </button>
         </div>
 
+        <div className="rig-param-row rig-sound-volume-row">
+          <div className="rig-param-row-head">
+            <label className="rig-param-label" htmlFor="rig-sound-volume-input">
+              <span>动作音量</span>
+              <code className="rig-param-code">soundVolume</code>
+            </label>
+            <span className="rig-param-value" data-testid="rig-sound-volume-value">
+              {`${Math.round(soundVolume * 100)}%`}
+            </span>
+          </div>
+          <input
+            id="rig-sound-volume-input"
+            type="range"
+            className="rig-param-slider"
+            data-testid="rig-sound-volume-slider"
+            min={0}
+            max={1}
+            step={0.05}
+            value={soundVolume}
+            aria-label="动作音量 soundVolume"
+            onChange={(event) => handleSoundVolumeChange(Number(event.target.value))}
+          />
+        </div>
+
         <div className="rig-workbench-subrow">
           <span className="rig-workbench-sublabel">姿态预设</span>
           <div className="rig-facing-segmented rig-posture-segmented" role="group" aria-label="姿态预设">
@@ -1552,19 +1676,53 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
         </div>
       ) : null}
 
+      {skins.length >= 2 ? (
+        <div className="rig-workbench-section rig-skin-section" data-testid="rig-skin-selector">
+          <div className="rig-workbench-section-head">
+            <span className="rig-workbench-label">外观皮肤</span>
+            <span className="badge badge-accent">{selectedSkin || skins[0]}</span>
+          </div>
+          <div className="rig-chip-group" role="group" aria-label="外观皮肤切换">
+            {skins.map((skinName) => {
+              const isSelected = (selectedSkin || skins[0]) === skinName
+              return (
+                <button
+                  key={skinName}
+                  type="button"
+                  className={isSelected ? 'rig-chip active' : 'rig-chip'}
+                  data-testid={`rig-skin-btn-${skinName}`}
+                  aria-pressed={isSelected}
+                  onClick={() => handleSelectSkin(skinName)}
+                >
+                  {skinName}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
+
       {motionGroups.length > 0 ? (
         <div className="rig-workbench-section">
           <div className="rig-workbench-section-head">
             <span className="rig-workbench-label">动作分组</span>
             <span className="rig-workbench-count">{motionGroups.length}</span>
           </div>
-          <div className="rig-chip-group" data-testid="rig-motion-groups">
+          <div className="rig-chip-group" data-testid="rig-motion-groups" role="group" aria-label="动作分组触发">
             {motionGroups.map((group) => {
-              const isCurrent = Boolean(motionGroup && motionGroup.toLowerCase() === group.toLowerCase())
+              const currentGroup = activeMotionGroup || motionGroup
+              const isCurrent = Boolean(currentGroup && currentGroup.toLowerCase() === group.toLowerCase())
               return (
-                <span key={group} className={isCurrent ? 'rig-motion-pill active' : 'rig-motion-pill'}>
+                <button
+                  key={group}
+                  type="button"
+                  className={isCurrent ? 'rig-motion-pill active' : 'rig-motion-pill'}
+                  data-testid={`rig-motion-group-${group}`}
+                  aria-pressed={isCurrent}
+                  onClick={() => handleTriggerMotionGroup(group)}
+                >
                   {group}
-                </span>
+                </button>
               )
             })}
           </div>
@@ -1899,6 +2057,79 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
           </div>
         ) : null}
       </div>
+
+      {rigParts.length > 0 ? (
+        <div className="rig-workbench-section rig-qa-diagnostics rig-part-opacity-studio" data-testid="rig-part-opacity-studio">
+          <div className="rig-workbench-section-head">
+            <div className="rig-qa-summary-head">
+              <span className="rig-workbench-label">部件透明度</span>
+              <span className="rig-workbench-count">{rigParts.length}</span>
+            </div>
+            <div className="rig-camera-actions">
+              <button
+                type="button"
+                className="ghost rig-gaze-reset-btn rig-param-reset-btn"
+                data-testid="rig-part-opacity-reset"
+                onClick={handlePartOpacityReset}
+              >
+                <ResetGazeIcon size={12} />
+                <span>重置透明</span>
+              </button>
+              <button
+                type="button"
+                className="ghost rig-qa-toggle-btn"
+                data-testid="rig-part-opacity-toggle"
+                aria-expanded={partOpacityExpanded}
+                aria-controls="rig-part-opacity-list"
+                onClick={() => setPartOpacityExpanded((prev) => !prev)}
+              >
+                <span>{partOpacityExpanded ? '收起' : '展开'}</span>
+                <ChevronDownIcon size={12} rotated={partOpacityExpanded} />
+              </button>
+            </div>
+          </div>
+          {partOpacityExpanded ? (
+            <div
+              id="rig-part-opacity-list"
+              className="rig-param-list"
+              role="region"
+              aria-label="部件透明度调节"
+            >
+              {rigParts.map((part) => {
+                const currentValue = Object.prototype.hasOwnProperty.call(partOpacityOverrides, part.id)
+                  ? partOpacityOverrides[part.id]
+                  : 1
+                const inputId = `rig-part-opacity-input-${part.id}`
+                return (
+                  <div key={part.id} className="rig-param-row">
+                    <div className="rig-param-row-head">
+                      <label className="rig-param-label" htmlFor={inputId}>
+                        <span>{part.label}</span>
+                        <code className="rig-param-code">{part.id}</code>
+                      </label>
+                      <span className="rig-param-value" data-testid={`rig-part-opacity-value-${part.id}`}>
+                        {`${Math.round(currentValue * 100)}%`}
+                      </span>
+                    </div>
+                    <input
+                      id={inputId}
+                      type="range"
+                      className="rig-param-slider"
+                      data-testid={`rig-part-opacity-slider-${part.id}`}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={currentValue}
+                      aria-label={`${part.label} ${part.id}`}
+                      onChange={(event) => handlePartOpacityChange(part.id, Number(event.target.value))}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {qaSummary ? (
         <div className="rig-workbench-section rig-qa-diagnostics" data-testid="rig-qa-diagnostics">

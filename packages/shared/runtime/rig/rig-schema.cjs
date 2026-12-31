@@ -642,6 +642,107 @@ const normalizeRigDocument = (rawRig) => {
     }
   }
 
+  const clampUnit = (raw, fallback) => {
+    if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return fallback
+    const num = Number(raw)
+    return Number.isFinite(num) ? Math.min(1, Math.max(0, num)) : fallback
+  }
+  const finiteOrZero = (raw) => {
+    if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return 0
+    const num = Number(raw)
+    return Number.isFinite(num) ? num : 0
+  }
+  let transformConstraints
+  if (Array.isArray(rawRig.transformConstraints) && rawRig.transformConstraints.length > 0) {
+    transformConstraints = []
+    for (let ti = 0; ti < rawRig.transformConstraints.length; ti += 1) {
+      const tc = rawRig.transformConstraints[ti]
+      if (!isPlainObject(tc)) throw new Error(`transformConstraints[${ti}] must be an object`)
+      const id = typeof tc.id === 'string' ? tc.id.trim() : ''
+      if (!id || FORBIDDEN_KEYS.has(id)) {
+        throw new Error(`transformConstraints[${ti}].id must be a non-empty safe string`)
+      }
+      const tcBones = normalizeStringIdList(tc.bones, `transformConstraints[${ti}].bones`, boneIds) || []
+      if (tcBones.length === 0) {
+        throw new Error(`transformConstraints[${ti}].bones must reference at least 1 valid bone`)
+      }
+      const targetBoneId = typeof tc.targetBoneId === 'string' ? tc.targetBoneId.trim() : ''
+      if (!targetBoneId || !boneIds.has(targetBoneId)) {
+        throw new Error(`transformConstraints[${ti}].targetBoneId references missing bone "${targetBoneId}"`)
+      }
+      transformConstraints.push({
+        id,
+        bones: tcBones,
+        targetBoneId,
+        rotateMix: clampUnit(tc.rotateMix, 1),
+        translateMix: clampUnit(tc.translateMix, 1),
+        scaleMix: clampUnit(tc.scaleMix, 1),
+        shearMix: clampUnit(tc.shearMix, 0),
+        offsetRotation: finiteOrZero(tc.offsetRotation),
+        offsetX: finiteOrZero(tc.offsetX),
+        offsetY: finiteOrZero(tc.offsetY),
+        offsetScaleX: finiteOrZero(tc.offsetScaleX),
+        offsetScaleY: finiteOrZero(tc.offsetScaleY),
+        offsetShearY: finiteOrZero(tc.offsetShearY),
+        local: Boolean(tc.local),
+        relative: Boolean(tc.relative)
+      })
+    }
+  }
+
+  let skins
+  if (rawRig.skins !== undefined && rawRig.skins !== null) {
+    if (!isPlainObject(rawRig.skins)) {
+      throw new Error('skins must be an object')
+    }
+    const nextSkins = {}
+    for (const [skinName, slotMap] of Object.entries(rawRig.skins)) {
+      const safeSkin = typeof skinName === 'string' ? skinName.trim() : ''
+      if (!safeSkin || FORBIDDEN_KEYS.has(safeSkin)) continue
+      if (!isPlainObject(slotMap)) {
+        throw new Error(`skins.${safeSkin} must be an object`)
+      }
+      const nextSlots = {}
+      for (const [slotName, entry] of Object.entries(slotMap)) {
+        const safeSlot = typeof slotName === 'string' ? slotName.trim() : ''
+        if (!safeSlot || FORBIDDEN_KEYS.has(safeSlot)) continue
+        if (!isPlainObject(entry)) {
+          throw new Error(`skins.${safeSkin}.${safeSlot} must be an object`)
+        }
+        const image = assertSafeRelativeAssetPath(entry.image, `skins.${safeSkin}.${safeSlot}.image`)
+        const width = Number(entry.width)
+        const height = Number(entry.height)
+        if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+          throw new Error(`skins.${safeSkin}.${safeSlot} width and height must be positive numbers`)
+        }
+        const mesh = normalizeMesh(entry.mesh, `skin:${safeSkin}:${safeSlot}`, boneIds)
+        const attachment = typeof entry.attachment === 'string' && entry.attachment.trim()
+          ? entry.attachment.trim()
+          : undefined
+        nextSlots[safeSlot] = {
+          image,
+          width,
+          height,
+          visible: entry.visible !== false,
+          ...(attachment ? { attachment } : {}),
+          ...(mesh ? { mesh } : {})
+        }
+      }
+      if (Object.keys(nextSlots).length > 0) {
+        nextSkins[safeSkin] = nextSlots
+      }
+    }
+    if (Object.keys(nextSkins).length > 0) skins = nextSkins
+  }
+
+  let activeSkin
+  if (typeof rawRig.activeSkin === 'string') {
+    const trimmedActiveSkin = rawRig.activeSkin.trim()
+    if (trimmedActiveSkin && !FORBIDDEN_KEYS.has(trimmedActiveSkin)) {
+      activeSkin = trimmedActiveSkin
+    }
+  }
+
   return {
     schemaVersion: RIG_SCHEMA_VERSION,
     format: RIG_FORMAT,
@@ -650,12 +751,15 @@ const normalizeRigDocument = (rawRig) => {
     parameters,
     bones,
     ikConstraints,
+    ...(transformConstraints && transformConstraints.length > 0 ? { transformConstraints } : {}),
     parts,
     physics,
     expressions,
     animations,
     hitAreas,
-    ...(poseGroups && poseGroups.length > 0 ? { poseGroups } : {})
+    ...(poseGroups && poseGroups.length > 0 ? { poseGroups } : {}),
+    ...(skins ? { skins } : {}),
+    ...(activeSkin ? { activeSkin } : {})
   }
 }
 

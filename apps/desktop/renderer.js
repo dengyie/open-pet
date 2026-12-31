@@ -112,7 +112,8 @@ const state = {
   idleCuriousTimer: 0,
   idleSleepTimer: 0,
   autonomousPosture: '',
-  soundEnabled: true
+  soundEnabled: true,
+  soundVolume: 0.85
 }
 
 const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
@@ -1004,15 +1005,20 @@ const clearPointerHoverState = (event = {}) => {
 const setAction = (action, options = {}) => {
   const a = state.animations[action]
   if (petStage && !petStage.isSpriteMode()) {
-    const targetAction = a || state.animations[state.defaultAction]
+    const explicitMotionGroup = typeof options.motionGroup === 'string' ? options.motionGroup.trim() : ''
+    const targetAction = a || (explicitMotionGroup
+      ? { id: explicitMotionGroup, label: explicitMotionGroup, motionGroup: explicitMotionGroup }
+      : state.animations[state.defaultAction])
     if (!targetAction) return
+    const resolvedMotionGroup = explicitMotionGroup || targetAction.motionGroup || targetAction.clipId || targetAction.id
     const actionOpts = {
       expression: options.expression || targetAction.expression,
-      motionIndex: targetAction.motionIndex
+      motionIndex: options.motionIndex !== undefined ? options.motionIndex : targetAction.motionIndex
     }
+    if (explicitMotionGroup) actionOpts.motionGroup = explicitMotionGroup
     if (options.priority !== undefined) actionOpts.priority = options.priority
     if (options.queueIfBusy !== undefined) actionOpts.queueIfBusy = options.queueIfBusy
-    const accepted = petStage.setAction(targetAction.motionGroup || targetAction.clipId || targetAction.id, actionOpts)
+    const accepted = petStage.setAction(resolvedMotionGroup, actionOpts)
     if (options.priority !== undefined && accepted === false) {
       logPetEvent('pet.action.rejected', {
         requestedAction: targetAction.id,
@@ -1531,6 +1537,10 @@ const applyAnimationsConfig = (config = {}) => {
     state.soundEnabled = Boolean(config.stagePreset.runtimeOptions.soundEnabled)
     stageAudioBridge?.setMuted?.(!state.soundEnabled)
   }
+  state.soundVolume = isFiniteScalar(config?.stagePreset?.soundVolume)
+    ? Math.max(0, Math.min(1, Number(config.stagePreset.soundVolume)))
+    : 0.85
+  stageAudioBridge?.setVolume?.(state.soundVolume)
   state.walkRampTicks = 0
   state.renderMode = renderMode
   state.expressions = Array.isArray(model?.expressions) ? model.expressions.slice() : []
@@ -1585,6 +1595,19 @@ const runMenuCommand = (payload) => {
     state.expressionResetTimer = 0
     if (petStage && !petStage.isSpriteMode()) {
       petStage.setExpression?.(payload.expression)
+    }
+  } else if (payload?.command === 'pose' && payload.partId) {
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setPosePart?.(payload.groupId ? { groupId: payload.groupId, partId: payload.partId } : payload.partId)
+    }
+  } else if (payload?.command === 'skin' && payload.skin) {
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setSkin?.(payload.skin)
+    }
+  } else if (payload?.command === 'camera' && payload.mode) {
+    if (petStage && !petStage.isSpriteMode()) {
+      if (payload.mode === 'reset') petStage.resetCamera?.()
+      else if (payload.mode === 'full' || payload.mode === 'portrait') petStage.autoFrameCamera?.(payload.mode)
     }
   }
 }
@@ -1776,6 +1799,15 @@ window.petAPI.onPetAction((payload) => {
     if (isFiniteScalar(payload.expressionIntensity)) {
       petStage.setExpressionIntensity?.(Number(payload.expressionIntensity))
     }
+    if (isFiniteScalar(payload.soundVolume)) {
+      const nextVol = Math.max(0, Math.min(1, Number(payload.soundVolume)))
+      state.soundVolume = nextVol
+      stageAudioBridge?.setVolume?.(nextVol)
+      petStage.setSoundVolume?.(nextVol)
+    }
+    if (typeof payload.skin === 'string' && payload.skin.trim()) {
+      petStage.setSkin?.(payload.skin.trim())
+    }
     if (typeof payload.hitAreaTest === 'string' && payload.hitAreaTest.trim()) {
       const hitResult = petStage.triggerHitArea?.(payload.hitAreaTest.trim(), { notify: true })
       if (hitResult?.hit) {
@@ -1793,6 +1825,19 @@ window.petAPI.onPetAction((payload) => {
     if (payload.priority !== undefined) nextOpts.priority = payload.priority
     if (payload.queueIfBusy !== undefined) nextOpts.queueIfBusy = payload.queueIfBusy
     setAction(payload.actionId, nextOpts)
+  } else if (isNonSprite && typeof payload?.motionGroup === 'string' && payload.motionGroup.trim()) {
+    const motionGroup = payload.motionGroup.trim()
+    if (payload.expression) {
+      window.clearTimeout(state.expressionResetTimer)
+      state.expressionResetTimer = 0
+    }
+    stopWalk()
+    const nextOpts = { motionGroup }
+    if (payload.motionIndex !== undefined) nextOpts.motionIndex = payload.motionIndex
+    if (payload.expression) nextOpts.expression = payload.expression
+    if (payload.priority !== undefined) nextOpts.priority = payload.priority
+    if (payload.queueIfBusy !== undefined) nextOpts.queueIfBusy = payload.queueIfBusy
+    petStage.setAction(motionGroup, nextOpts)
   } else {
     if (isNonSprite) {
       if (payload?.motionState?.posture) state.autonomousPosture = ''

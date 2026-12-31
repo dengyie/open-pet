@@ -1269,6 +1269,8 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     page.on('pageerror', (error) => pageErrors.push(error.message))
 
     await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
       window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
         actionsConfig: {
           defaultAction: 'idle',
@@ -1379,6 +1381,8 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message))
 
     await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
       window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
         actionsConfig: {
           defaultAction: 'idle',
@@ -1632,6 +1636,8 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message))
 
     await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
       window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
         actionsConfig: {
           defaultAction: 'idle',
@@ -1714,6 +1720,120 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     await page.getByTestId('rig-play-live-btn').click()
     playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
     expect(playbacks.at(-1)?.options?.runtimeOptions?.soundEnabled).toBe(false)
+
+    expect(pageErrors).toEqual([])
+  })
+
+  test('Wave 26: Skins N chip, clickable motionGroup pills, skin selector, soundVolume slider, collapsible part opacity studio & preset round-trip', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 0, durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'wave26-studio-pack',
+          packs: [
+            {
+              id: 'wave26-studio-pack',
+              displayName: 'Wave26 Studio',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave26-studio-pack',
+              active: true,
+              renderMode: 'skeleton-spine',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 4,
+                ikCount: 1,
+                animationCount: 2,
+                requiresCubismCore: false,
+                motionGroups: ['Idle', 'Wave', 'TapBody'],
+                skins: ['default', 'royal'],
+                parts: [
+                  { id: 'PartHead', label: '头部' },
+                  { id: 'PartCoat', label: '外套' }
+                ]
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+
+    await expect(page.getByTestId('rig-action-preview-capabilities')).toContainText('Skins 2')
+
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // Clickable motion group pill dispatches { motionGroup }
+    await page.getByTestId('rig-motion-group-TapBody').click()
+    await expect(page.getByTestId('rig-motion-group-TapBody')).toHaveAttribute('aria-pressed', 'true')
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ motionGroup: 'TapBody' })
+
+    // Skin selector dispatches { skin }
+    await expect(page.getByTestId('rig-skin-selector')).toBeVisible()
+    await page.getByTestId('rig-skin-btn-royal').click()
+    await expect(page.getByTestId('rig-skin-btn-royal')).toHaveAttribute('aria-pressed', 'true')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ skin: 'royal' })
+
+    // Sound volume slider updates label and dispatches { soundVolume }
+    await page.getByTestId('rig-sound-volume-slider').fill('0.5')
+    await page.getByTestId('rig-sound-volume-slider').dispatchEvent('input')
+    await expect(page.getByTestId('rig-sound-volume-value')).toHaveText('50%')
+    await page.waitForTimeout(120)
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.some((p) => p?.options?.soundVolume === 0.5)).toBe(true)
+
+    // Part opacity studio starts collapsed, expands, adjusts, saves preset, reloads, and resets
+    await expect(page.getByTestId('rig-part-opacity-toggle')).toHaveAttribute('aria-expanded', 'false')
+    await page.getByTestId('rig-part-opacity-toggle').click()
+    await expect(page.getByTestId('rig-part-opacity-toggle')).toHaveAttribute('aria-expanded', 'true')
+    await page.getByTestId('rig-part-opacity-slider-PartCoat').fill('0.35')
+    await page.getByTestId('rig-part-opacity-slider-PartCoat').dispatchEvent('input')
+    await expect(page.getByTestId('rig-part-opacity-value-PartCoat')).toHaveText('35%')
+    await page.waitForTimeout(120)
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.some((p) => p?.options?.partOpacityOverrides?.PartCoat === 0.35)).toBe(true)
+
+    await page.getByTestId('rig-save-preset-btn').click()
+    await expect(page.getByTestId('rig-preset-saved-badge')).toBeVisible()
+
+    // Reset opacities dispatches { resetPartOpacities: true }
+    await page.getByTestId('rig-part-opacity-reset').click()
+    await expect(page.getByTestId('rig-part-opacity-value-PartCoat')).toHaveText('100%')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ resetPartOpacities: true })
+
+    // Reload hydrates saved skin, soundVolume & partOpacityOverrides
+    await page.reload()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-skin-btn-royal')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('rig-sound-volume-value')).toHaveText('50%')
+    await page.getByTestId('rig-part-opacity-toggle').click()
+    await expect(page.getByTestId('rig-part-opacity-value-PartCoat')).toHaveText('35%')
 
     expect(pageErrors).toEqual([])
   })

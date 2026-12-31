@@ -784,6 +784,8 @@
     const parameterOverrides = new Map()
     const poseSelections = new Map()
     const partOpacityOverrides = new Map()
+    let currentSkin = ''
+    let soundVolume = 0.85
     let expressionIntensity = 1
     const camera = { zoom: 1, offsetX: 0, offsetY: 0 }
     const snapshotCamera = () => ({ zoom: camera.zoom, offsetX: camera.offsetX, offsetY: camera.offsetY })
@@ -1231,6 +1233,7 @@
         parameterOverrides: Object.fromEntries(parameterOverrides),
         poseSelections,
         partOpacityOverrides,
+        skin: currentSkin,
         expressionIntensity
       })
       impulseX *= 0.72
@@ -1277,7 +1280,20 @@
         throw new Error('Invalid openpet-rig-v1 document: missing canvas dimensions or parts')
       }
       const loadedImages = {}
-      const uniqueImages = [...new Set((loadedRig.parts || []).map((p) => p.image))]
+      const imageSet = new Set()
+      for (const p of (loadedRig.parts || [])) {
+        if (p?.image) imageSet.add(p.image)
+      }
+      if (loadedRig.skins && typeof loadedRig.skins === 'object' && !Array.isArray(loadedRig.skins)) {
+        for (const [skinName, skinSlots] of Object.entries(loadedRig.skins)) {
+          if (FORBIDDEN_KEYS.has(skinName) || !skinSlots || typeof skinSlots !== 'object' || Array.isArray(skinSlots)) continue
+          for (const [slotId, slotDef] of Object.entries(skinSlots)) {
+            if (FORBIDDEN_KEYS.has(slotId) || !slotDef || typeof slotDef !== 'object') continue
+            if (typeof slotDef.image === 'string' && slotDef.image) imageSet.add(slotDef.image)
+          }
+        }
+      }
+      const uniqueImages = [...imageSet]
       await Promise.all(uniqueImages.map(async (relPath) => {
         const base = model.baseUrl || ''
         const resolvedUrl = new URL(relPath, base).toString()
@@ -1315,6 +1331,14 @@
       parameterOverrides.clear()
       poseSelections.clear()
       partOpacityOverrides.clear()
+      currentSkin = (
+        typeof rig.activeSkin === 'string' &&
+        rig.activeSkin &&
+        !FORBIDDEN_KEYS.has(rig.activeSkin) &&
+        rig.skins &&
+        Object.prototype.hasOwnProperty.call(rig.skins, rig.activeSkin)
+      ) ? rig.activeSkin : ''
+      soundVolume = 0.85
       expressionIntensity = 1
       resetCamera()
       actionStartedTs = Date.now()
@@ -1549,6 +1573,21 @@
       return true
     }
 
+    const setSkin = (skinName) => {
+      if (!rig || !rig.skins || typeof rig.skins !== 'object' || Array.isArray(rig.skins)) return false
+      if (typeof skinName !== 'string') return false
+      const name = skinName.trim()
+      if (!name || FORBIDDEN_KEYS.has(name) || !Object.prototype.hasOwnProperty.call(rig.skins, name)) return false
+      currentSkin = name
+      return true
+    }
+
+    const setSoundVolume = (value) => {
+      if (!isValidFinite(value)) return soundVolume
+      soundVolume = clampVal(Number(value), 0, 1)
+      return soundVolume
+    }
+
     const triggerHitArea = (areaId, { notify = true } = {}) => {
       if (!rig || typeof areaId !== 'string') return { hit: false, areaId: '', partId: '' }
       const target = areaId.trim().toLowerCase()
@@ -1704,6 +1743,9 @@
       hasPendingMotion: Boolean(pendingMotion),
       currentExpression,
       expressionIntensity,
+      currentSkin,
+      availableSkins: rig?.skins && typeof rig.skins === 'object' && !Array.isArray(rig.skins) ? Object.keys(rig.skins) : [],
+      soundVolume,
       camera: snapshotCamera(),
       facing: targetFacing,
       facingScale,
@@ -1769,6 +1811,9 @@
       hasPendingMotion: Boolean(pendingMotion),
       currentExpression,
       expressionIntensity,
+      currentSkin,
+      availableSkins: rig?.skins && typeof rig.skins === 'object' && !Array.isArray(rig.skins) ? Object.keys(rig.skins) : [],
+      soundVolume,
       camera: snapshotCamera(),
       lookAtX,
       lookAtY,
@@ -1808,6 +1853,8 @@
       parameterOverrides.clear()
       poseSelections.clear()
       partOpacityOverrides.clear()
+      currentSkin = ''
+      soundVolume = 0.85
       expressionIntensity = 1
       resetCamera()
       currentMotionPriority = MOTION_PRIORITY.NONE
@@ -1830,6 +1877,8 @@
       setPosePart,
       setPartOpacity,
       clearPartOpacityOverrides,
+      setSkin,
+      setSoundVolume,
       triggerHitArea,
       setLookAt,
       setLipSync,

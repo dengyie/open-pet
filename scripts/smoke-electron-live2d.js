@@ -1626,6 +1626,54 @@ const run = async () => {
     'Step 5b Wave 25 Ctrl+Wheel zoom check failed: ' + JSON.stringify(wheelZoomCheck)
   )
 
+  // Wave 26: motionGroup/motionIndex dispatch, soundVolume, Cubism hitTest/triggerHitArea userData, and poses/camera context submenus
+  const w26MotionRes = await playActionIpcHandler(null, { actionId: '', motionGroup: 'Wave', motionIndex: 1 })
+  assertCondition(w26MotionRes && w26MotionRes.ok === true, 'Step 5b Wave 26 motionGroup=Wave#1 ok=true')
+  await waitFrames(2)
+  const w26MotionInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(w26MotionInsp && w26MotionInsp.currentMotionIndex === 1),
+    'Step 5b Wave 26 expected currentMotionIndex=1, got ' + JSON.stringify(w26MotionInsp && w26MotionInsp.currentMotionIndex)
+  )
+
+  const w26VolRes = await playActionIpcHandler(null, { actionId: '', soundVolume: 0.4 })
+  assertCondition(w26VolRes && w26VolRes.ok === true, 'Step 5b Wave 26 soundVolume=0.4 ok=true')
+  await waitFrames(2)
+  const w26VolInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(w26VolInsp && Math.abs(Number(w26VolInsp.soundVolume) - 0.4) < 1e-3),
+    'Step 5b Wave 26 expected inspector.soundVolume=0.4, got ' + JSON.stringify(w26VolInsp && w26VolInsp.soundVolume)
+  )
+  await playActionIpcHandler(null, { actionId: '', soundVolume: 0.85 })
+
+  const w26UserDataHit = await petWindow.webContents.executeJavaScript("window.__smokeStageController && window.__smokeStageController.triggerHitArea('Head', { notify: false })")
+  assertCondition(
+    Boolean(w26UserDataHit && w26UserDataHit.hit === true && w26UserDataHit.userData === 'head-meta'),
+    'Step 5b Wave 26 expected triggerHitArea(Head).userData === head-meta, got ' + JSON.stringify(w26UserDataHit)
+  )
+
+  const posesSubmenu = Array.isArray(capturedMenuItems) ? capturedMenuItems.find((item) => item && item.id === 'poses') : null
+  const cameraSubmenu = Array.isArray(capturedMenuItems) ? capturedMenuItems.find((item) => item && item.id === 'camera') : null
+  assertCondition(Boolean(posesSubmenu && Array.isArray(posesSubmenu.submenu) && posesSubmenu.submenu.length >= 2), 'Step 5b Wave 26 expected poses submenu in right-click menu')
+  assertCondition(Boolean(cameraSubmenu && Array.isArray(cameraSubmenu.submenu) && cameraSubmenu.submenu.length === 3), 'Step 5b Wave 26 expected camera submenu in right-click menu')
+  const portraitMenuItem = cameraSubmenu.submenu.find((item) => item && item.id === 'camera:portrait')
+  const resetMenuItem = cameraSubmenu.submenu.find((item) => item && item.id === 'camera:reset')
+  assertCondition(Boolean(portraitMenuItem && resetMenuItem), 'Step 5b Wave 26 expected camera:portrait & camera:reset items')
+  portraitMenuItem.onSelect()
+  await waitFrames(2)
+  const w26CamPortraitInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(w26CamPortraitInsp && w26CamPortraitInsp.camera && w26CamPortraitInsp.camera.zoom >= 0.5 && w26CamPortraitInsp.camera.zoom <= 2.5),
+    'Step 5b Wave 26 expected camera:portrait zoom in bounds'
+  )
+  resetMenuItem.onSelect()
+  await waitFrames(2)
+  const w26CamResetInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(w26CamResetInsp && w26CamResetInsp.camera && Math.abs(Number(w26CamResetInsp.camera.zoom) - 1) < 1e-6),
+    'Step 5b Wave 26 expected camera:reset zoom === 1'
+  )
+
   const livePreviewReset = await playActionIpcHandler(null, {
     actionId: '',
     facing: 1,

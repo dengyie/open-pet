@@ -3429,18 +3429,21 @@ button.creator-asset-thumb-fallback {
   line-height: 1.2;
 }
 
-.rig-chip {
+.rig-chip,
+.rig-motion-pill {
   cursor: pointer;
   transition: background var(--op-transition-fast), border-color var(--op-transition-fast),
     color var(--op-transition-fast), box-shadow var(--op-transition-fast);
 }
 
-.rig-chip:hover {
+.rig-chip:hover,
+.rig-motion-pill:hover {
   border-color: var(--op-color-accent-border);
   color: var(--op-color-text-strong);
 }
 
 .rig-chip:focus-visible,
+.rig-motion-pill:focus-visible,
 .rig-gaze-pad:focus-visible {
   outline: none;
   border-color: var(--op-color-accent);

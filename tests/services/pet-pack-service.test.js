@@ -1336,7 +1336,8 @@ test('pet pack service exposes schemaVersion, renderMode, and rigSummary for liv
     boneCount: 2,
     ikCount: 0,
     animationCount: 1,
-    requiresCubismCore: false
+    requiresCubismCore: false,
+    parts: [{ id: 'head', label: 'head' }]
   })
 
   const cubismNoCore = await service.inspectPackDirectory(cubismSource)

@@ -537,7 +537,49 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   const boneSet = new Set(bones.map((b) => b.id))
   const bindWorld = computeBindWorldMatrices(bones)
 
-  if (Array.isArray(skeletonJson.transform) && skeletonJson.transform.length) unsupportedFeatures.push('transform-constraints')
+  const rawTransforms = Array.isArray(skeletonJson.transform) ? skeletonJson.transform : []
+  const clampMix = (raw, fallback) => {
+    if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return fallback
+    const n = Number(raw)
+    return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback
+  }
+  const finiteOrZero = (raw) => {
+    if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return 0
+    const n = Number(raw)
+    return Number.isFinite(n) ? n : 0
+  }
+  const transformConstraints = []
+  for (let i = 0; i < rawTransforms.length; i += 1) {
+    const tc = rawTransforms[i]
+    if (!tc || typeof tc !== 'object') continue
+    const rawName = typeof tc.name === 'string' && tc.name.trim() ? tc.name.trim() : `transform_${i}`
+    if (rawName === '__proto__' || rawName === 'constructor' || rawName === 'prototype') continue
+    const validBones = Array.isArray(tc.bones)
+      ? tc.bones.filter((b) => typeof b === 'string' && boneSet.has(b))
+      : []
+    const targetBoneId = typeof tc.target === 'string' && boneSet.has(tc.target) ? tc.target : ''
+    if (validBones.length === 0 || !targetBoneId) continue
+    transformConstraints.push({
+      id: rawName,
+      bones: validBones,
+      targetBoneId,
+      rotateMix: clampMix(tc.mixRotate ?? tc.rotateMix, 1),
+      translateMix: clampMix(tc.mixX ?? tc.mixY ?? tc.translateMix, 1),
+      scaleMix: clampMix(tc.mixScaleX ?? tc.mixScaleY ?? tc.scaleMix, 1),
+      shearMix: clampMix(tc.mixShearY ?? tc.shearMix, 0),
+      offsetRotation: -finiteOrZero(tc.rotation),
+      offsetX: finiteOrZero(tc.x),
+      offsetY: -finiteOrZero(tc.y),
+      offsetScaleX: finiteOrZero(tc.scaleX),
+      offsetScaleY: finiteOrZero(tc.scaleY),
+      offsetShearY: finiteOrZero(tc.shearY),
+      local: Boolean(tc.local),
+      relative: Boolean(tc.relative)
+    })
+  }
+  if (rawTransforms.length > 0 && transformConstraints.length === 0) {
+    unsupportedFeatures.push('transform-constraints')
+  }
   if (Array.isArray(skeletonJson.path) && skeletonJson.path.length) unsupportedFeatures.push('path-constraints')
 
   const ikConstraints = (Array.isArray(skeletonJson.ik) ? skeletonJson.ik : [])
@@ -929,6 +971,76 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     }
   }
 
+  const FORBIDDEN_SKIN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  let rigSkins
+  if (availableSkins.length > 1) {
+    const defaultSkinAttachments = getSkinAttachmentsByName(skeletonJson.skins, 'default') || {}
+    rigSkins = {}
+    for (const sName of availableSkins) {
+      if (!sName || FORBIDDEN_SKIN_KEYS.has(sName)) continue
+      const chosenAttachments = sName === 'default'
+        ? defaultSkinAttachments
+        : (getSkinAttachmentsByName(skeletonJson.skins, sName) || {})
+      const mergedBySlot = new Map()
+      for (const [sn, entries] of Object.entries(defaultSkinAttachments)) {
+        if (entries && typeof entries === 'object') mergedBySlot.set(sn, { ...entries })
+      }
+      const chosenOnlyBySlot = new Map()
+      for (const [sn, entries] of Object.entries(chosenAttachments)) {
+        if (!entries || typeof entries !== 'object') continue
+        chosenOnlyBySlot.set(sn, { ...entries })
+        mergedBySlot.set(sn, { ...(mergedBySlot.get(sn) || {}), ...entries })
+      }
+      const slotEntries = {}
+      rawSlots.forEach((slot, idx) => {
+        const slotName = String(slot.name || `slot_${idx}`)
+        if (FORBIDDEN_SKIN_KEYS.has(slotName)) return
+        const attachments = mergedBySlot.get(slotName) || {}
+        const chosenOnly = chosenOnlyBySlot.get(slotName) || null
+        let attachmentName = slot.attachment || Object.keys(attachments)[0]
+        if (sName !== 'default' && chosenOnly && Object.keys(chosenOnly).length > 0) {
+          attachmentName = (slot.attachment && Object.hasOwn(chosenOnly, slot.attachment))
+            ? slot.attachment
+            : Object.keys(chosenOnly)[0]
+        }
+        const attachment = (attachmentName && attachments[attachmentName]) || {}
+        const regionKey = attachment.path || attachment.name || attachmentName || slotName
+        const lookup = pageByRegion.get(regionKey)
+        const page = lookup?.page || defaultPage
+        const imageRel = (atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), page.name) : page.name)
+        const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
+        const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
+        let geom = null
+        if (attachment.type === 'mesh' || attachment.type === 'weightedmesh') {
+          geom = buildMeshAttachment({ attachment, region: lookup?.region, page, bones, bindWorld, parentBoneId })
+        }
+        if (!geom) {
+          geom = buildRegionMesh({ attachment, region: lookup?.region, page, boneMatrix: parentMatrix })
+        }
+        const boneWeights = geom.boneWeights || Array.from(
+          { length: geom.vertices.length / 2 },
+          () => [{ boneId: parentBoneId, weight: 1 }]
+        )
+        const basePart = parts[idx]
+        const hasAttachment = Boolean(attachmentName && Object.hasOwn(attachments, attachmentName))
+        slotEntries[slotName] = {
+          image: imageRel,
+          width: Math.max(1, Math.round(geom.width)),
+          height: Math.max(1, Math.round(geom.height)),
+          visible: hasAttachment ? Boolean(slot.attachment || (sName !== 'default' && chosenOnly && Object.hasOwn(chosenOnly, attachmentName))) : Boolean(basePart?.visible),
+          ...(attachmentName ? { attachment: attachmentName } : {}),
+          mesh: {
+            vertices: geom.vertices,
+            uvs: geom.uvs,
+            triangles: geom.triangles,
+            boneWeights
+          }
+        }
+      })
+      if (Object.keys(slotEntries).length > 0) rigSkins[sName] = slotEntries
+    }
+  }
+
   const rig = normalizeRigDocument({
     schemaVersion: 1,
     format: 'openpet-rig-v1',
@@ -941,11 +1053,14 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     ],
     bones,
     ikConstraints,
+    ...(transformConstraints.length > 0 ? { transformConstraints } : {}),
     parts,
     physics: [],
     expressions: { normal: { parameters: {} } },
     animations,
-    hitAreas: [{ id: 'body', x: 0, y: 0, width: canvasWidth, height: canvasHeight }]
+    hitAreas: [{ id: 'body', x: 0, y: 0, width: canvasWidth, height: canvasHeight }],
+    ...(rigSkins && Object.keys(rigSkins).length > 1 ? { skins: rigSkins } : {}),
+    ...(selectedSkin ? { activeSkin: selectedSkin } : {})
   })
 
   return {
@@ -955,6 +1070,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       importedBones: bones.length,
       importedParts: parts.length,
       importedIk: ikConstraints.length,
+      importedTransformConstraints: transformConstraints.length,
       importedWeightedMeshes,
       importedTintedSlots,
       rotatedRegions,

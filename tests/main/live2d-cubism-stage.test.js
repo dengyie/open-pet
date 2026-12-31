@@ -3272,3 +3272,78 @@ test('Wave 25: Cubism MOTION_PRIORITY rejection, 1-slot queue drain on clip comp
   stage.dispose()
   assert.equal(lifecycle.mocReleased, 1)
 })
+
+test('Wave 26: Live2DCubismStage setSoundVolume clamps and hitTest/triggerHitArea attach drawable userData', async () => {
+  const model = {
+    canvasinfo: { CanvasWidth: 200, CanvasHeight: 200, CentralPosX: 100, CentralPosY: 100, PixelsPerUnit: 100 },
+    parameters: {
+      count: 1,
+      ids: ['ParamAngleX'],
+      values: new Float32Array([0]),
+      defaultValues: new Float32Array([0]),
+      minimumValues: new Float32Array([-30]),
+      maximumValues: new Float32Array([30])
+    },
+    parts: { count: 1, ids: ['PartHead'], opacities: new Float32Array([1]) },
+    drawables: {
+      count: 1,
+      ids: ['HitAreaHead'],
+      textureIndices: [0],
+      dynamicFlags: new Uint8Array([1]),
+      constantFlags: new Uint8Array([0]),
+      opacities: new Float32Array([1]),
+      renderOrders: new Int32Array([0]),
+      maskCounts: new Int32Array([0]),
+      masks: [[]],
+      vertexPositions: [new Float32Array([-0.3, -0.3, 0.3, -0.3, 0.3, 0.3, -0.3, 0.3])],
+      vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+      indices: [new Uint16Array([0, 1, 2, 0, 2, 3])],
+      multiplyColors: new Float32Array([1, 1, 1, 1]),
+      screenColors: new Float32Array([0, 0, 0, 0])
+    },
+    update: () => {},
+    release: () => {}
+  }
+  const core = {
+    Moc: { fromArrayBuffer: () => ({ release: () => {} }) },
+    Model: { fromMoc: () => model }
+  }
+  const stage = createLive2DCubismStage({
+    canvas: { width: 200, height: 200, style: {}, getContext: () => null, getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }) },
+    getCubismCore: () => core,
+    fetchJson: async (url) => {
+      if (url.endsWith('.model3.json')) {
+        return {
+          Version: 4,
+          FileReferences: {
+            Moc: 'm.moc3',
+            Textures: ['t.png'],
+            UserData: 'm.userdata3.json'
+          },
+          HitAreas: [{ Id: 'HitAreaHead', Name: 'Head' }]
+        }
+      }
+      if (url.endsWith('.userdata3.json')) {
+        return {
+          Version: 3,
+          UserData: [{ Target: 'ArtMesh', Id: 'HitAreaHead', Value: 'head-meta' }]
+        }
+      }
+      return {}
+    },
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 32, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///p/m.model3.json', baseUrl: 'file:///p/' } })
+  assert.equal(stage.getState().soundVolume, 0.85)
+  assert.equal(stage.setSoundVolume(0.3), 0.3)
+  assert.equal(stage.setSoundVolume(-2), 0)
+  assert.equal(stage.setSoundVolume(9), 1)
+  assert.equal(stage.getInspectorState().soundVolume, 1)
+  const hit = stage.triggerHitArea('Head', { notify: false })
+  assert.equal(hit.hit, true)
+  assert.equal(hit.userData, 'head-meta')
+  stage.dispose()
+})

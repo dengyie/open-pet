@@ -60,6 +60,16 @@ const sanitizeLive2dStagePreset = (raw) => {
     if (intensity !== null) preset.expressionIntensity = Number(clamp(intensity, 0, 1).toFixed(4))
   }
 
+  if (hasOwn(raw, 'skin')) {
+    const skin = sanitizeKey(raw.skin)
+    if (skin) preset.skin = skin
+  }
+
+  if (hasOwn(raw, 'soundVolume')) {
+    const volume = toFiniteScalar(raw.soundVolume)
+    if (volume !== null) preset.soundVolume = Number(clamp(volume, 0, 1).toFixed(4))
+  }
+
   if (hasOwn(raw, 'facing')) {
     const facing = toFiniteScalar(raw.facing)
     if (facing === -1 || facing === 1) preset.facing = facing

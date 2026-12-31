@@ -133,6 +133,12 @@
         if (typeof stagePreset.expressionIntensity === 'number') {
           activeAdapter?.setExpressionIntensity?.(stagePreset.expressionIntensity)
         }
+        if (typeof stagePreset.skin === 'string' && stagePreset.skin) {
+          activeAdapter?.setSkin?.(stagePreset.skin)
+        }
+        if (typeof stagePreset.soundVolume === 'number' && Number.isFinite(stagePreset.soundVolume)) {
+          activeAdapter?.setSoundVolume?.(stagePreset.soundVolume)
+        }
         if (stagePreset.expression) {
           activeAdapter?.setExpression?.(stagePreset.expression, { fadeMs: 0 })
         }
@@ -270,6 +276,12 @@
       },
       setExpressionIntensity(...args) {
         return forwardAdapterMethod('setExpressionIntensity', ...args)
+      },
+      setSkin(...args) {
+        return forwardAdapterMethod('setSkin', ...args)
+      },
+      setSoundVolume(...args) {
+        return forwardAdapterMethod('setSoundVolume', ...args)
       },
       triggerHitArea(...args) {
         return forwardAdapterMethod('triggerHitArea', ...args)

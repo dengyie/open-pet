@@ -2386,3 +2386,117 @@ test('Wave 25: Spine animated slot RGB & attachment step timelines and Cubism im
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Wave 26: Spine 3.8/4.x transformConstraints (local/world/relative), multi-skin rig.skins & runtime skin switching, and live2d-presets skin/soundVolume', () => {
+  const { sanitizeLive2dStagePreset } = require('../../packages/shared/runtime/rig/live2d-presets.cjs')
+  const atlasText = [
+    'sheet.png',
+    'size: 256,256',
+    'body',
+    '  xy: 0, 0',
+    '  size: 64, 64',
+    'hat_default',
+    '  xy: 64, 0',
+    '  size: 32, 32',
+    'hat_royal',
+    '  xy: 96, 0',
+    '  size: 48, 36'
+  ].join('\n')
+
+  // Spine 4.x transform constraint (world) + multi-skin
+  const skel4x = {
+    skeleton: { spine: '4.1.0', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'target', parent: 'root', x: 40, y: 10, rotation: 30 },
+      { name: 'follower', parent: 'root', x: 0, y: 0, rotation: 0 }
+    ],
+    transform: [
+      {
+        name: 'follow_head',
+        order: 0,
+        bones: ['follower'],
+        target: 'target',
+        mixRotate: 1,
+        mixX: 0.5,
+        mixY: 0.5,
+        mixScaleX: 0,
+        mixScaleY: 0,
+        mixShearY: 0,
+        local: false,
+        relative: false
+      }
+    ],
+    slots: [
+      { name: 'body_slot', bone: 'root', attachment: 'body' },
+      { name: 'hat_slot', bone: 'follower', attachment: 'hat' }
+    ],
+    skins: [
+      { name: 'default', attachments: { body_slot: { body: { width: 64, height: 64 } }, hat_slot: { hat: { path: 'hat_default', width: 32, height: 32 } } } },
+      { name: 'royal', attachments: { hat_slot: { hat: { path: 'hat_royal', width: 48, height: 36 } } } }
+    ],
+    animations: { idle: {} }
+  }
+  const res4x = importSpineToOpenRig({ skeletonJson: skel4x, atlasText })
+  assert.equal(validateRigDocument(res4x.rig).ok, true)
+  assert.equal(res4x.interopReport.importedTransformConstraints, 1)
+  assert.ok(Array.isArray(res4x.rig.transformConstraints) && res4x.rig.transformConstraints.length === 1)
+  assert.ok(res4x.rig.skins && res4x.rig.skins.default && res4x.rig.skins.royal)
+  assert.equal(res4x.interopReport.warnings.some((w) => /transform-constraints/i.test(w)), false)
+
+  const edgeWidth = (item) => Math.hypot(item.vertices[2] - item.vertices[0], item.vertices[3] - item.vertices[1])
+  const ev4x = createRigEvaluator(res4x.rig)
+  const evalDefault = ev4x.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  assert.ok(evalDefault.bonesWorld.follower.x > evalDefault.bonesWorld.root.x + 15, 'transformConstraint mixX=0.5 moves follower toward target')
+  assert.equal(evalDefault.activeSkin, 'default')
+  const hatDefault = evalDefault.drawList.find((d) => d.id === 'hat_slot')
+  assert.ok(Math.abs(edgeWidth(hatDefault) - 32) < 1e-3)
+  assert.ok(Math.abs(hatDefault.vertices[3] - hatDefault.vertices[1]) > 10, 'transformConstraint mixRotate=1 rotates follower')
+
+  const evalRoyal = ev4x.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle', skin: 'royal' })
+  assert.equal(evalRoyal.activeSkin, 'royal')
+  const hatRoyal = evalRoyal.drawList.find((d) => d.id === 'hat_slot')
+  assert.ok(Math.abs(edgeWidth(hatRoyal) - 48) < 1e-3)
+
+  // Spine 3.8 transform constraint (local & relative)
+  const skel38 = {
+    skeleton: { spine: '3.8.99', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'target', parent: 'root', x: 20, y: 0, rotation: 15 },
+      { name: 'follower', parent: 'root', x: 5, y: 0, rotation: 10 }
+    ],
+    transform: [
+      {
+        name: 'local_rel',
+        order: 1,
+        bones: ['follower'],
+        target: 'target',
+        rotateMix: 1,
+        translateMix: 1,
+        scaleMix: 0,
+        shearMix: 0,
+        local: true,
+        relative: true
+      }
+    ],
+    slots: [{ name: 'body_slot', bone: 'root', attachment: 'body' }],
+    skins: { default: { body_slot: { body: { width: 64, height: 64 } } } },
+    animations: { idle: {} }
+  }
+  const res38 = importSpineToOpenRig({ skeletonJson: skel38, atlasText })
+  assert.equal(validateRigDocument(res38.rig).ok, true)
+  assert.equal(res38.interopReport.importedTransformConstraints, 1)
+  assert.equal(res38.rig.transformConstraints[0].local, true)
+  assert.equal(res38.rig.transformConstraints[0].relative, true)
+  const ev38 = createRigEvaluator(res38.rig)
+  const eval38 = ev38.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  assert.ok(eval38.bonesWorld.follower.x > eval38.bonesWorld.root.x + 20, 'relative local transformConstraint adds target offset')
+
+  // Preset sanitization for skin and soundVolume
+  const preset = sanitizeLive2dStagePreset({ skin: '  royal  ', soundVolume: 1.4 })
+  assert.equal(preset.skin, 'royal')
+  assert.equal(preset.soundVolume, 1)
+  assert.equal(sanitizeLive2dStagePreset({ skin: '__proto__', soundVolume: -0.5 }).soundVolume, 0)
+  assert.equal(sanitizeLive2dStagePreset({ skin: '__proto__' }), null)
+})

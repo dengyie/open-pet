@@ -82,6 +82,9 @@ export const getRigCapabilityChips = (
       : 'UserData'
     chips.push({ key: 'userData', label, kind: 'feature' })
   }
+  if (Array.isArray(rigSummary.skins) && rigSummary.skins.length > 1) {
+    chips.push({ key: 'skins', label: `Skins ${rigSummary.skins.length}`, kind: 'feature' })
+  }
   return chips
 }
 
