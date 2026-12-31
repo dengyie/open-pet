@@ -6,9 +6,10 @@
  * mode/reset/motion icons follow UiIcon (llms.txt #0), facing and posture selectors follow
  * SegmentedControl (llms.txt #265), runtime switches follow ToggleSwitch (llms.txt #67),
  * capability & motion pills follow Tag (llms.txt #70), expression chips follow PromptChips
- * (llms.txt #9), parameter & physics tuning sliders follow StepSlider / MasonryDensityControls
- * (llms.txt #74 / #215), collapsible Rig QA diagnostics follow Accordion (llms.txt #56), and BYO
- * Cubism Core notice follows AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
+ * (llms.txt #9), camera framing controls follow ZoomControlBar (llms.txt #155), parameter &
+ * physics tuning sliders follow StepSlider / MasonryDensityControls (llms.txt #74 / #215),
+ * collapsible Rig QA diagnostics follow Accordion (llms.txt #56), and BYO Cubism Core notice
+ * follows AlertBanner (llms.txt #62), styled solely via OpenPet CSS design tokens.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import type { ActionEntry, PetActionPlaybackOptions } from '@openpet/shared/src/openpet-contracts.ts'
@@ -29,6 +30,41 @@ const GAZE_STEP = 0.2
 const GAZE_THROTTLE_MS = 80
 const PARAM_THROTTLE_MS = 80
 const PHYSICS_THROTTLE_MS = 80
+const CAMERA_THROTTLE_MS = 80
+const EXPR_INTENSITY_THROTTLE_MS = 80
+
+type RigCameraKey = 'zoom' | 'offsetX' | 'offsetY'
+
+interface RigCameraSliderSpec {
+  id: RigCameraKey
+  label: string
+  min: number
+  max: number
+  step: number
+  defaultValue: number
+  unit: string
+  decimals: number
+}
+
+const RIG_CAMERA_SLIDERS: readonly RigCameraSliderSpec[] = [
+  { id: 'zoom', label: '缩放', min: 0.5, max: 2.5, step: 0.05, defaultValue: 1.0, unit: 'x', decimals: 2 },
+  { id: 'offsetX', label: '水平偏移', min: -1, max: 1, step: 0.05, defaultValue: 0.0, unit: '', decimals: 2 },
+  { id: 'offsetY', label: '垂直偏移', min: -1, max: 1, step: 0.05, defaultValue: 0.0, unit: '', decimals: 2 }
+] as const
+
+type RigCameraValues = Record<RigCameraKey, number>
+
+const createDefaultCameraValues = (): RigCameraValues => ({
+  zoom: 1.0,
+  offsetX: 0.0,
+  offsetY: 0.0
+})
+
+const formatCameraValue = (value: number, spec: RigCameraSliderSpec): string => {
+  const rounded = Number(value.toFixed(spec.decimals))
+  const safeVal = Math.abs(rounded) < 1e-9 ? 0 : rounded
+  return `${safeVal.toFixed(spec.decimals)}${spec.unit}`
+}
 
 type RigPosture = 'standing' | 'sitting' | 'peeking' | 'sleeping'
 
@@ -126,6 +162,8 @@ const createDefaultParamValues = (): RigParamValues => ({
   ParamMouthOpenY: 0,
   ParamCheek: 0
 })
+
+const BUILTIN_PARAM_ID_SET = new Set<string>(RIG_PARAM_SLIDERS.map((s) => s.id))
 
 const formatParamValue = (value: number, spec: RigParamSliderSpec): string => {
   const rounded = spec.decimals === 0 ? Math.round(value) : Number(value.toFixed(spec.decimals))
@@ -479,9 +517,41 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   const capabilityChips = getRigCapabilityChips(activePack?.rigSummary)
   const expressions = normalizeStringList(activePack?.rigSummary?.expressions)
   const motionGroups = normalizeStringList(activePack?.rigSummary?.motionGroups)
+  const poseGroups = Array.isArray(activePack?.rigSummary?.poseGroups)
+    ? activePack.rigSummary.poseGroups.filter((g) => g && typeof g.id === 'string' && Array.isArray(g.partIds) && g.partIds.length >= 2)
+    : []
+  const hitAreas = Array.isArray(activePack?.rigSummary?.hitAreas)
+    ? activePack.rigSummary.hitAreas.filter((h) => h && typeof h.id === 'string' && h.id.trim().length > 0)
+    : []
+  const customParams = (Array.isArray(activePack?.rigSummary?.parameters) ? activePack.rigSummary.parameters : [])
+    .filter((p) => p && typeof p.id === 'string' && p.id.trim().length > 0 && !BUILTIN_PARAM_ID_SET.has(p.id.trim()))
+    .slice(0, 8)
+    .map((p) => {
+      const hasRange = typeof p.min === 'number' && Number.isFinite(p.min) && typeof p.max === 'number' && Number.isFinite(p.max) && p.max > p.min
+      const min = hasRange ? p.min! : -1
+      const max = hasRange ? p.max! : 1
+      const defaultValue = typeof p.default === 'number' && Number.isFinite(p.default)
+        ? clamp(p.default, min, max)
+        : clamp(0, min, max)
+      const step = (max - min) <= 2 ? 0.05 : 1
+      const decimals = step < 1 ? 2 : 0
+      return {
+        id: p.id.trim(),
+        label: nonEmptyText(p.label) || p.id.trim(),
+        min,
+        max,
+        step,
+        defaultValue,
+        decimals
+      }
+    })
   const defaultExpression = actionExpression || expressions[0] || ''
 
   const [selectedExpression, setSelectedExpression] = useState(defaultExpression)
+  const [expressionIntensity, setExpressionIntensity] = useState(1)
+  const [cameraValues, setCameraValues] = useState<RigCameraValues>(createDefaultCameraValues)
+  const [activePoseParts, setActivePoseParts] = useState<Record<string, string>>({})
+  const [customParamValues, setCustomParamValues] = useState<Record<string, number>>({})
   const [gaze, setGaze] = useState<{ nx: number; ny: number }>({ nx: 0, ny: 0 })
   const [isDraggingGaze, setIsDraggingGaze] = useState(false)
   const [facing, setFacing] = useState<-1 | 1>(1)
@@ -514,6 +584,17 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   const physicsDispatcher = useThrottledPatchDispatch<RigPhysicsKey>(PHYSICS_THROTTLE_MS, (patch) => {
     void onPlayLiveActionRef.current?.('', { physicsTuning: patch })
   })
+  const cameraDispatcher = useThrottledPatchDispatch<RigCameraKey>(CAMERA_THROTTLE_MS, (patch) => {
+    void onPlayLiveActionRef.current?.('', { camera: patch })
+  })
+  const exprIntensityDispatcher = useThrottledPatchDispatch<'intensity'>(EXPR_INTENSITY_THROTTLE_MS, (patch) => {
+    if (typeof patch.intensity === 'number') {
+      void onPlayLiveActionRef.current?.('', { expressionIntensity: patch.intensity })
+    }
+  })
+  const customParamDispatcher = useThrottledPatchDispatch<string>(PARAM_THROTTLE_MS, (patch) => {
+    void onPlayLiveActionRef.current?.('', { parameterOverrides: patch as Record<string, number> })
+  })
 
   const clearPendingGazeTimer = () => {
     if (gazeThrottleTimerRef.current !== null) {
@@ -531,9 +612,15 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     clearPendingGazeTimer()
     paramDispatcher.clearPending()
     physicsDispatcher.clearPending()
+    cameraDispatcher.clearPending()
+    exprIntensityDispatcher.clearPending()
+    customParamDispatcher.clearPending()
     lastDispatchedGazeRef.current = null
     paramDispatcher.resetDispatchClock()
     physicsDispatcher.resetDispatchClock()
+    cameraDispatcher.resetDispatchClock()
+    exprIntensityDispatcher.resetDispatchClock()
+    customParamDispatcher.resetDispatchClock()
     setGaze({ nx: 0, ny: 0 })
     setIsDraggingGaze(false)
     setFacing(1)
@@ -543,6 +630,10 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
     setRuntimeOptions((prev) => (prev.debugOverlay ? { ...prev, debugOverlay: false } : prev))
     setLookAtEnabled(true)
     setActiveViseme('')
+    setExpressionIntensity(1)
+    setCameraValues(createDefaultCameraValues())
+    setActivePoseParts({})
+    setCustomParamValues({})
     setParamValues(createDefaultParamValues())
     setPhysicsValues(createDefaultPhysicsValues())
     setQaExpanded(false)
@@ -550,6 +641,9 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
       clearPendingGazeTimer()
       paramDispatcher.clearPending()
       physicsDispatcher.clearPending()
+      cameraDispatcher.clearPending()
+      exprIntensityDispatcher.clearPending()
+      customParamDispatcher.clearPending()
     }
   }, [activePack?.id])
 
@@ -841,8 +935,55 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
   const handleParamReset = () => {
     paramDispatcher.clearPending()
     paramDispatcher.resetDispatchClock()
+    customParamDispatcher.clearPending()
+    customParamDispatcher.resetDispatchClock()
     setParamValues(createDefaultParamValues())
+    setCustomParamValues({})
     void onPlayLiveActionRef.current?.('', { resetOverrides: true })
+  }
+
+  const handleCameraChange = (spec: RigCameraSliderSpec, rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    const clamped = clamp(rawValue, spec.min, spec.max)
+    const rounded = Math.round(clamped * 100) / 100
+    const normalized = Math.abs(rounded) < 1e-9 ? 0 : rounded
+    setCameraValues((prev) => ({ ...prev, [spec.id]: normalized }))
+    cameraDispatcher.dispatch(spec.id, normalized)
+  }
+
+  const handleCameraReset = () => {
+    cameraDispatcher.clearPending()
+    cameraDispatcher.resetDispatchClock()
+    setCameraValues(createDefaultCameraValues())
+    void onPlayLiveActionRef.current?.('', { camera: { reset: true } })
+  }
+
+  const handleExpressionIntensityChange = (rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    const normalized = Math.round(clamp(rawValue, 0, 1) * 100) / 100
+    setExpressionIntensity(normalized)
+    exprIntensityDispatcher.dispatch('intensity', normalized)
+  }
+
+  const handleSelectPosePart = (groupId: string, partId: string) => {
+    setActivePoseParts((prev) => ({ ...prev, [groupId]: partId }))
+    void onPlayLiveActionRef.current?.('', { posePart: { groupId, partId } })
+  }
+
+  const handleTriggerHitArea = (areaId: string) => {
+    void onPlayLiveActionRef.current?.('', { hitAreaTest: areaId })
+  }
+
+  const handleCustomParamChange = (
+    spec: { id: string; min: number; max: number; decimals: number },
+    rawValue: number
+  ) => {
+    if (!Number.isFinite(rawValue)) return
+    const clamped = clamp(rawValue, spec.min, spec.max)
+    const rounded = spec.decimals === 0 ? Math.round(clamped) : Math.round(clamped * 100) / 100
+    const normalized = Math.abs(rounded) < 1e-9 ? 0 : rounded
+    setCustomParamValues((prev) => ({ ...prev, [spec.id]: normalized }))
+    customParamDispatcher.dispatch(spec.id, normalized)
   }
 
   const previewTransformStyle = {
@@ -1129,6 +1270,86 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
               )
             })}
           </div>
+          <div className="rig-param-row rig-expr-intensity-row">
+            <div className="rig-param-row-head">
+              <label className="rig-param-label" htmlFor="rig-expression-intensity-input">
+                <span>表情强度</span>
+                <code className="rig-param-code">expressionIntensity</code>
+              </label>
+              <span className="rig-param-value" data-testid="rig-expression-intensity-value">
+                {`${Math.round(expressionIntensity * 100)}%`}
+              </span>
+            </div>
+            <input
+              id="rig-expression-intensity-input"
+              type="range"
+              className="rig-param-slider"
+              data-testid="rig-expression-intensity-slider"
+              min={0}
+              max={1}
+              step={0.05}
+              value={expressionIntensity}
+              aria-label="表情强度 expressionIntensity"
+              onChange={(event) => handleExpressionIntensityChange(Number(event.target.value))}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {poseGroups.length > 0 ? (
+        <div className="rig-workbench-section rig-pose-groups-section" data-testid="rig-pose-groups">
+          <div className="rig-workbench-section-head">
+            <span className="rig-workbench-label">装扮与姿态切换</span>
+            <span className="rig-workbench-count">{poseGroups.length}</span>
+          </div>
+          {poseGroups.map((group) => {
+            const currentPartId = activePoseParts[group.id] || group.partIds[0] || ''
+            return (
+              <div key={group.id} className="rig-workbench-subrow">
+                <span className="rig-workbench-sublabel">{group.label || group.id}</span>
+                <div className="rig-chip-group" role="group" aria-label={group.label || group.id}>
+                  {group.partIds.map((partId) => {
+                    const isSelected = currentPartId === partId
+                    const partLabel = group.partLabels?.[partId] || partId
+                    return (
+                      <button
+                        key={partId}
+                        type="button"
+                        className={isSelected ? 'rig-chip active' : 'rig-chip'}
+                        data-testid={`rig-pose-part-${partId}`}
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectPosePart(group.id, partId)}
+                      >
+                        {partLabel}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ) : null}
+
+      {hitAreas.length > 0 ? (
+        <div className="rig-workbench-section rig-hitarea-studio" data-testid="rig-hitarea-studio">
+          <div className="rig-workbench-section-head">
+            <span className="rig-workbench-label">交互热区测试</span>
+            <span className="rig-workbench-count">{hitAreas.length}</span>
+          </div>
+          <div className="rig-chip-group" role="group" aria-label="交互热区触发">
+            {hitAreas.map((area) => (
+              <button
+                key={area.id}
+                type="button"
+                className="rig-chip"
+                data-testid={`rig-hitarea-btn-${area.id}`}
+                onClick={() => handleTriggerHitArea(area.id)}
+              >
+                {area.label || area.id}
+              </button>
+            ))}
+          </div>
         </div>
       ) : null}
 
@@ -1245,6 +1466,53 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
         </div>
       </div>
 
+      <div className="rig-workbench-section rig-param-studio rig-camera-studio" data-testid="rig-camera-studio">
+        <div className="rig-workbench-section-head">
+          <span className="rig-workbench-label">镜头构图与缩放</span>
+          <button
+            type="button"
+            className="ghost rig-gaze-reset-btn rig-param-reset-btn"
+            data-testid="rig-camera-reset"
+            onClick={handleCameraReset}
+          >
+            <ResetGazeIcon size={12} />
+            <span>重置镜头</span>
+          </button>
+        </div>
+
+        <div className="rig-param-list">
+          {RIG_CAMERA_SLIDERS.map((spec) => {
+            const currentValue = cameraValues[spec.id]
+            const inputId = `rig-camera-input-${spec.id}`
+            return (
+              <div key={spec.id} className="rig-param-row">
+                <div className="rig-param-row-head">
+                  <label className="rig-param-label" htmlFor={inputId}>
+                    <span>{spec.label}</span>
+                    <code className="rig-param-code">{spec.id}</code>
+                  </label>
+                  <span className="rig-param-value" data-testid={`rig-camera-value-${spec.id}`}>
+                    {formatCameraValue(currentValue, spec)}
+                  </span>
+                </div>
+                <input
+                  id={inputId}
+                  type="range"
+                  className="rig-param-slider"
+                  data-testid={`rig-camera-slider-${spec.id}`}
+                  min={spec.min}
+                  max={spec.max}
+                  step={spec.step}
+                  value={currentValue}
+                  aria-label={`${spec.label} ${spec.id}`}
+                  onChange={(event) => handleCameraChange(spec, Number(event.target.value))}
+                />
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
       <div className="rig-workbench-section rig-param-studio" data-testid="rig-physics-studio">
         <div className="rig-workbench-section-head">
           <span className="rig-workbench-label">物理弹性调校</span>
@@ -1337,6 +1605,49 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction }: L
             )
           })}
         </div>
+
+        {customParams.length > 0 ? (
+          <div className="rig-custom-params" data-testid="rig-custom-params">
+            <div className="rig-workbench-section-head">
+              <span className="rig-workbench-sublabel">模型扩展参数</span>
+              <span className="rig-workbench-count">{customParams.length}</span>
+            </div>
+            <div className="rig-param-list">
+              {customParams.map((spec) => {
+                const currentValue = customParamValues[spec.id] ?? spec.defaultValue
+                const inputId = `rig-custom-param-input-${spec.id}`
+                const formattedValue = spec.decimals === 0
+                  ? String(Math.round(currentValue))
+                  : (Math.abs(currentValue) < 1e-9 ? 0 : currentValue).toFixed(spec.decimals)
+                return (
+                  <div key={spec.id} className="rig-param-row">
+                    <div className="rig-param-row-head">
+                      <label className="rig-param-label" htmlFor={inputId}>
+                        <span>{spec.label}</span>
+                        <code className="rig-param-code">{spec.id}</code>
+                      </label>
+                      <span className="rig-param-value" data-testid={`rig-custom-param-value-${spec.id}`}>
+                        {formattedValue}
+                      </span>
+                    </div>
+                    <input
+                      id={inputId}
+                      type="range"
+                      className="rig-param-slider"
+                      data-testid={`rig-custom-param-slider-${spec.id}`}
+                      min={spec.min}
+                      max={spec.max}
+                      step={spec.step}
+                      value={currentValue}
+                      aria-label={`${spec.label} ${spec.id}`}
+                      onChange={(event) => handleCustomParamChange(spec, Number(event.target.value))}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {qaSummary ? (

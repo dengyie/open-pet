@@ -592,10 +592,40 @@
           partOpacities[lIdx] = op
         }
       }
-      groups.push({ activeIndex: initialActive, entries })
+      groups.push({ activeIndex: initialActive, manualPending: false, entries })
     }
 
     if (!groups.length) return null
+
+    const setActivePart = (partId, groupIndex = null) => {
+      const target = typeof partId === 'string' ? partId.trim() : ''
+      if (!target) return false
+      const lower = target.toLowerCase()
+      const candidates = groupIndex != null && Number.isInteger(groupIndex) && groups[groupIndex]
+        ? [groups[groupIndex]]
+        : groups
+      for (const group of candidates) {
+        let matchIdx = group.entries.findIndex((e) => e.id === target)
+        if (matchIdx < 0) matchIdx = group.entries.findIndex((e) => e.id.toLowerCase() === lower)
+        if (matchIdx >= 0) {
+          group.activeIndex = matchIdx
+          group.manualPending = true
+          return true
+        }
+      }
+      return false
+    }
+
+    const getGroups = (partLabels = {}) => groups.map((group, idx) => ({
+      id: `pose-group-${idx}`,
+      activeIndex: group.activeIndex,
+      activePartId: group.entries[group.activeIndex]?.id || '',
+      parts: group.entries.map((e) => ({
+        id: e.id,
+        label: (partLabels && Object.hasOwn(partLabels, e.id) && partLabels[e.id]) ? partLabels[e.id] : e.id,
+        opacity: e.opacity
+      }))
+    }))
 
     const evaluate = (targetModel, dtSec) => {
       const opacities = targetModel?.parts?.opacities
@@ -606,47 +636,55 @@
       for (const group of groups) {
         const { entries } = group
         let nextActive = group.activeIndex
-        for (let i = 0; i < entries.length; i += 1) {
-          if (i === group.activeIndex) continue
-          const entry = entries[i]
-          const curOp = Number(opacities[entry.partIdx]) || 0
-          if (curOp > eps && Math.abs(curOp - entry.lastAppliedOpacity) > eps) {
-            nextActive = i
-            break
+        if (!group.manualPending) {
+          for (let i = 0; i < entries.length; i += 1) {
+            if (i === group.activeIndex) continue
+            const entry = entries[i]
+            const curOp = Number(opacities[entry.partIdx]) || 0
+            if (curOp > eps && Math.abs(curOp - entry.lastAppliedOpacity) > eps) {
+              nextActive = i
+              break
+            }
           }
-        }
-        if (nextActive === group.activeIndex) {
-          const activeCur = Number(opacities[entries[group.activeIndex].partIdx]) || 0
-          if (activeCur <= eps) {
-            for (let i = 0; i < entries.length; i += 1) {
-              if ((Number(opacities[entries[i].partIdx]) || 0) > eps) {
-                nextActive = i
-                break
+          if (nextActive === group.activeIndex) {
+            const activeCur = Number(opacities[entries[group.activeIndex].partIdx]) || 0
+            if (activeCur <= eps) {
+              for (let i = 0; i < entries.length; i += 1) {
+                if ((Number(opacities[entries[i].partIdx]) || 0) > eps) {
+                  nextActive = i
+                  break
+                }
               }
             }
           }
+          group.activeIndex = nextActive
         }
-        group.activeIndex = nextActive
 
+        let allSettled = true
         for (let i = 0; i < entries.length; i += 1) {
           const entry = entries[i]
+          const targetOp = i === nextActive ? 1 : 0
           if (fadeInSec <= 0) {
-            entry.opacity = i === nextActive ? 1 : 0
+            entry.opacity = targetOp
           } else {
             entry.opacity = i === nextActive
               ? clamp(entry.opacity + step, 0, 1)
               : clamp(entry.opacity - step, 0, 1)
           }
+          if (Math.abs(entry.opacity - targetOp) > eps) allSettled = false
           opacities[entry.partIdx] = entry.opacity
           for (const lIdx of entry.linkIndices) {
             opacities[lIdx] = entry.opacity
           }
           entry.lastAppliedOpacity = entry.opacity
         }
+        if (group.manualPending && allSettled) {
+          group.manualPending = false
+        }
       }
     }
 
-    return { evaluate }
+    return { evaluate, setActivePart, getGroups }
   }
 
   const normalizeExpressionEntries = (expr) => {
@@ -717,7 +755,7 @@
     return Number.isFinite(minY) ? minY : null
   }
 
-  const resolveModelFrameTransform = (model, layout = null, motionTransform = null) => {
+  const resolveModelFrameTransform = (model, layout = null, motionTransform = null, camera = null) => {
     const info = model?.canvasinfo || {}
     const cw = Math.max(1e-6, toFinite(info.CanvasWidth, 2))
     const ch = Math.max(1e-6, toFinite(info.CanvasHeight, 2))
@@ -769,6 +807,15 @@
 
       cx += offsetX * (cw * 0.5)
       cy -= offsetY * (ch * 0.5)
+    }
+
+    if (camera && typeof camera === 'object') {
+      const camZoom = Number.isFinite(Number(camera.zoom)) ? clamp(Number(camera.zoom), 0.5, 2.5) : 1
+      const camOffX = Number.isFinite(Number(camera.offsetX)) ? clamp(Number(camera.offsetX), -1, 1) : 0
+      const camOffY = Number.isFinite(Number(camera.offsetY)) ? clamp(Number(camera.offsetY), -1, 1) : 0
+      ppu *= camZoom
+      cx += camOffX * (cw * 0.5)
+      cy -= camOffY * (ch * 0.5)
     }
 
     const scaleX = motionTransform && Number.isFinite(Number(motionTransform.scaleX))
@@ -1253,7 +1300,8 @@
       const { cw, ch, cx, cy, ppu, scaleX, scaleY, anchorY, tiltRad } = resolveModelFrameTransform(
         model,
         renderOpts?.layout ?? null,
-        renderOpts?.motionTransform ?? null
+        renderOpts?.motionTransform ?? null,
+        renderOpts?.camera ?? null
       )
       const isMirrored = scaleX < 0
 
@@ -1327,7 +1375,7 @@
       if (renderOpts?.debugOverlay === true) {
         debugResourcesWanted = true
         if (initDebugResources() && debugProgram && debugBuf && debugPosLoc >= 0) {
-          const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null)
+          const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null, renderOpts?.camera ?? null)
           const { boundsBoxLines, hitAreaBoxes, anchorCrosshair, physicsLines } = computeCubismDebugOverlay(
             model,
             renderOpts?.hitAreas || [],
@@ -1450,7 +1498,7 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height)
 
       const modelOpacity = renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1
-      const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null)
+      const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null, renderOpts?.camera ?? null)
       const { cw, ch, ppu } = stageFrame
       const sx = canvas.width / Math.max(1e-6, cw)
       const sy = canvas.height / Math.max(1e-6, ch)
@@ -1795,7 +1843,28 @@
     let paramIndexById = new Map()
     let modelLayout = null
     let displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
     const parameterOverrides = new Map()
+    const partOpacityOverrides = new Map()
+    let modelPartIndexById = new Map()
+    let expressionIntensity = 1
+    const cameraState = { zoom: 1, offsetX: 0, offsetY: 0 }
+    const snapshotCamera = () => ({ zoom: cameraState.zoom, offsetX: cameraState.offsetX, offsetY: cameraState.offsetY })
+    const resetCamera = () => {
+      cameraState.zoom = 1
+      cameraState.offsetX = 0
+      cameraState.offsetY = 0
+      return snapshotCamera()
+    }
+    const setCamera = (opts = {}) => {
+      if (opts && typeof opts === 'object') {
+        if (opts.reset === true) return resetCamera()
+        if (isValidFinite(opts.zoom)) cameraState.zoom = clamp(Number(opts.zoom), 0.5, 2.5)
+        if (isValidFinite(opts.offsetX)) cameraState.offsetX = clamp(Number(opts.offsetX), -1, 1)
+        if (isValidFinite(opts.offsetY)) cameraState.offsetY = clamp(Number(opts.offsetY), -1, 1)
+      }
+      return snapshotCamera()
+    }
     let autonomousMicroLifeExplicit = false
     let debugOverlayExplicit = false
     const runtimeOptions = {
@@ -1978,6 +2047,10 @@
       modelLayout = null
       displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
       parameterOverrides.clear()
+      partOpacityOverrides.clear()
+      modelPartIndexById = new Map()
+      expressionIntensity = 1
+      resetCamera()
       overlayActions.clear()
       resetPhysicsTuning()
       baseModelBottomY = null
@@ -2349,6 +2422,16 @@
       // Pose runtime (.pose3.json mutually-exclusive part opacity transitions)
       poseRuntime?.evaluate(model, rawDtMs / 1000)
 
+      if (partOpacityOverrides.size > 0 && Array.isArray(model?.parts?.ids) && model.parts.opacities) {
+        if (modelPartIndexById.size !== model.parts.ids.length) {
+          modelPartIndexById = new Map(model.parts.ids.map((id, i) => [id, i]))
+        }
+        for (const [partId, op] of partOpacityOverrides.entries()) {
+          const idx = modelPartIndexById.get(partId)
+          if (idx != null) model.parts.opacities[idx] = op
+        }
+      }
+
       // Hierarchical exponential look-at damping (eye 22, head 11, body 5) + subtle idle micro-saccade
       const tSecNow = nowTs / 1000
       const isIdleUnsteered =
@@ -2417,7 +2500,7 @@
         setParam('ParamMouthForm', lerp(baseForm, vowelPreset.form, activeMouth))
       }
 
-      // Expression overrides (.exp3.json) with smooth crossfade
+      // Expression overrides (.exp3.json) with smooth crossfade & intensity scaling
       const exprDrivenParams = new Set()
       const nextExprDef = resolveExpressionDef(currentExpression)
       const prevExprDef = prevExpression ? resolveExpressionDef(prevExpression) : null
@@ -2432,7 +2515,14 @@
             const nextEntries = normalizeExpressionEntries(nextExprDef)
             for (const [pid, entry] of nextEntries.entries()) {
               exprDrivenParams.add(pid)
-              setParam(pid, entry.value, entry.blend)
+              if (expressionIntensity === 1) {
+                setParam(pid, entry.value, entry.blend)
+              } else {
+                const idx = paramIndexById.get(pid)
+                if (idx != null && params?.values) {
+                  setParam(pid, evaluateExpressionEntry(params.values[idx], entry, expressionIntensity), 'Overwrite')
+                }
+              }
             }
           }
         } else {
@@ -2447,13 +2537,13 @@
             const prevE = prevEntries.get(pid)
             const nextE = nextEntries.get(pid)
             if (prevE && nextE) {
-              const vPrev = evaluateExpressionEntry(baseVal, prevE, prevExprStartWeight)
-              const vNext = evaluateExpressionEntry(baseVal, nextE, 1)
+              const vPrev = evaluateExpressionEntry(baseVal, prevE, prevExprStartWeight * expressionIntensity)
+              const vNext = evaluateExpressionEntry(baseVal, nextE, expressionIntensity)
               setParam(pid, lerp(vPrev, vNext, wIn), 'Overwrite')
             } else if (prevE) {
-              setParam(pid, evaluateExpressionEntry(baseVal, prevE, wOut), 'Overwrite')
+              setParam(pid, evaluateExpressionEntry(baseVal, prevE, wOut * expressionIntensity), 'Overwrite')
             } else if (nextE) {
-              setParam(pid, evaluateExpressionEntry(baseVal, nextE, wIn), 'Overwrite')
+              setParam(pid, evaluateExpressionEntry(baseVal, nextE, wIn * expressionIntensity), 'Overwrite')
             }
           }
         }
@@ -2461,7 +2551,14 @@
         const nextEntries = normalizeExpressionEntries(nextExprDef)
         for (const [pid, entry] of nextEntries.entries()) {
           exprDrivenParams.add(pid)
-          setParam(pid, entry.value, entry.blend)
+          if (expressionIntensity === 1) {
+            setParam(pid, entry.value, entry.blend)
+          } else {
+            const idx = paramIndexById.get(pid)
+            if (idx != null && params?.values) {
+              setParam(pid, evaluateExpressionEntry(params.values[idx], entry, expressionIntensity), 'Overwrite')
+            }
+          }
         }
       }
 
@@ -2888,6 +2985,7 @@
         modelOpacity,
         layout: modelLayout,
         motionTransform: getCurrentMotionTransform(),
+        camera: snapshotCamera(),
         debugOverlay: runtimeOptions.debugOverlay,
         hitAreas,
         physicsVectors: runtimeOptions.physicsEnabled ? (physicsRuntime?.getDebugVectors?.() || []) : []
@@ -3276,7 +3374,7 @@
 
       const nx = (clientX - rect.left) / Math.max(1, rect.width)
       const ny = (clientY - rect.top) / Math.max(1, rect.height)
-      const stageFrame = resolveModelFrameTransform(model, modelLayout, getCurrentMotionTransform())
+      const stageFrame = resolveModelFrameTransform(model, modelLayout, getCurrentMotionTransform(), cameraState)
       const [mx, my] = inverseStagePoint(nx * stageFrame.cw, ny * stageFrame.ch, stageFrame)
 
       const drawables = model.drawables
@@ -3468,6 +3566,8 @@
       lipSync,
       facing: targetFacing,
       facingScale,
+      expressionIntensity,
+      camera: snapshotCamera(),
       motionState: snapshotMotionState(),
       overlayActions: snapshotOverlayActions(),
       physicsTuning: snapshotPhysicsTuning(),
@@ -3496,10 +3596,27 @@
           })
         }
       }
+      const parts = []
+      const modelParts = model?.parts
+      if (Array.isArray(modelParts?.ids) && modelParts.ids.length > 0) {
+        const pLimit = Math.min(64, modelParts.ids.length)
+        for (let i = 0; i < pLimit; i += 1) {
+          const pid = String(modelParts.ids[i] || '')
+          if (!pid) continue
+          parts.push({
+            id: pid,
+            label: displayInfoLabels.parts[pid] || pid,
+            opacity: Number(modelParts.opacities?.[i] ?? 1)
+          })
+        }
+      }
       return {
         ...getState(),
         currentMotionIndex,
         parameterOverrides: Object.fromEntries(parameterOverrides.entries()),
+        partOpacityOverrides: Object.fromEntries(partOpacityOverrides.entries()),
+        poseGroups: poseRuntime?.getGroups ? poseRuntime.getGroups(displayInfoLabels.parts) : [],
+        parts,
         runtimeOptions: snapshotRuntimeOptions(),
         motionGroups,
         expressionNames: canonicalExpressionNames.slice(),
@@ -3591,7 +3708,65 @@
         return true
       },
       setExpression(expr, opts = {}) {
+        if (opts && typeof opts === 'object' && isValidFinite(opts.intensity)) {
+          expressionIntensity = clamp(Number(opts.intensity), 0, 1)
+        }
         transitionExpression(expr, opts)
+      },
+      setExpressionIntensity(value) {
+        if (!isValidFinite(value)) return expressionIntensity
+        expressionIntensity = clamp(Number(value), 0, 1)
+        return expressionIntensity
+      },
+      setCamera,
+      resetCamera,
+      setPosePart(partIdOrOpts, maybeGroupId = null) {
+        if (!poseRuntime?.setActivePart) return false
+        const isObj = Boolean(partIdOrOpts && typeof partIdOrOpts === 'object')
+        const rawPartId = isObj ? partIdOrOpts.partId : partIdOrOpts
+        const rawGroupId = isObj ? (partIdOrOpts.groupId ?? maybeGroupId) : maybeGroupId
+        const partId = typeof rawPartId === 'string' ? rawPartId.trim() : ''
+        if (!partId || FORBIDDEN_KEYS.has(partId)) return false
+        let groupIndex = null
+        if (typeof rawGroupId === 'number' && Number.isInteger(rawGroupId)) {
+          groupIndex = rawGroupId
+        } else if (typeof rawGroupId === 'string') {
+          const match = /^pose-group-(\d+)$/.exec(rawGroupId.trim())
+          if (match) groupIndex = Number(match[1])
+        }
+        return poseRuntime.setActivePart(partId, groupIndex)
+      },
+      setPartOpacity(partId, opacity) {
+        if (typeof partId !== 'string') return false
+        const id = partId.trim()
+        if (!id || FORBIDDEN_KEYS.has(id) || !isValidFinite(opacity)) return false
+        partOpacityOverrides.set(id, clamp(Number(opacity), 0, 1))
+        return true
+      },
+      clearPartOpacityOverrides() {
+        partOpacityOverrides.clear()
+        return true
+      },
+      triggerHitArea(areaId, { notify = true } = {}) {
+        if (typeof areaId !== 'string') return { hit: false, areaId: '', partId: '' }
+        const target = areaId.trim().toLowerCase()
+        if (!target) return { hit: false, areaId: '', partId: '' }
+        const matched = hitAreas.find((h) => (
+          String(h?.Name || h?.name || '').trim().toLowerCase() === target ||
+          String(h?.Id || h?.id || '').trim().toLowerCase() === target
+        ))
+        if (!matched) return { hit: false, areaId: '', partId: '' }
+        const matchedDrawableId = String(matched.Id || matched.id || '')
+        const matchedAreaId = String(matched.Name || matched.name || matchedDrawableId)
+        const matchedMotionGroup = resolveHitAreaMotionGroup(matchedAreaId) || resolveHitAreaMotionGroup(matchedDrawableId)
+        const res = {
+          hit: true,
+          areaId: matchedAreaId,
+          partId: matchedDrawableId,
+          ...(matchedMotionGroup ? { matchedMotionGroup } : {})
+        }
+        if (notify) notifyHitArea(res)
+        return res
       },
       setLookAt(nx, ny) {
         lookAtX = clamp(Number(nx) || 0, -1, 1)

@@ -1191,3 +1191,122 @@ test('Wave 22 hardening: gaze tracker re-acquires after window hover, lifecycle 
   assert.deepEqual(JSON.parse(JSON.stringify(visemeCalls.at(-1))), { cleared: true })
   assert.deepEqual(JSON.parse(JSON.stringify(lipCalls.at(-1))), [0, 0])
 })
+
+test('Wave 23: createPetPackMutationResult preserves full rigSummary metadata with path redaction, pet-service sanitizes new fields, and renderer routes them', async () => {
+  const { createPetPackMutationResult } = require('../../packages/shared/runtime/adapters/actions-pet-packs-adapters.cjs')
+  const { sanitizePetActionPreviewOptions } = require('../../apps/desktop/src/services/pet-service')
+
+  // 1. Previously dropped fields + new poseGroups/hitAreas/parameters preserved and path-redacted
+  const packInput = {
+    id: 'hero',
+    displayName: 'Hero',
+    version: '1.0.0',
+    renderMode: 'live2d-cubism',
+    rigSummary: {
+      partCount: 4,
+      boneCount: 0,
+      ikCount: 0,
+      animationCount: 3,
+      requiresCubismCore: true,
+      coreAvailable: true,
+      expressionCount: 2,
+      expressions: ['smile', 'shy'],
+      motionGroups: ['Idle', 'TapHead'],
+      parameterCount: 6,
+      hitAreaCount: 2,
+      hasPhysics: true,
+      hasPose: true,
+      hasDisplayInfo: true,
+      cubismVersion: 4,
+      poseGroups: [
+        {
+          id: 'pose-group-0',
+          label: 'C:\\Users\\demo\\secret.json Arms',
+          partIds: ['PartArmA', 'PartArmB'],
+          partLabels: { PartArmA: 'Arm A', PartArmB: 'Arm B', __proto__: 'bad' }
+        },
+        { id: 'invalid-short', partIds: ['onlyOne'] }
+      ],
+      hitAreas: [{ id: 'Head', label: 'Head' }, { id: '__proto__', label: 'Bad' }],
+      parameters: [{ id: 'ParamAngleX', label: 'Head Yaw', min: -30, default: 0, max: 30 }]
+    }
+  }
+  const summary = createPetPackMutationResult({ pack: packInput }, { activePackId: 'hero', packs: [packInput] }).pack.rigSummary
+  assert.equal(summary.expressionCount, 2)
+  assert.deepEqual(summary.expressions, ['smile', 'shy'])
+  assert.deepEqual(summary.motionGroups, ['Idle', 'TapHead'])
+  assert.equal(summary.parameterCount, 6)
+  assert.equal(summary.hitAreaCount, 2)
+  assert.equal(summary.hasPhysics, true)
+  assert.equal(summary.hasPose, true)
+  assert.equal(summary.hasDisplayInfo, true)
+  assert.equal(summary.cubismVersion, 4)
+  assert.equal(summary.poseGroups.length, 1)
+  assert.equal(summary.poseGroups[0].label.includes('C:\\'), false)
+  assert.equal(summary.poseGroups[0].partLabels.PartArmA, 'Arm A')
+  assert.deepEqual(summary.hitAreas, [{ id: 'Head', label: 'Head' }])
+  assert.equal(summary.parameters[0].id, 'ParamAngleX')
+
+  // 2. Sanitizer clamps values and rejects forbidden keys
+  const sanitized = sanitizePetActionPreviewOptions({
+    camera: { zoom: 9, offsetX: -5, offsetY: 0.4, reset: true },
+    posePart: { groupId: 'outfit', partId: 'outfit_b' },
+    partOpacityOverrides: JSON.parse('{"face":1.8,"body":-0.2,"__proto__":0.5}'),
+    resetPartOpacities: true,
+    expressionIntensity: 2.5,
+    hitAreaTest: '  Head  '
+  })
+  assert.deepEqual(sanitized.camera, { reset: true, zoom: 2.5, offsetX: -1, offsetY: 0.4 })
+  assert.deepEqual(sanitized.posePart, { groupId: 'outfit', partId: 'outfit_b' })
+  assert.deepEqual(sanitized.partOpacityOverrides, { face: 1, body: 0 })
+  assert.equal(sanitized.resetPartOpacities, true)
+  assert.equal(sanitized.expressionIntensity, 1)
+  assert.equal(sanitized.hitAreaTest, 'Head')
+  assert.equal(sanitizePetActionPreviewOptions({ posePart: '__proto__', hitAreaTest: 'constructor' }).posePart, undefined)
+
+  // 3. Renderer routes all Wave 23 fields through petStage and handleStageHitAreaClick
+  const h = await createRendererMotionHarness({
+    actions: [{ id: 'idle', label: 'Idle', loop: true, durationMs: 1000 }]
+  })
+  const calls = []
+  h.context.__w23Calls = calls
+  vm.runInNewContext(`
+    petStage.setCamera = (c) => __w23Calls.push(['setCamera', c]);
+    petStage.resetCamera = () => __w23Calls.push(['resetCamera']);
+    petStage.setPosePart = (p) => __w23Calls.push(['setPosePart', p]);
+    petStage.setPartOpacity = (k, v) => __w23Calls.push(['setPartOpacity', k, v]);
+    petStage.clearPartOpacityOverrides = () => __w23Calls.push(['clearPartOpacityOverrides']);
+    petStage.setExpressionIntensity = (v) => __w23Calls.push(['setExpressionIntensity', v]);
+    petStage.triggerHitArea = (id, opts) => {
+      __w23Calls.push(['triggerHitArea', id, opts]);
+      return { hit: true, areaId: id, partId: 'face' };
+    };
+  `, h.context)
+  h.apiCallbacks.animationsChanged({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    actions: [{ id: 'idle', label: 'Idle', loop: true, durationMs: 1000 }]
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  h.apiCallbacks.action({
+    actionId: '',
+    camera: { zoom: 1.4, offsetX: 0.1, offsetY: -0.1 },
+    posePart: { groupId: 'outfit', partId: 'outfit_b' },
+    partOpacityOverrides: { face: 0.5 },
+    resetPartOpacities: true,
+    expressionIntensity: 0.6,
+    hitAreaTest: 'head'
+  })
+  const snapshot = JSON.parse(JSON.stringify(calls))
+  assert.deepEqual(snapshot.map((c) => c[0]), [
+    'setCamera',
+    'setPosePart',
+    'clearPartOpacityOverrides',
+    'setPartOpacity',
+    'setExpressionIntensity',
+    'triggerHitArea'
+  ])
+  h.apiCallbacks.action({ actionId: '', camera: { reset: true } })
+  assert.equal(JSON.parse(JSON.stringify(calls)).at(-1)[0], 'resetCamera')
+})

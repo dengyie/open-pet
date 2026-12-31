@@ -225,6 +225,62 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
       if (speechTest) out.speechTest = speechTest
     }
   }
+  if (hasOwn(input, 'camera') && isPlainObject(input.camera)) {
+    const camera = {}
+    if (hasOwn(input.camera, 'reset') && input.camera.reset === true) {
+      camera.reset = true
+    }
+    const zoom = hasOwn(input.camera, 'zoom') ? toFiniteScalar(input.camera.zoom) : null
+    if (zoom !== null) camera.zoom = clampNumber(zoom, 0.5, 2.5)
+    const offsetX = hasOwn(input.camera, 'offsetX') ? toFiniteScalar(input.camera.offsetX) : null
+    if (offsetX !== null) camera.offsetX = clampNumber(offsetX, -1, 1)
+    const offsetY = hasOwn(input.camera, 'offsetY') ? toFiniteScalar(input.camera.offsetY) : null
+    if (offsetY !== null) camera.offsetY = clampNumber(offsetY, -1, 1)
+    if (Object.keys(camera).length > 0) out.camera = camera
+  }
+  if (hasOwn(input, 'posePart')) {
+    if (typeof input.posePart === 'string') {
+      const partId = normalizeText(input.posePart).slice(0, 128)
+      if (partId && !FORBIDDEN_OBJECT_KEYS.has(partId)) out.posePart = partId
+    } else if (isPlainObject(input.posePart)) {
+      const partId = hasOwn(input.posePart, 'partId') && typeof input.posePart.partId === 'string'
+        ? normalizeText(input.posePart.partId).slice(0, 128)
+        : ''
+      if (partId && !FORBIDDEN_OBJECT_KEYS.has(partId)) {
+        const posePart = { partId }
+        if (hasOwn(input.posePart, 'groupId') && typeof input.posePart.groupId === 'string') {
+          const groupId = normalizeText(input.posePart.groupId).slice(0, 128)
+          if (groupId && !FORBIDDEN_OBJECT_KEYS.has(groupId)) posePart.groupId = groupId
+        }
+        out.posePart = posePart
+      }
+    }
+  }
+  if (hasOwn(input, 'partOpacityOverrides') && isPlainObject(input.partOpacityOverrides)) {
+    const partOpacityOverrides = {}
+    let count = 0
+    for (const [rawKey, rawValue] of Object.entries(input.partOpacityOverrides)) {
+      if (count >= MAX_PARAMETER_OVERRIDE_ENTRIES) break
+      const key = typeof rawKey === 'string' ? rawKey.trim().slice(0, 128) : ''
+      if (!key || FORBIDDEN_OBJECT_KEYS.has(key)) continue
+      const num = toFiniteScalar(rawValue)
+      if (num === null) continue
+      partOpacityOverrides[key] = clampNumber(num, 0, 1)
+      count += 1
+    }
+    if (count > 0) out.partOpacityOverrides = partOpacityOverrides
+  }
+  if (hasOwn(input, 'resetPartOpacities') && input.resetPartOpacities === true) {
+    out.resetPartOpacities = true
+  }
+  if (hasOwn(input, 'expressionIntensity')) {
+    const intensity = toFiniteScalar(input.expressionIntensity)
+    if (intensity !== null) out.expressionIntensity = clampNumber(intensity, 0, 1)
+  }
+  if (hasOwn(input, 'hitAreaTest') && typeof input.hitAreaTest === 'string') {
+    const areaId = normalizeText(input.hitAreaTest).slice(0, 64)
+    if (areaId && !FORBIDDEN_OBJECT_KEYS.has(areaId)) out.hitAreaTest = areaId
+  }
   return out
 }
 

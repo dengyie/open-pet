@@ -242,7 +242,7 @@ test('Creator Studio full lifecycle create-run -> run-step -> approve-run -> imp
     assert.equal(stepped.run.status, 'ready_for_review')
     assert.equal(stepped.run.reviewStatus, 'pending')
     assert.equal(stepped.run.rigQa.ok, true)
-    assert.equal(stepped.run.rigQa.gates.length, 14)
+    assert.equal(stepped.run.rigQa.gates.length, 16)
     assert.equal(fs.existsSync(stepped.run.artifacts.petJson), true)
     assert.equal(fs.existsSync(stepped.run.artifacts.rigJson), true)
     assert.equal(fs.existsSync(stepped.run.artifacts.previewPng), true)
@@ -605,7 +605,7 @@ test('decompose-backends computes alphaBbox & alphaGrid and orchestrator emits m
 
     const qaReport = JSON.parse(fs.readFileSync(path.join(spineOut, 'qa', 'report.json'), 'utf-8'))
     assert.equal(qaReport.ok, true)
-    assert.equal(qaReport.gates.length, 14)
+    assert.equal(qaReport.gates.length, 16)
     assert.ok(['chibi', 'standard', 'tall'].includes(qaReport.metrics.proportionClass))
     assert.ok(qaReport.metrics.pivotsConfigured > 0)
     assert.ok(Number.isFinite(qaReport.metrics.locomotionDiff) && qaReport.metrics.locomotionDiff > 0)
@@ -648,7 +648,7 @@ test('Wave 22: backend-runner supplies default rig-provider-bridge for api-multi
     assert.equal(result.run.status, 'ready_for_review')
     assert.equal(result.run.decomposeBackend, 'api-multiscale')
     assert.equal(result.run.rigQa.ok, true, JSON.stringify(result.run.rigQa.gates))
-    assert.equal(result.run.rigQa.gates.length, 14)
+    assert.equal(result.run.rigQa.gates.length, 16)
 
     // 2. hybrid-quality via runGenerationStep with mocked worker HTTP & NO injected providerBridge
     const partBuf = await sharp({
@@ -687,7 +687,7 @@ test('Wave 22: backend-runner supplies default rig-provider-bridge for api-multi
       assert.equal(hybridRes.run.status, 'ready_for_review')
       assert.equal(hybridRes.run.decomposeBackend, 'hybrid-quality')
       assert.equal(hybridRes.run.rigQa.ok, true, JSON.stringify(hybridRes.run.rigQa.gates))
-      assert.equal(hybridRes.run.rigQa.gates.length, 14)
+      assert.equal(hybridRes.run.rigQa.gates.length, 16)
     } finally {
       workerServer.closeAllConnections?.()
       workerServer.close()

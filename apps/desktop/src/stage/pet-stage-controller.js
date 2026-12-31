@@ -123,6 +123,9 @@
       if (loadConfig?.physicsTuning && typeof loadConfig.physicsTuning === 'object') {
         activeAdapter?.setPhysicsTuning?.(loadConfig.physicsTuning)
       }
+      if (loadConfig?.camera && typeof loadConfig.camera === 'object') {
+        activeAdapter?.setCamera?.(loadConfig.camera)
+      }
       return { mode: nextMode, state: activeAdapter.getState?.() || null }
     }
 
@@ -201,6 +204,27 @@
       },
       setRuntimeOptions(...args) {
         return forwardAdapterMethod('setRuntimeOptions', ...args)
+      },
+      setCamera(...args) {
+        return forwardAdapterMethod('setCamera', ...args)
+      },
+      resetCamera(...args) {
+        return forwardAdapterMethod('resetCamera', ...args)
+      },
+      setPosePart(...args) {
+        return forwardAdapterMethod('setPosePart', ...args)
+      },
+      setPartOpacity(...args) {
+        return forwardAdapterMethod('setPartOpacity', ...args)
+      },
+      clearPartOpacityOverrides(...args) {
+        return forwardAdapterMethod('clearPartOpacityOverrides', ...args)
+      },
+      setExpressionIntensity(...args) {
+        return forwardAdapterMethod('setExpressionIntensity', ...args)
+      },
+      triggerHitArea(...args) {
+        return forwardAdapterMethod('triggerHitArea', ...args)
       },
       getInspectorState() {
         if (activeMode === 'sprite-atlas') return null

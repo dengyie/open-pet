@@ -592,6 +592,56 @@ const normalizeRigDocument = (rawRig) => {
     }
   })
 
+  let poseGroups
+  if (rawRig.poseGroups !== undefined && rawRig.poseGroups !== null) {
+    if (!Array.isArray(rawRig.poseGroups)) {
+      throw new Error('poseGroups must be an array')
+    }
+    if (rawRig.poseGroups.length > 0) {
+      const partIdSet = new Set(parts.map((part) => part.id))
+      const seenGroupIds = new Set()
+      poseGroups = []
+      for (let gi = 0; gi < rawRig.poseGroups.length; gi += 1) {
+        const rawGroup = rawRig.poseGroups[gi]
+        if (!isPlainObject(rawGroup)) {
+          throw new Error(`poseGroups[${gi}] must be an object`)
+        }
+        const rawId = typeof rawGroup.id === 'string' ? rawGroup.id.trim() : ''
+        if (!rawId || FORBIDDEN_KEYS.has(rawId)) {
+          throw new Error(`poseGroups[${gi}].id must be a non-empty safe string`)
+        }
+        if (seenGroupIds.has(rawId)) {
+          throw new Error(`poseGroups[${gi}].id "${rawId}" must be unique`)
+        }
+        seenGroupIds.add(rawId)
+        const groupPartIds = normalizeStringIdList(rawGroup.partIds, `poseGroups[${gi}].partIds`, partIdSet) || []
+        if (groupPartIds.length < 2) {
+          throw new Error(`poseGroups[${gi}].partIds must contain at least 2 unique valid part IDs`)
+        }
+        if (groupPartIds.some((pid) => FORBIDDEN_KEYS.has(pid))) {
+          throw new Error(`poseGroups[${gi}].partIds contains a forbidden key`)
+        }
+        const label = typeof rawGroup.label === 'string' && rawGroup.label.trim()
+          ? rawGroup.label.trim()
+          : rawId
+        let fadeInMs = 220
+        if (rawGroup.fadeInMs !== undefined && rawGroup.fadeInMs !== null) {
+          const parsedFade = Number(rawGroup.fadeInMs)
+          if (rawGroup.fadeInMs === '' || typeof rawGroup.fadeInMs === 'boolean' || !Number.isFinite(parsedFade) || parsedFade < 0) {
+            throw new Error(`poseGroups[${gi}].fadeInMs must be a non-negative finite number`)
+          }
+          fadeInMs = Math.min(5000, Math.round(parsedFade))
+        }
+        poseGroups.push({
+          id: rawId,
+          label,
+          partIds: groupPartIds,
+          fadeInMs
+        })
+      }
+    }
+  }
+
   return {
     schemaVersion: RIG_SCHEMA_VERSION,
     format: RIG_FORMAT,
@@ -604,7 +654,8 @@ const normalizeRigDocument = (rawRig) => {
     physics,
     expressions,
     animations,
-    hitAreas
+    hitAreas,
+    ...(poseGroups && poseGroups.length > 0 ? { poseGroups } : {})
   }
 }
 

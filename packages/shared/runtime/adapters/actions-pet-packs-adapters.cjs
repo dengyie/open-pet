@@ -268,6 +268,116 @@ const createPetPackQaSummaryView = (qaSummary) => {
   }
 }
 
+const FORBIDDEN_RIG_SUMMARY_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+/**
+ * @param {unknown} rawList
+ * @param {number} maxCount
+ * @returns {string[]}
+ */
+const sanitizeSummaryStringList = (rawList, maxCount) => {
+  if (!Array.isArray(rawList)) return []
+  const out = []
+  for (const item of rawList) {
+    if (out.length >= maxCount) break
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || FORBIDDEN_RIG_SUMMARY_KEYS.has(trimmed)) continue
+    const sanitized = sanitizeQaSummaryText(trimmed, 64)
+    if (sanitized) out.push(sanitized)
+  }
+  return out
+}
+
+/**
+ * @param {unknown} rawGroups
+ * @returns {NonNullable<PetPackRigSummary['poseGroups']>}
+ */
+const createPetPackPoseGroupsView = (rawGroups) => {
+  if (!Array.isArray(rawGroups)) return []
+  const groups = []
+  for (const item of rawGroups) {
+    if (groups.length >= 16) break
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const group = toRecord(item)
+    const rawId = typeof group.id === 'string' ? group.id.trim() : ''
+    if (!rawId || FORBIDDEN_RIG_SUMMARY_KEYS.has(rawId)) continue
+    const id = sanitizeQaSummaryText(rawId, 64)
+    if (!id) continue
+    const partIds = sanitizeSummaryStringList(group.partIds, 16)
+    if (partIds.length < 2) continue
+    const label = typeof group.label === 'string' ? sanitizeQaSummaryText(group.label, 64) : ''
+    /** @type {Record<string, string>} */
+    const partLabels = {}
+    if (group.partLabels && typeof group.partLabels === 'object' && !Array.isArray(group.partLabels)) {
+      for (const [pk, pv] of Object.entries(group.partLabels)) {
+        if (FORBIDDEN_RIG_SUMMARY_KEYS.has(pk) || typeof pv !== 'string') continue
+        const safeKey = sanitizeQaSummaryText(pk, 64)
+        const safeVal = sanitizeQaSummaryText(pv, 64)
+        if (safeKey && safeVal) partLabels[safeKey] = safeVal
+      }
+    }
+    groups.push({
+      id,
+      ...(label ? { label } : {}),
+      partIds,
+      ...(Object.keys(partLabels).length > 0 ? { partLabels } : {})
+    })
+  }
+  return groups
+}
+
+/**
+ * @param {unknown} rawAreas
+ * @returns {NonNullable<PetPackRigSummary['hitAreas']>}
+ */
+const createPetPackHitAreasView = (rawAreas) => {
+  if (!Array.isArray(rawAreas)) return []
+  const areas = []
+  for (const item of rawAreas) {
+    if (areas.length >= 16) break
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const area = toRecord(item)
+    const rawId = typeof area.id === 'string' ? area.id.trim() : ''
+    if (!rawId || FORBIDDEN_RIG_SUMMARY_KEYS.has(rawId)) continue
+    const id = sanitizeQaSummaryText(rawId, 64)
+    if (!id) continue
+    const label = typeof area.label === 'string' ? sanitizeQaSummaryText(area.label, 64) : ''
+    areas.push({ id, ...(label ? { label } : {}) })
+  }
+  return areas
+}
+
+/**
+ * @param {unknown} rawParams
+ * @returns {NonNullable<PetPackRigSummary['parameters']>}
+ */
+const createPetPackParametersView = (rawParams) => {
+  if (!Array.isArray(rawParams)) return []
+  const params = []
+  for (const item of rawParams) {
+    if (params.length >= 32) break
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const param = toRecord(item)
+    const rawId = typeof param.id === 'string' ? param.id.trim() : ''
+    if (!rawId || FORBIDDEN_RIG_SUMMARY_KEYS.has(rawId)) continue
+    const id = sanitizeQaSummaryText(rawId, 64)
+    if (!id) continue
+    const label = typeof param.label === 'string' ? sanitizeQaSummaryText(param.label, 64) : ''
+    const min = Number(param.min)
+    const def = Number(param.default)
+    const max = Number(param.max)
+    params.push({
+      id,
+      ...(label ? { label } : {}),
+      ...(param.min !== undefined && param.min !== null && param.min !== '' && typeof param.min !== 'boolean' && Number.isFinite(min) ? { min } : {}),
+      ...(param.default !== undefined && param.default !== null && param.default !== '' && typeof param.default !== 'boolean' && Number.isFinite(def) ? { default: def } : {}),
+      ...(param.max !== undefined && param.max !== null && param.max !== '' && typeof param.max !== 'boolean' && Number.isFinite(max) ? { max } : {})
+    })
+  }
+  return params
+}
+
 /**
  * @param {unknown} rigSummary
  * @returns {PetPackRigSummary | null | undefined}
@@ -280,6 +390,15 @@ const createPetPackRigSummaryView = (rigSummary) => {
     ? toRecord(input.interopReport)
     : null
   const qaSummary = createPetPackQaSummaryView(input.qaSummary)
+  const expressions = sanitizeSummaryStringList(input.expressions, 32)
+  const motionGroups = sanitizeSummaryStringList(input.motionGroups, 32)
+  const poseGroups = createPetPackPoseGroupsView(input.poseGroups)
+  const hitAreas = createPetPackHitAreasView(input.hitAreas)
+  const parameters = createPetPackParametersView(input.parameters)
+  const expressionCount = toNonNegativeInteger(input.expressionCount)
+  const parameterCount = toNonNegativeInteger(input.parameterCount)
+  const hitAreaCount = toNonNegativeInteger(input.hitAreaCount)
+  const rawCubismVersion = Number(input.cubismVersion)
   return {
     partCount: toNonNegativeInteger(input.partCount),
     boneCount: toNonNegativeInteger(input.boneCount),
@@ -288,6 +407,18 @@ const createPetPackRigSummaryView = (rigSummary) => {
     requiresCubismCore: Boolean(input.requiresCubismCore),
     ...(input.coreAvailable !== undefined ? { coreAvailable: Boolean(input.coreAvailable) } : {}),
     ...(rawInterop ? { interopReport: rawInterop } : {}),
+    ...(input.expressionCount !== undefined && expressionCount > 0 ? { expressionCount } : {}),
+    ...(expressions.length > 0 ? { expressions } : {}),
+    ...(motionGroups.length > 0 ? { motionGroups } : {}),
+    ...(input.parameterCount !== undefined && parameterCount > 0 ? { parameterCount } : {}),
+    ...(parameters.length > 0 ? { parameters } : {}),
+    ...(input.hitAreaCount !== undefined && hitAreaCount > 0 ? { hitAreaCount } : {}),
+    ...(hitAreas.length > 0 ? { hitAreas } : {}),
+    ...(poseGroups.length > 0 ? { poseGroups } : {}),
+    ...(input.hasPhysics === true ? { hasPhysics: true } : {}),
+    ...(input.hasPose === true ? { hasPose: true } : {}),
+    ...(input.hasDisplayInfo === true ? { hasDisplayInfo: true } : {}),
+    ...(Number.isFinite(rawCubismVersion) && rawCubismVersion > 0 ? { cubismVersion: rawCubismVersion } : {}),
     ...(qaSummary ? { qaSummary } : {})
   }
 }

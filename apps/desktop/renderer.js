@@ -487,10 +487,12 @@ const updateHeadPettingGesture = (event, stageHit) => {
   }, 700)
 }
 
-const handleStageHitAreaClick = (event) => {
-  const hitResult = event && Number.isFinite(Number(event.clientX)) && Number.isFinite(Number(event.clientY))
-    ? petStage.hitTest(event.clientX, event.clientY, { notify: true })
-    : null
+const handleStageHitAreaClick = (event, precomputedHitResult = null) => {
+  const hitResult = precomputedHitResult || (
+    event && Number.isFinite(Number(event.clientX)) && Number.isFinite(Number(event.clientY))
+      ? petStage.hitTest(event.clientX, event.clientY, { notify: true })
+      : null
+  )
   state.moodEnergy = clampMoodEnergy(state.moodEnergy + 0.12)
   petStage.setMotionState?.({ moodEnergy: state.moodEnergy })
   if (event && isFiniteScalar(event.clientX)) {
@@ -1678,6 +1680,35 @@ window.petAPI.onPetAction((payload) => {
         state.moodEnergy = clampMoodEnergy(payload.motionState.moodEnergy)
       }
       petStage.setMotionState?.(payload.motionState)
+    }
+    if (payload.camera && typeof payload.camera === 'object' && !Array.isArray(payload.camera)) {
+      if (payload.camera.reset === true) {
+        petStage.resetCamera?.()
+      } else {
+        petStage.setCamera?.(payload.camera)
+      }
+    }
+    if (payload.posePart !== undefined && payload.posePart !== null) {
+      petStage.setPosePart?.(payload.posePart)
+    }
+    if (payload.resetPartOpacities === true) {
+      petStage.clearPartOpacityOverrides?.()
+    }
+    if (payload.partOpacityOverrides && typeof payload.partOpacityOverrides === 'object' && !Array.isArray(payload.partOpacityOverrides)) {
+      for (const [key, value] of Object.entries(payload.partOpacityOverrides)) {
+        if (isFiniteScalar(value)) {
+          petStage.setPartOpacity?.(key, Number(value))
+        }
+      }
+    }
+    if (isFiniteScalar(payload.expressionIntensity)) {
+      petStage.setExpressionIntensity?.(Number(payload.expressionIntensity))
+    }
+    if (typeof payload.hitAreaTest === 'string' && payload.hitAreaTest.trim()) {
+      const hitResult = petStage.triggerHitArea?.(payload.hitAreaTest.trim(), { notify: true })
+      if (hitResult?.hit) {
+        handleStageHitAreaClick(null, hitResult)
+      }
     }
   }
   if (payload?.actionId) {

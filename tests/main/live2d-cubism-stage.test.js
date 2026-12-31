@@ -2917,3 +2917,140 @@ test('Live2DCubismStage Wave 22 hardening: merges .model3.json FadeInTime into p
   stage.dispose()
   assert.equal(lifecycle.mocReleased, 1)
 })
+
+test('Wave 23: Cubism camera framing + hitTest inverse alignment, manual poseGroup fade, partOpacityOverrides, expressionIntensity, and triggerHitArea', async () => {
+  const lifecycle = { mocReleased: 0 }
+  const model = {
+    canvasinfo: { CanvasWidth: 200, CanvasHeight: 200, CentralPosX: 100, CentralPosY: 100, PixelsPerUnit: 100 },
+    parameters: {
+      count: 2,
+      ids: ['ParamAngleX', 'ParamMouthForm'],
+      values: new Float32Array([0, 0]),
+      defaultValues: new Float32Array([0, 0]),
+      minimumValues: new Float32Array([-30, -1]),
+      maximumValues: new Float32Array([30, 1])
+    },
+    parts: {
+      count: 2,
+      ids: ['PartArmA', 'PartArmB'],
+      opacities: new Float32Array([1, 0])
+    },
+    drawables: {
+      count: 1,
+      ids: ['HitAreaHead'],
+      textureIndices: [0],
+      dynamicFlags: new Uint8Array([1]),
+      constantFlags: new Uint8Array([0]),
+      opacities: new Float32Array([1]),
+      renderOrders: new Int32Array([0]),
+      maskCounts: new Int32Array([0]),
+      masks: [[]],
+      vertexPositions: [new Float32Array([-0.4, -0.4, 0.4, -0.4, 0.4, 0.4, -0.4, 0.4])],
+      vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+      indices: [new Uint16Array([0, 1, 2, 0, 2, 3])],
+      multiplyColors: new Float32Array([1, 1, 1, 1]),
+      screenColors: new Float32Array([0, 0, 0, 0])
+    },
+    update: () => {},
+    release: () => {}
+  }
+  const core = {
+    Moc: { fromArrayBuffer: () => ({ release: () => { lifecycle.mocReleased += 1 } }) },
+    Model: { fromMoc: () => model }
+  }
+  const model3 = {
+    Version: 4,
+    FileReferences: {
+      Moc: 'hero.moc3',
+      Textures: ['tex.png'],
+      Pose: 'hero.pose3.json',
+      Expressions: [{ Name: 'smile', File: 'smile.exp3.json' }],
+      Motions: { TapHead: [{ File: 'tap.motion3.json' }] }
+    },
+    HitAreas: [{ Id: 'HitAreaHead', Name: 'Head' }]
+  }
+  const poseJson = { FadeInTime: 0.2, Groups: [[{ Id: 'PartArmA' }, { Id: 'PartArmB' }]] }
+  const exprJson = { Parameters: [{ Id: 'ParamMouthForm', Value: 1, Blend: 'Overwrite' }] }
+  const motionJson = { Meta: { Duration: 1 }, Curves: [] }
+  const hitEvents = []
+  const canvas = {
+    width: 200,
+    height: 200,
+    style: {},
+    getContext: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 })
+  }
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (url) => {
+      if (url.endsWith('.model3.json')) return model3
+      if (url.endsWith('.pose3.json')) return poseJson
+      if (url.endsWith('.exp3.json')) return exprJson
+      return motionJson
+    },
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 32, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {},
+    onHitArea: (ev) => hitEvents.push(ev)
+  })
+
+  await stage.load({
+    defaultAction: 'idle',
+    model: {
+      modelJsonUrl: 'file:///hero.model3.json',
+      moc3Url: 'file:///hero.moc3',
+      poseUrl: 'file:///hero.pose3.json',
+      textureUrls: ['file:///tex.png'],
+      expressionUrls: { smile: 'file:///smile.exp3.json' },
+      motionUrls: { TapHead: ['file:///tap.motion3.json'] },
+      hitAreaMotionMap: { Head: 'TapHead' }
+    }
+  })
+
+  // 1. Camera framing & hitTest inverse alignment
+  assert.deepEqual(stage.setCamera({ zoom: 1.5, offsetX: 0.4, offsetY: 0.2 }), { zoom: 1.5, offsetX: 0.4, offsetY: 0.2 })
+  assert.equal(stage.hitTest(140, 80, { notify: false }).hit, true)
+  assert.equal(stage.hitTest(20, 180, { notify: false }).hit, false)
+  assert.deepEqual(stage.resetCamera(), { zoom: 1, offsetX: 0, offsetY: 0 })
+
+  // 2. Manual poseGroup switch smoothly fades without fighting evaluate
+  const baseTs = 10000
+  stage.renderNow(baseTs)
+  assert.equal(stage.setPosePart('PartArmB'), true)
+  stage.renderNow(baseTs + 100)
+  const midArmB = model.parts.opacities[1]
+  assert.ok(midArmB > 0 && midArmB < 1, `expected smooth mid-fade PartArmB opacity, got ${midArmB}`)
+  stage.renderNow(baseTs + 260)
+  assert.equal(model.parts.opacities[1], 1)
+  assert.equal(model.parts.opacities[0], 0)
+  assert.equal(stage.getInspectorState().poseGroups[0].activePartId, 'PartArmB')
+
+  // 3. partOpacityOverrides & clearPartOpacityOverrides
+  assert.equal(stage.setPartOpacity('PartArmB', 0.25), true)
+  assert.equal(stage.setPartOpacity('__proto__', 0), false)
+  stage.renderNow(baseTs + 280)
+  assert.ok(Math.abs(model.parts.opacities[1] - 0.25) < 1e-5)
+  stage.clearPartOpacityOverrides()
+  stage.renderNow(baseTs + 300)
+  assert.equal(model.parts.opacities[1], 1)
+
+  // 4. expressionIntensity scaling
+  stage.setExpression('smile', { fadeMs: 0, intensity: 0.5 })
+  stage.renderNow(baseTs + 320)
+  assert.ok(Math.abs(model.parameters.values[1] - 0.5) < 1e-5)
+  stage.setExpressionIntensity(0)
+  stage.renderNow(baseTs + 340)
+  assert.ok(Math.abs(model.parameters.values[1]) < 1e-5)
+
+  // 5. triggerHitArea emits matchedMotionGroup
+  const trig = stage.triggerHitArea('head', { notify: true })
+  assert.equal(trig.hit, true)
+  assert.equal(trig.areaId, 'Head')
+  assert.equal(trig.matchedMotionGroup, 'TapHead')
+  assert.equal(hitEvents.length, 1)
+
+  stage.dispose()
+  assert.equal(lifecycle.mocReleased, 1)
+})

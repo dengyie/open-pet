@@ -141,7 +141,7 @@ test('parseSpineAtlas and importSpineToOpenRig convert Spine 3.8-4.2 atlas + ske
   assert.deepEqual(interopReport.importedAnimations, ['idle'])
 })
 
-test('evaluateRigQa software rasterizes and passes all 14 automated QA gates with contact sheet PNG', async () => {
+test('evaluateRigQa software rasterizes and passes all 16 automated QA gates with contact sheet PNG', async () => {
   const partBuffers = {
     'layers/body.png': await createSolidPartPng(96, 110, { r: 90, g: 140, b: 190, alpha: 1 }),
     'layers/face.png': await createSolidPartPng(96, 96, { r: 255, g: 224, b: 204, alpha: 1 }),
@@ -160,7 +160,9 @@ test('evaluateRigQa software rasterizes and passes all 14 automated QA gates wit
 
   const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
   assert.equal(qa.ok, true, JSON.stringify(qa.gates))
-  assert.equal(qa.gates.length, 14)
+  assert.equal(qa.gates.length, 16)
+  assert.equal(qa.metrics.poseSwitchOk, true)
+  assert.equal(qa.metrics.cameraFramingOk, true)
   assert.equal(typeof qa.metrics.facingMirrorOk, 'boolean')
   assert.ok(Number.isFinite(qa.metrics.transitionMaxCentroidJump))
   assert.ok(Number.isFinite(qa.metrics.impulsePeakAngle))
@@ -1426,7 +1428,9 @@ test('rig-qa rasterizer performs bilinear interpolation and reports locomotionDi
       'mesh-contour-efficiency',
       'layered-blend-stability',
       'keyform-2d-continuity',
-      'viseme-lip-sync-articulation'
+      'viseme-lip-sync-articulation',
+      'part-opacity-and-pose-switching',
+      'camera-framing-bounds-integrity'
     ]
   )
   assert.ok(Number.isFinite(qa.metrics.locomotionDiff) && qa.metrics.locomotionDiff > 0.002)
@@ -1682,7 +1686,7 @@ test('importSpineToOpenRig preserves bone shearX/shearY and composes accurate bi
   assert.ok(Math.abs(bladePart.mesh.vertices[1] - p0y) < 1e-4)
 })
 
-test('evaluateRigQa handles zero-physics rigs gracefully and passes 14 gates on symmetric fixtures', async () => {
+test('evaluateRigQa handles zero-physics rigs gracefully and passes 16 gates on symmetric fixtures', async () => {
   const partBuffers = {
     'layers/body.png': await createSolidPartPng(80, 80, { r: 100, g: 150, b: 200, alpha: 1 }),
     'layers/face.png': await createSolidPartPng(80, 80, { r: 240, g: 200, b: 180, alpha: 1 })
@@ -1698,7 +1702,7 @@ test('evaluateRigQa handles zero-physics rigs gracefully and passes 14 gates on 
 
   const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
   assert.equal(qa.ok, true, JSON.stringify(qa.gates))
-  assert.equal(qa.gates.length, 14)
+  assert.equal(qa.gates.length, 16)
   const secGate = qa.gates.find((g) => g.id === 'secondary-motion-response')
   assert.equal(secGate.ok, true)
   assert.equal(secGate.detail, 'no physics chains (skipped)')
@@ -1948,7 +1952,7 @@ test('computeMultiCapsuleBoneWeights, skirt/cape/scarf/ponytail roles, layered t
   assert.deepEqual(spineSkirt.mesh.boneWeights[0].map((w) => w.boneId).sort(), ['pelvis', 'thigh_l', 'thigh_r'])
 })
 
-test('evaluateRigQa enforces 14-gate mesh-contour-efficiency, layered-blend-stability, keyform-2d-continuity, and viseme-lip-sync-articulation checks', async () => {
+test('evaluateRigQa enforces 16-gate mesh-contour-efficiency, layered-blend-stability, keyform-2d-continuity, viseme-lip-sync-articulation, pose-switching, and camera-framing checks', async () => {
   const partBuffers = {
     'layers/body.png': await createSolidPartPng(80, 80, { r: 100, g: 150, b: 200, alpha: 1 }),
     'layers/face.png': await createSolidPartPng(80, 80, { r: 240, g: 200, b: 180, alpha: 1 })
@@ -1962,7 +1966,7 @@ test('evaluateRigQa enforces 14-gate mesh-contour-efficiency, layered-blend-stab
   })
   const okQa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
   assert.equal(okQa.ok, true)
-  assert.equal(okQa.gates.length, 14)
+  assert.equal(okQa.gates.length, 16)
   assert.ok(Number.isFinite(okQa.metrics.keyform2dMaxDelta))
   assert.equal(okQa.metrics.visemeArticulationOk, true)
   assert.ok(okQa.metrics.contourUtilization > 0 && okQa.metrics.contourUtilization < 1)
@@ -2145,4 +2149,78 @@ test('Wave 22 hardening: ignores __MACOSX AppleDouble files, blocks prototype-po
   assert.equal(p2.offsetX, 5)
   assert.equal(p2.offsetY, -10)
   assert.deepEqual(p3, p1)
+})
+
+test('Wave 23: poseGroups schema, auto-rigger variant grouping, RigEvaluator pose/opacity/expressionIntensity, and 16-gate QA', async () => {
+  // 1. auto-rigger builds poseGroups when >= 2 layers share a poseGroup tag
+  const partBuffers = {
+    'layers/body.png': await createSolidPartPng(80, 80, { r: 100, g: 150, b: 200, alpha: 1 }),
+    'layers/face.png': await createSolidPartPng(80, 80, { r: 240, g: 200, b: 180, alpha: 1 }),
+    'layers/outfit_a.png': await createSolidPartPng(64, 64, { r: 220, g: 80, b: 90, alpha: 1 }),
+    'layers/outfit_b.png': await createSolidPartPng(64, 64, { r: 80, g: 180, b: 110, alpha: 1 })
+  }
+  const rig = buildLive2DOpenRig({
+    layers: [
+      { id: 'body', image: 'layers/body.png', x: 88, y: 120, width: 80, height: 80 },
+      { id: 'face', image: 'layers/face.png', x: 88, y: 40, width: 80, height: 80 },
+      { id: 'outfit_a', image: 'layers/outfit_a.png', x: 96, y: 128, width: 64, height: 64, poseGroup: 'Outfit' },
+      { id: 'outfit_b', image: 'layers/outfit_b.png', x: 96, y: 128, width: 64, height: 64, poseGroup: 'Outfit' }
+    ],
+    canvas: { width: 256, height: 256 }
+  })
+  assert.ok(Array.isArray(rig.poseGroups) && rig.poseGroups.length === 1)
+  assert.equal(rig.poseGroups[0].id, 'outfit')
+  assert.deepEqual(rig.poseGroups[0].partIds, ['outfit_a', 'outfit_b'])
+
+  // 2. Reject invalid poseGroups (missing partId, < 2 entries, forbidden key)
+  const badMissing = structuredClone(rig)
+  badMissing.poseGroups = [{ id: 'bad', partIds: ['outfit_a', 'missing_part'] }]
+  assert.equal(validateRigDocument(badMissing).ok, false)
+
+  const badShort = structuredClone(rig)
+  badShort.poseGroups = [{ id: 'short', partIds: ['outfit_a'] }]
+  assert.equal(validateRigDocument(badShort).ok, false)
+
+  const badProto = structuredClone(rig)
+  badProto.poseGroups = [{ id: '__proto__', partIds: ['outfit_a', 'outfit_b'] }]
+  assert.equal(validateRigDocument(badProto).ok, false)
+
+  // 3. Evaluator smooth pose crossfade, partOpacityOverrides, and expressionIntensity
+  rig.expressions.smile = { parameters: { ParamMouthForm: 1 } }
+  const ev = createRigEvaluator(rig)
+  const e0 = ev.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle', expression: 'smile', expressionIntensity: 0 })
+  const eHalf = ev.step({ timeMs: 16.67, dtMs: 16.67, actionId: 'idle', expression: 'smile', expressionIntensity: 0.5 })
+  const eFull = ev.step({ timeMs: 33.34, dtMs: 16.67, actionId: 'idle', expression: 'smile', expressionIntensity: 1 })
+  assert.ok(Math.abs(e0.parameters.ParamMouthForm) < 1e-6)
+  assert.ok(Math.abs(eHalf.parameters.ParamMouthForm - 0.5) < 1e-4)
+  assert.ok(Math.abs(eFull.parameters.ParamMouthForm - 1) < 1e-4)
+
+  let switched = null
+  for (let i = 0; i < 20; i += 1) {
+    switched = ev.step({
+      timeMs: 50 + i * 16.67,
+      dtMs: 16.67,
+      actionId: 'idle',
+      poseSelections: { outfit: 'outfit_b' }
+    })
+  }
+  assert.equal(switched.poseGroups[0].activePartId, 'outfit_b')
+  assert.equal(switched.drawList.some((d) => d.id === 'outfit_b'), true)
+  assert.equal(switched.drawList.some((d) => d.id === 'outfit_a'), false)
+
+  const overridden = ev.step({
+    timeMs: 400,
+    dtMs: 16.67,
+    actionId: 'idle',
+    partOpacityOverrides: { face: 0 }
+  })
+  assert.equal(overridden.drawList.some((d) => d.id === 'face'), false)
+
+  // 4. 16-gate QA passes with poseGroup branch
+  const qa = await evaluateRigQa({ rig, partBuffers, sampleSize: 96 })
+  assert.equal(qa.ok, true, JSON.stringify(qa.gates))
+  assert.equal(qa.gates.length, 16)
+  assert.equal(qa.metrics.poseSwitchOk, true)
+  assert.equal(qa.metrics.cameraFramingOk, true)
+  assert.match(qa.gates.find((g) => g.id === 'part-opacity-and-pose-switching')?.detail || '', /mode=poseGroup/)
 })

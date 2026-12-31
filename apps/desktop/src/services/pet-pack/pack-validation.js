@@ -329,20 +329,66 @@ const pickPreviewAction = (actions = []) => {
     || actions[0]
 }
 
+const FORBIDDEN_SUMMARY_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 const extractOpenRigInspectorSummary = (rig) => {
   if (!rig || typeof rig !== 'object') return {}
   const rawExpressions = rig.expressions && typeof rig.expressions === 'object' && !Array.isArray(rig.expressions)
     ? Object.keys(rig.expressions).map((key) => String(key || '').trim()).filter(Boolean)
     : []
   const expressions = rawExpressions.slice(0, 32)
-  const parameterCount = Array.isArray(rig.parameters) ? rig.parameters.length : 0
-  const hitAreaCount = Array.isArray(rig.hitAreas) ? rig.hitAreas.length : 0
+  const rawParams = Array.isArray(rig.parameters) ? rig.parameters : []
+  const parameterCount = rawParams.length
+  const parameters = rawParams
+    .filter((p) => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim() && !FORBIDDEN_SUMMARY_KEYS.has(p.id.trim()))
+    .slice(0, 32)
+    .map((p) => {
+      const id = sanitizeQaText(p.id, 64)
+      const label = sanitizeQaText(typeof p.label === 'string' && p.label.trim() ? p.label : p.id, 64)
+      return {
+        id,
+        ...(label ? { label } : {}),
+        ...(Number.isFinite(Number(p.min)) ? { min: Number(p.min) } : {}),
+        ...(Number.isFinite(Number(p.default)) ? { default: Number(p.default) } : {}),
+        ...(Number.isFinite(Number(p.max)) ? { max: Number(p.max) } : {})
+      }
+    })
+    .filter((p) => Boolean(p.id))
+  const rawHitAreas = Array.isArray(rig.hitAreas) ? rig.hitAreas : []
+  const hitAreaCount = rawHitAreas.length
+  const hitAreas = rawHitAreas
+    .filter((h) => h && typeof h === 'object' && typeof h.id === 'string' && h.id.trim() && !FORBIDDEN_SUMMARY_KEYS.has(h.id.trim()))
+    .slice(0, 16)
+    .map((h) => {
+      const id = sanitizeQaText(h.id, 64)
+      const label = sanitizeQaText(typeof h.label === 'string' && h.label.trim() ? h.label : h.id, 64)
+      return { id, ...(label ? { label } : {}) }
+    })
+    .filter((h) => Boolean(h.id))
+  const rawPoseGroups = Array.isArray(rig.poseGroups) ? rig.poseGroups : []
+  const poseGroups = rawPoseGroups
+    .filter((g) => g && typeof g === 'object' && typeof g.id === 'string' && g.id.trim() && !FORBIDDEN_SUMMARY_KEYS.has(g.id.trim()) && Array.isArray(g.partIds))
+    .slice(0, 16)
+    .map((g) => {
+      const id = sanitizeQaText(g.id, 64)
+      const label = sanitizeQaText(typeof g.label === 'string' && g.label.trim() ? g.label : g.id, 64)
+      const partIds = g.partIds
+        .filter((pid) => typeof pid === 'string' && pid.trim() && !FORBIDDEN_SUMMARY_KEYS.has(pid.trim()))
+        .map((pid) => sanitizeQaText(pid, 64))
+        .filter(Boolean)
+        .slice(0, 16)
+      return partIds.length >= 2 ? { id, ...(label ? { label } : {}), partIds } : null
+    })
+    .filter(Boolean)
   const hasPhysics = Array.isArray(rig.physics) && rig.physics.length > 0
   return {
     ...(rawExpressions.length > 0 ? { expressionCount: rawExpressions.length } : {}),
     ...(expressions.length > 0 ? { expressions } : {}),
     ...(parameterCount > 0 ? { parameterCount } : {}),
+    ...(parameters.length > 0 ? { parameters } : {}),
     ...(hitAreaCount > 0 ? { hitAreaCount } : {}),
+    ...(hitAreas.length > 0 ? { hitAreas } : {}),
+    ...(poseGroups.length > 0 ? { poseGroups } : {}),
     ...(hasPhysics ? { hasPhysics: true } : {})
   }
 }
@@ -484,6 +530,70 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
     }
     const displayInfo = hasDisplayInfo ? tryReadJson(joinModelRel(displayInfoRel)) : null
     const parameterCount = Array.isArray(displayInfo?.Parameters) ? displayInfo.Parameters.length : 0
+    const partLabelById = {}
+    if (Array.isArray(displayInfo?.Parts)) {
+      for (const item of displayInfo.Parts) {
+        const pid = typeof item?.Id === 'string' ? item.Id.trim() : ''
+        if (!pid || FORBIDDEN_SUMMARY_KEYS.has(pid)) continue
+        const safeName = sanitizeQaText(typeof item?.Name === 'string' && item.Name.trim() ? item.Name : pid, 64)
+        if (safeName) partLabelById[pid] = safeName
+      }
+    }
+    const parameters = Array.isArray(displayInfo?.Parameters)
+      ? displayInfo.Parameters
+        .filter((item) => item && typeof item === 'object' && typeof item.Id === 'string' && item.Id.trim() && !FORBIDDEN_SUMMARY_KEYS.has(item.Id.trim()))
+        .slice(0, 32)
+        .map((item) => {
+          const id = sanitizeQaText(item.Id, 64)
+          const label = sanitizeQaText(typeof item.Name === 'string' && item.Name.trim() ? item.Name : item.Id, 64)
+          return id ? { id, ...(label ? { label } : {}) } : null
+        })
+        .filter(Boolean)
+      : []
+    const poseRel = hasPose ? refs.Pose.trim() : ''
+    const poseJson = poseRel ? tryReadJson(joinModelRel(poseRel)) : null
+    const poseGroups = []
+    if (Array.isArray(poseJson?.Groups)) {
+      for (let gi = 0; gi < poseJson.Groups.length && poseGroups.length < 16; gi += 1) {
+        const rawGroup = poseJson.Groups[gi]
+        const items = Array.isArray(rawGroup)
+          ? rawGroup
+          : (Array.isArray(rawGroup?.Parts) ? rawGroup.Parts : [])
+        const partIds = []
+        const partLabels = {}
+        for (const item of items) {
+          const rawId = typeof item?.Id === 'string' ? item.Id.trim() : ''
+          if (!rawId || FORBIDDEN_SUMMARY_KEYS.has(rawId) || partIds.length >= 16) continue
+          const safeId = sanitizeQaText(rawId, 64)
+          if (!safeId || partIds.includes(safeId)) continue
+          partIds.push(safeId)
+          if (Object.hasOwn(partLabelById, rawId)) partLabels[safeId] = partLabelById[rawId]
+        }
+        if (partIds.length >= 2) {
+          poseGroups.push({
+            id: `pose-group-${gi}`,
+            label: `Pose ${gi + 1}`,
+            partIds,
+            ...(Object.keys(partLabels).length > 0 ? { partLabels } : {})
+          })
+        }
+      }
+    }
+    const rawHitAreas = Array.isArray(model3?.HitAreas)
+      ? model3.HitAreas
+      : (Array.isArray(model?.hitAreas) ? model.hitAreas : [])
+    const hitAreas = rawHitAreas
+      .filter((area) => area && typeof area === 'object')
+      .slice(0, 16)
+      .map((area) => {
+        const rawId = typeof (area.Name ?? area.name ?? area.Id ?? area.id) === 'string'
+          ? String(area.Name ?? area.name ?? area.Id ?? area.id).trim()
+          : ''
+        if (!rawId || FORBIDDEN_SUMMARY_KEYS.has(rawId)) return null
+        const id = sanitizeQaText(rawId, 64)
+        return id ? { id, label: id } : null
+      })
+      .filter(Boolean)
     const rawVersion = model3?.Version ?? model?.cubismVersion
     const cubismVersion = Number.isFinite(Number(rawVersion)) && Number(rawVersion) > 0 ? Number(rawVersion) : 0
     return withQaSummary({
@@ -497,7 +607,10 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
       ...(expressions.length > 0 ? { expressions } : {}),
       ...(motionGroups.length > 0 ? { motionGroups } : {}),
       ...(parameterCount > 0 ? { parameterCount } : {}),
+      ...(parameters.length > 0 ? { parameters } : {}),
       ...(hitAreaCount > 0 ? { hitAreaCount } : {}),
+      ...(hitAreas.length > 0 ? { hitAreas } : {}),
+      ...(poseGroups.length > 0 ? { poseGroups } : {}),
       ...(hasPhysics ? { hasPhysics: true } : {}),
       ...(hasPose ? { hasPose: true } : {}),
       ...(hasDisplayInfo ? { hasDisplayInfo: true } : {}),
