@@ -123,18 +123,22 @@ const detectLive2DCubismDirectory = (rootPath) => {
   const motions = fileRefs.Motions && typeof fileRefs.Motions === 'object' && !Array.isArray(fileRefs.Motions)
     ? fileRefs.Motions
     : {}
+  const userDataFile = sanitizeSafeRelPath(fileRefs.UserData)
   const motionMap = {}
   const motionFadeMap = {}
+  const motionSoundMap = {}
   const rawGroups = Object.keys(motions)
   for (const group of rawGroups) {
     const entries = motions[group]
     if (!Array.isArray(entries)) continue
     const files = []
     const fades = []
+    const sounds = []
     for (const entry of entries) {
       const relFile = sanitizeSafeRelPath(typeof entry === 'string' ? entry : entry?.File)
       if (!relFile) continue
       files.push(relFile)
+      sounds.push(entry && typeof entry === 'object' ? sanitizeSafeRelPath(entry.Sound) : '')
       const fadeInSec = Number(entry?.FadeInTime)
       const fadeOutSec = Number(entry?.FadeOutTime)
       const fadeMeta = {}
@@ -152,6 +156,9 @@ const detectLive2DCubismDirectory = (rootPath) => {
       motionMap[group] = files
       if (fades.some((f) => f.fadeInMs !== undefined || f.fadeOutMs !== undefined)) {
         motionFadeMap[group] = fades
+      }
+      if (sounds.some(Boolean)) {
+        motionSoundMap[group] = sounds
       }
     }
   }
@@ -250,6 +257,8 @@ const detectLive2DCubismDirectory = (rootPath) => {
         ...(Object.keys(expressionMap).length > 0 ? { expressionMap } : {}),
         ...(Object.keys(motionMap).length > 0 ? { motionMap } : {}),
         ...(Object.keys(motionFadeMap).length > 0 ? { motionFadeMap } : {}),
+        ...(Object.keys(motionSoundMap).length > 0 ? { motionSoundMap } : {}),
+        ...(userDataFile ? { userDataFile } : {}),
         ...(Object.keys(hitAreaMap).length > 0 ? { hitAreaMap } : {}),
         ...(Object.keys(hitAreaMotionMap).length > 0 ? { hitAreaMotionMap } : {})
       },

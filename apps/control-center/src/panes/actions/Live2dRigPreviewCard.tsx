@@ -566,8 +566,10 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     autoBlink: true,
     debugOverlay: false
   })
-  // Independent state keeps Wave 20 runtimeOptions payload strictly 4 keys.
+  // Independent states keep Wave 20 runtimeOptions payload strictly 4 keys.
   const [lookAtEnabled, setLookAtEnabled] = useState(true)
+  const [soundEnabled, setSoundEnabled] = useState(true)
+  const [motionPriority, setMotionPriority] = useState<'force' | 'queued'>('force')
   const [activeViseme, setActiveViseme] = useState<RigVisemeId | 'sample' | ''>('')
   const [paramValues, setParamValues] = useState<RigParamValues>(createDefaultParamValues)
   const [physicsValues, setPhysicsValues] = useState<RigPhysicsValues>(createDefaultPhysicsValues)
@@ -636,6 +638,9 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       if (typeof preset.runtimeOptions.lookAtEnabled === 'boolean') {
         setLookAtEnabled(preset.runtimeOptions.lookAtEnabled)
       }
+      if (typeof preset.runtimeOptions.soundEnabled === 'boolean') {
+        setSoundEnabled(preset.runtimeOptions.soundEnabled)
+      }
     }
   }
 
@@ -690,6 +695,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     setWalkPreviewActive(false)
     setRuntimeOptions((prev) => (prev.debugOverlay ? { ...prev, debugOverlay: false } : prev))
     setLookAtEnabled(true)
+    setSoundEnabled(true)
+    setMotionPriority('force')
     setActiveViseme('')
     setExpressionIntensity(1)
     setCameraValues(createDefaultCameraValues())
@@ -861,11 +868,19 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   }
 
   const handlePlayLive = () => {
+    const nextRuntimeOptions = (lookAtEnabled && soundEnabled)
+      ? runtimeOptions
+      : {
+          ...runtimeOptions,
+          ...(!lookAtEnabled ? { lookAtEnabled: false } : {}),
+          ...(!soundEnabled ? { soundEnabled: false } : {})
+        }
     void onPlayLiveAction?.(action.id || '', {
       expression: selectedExpression || undefined,
       facing,
       lookAt: { x: gaze.nx, y: gaze.ny },
-      runtimeOptions: lookAtEnabled ? runtimeOptions : { ...runtimeOptions, lookAtEnabled: false }
+      runtimeOptions: nextRuntimeOptions,
+      ...(motionPriority === 'queued' ? { priority: 2, queueIfBusy: true } : {})
     })
   }
 
@@ -939,6 +954,13 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     const next = !lookAtEnabled
     setLookAtEnabled(next)
     void onPlayLiveActionRef.current?.('', { runtimeOptions: { lookAtEnabled: next } })
+  }
+
+  const handleToggleSoundEnabled = () => {
+    presetDirtyRef.current = true
+    const next = !soundEnabled
+    setSoundEnabled(next)
+    void onPlayLiveActionRef.current?.('', { runtimeOptions: { soundEnabled: next } })
   }
 
   const handleTriggerViseme = (vowel: RigVisemeId) => {
@@ -1080,7 +1102,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
         autoBlink: runtimeOptions.autoBlink,
         physicsEnabled: runtimeOptions.physicsEnabled,
         lookAtEnabled,
-        autonomousMicroLife: runtimeOptions.autonomousMicroLife
+        autonomousMicroLife: runtimeOptions.autonomousMicroLife,
+        soundEnabled
       }
     }
     presetDirtyRef.current = false
@@ -1202,15 +1225,37 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       <div className="rig-workbench-section rig-motion-workbench" data-testid="rig-motion-workbench">
         <div className="rig-workbench-section-head">
           <span className="rig-workbench-label">实时动作与物理调试条</span>
-          <button
-            type="button"
-            className="primary rig-play-live-btn"
-            data-testid="rig-play-live-btn"
-            onClick={handlePlayLive}
-          >
-            <PlayLiveIcon size={12} />
-            <span>在桌宠播放</span>
-          </button>
+          <div className="rig-play-actions">
+            <div className="rig-facing-segmented" role="group" aria-label="动作调度策略">
+              <button
+                type="button"
+                className={motionPriority === 'force' ? 'rig-facing-btn active' : 'rig-facing-btn'}
+                data-testid="rig-motion-priority-force"
+                aria-pressed={motionPriority === 'force'}
+                onClick={() => setMotionPriority('force')}
+              >
+                强制打断
+              </button>
+              <button
+                type="button"
+                className={motionPriority === 'queued' ? 'rig-facing-btn active' : 'rig-facing-btn'}
+                data-testid="rig-motion-priority-queued"
+                aria-pressed={motionPriority === 'queued'}
+                onClick={() => setMotionPriority('queued')}
+              >
+                排队播放
+              </button>
+            </div>
+            <button
+              type="button"
+              className="primary rig-play-live-btn"
+              data-testid="rig-play-live-btn"
+              onClick={handlePlayLive}
+            >
+              <PlayLiveIcon size={12} />
+              <span>在桌宠播放</span>
+            </button>
+          </div>
         </div>
 
         <div className="rig-workbench-toolbar">
@@ -1322,6 +1367,20 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
           >
             <span>全局跟随</span>
             <span className={lookAtEnabled ? 'rig-toggle-switch on' : 'rig-toggle-switch'} aria-hidden="true">
+              <span />
+            </span>
+          </button>
+          <button
+            type="button"
+            className={soundEnabled ? 'rig-toggle-pill active' : 'rig-toggle-pill'}
+            data-testid="rig-toggle-sound-enabled"
+            role="switch"
+            aria-checked={soundEnabled}
+            aria-label="动作音效"
+            onClick={handleToggleSoundEnabled}
+          >
+            <span>动作音效</span>
+            <span className={soundEnabled ? 'rig-toggle-switch on' : 'rig-toggle-switch'} aria-hidden="true">
               <span />
             </span>
           </button>

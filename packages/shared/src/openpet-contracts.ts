@@ -28,6 +28,7 @@ export interface Live2dStagePreset {
     physicsEnabled?: boolean
     lookAtEnabled?: boolean
     autonomousMicroLife?: boolean
+    soundEnabled?: boolean
   }
 }
 
@@ -2600,7 +2601,10 @@ export interface PetActionPlaybackOptions {
     lipSyncEnabled?: boolean
     autonomousMicroLife?: boolean
     debugOverlay?: boolean
+    soundEnabled?: boolean
   }
+  priority?: 0 | 1 | 2 | 3 | 'none' | 'idle' | 'normal' | 'force'
+  queueIfBusy?: boolean
   speechTest?: {
     text?: string
     vowel?: 'a' | 'i' | 'u' | 'e' | 'o' | 'neutral'

@@ -293,6 +293,29 @@ const buildEnrichedCommunityCubismPack = (sourceDir, targetDir) => {
     ]
   }, null, 2)}\n`, 'utf8')
 
+  fs.mkdirSync(path.join(targetDir, 'sounds'), { recursive: true })
+  const wavSampleRate = 16000
+  const wavSamples = 800
+  const wavDataSize = wavSamples * 2
+  const wavBuf = Buffer.alloc(44 + wavDataSize)
+  wavBuf.write('RIFF', 0)
+  wavBuf.writeUInt32LE(36 + wavDataSize, 4)
+  wavBuf.write('WAVE', 8)
+  wavBuf.write('fmt ', 12)
+  wavBuf.writeUInt32LE(16, 16)
+  wavBuf.writeUInt16LE(1, 20)
+  wavBuf.writeUInt16LE(1, 22)
+  wavBuf.writeUInt32LE(wavSampleRate, 24)
+  wavBuf.writeUInt32LE(wavSampleRate * 2, 28)
+  wavBuf.writeUInt16LE(2, 32)
+  wavBuf.writeUInt16LE(16, 34)
+  wavBuf.write('data', 36)
+  wavBuf.writeUInt32LE(wavDataSize, 40)
+  for (let i = 0; i < wavSamples; i += 1) {
+    wavBuf.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / wavSampleRate) * 6000), 44 + i * 2)
+  }
+  fs.writeFileSync(path.join(targetDir, 'sounds', 'wave.wav'), wavBuf)
+
   fs.mkdirSync(path.join(targetDir, 'motions'), { recursive: true })
   fs.writeFileSync(path.join(targetDir, 'motions', 'idle.motion3.json'), `${JSON.stringify({
     Version: 3,
@@ -1534,6 +1557,75 @@ const run = async () => {
     { sinceIndex: hitAreaLogStart, label: 'Cubism hitAreaTest Head log' }
   )
 
+  // Wave 25: MotionPriority (FORCE -> reject IDLE -> queue NORMAL#1 -> reset FORCE Idle), soundEnabled toggle, Ctrl+Wheel zoom
+  const wave25PriorityCheck = await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var ctrl = window.__smokeStageController;
+      if (!ctrl) return null;
+      var forceWave = ctrl.setAction('Wave', { motionGroup: 'Wave', motionIndex: 0, priority: 3 });
+      var rejectIdle = ctrl.setAction('Idle', { motionGroup: 'Idle', priority: 1 });
+      var queueWave1 = ctrl.setAction('Wave', { motionGroup: 'Wave', motionIndex: 1, priority: 2, queueIfBusy: true });
+      var queuedInsp = ctrl.getInspectorState();
+      var resetIdle = ctrl.setAction('Idle', { motionGroup: 'Idle', priority: 3 });
+      var resetInsp = ctrl.getInspectorState();
+      return {
+        forceWave: forceWave,
+        rejectIdle: rejectIdle,
+        queueWave1: queueWave1,
+        hasPendingWhileBusy: Boolean(queuedInsp && queuedInsp.hasPendingMotion),
+        resetIdle: resetIdle,
+        hasPendingAfterReset: Boolean(resetInsp && resetInsp.hasPendingMotion)
+      };
+    })()
+  \`)
+  assertCondition(
+    Boolean(
+      wave25PriorityCheck
+      && wave25PriorityCheck.forceWave === true
+      && wave25PriorityCheck.rejectIdle === false
+      && wave25PriorityCheck.queueWave1 === false
+      && wave25PriorityCheck.hasPendingWhileBusy === true
+      && wave25PriorityCheck.resetIdle === true
+      && wave25PriorityCheck.hasPendingAfterReset === false
+    ),
+    'Step 5b Wave 25 MotionPriority check failed: ' + JSON.stringify(wave25PriorityCheck)
+  )
+
+  const soundOffRes = await playActionIpcHandler(null, { actionId: '', runtimeOptions: { soundEnabled: false } })
+  assertCondition(soundOffRes && soundOffRes.ok === true, 'Step 5b expected soundEnabled=false ok=true')
+  await waitFrames(2)
+  const soundOffInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(soundOffInsp && soundOffInsp.runtimeOptions && soundOffInsp.runtimeOptions.soundEnabled === false),
+    'Step 5b expected inspector.runtimeOptions.soundEnabled=false'
+  )
+  const soundOnRes = await playActionIpcHandler(null, { actionId: '', runtimeOptions: { soundEnabled: true } })
+  assertCondition(soundOnRes && soundOnRes.ok === true, 'Step 5b expected soundEnabled=true ok=true')
+  await waitFrames(2)
+  const soundOnInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(soundOnInsp && soundOnInsp.runtimeOptions && soundOnInsp.runtimeOptions.soundEnabled === true),
+    'Step 5b expected inspector.runtimeOptions.soundEnabled=true'
+  )
+
+  const wheelZoomCheck = await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var petEl = document.getElementById('pet');
+      var ctrl = window.__smokeStageController;
+      if (!petEl || !ctrl) return null;
+      ctrl.resetCamera();
+      petEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }));
+      var zoomed = ctrl.getInspectorState().camera.zoom;
+      ctrl.resetCamera();
+      var reset = ctrl.getInspectorState().camera.zoom;
+      return { zoomed: zoomed, reset: reset };
+    })()
+  \`)
+  assertCondition(
+    Boolean(wheelZoomCheck && wheelZoomCheck.zoomed > 1 && Math.abs(wheelZoomCheck.reset - 1) < 1e-6),
+    'Step 5b Wave 25 Ctrl+Wheel zoom check failed: ' + JSON.stringify(wheelZoomCheck)
+  )
+
   const livePreviewReset = await playActionIpcHandler(null, {
     actionId: '',
     facing: 1,
@@ -1789,6 +1881,8 @@ const run = async () => {
         cubismDiagonalGazeGlError: Math.max(cubismDiag1Sample.glError, cubismDiag2Sample.glError),
         cubismSpeechTestGlError: cubismSpeechTextSample.glError,
         cubismPassiveGazeApplied: { x: cubismPassiveGazeInspector.lookAtX, y: cubismPassiveGazeInspector.lookAtY },
+        wave25PriorityCheck,
+        wave25WheelZoomCheck: wheelZoomCheck,
         ...step5bSample
       },
       livePreviewBridge: {

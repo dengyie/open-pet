@@ -5,6 +5,27 @@
     root.OpenPetOpenRigStage = factory()
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window, function () {
+  const MOTION_PRIORITY = Object.freeze({
+    NONE: 0,
+    IDLE: 1,
+    NORMAL: 2,
+    FORCE: 3
+  })
+
+  const resolveMotionPriority = (raw) => {
+    if (raw === undefined || raw === null || raw === '') return MOTION_PRIORITY.FORCE
+    if (typeof raw === 'string') {
+      const normalized = raw.trim().toLowerCase()
+      if (normalized === 'none') return MOTION_PRIORITY.NONE
+      if (normalized === 'idle') return MOTION_PRIORITY.IDLE
+      if (normalized === 'normal') return MOTION_PRIORITY.NORMAL
+      if (normalized === 'force') return MOTION_PRIORITY.FORCE
+    }
+    const n = Number(raw)
+    if (!Number.isFinite(n)) return MOTION_PRIORITY.FORCE
+    return Math.max(MOTION_PRIORITY.NONE, Math.min(MOTION_PRIORITY.FORCE, Math.round(n)))
+  }
+
   const VS_SOURCE = `#version 300 es
     in vec2 a_pos;
     in vec2 a_uv;
@@ -704,6 +725,9 @@
     let lastTickTs = 0
     let actionStartedTs = 0
     let currentAction = 'idle'
+    let currentMotionPriority = MOTION_PRIORITY.NONE
+    let currentMotionFinished = false
+    let pendingMotion = null
     let prevAction = ''
     let prevActionStartedTs = 0
     let fadeStartedTs = 0
@@ -843,13 +867,15 @@
     }
     let autonomousMicroLifeExplicit = false
     let debugOverlayExplicit = false
+    let soundEnabledExplicit = false
     const runtimeOptions = {
       autoBlink: true,
       physicsEnabled: true,
       lookAtEnabled: true,
       lipSyncEnabled: true,
       autonomousMicroLife: true,
-      debugOverlay: false
+      debugOverlay: false,
+      soundEnabled: true
     }
 
     const snapshotPhysicsTuning = () => ({ ...physicsTuning })
@@ -910,6 +936,16 @@
       } else {
         Object.defineProperty(snap, 'debugOverlay', {
           value: runtimeOptions.debugOverlay,
+          enumerable: false,
+          configurable: true,
+          writable: true
+        })
+      }
+      if (soundEnabledExplicit) {
+        snap.soundEnabled = runtimeOptions.soundEnabled
+      } else {
+        Object.defineProperty(snap, 'soundEnabled', {
+          value: runtimeOptions.soundEnabled,
           enumerable: false,
           configurable: true,
           writable: true
@@ -1022,8 +1058,16 @@
 
       const clip = rig.animations?.[currentAction]
       const elapsed = Math.max(0, nowTs - actionStartedTs)
-      if (clip && !clip.loop && elapsed >= clip.durationMs) {
-        onActionComplete(currentAction)
+      if (clip && !clip.loop && elapsed >= clip.durationMs && !currentMotionFinished) {
+        currentMotionFinished = true
+        currentMotionPriority = MOTION_PRIORITY.NONE
+        if (pendingMotion) {
+          const next = pendingMotion
+          pendingMotion = null
+          applyActionInternal(next.actionId, next.opts, next.priority)
+        } else {
+          onActionComplete(currentAction)
+        }
       }
 
       let crossfadeAlpha = 1
@@ -1246,6 +1290,9 @@
       lastEvaluated = null
       evaluator = evaluatorApi.createRigEvaluator(rig)
       currentAction = config.defaultAction || 'idle'
+      currentMotionPriority = MOTION_PRIORITY.NONE
+      currentMotionFinished = false
+      pendingMotion = null
       prevAction = ''
       fadeDurationMs = 0
       currentExpression = 'normal'
@@ -1408,7 +1455,7 @@
       return true
     }
 
-    const setAction = (actionId, { expression, fadeInMs, facing, motionState: nextMotionState } = {}) => {
+    const applyActionInternal = (actionId, { expression, fadeInMs, facing, motionState: nextMotionState } = {}, resolvedPriority = MOTION_PRIORITY.FORCE) => {
       if (!rig) return false
       const now = Date.now()
       const nextAction = actionId || currentAction
@@ -1426,11 +1473,37 @@
         }
       }
       currentAction = nextAction
+      currentMotionPriority = resolvedPriority
+      currentMotionFinished = false
       actionStartedTs = now
       if (expression) transitionExpression(expression, fadeInMs === 0 ? { fadeMs: 0 } : {}, now)
       if (facing !== undefined) setFacing(facing)
       if (nextMotionState && typeof nextMotionState === 'object') setMotionState(nextMotionState)
       return true
+    }
+
+    const setAction = (actionId, opts = {}) => {
+      if (!rig) return false
+      const resolvedPriority = resolveMotionPriority(opts?.priority)
+      if (resolvedPriority === MOTION_PRIORITY.FORCE) {
+        pendingMotion = null
+      } else if (
+        currentMotionPriority > MOTION_PRIORITY.NONE &&
+        !currentMotionFinished &&
+        resolvedPriority < currentMotionPriority
+      ) {
+        if (opts?.queueIfBusy === true) {
+          if (!pendingMotion || resolvedPriority >= pendingMotion.priority) {
+            pendingMotion = {
+              actionId,
+              opts: { ...opts },
+              priority: resolvedPriority
+            }
+          }
+        }
+        return false
+      }
+      return applyActionInternal(actionId, opts, resolvedPriority)
     }
 
     const setExpression = (expression, opts = {}) => {
@@ -1615,6 +1688,10 @@
           runtimeOptions.debugOverlay = Boolean(opts.debugOverlay)
           debugOverlayExplicit = true
         }
+        if (opts.soundEnabled !== undefined) {
+          runtimeOptions.soundEnabled = Boolean(opts.soundEnabled)
+          soundEnabledExplicit = true
+        }
       }
       return snapshotRuntimeOptions()
     }
@@ -1622,6 +1699,9 @@
     const getInspectorState = () => ({
       rigType: rig?.rigType || '',
       currentAction,
+      currentMotionPriority,
+      motionFinished: currentMotionFinished,
+      hasPendingMotion: Boolean(pendingMotion),
       currentExpression,
       expressionIntensity,
       camera: snapshotCamera(),
@@ -1684,6 +1764,9 @@
       rigType: rig?.rigType || '',
       rendererKind: renderer?.kind || 'none',
       currentAction,
+      currentMotionPriority,
+      motionFinished: currentMotionFinished,
+      hasPendingMotion: Boolean(pendingMotion),
       currentExpression,
       expressionIntensity,
       camera: snapshotCamera(),
@@ -1727,6 +1810,9 @@
       partOpacityOverrides.clear()
       expressionIntensity = 1
       resetCamera()
+      currentMotionPriority = MOTION_PRIORITY.NONE
+      currentMotionFinished = false
+      pendingMotion = null
       resetMotionAndFacing()
     }
 
@@ -1766,5 +1852,5 @@
     }
   }
 
-  return { createOpenRigStage, buildDebugOverlayLines }
+  return { createOpenRigStage, buildDebugOverlayLines, MOTION_PRIORITY, resolveMotionPriority }
 })

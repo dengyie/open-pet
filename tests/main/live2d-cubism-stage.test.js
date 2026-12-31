@@ -3164,3 +3164,111 @@ test('Wave 24: Cubism autoFrameCamera (full/portrait), .userdata3.json loading &
   assert.deepEqual(stage.getInspectorState().drawableUserData, [])
   assert.equal(lifecycle.mocReleased, 1)
 })
+
+test('Wave 25: Cubism MOTION_PRIORITY rejection, 1-slot queue drain on clip completion, once-per-clip onActionComplete, and soundEnabled enumerability', async () => {
+  const { MOTION_PRIORITY, resolveMotionPriority } = require('../../apps/desktop/src/stage/live2d-cubism-stage')
+  assert.equal(MOTION_PRIORITY.FORCE, 3)
+  assert.equal(resolveMotionPriority(undefined), 3)
+  assert.equal(resolveMotionPriority('idle'), 1)
+  assert.equal(resolveMotionPriority('normal'), 2)
+
+  const lifecycle = { mocReleased: 0 }
+  const model = {
+    canvasinfo: { CanvasWidth: 200, CanvasHeight: 200, CentralPosX: 100, CentralPosY: 100, PixelsPerUnit: 100 },
+    parameters: {
+      count: 1,
+      ids: ['ParamAngleX'],
+      values: new Float32Array([0]),
+      defaultValues: new Float32Array([0]),
+      minimumValues: new Float32Array([-30]),
+      maximumValues: new Float32Array([30])
+    },
+    parts: { count: 1, ids: ['PartHead'], opacities: new Float32Array([1]) },
+    drawables: {
+      count: 1,
+      ids: ['Head'],
+      textureIndices: [0],
+      dynamicFlags: new Uint8Array([1]),
+      constantFlags: new Uint8Array([0]),
+      opacities: new Float32Array([1]),
+      renderOrders: new Int32Array([0]),
+      maskCounts: new Int32Array([0]),
+      masks: [[]],
+      vertexPositions: [new Float32Array([-0.3, -0.3, 0.3, -0.3, 0.3, 0.3, -0.3, 0.3])],
+      vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+      indices: [new Uint16Array([0, 1, 2, 0, 2, 3])],
+      multiplyColors: new Float32Array([1, 1, 1, 1]),
+      screenColors: new Float32Array([0, 0, 0, 0])
+    },
+    update: () => {},
+    release: () => {}
+  }
+  const core = {
+    Moc: { fromArrayBuffer: () => ({ release: () => { lifecycle.mocReleased += 1 } }) },
+    Model: { fromMoc: () => model }
+  }
+  const completions = []
+  const stage = createLive2DCubismStage({
+    canvas: { width: 200, height: 200, style: {}, getContext: () => null, getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }) },
+    getCubismCore: () => core,
+    fetchJson: async (url) => {
+      if (url.endsWith('.model3.json')) {
+        return {
+          Version: 4,
+          FileReferences: {
+            Moc: 'm.moc3',
+            Textures: ['t.png'],
+            Motions: {
+              Idle: [{ File: 'idle.motion3.json' }],
+              Wave: [{ File: 'wave.motion3.json' }, { File: 'wave2.motion3.json' }]
+            }
+          }
+        }
+      }
+      if (url.endsWith('idle.motion3.json')) return { Meta: { Duration: 2, Loop: true }, Curves: [] }
+      return { Meta: { Duration: 0.4, Loop: false }, Curves: [] }
+    },
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 32, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {},
+    onActionComplete: (a) => completions.push(a)
+  })
+  await stage.load({ defaultAction: 'Idle', model: { modelJsonUrl: 'file:///p/m.model3.json', baseUrl: 'file:///p/' } })
+
+  // soundEnabled stays non-enumerable until explicitly set
+  assert.equal(Object.prototype.propertyIsEnumerable.call(stage.getState().runtimeOptions, 'soundEnabled'), false)
+  stage.setRuntimeOptions({ soundEnabled: false })
+  assert.equal(Object.prototype.propertyIsEnumerable.call(stage.getState().runtimeOptions, 'soundEnabled'), true)
+  assert.equal(stage.getState().runtimeOptions.soundEnabled, false)
+
+  // Priority rejection & 1-slot queue drain
+  assert.equal(stage.setAction('Wave', { motionIndex: 0, priority: MOTION_PRIORITY.FORCE }), true)
+  assert.equal(stage.setAction('Idle', { priority: MOTION_PRIORITY.IDLE }), false)
+  assert.equal(stage.setAction('Wave', { motionIndex: 1, priority: MOTION_PRIORITY.NORMAL, queueIfBusy: true }), false)
+  assert.equal(stage.getState().hasPendingMotion, true)
+
+  const t0 = Date.now()
+  stage.renderNow(t0 + 450) // pops queued Wave#1 without calling onActionComplete
+  assert.equal(stage.getState().hasPendingMotion, false)
+  assert.equal(stage.getInspectorState().currentMotionIndex, 1)
+  assert.equal(completions.length, 0)
+
+  // Completing queued Wave#1 triggers onActionComplete strictly once
+  const t1 = Date.now()
+  stage.renderNow(t1 + 450)
+  stage.renderNow(t1 + 600)
+  assert.equal(completions.length, 1)
+  assert.equal(stage.getState().motionFinished, true)
+  assert.equal(stage.getState().currentMotionPriority, MOTION_PRIORITY.NONE)
+
+  // FORCE clears pendingMotion
+  assert.equal(stage.setAction('Wave', { motionIndex: 0, priority: 3 }), true)
+  assert.equal(stage.setAction('Wave', { motionIndex: 1, priority: 2, queueIfBusy: true }), false)
+  assert.equal(stage.getState().hasPendingMotion, true)
+  assert.equal(stage.setAction('Idle', { priority: 3 }), true)
+  assert.equal(stage.getState().hasPendingMotion, false)
+
+  stage.dispose()
+  assert.equal(lifecycle.mocReleased, 1)
+})

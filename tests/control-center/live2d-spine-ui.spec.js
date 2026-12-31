@@ -1626,4 +1626,95 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
 
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 25: UserData capability chip, soundEnabled switch (preserving Wave 20 4-key payload), and motionPriority force/queued dispatch', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript(({ previewUrl }) => {
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 0, durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'wave25-hero-pack',
+          packs: [
+            {
+              id: 'wave25-hero-pack',
+              displayName: 'Wave25 Hero',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave25-hero-pack',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 2,
+                requiresCubismCore: true,
+                coreAvailable: true,
+                hasUserData: true,
+                userDataCount: 3
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+
+    // 1. UserData capability chip rendered
+    await expect(page.getByTestId('rig-action-preview-capabilities')).toContainText('UserData 3')
+
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // 2. Default 'force' omits priority/queueIfBusy and keeps 4-key runtimeOptions payload
+    await expect(page.getByTestId('rig-motion-priority-force')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('rig-play-live-btn').click()
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options?.priority).toBeUndefined()
+    expect(playbacks.at(-1)?.options?.queueIfBusy).toBeUndefined()
+    expect(Object.keys(playbacks.at(-1)?.options?.runtimeOptions || {}).sort()).toEqual([
+      'autoBlink',
+      'autonomousMicroLife',
+      'debugOverlay',
+      'physicsEnabled'
+    ])
+
+    // 3. Switching to 'queued' sends priority=2, queueIfBusy=true
+    await page.getByTestId('rig-motion-priority-queued').click()
+    await expect(page.getByTestId('rig-motion-priority-queued')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('rig-play-live-btn').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options?.priority).toBe(2)
+    expect(playbacks.at(-1)?.options?.queueIfBusy).toBe(true)
+
+    // 4. Toggling soundEnabled dispatches runtimeOptions.soundEnabled=false and preserves it on play
+    await page.getByTestId('rig-toggle-sound-enabled').click()
+    await expect(page.getByTestId('rig-toggle-sound-enabled')).toHaveAttribute('aria-checked', 'false')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ runtimeOptions: { soundEnabled: false } })
+    await page.getByTestId('rig-play-live-btn').click()
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options?.runtimeOptions?.soundEnabled).toBe(false)
+
+    expect(pageErrors).toEqual([])
+  })
 })

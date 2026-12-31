@@ -111,7 +111,8 @@ const state = {
   moodEnergy: 0,
   idleCuriousTimer: 0,
   idleSleepTimer: 0,
-  autonomousPosture: ''
+  autonomousPosture: '',
+  soundEnabled: true
 }
 
 const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
@@ -178,6 +179,19 @@ const actionMotion = window.OpenPetActionMotion?.createActionMotionController({
   onError: error => logPetEvent('pet.motion.failed', { message: String(error?.message || error) }, { level: 'warn' })
 })
 
+const stageAudioBridge = window.OpenPetStageAudioBridge?.createStageAudioBridge?.({
+  onLipSync: ({ level, durationMs, vowel }) => {
+    if (petStage && !petStage.isSpriteMode()) {
+      petStage.setLipSync?.(level, durationMs, vowel)
+    }
+  },
+  onDiagnostic: (diag) => {
+    if (diag?.event) {
+      logPetEvent(diag.event, { message: diag.message || diag.event }, { level: diag.level || 'debug', message: diag.message || diag.event })
+    }
+  }
+}) || null
+
 const petStage = window.OpenPetPetStage?.createPetStageController({
   canvas: petStageCanvas,
   catEl,
@@ -187,6 +201,12 @@ const petStage = window.OpenPetPetStage?.createPetStageController({
   onActionComplete: (fallbackAction) => {
     const fromAutonomous = Boolean(state.autonomousPosture)
     if (fallbackAction) setAction(fallbackAction, { announce: false, resetIdle: !fromAutonomous })
+  },
+  onMotionEvent: (event) => {
+    if (event?.type === 'motion-sound' && event.sound && state.soundEnabled && stageAudioBridge) {
+      logPetEvent('pet.motion.sound', { group: event.group || '', index: event.index ?? 0 }, { level: 'debug', message: 'Motion sound triggered' })
+      stageAudioBridge.playMotionSound(event.sound).catch(() => {})
+    }
   },
   onDiagnostic: (diag) => {
     if (diag?.event) logPetEvent(diag.event, diag, { level: diag.level || 'info', message: diag.message || diag.event })
@@ -287,7 +307,7 @@ const scheduleIdleBehaviorTimers = ({ wake = true } = {}) => {
     state.autonomousPosture = 'sitting'
     petStage.setMotionState?.({ posture: 'sitting' })
     if (state.animations.curious) {
-      setAction('curious', { announce: false, expression: 'curious', resetIdle: false })
+      setAction('curious', { announce: false, expression: 'curious', resetIdle: false, priority: 1 })
     } else {
       scheduleTemporaryExpression('curious', 2400)
     }
@@ -303,7 +323,7 @@ const scheduleIdleBehaviorTimers = ({ wake = true } = {}) => {
     petStage.setMotionState?.({ posture: 'sleeping' })
     scheduleTemporaryExpression('sleepy', 4000)
     if (state.animations.stretch) {
-      setAction('stretch', { announce: false, expression: 'sleepy', resetIdle: false })
+      setAction('stretch', { announce: false, expression: 'sleepy', resetIdle: false, priority: 1 })
     }
   }, IDLE_SLEEPY_MS)
   sleepTimer?.unref?.()
@@ -986,6 +1006,21 @@ const setAction = (action, options = {}) => {
   if (petStage && !petStage.isSpriteMode()) {
     const targetAction = a || state.animations[state.defaultAction]
     if (!targetAction) return
+    const actionOpts = {
+      expression: options.expression || targetAction.expression,
+      motionIndex: targetAction.motionIndex
+    }
+    if (options.priority !== undefined) actionOpts.priority = options.priority
+    if (options.queueIfBusy !== undefined) actionOpts.queueIfBusy = options.queueIfBusy
+    const accepted = petStage.setAction(targetAction.motionGroup || targetAction.clipId || targetAction.id, actionOpts)
+    if (options.priority !== undefined && accepted === false) {
+      logPetEvent('pet.action.rejected', {
+        requestedAction: targetAction.id,
+        priority: options.priority,
+        queueIfBusy: Boolean(options.queueIfBusy)
+      }, { level: 'debug', message: 'Pet rig action rejected by priority' })
+      return
+    }
     const previousAction = state.action
     state.action = targetAction.id
     state.currentAnimation = targetAction
@@ -998,10 +1033,6 @@ const setAction = (action, options = {}) => {
         petStage.setFacing?.(1)
       }
     }
-    petStage.setAction(targetAction.motionGroup || targetAction.clipId || targetAction.id, {
-      expression: options.expression || targetAction.expression,
-      motionIndex: targetAction.motionIndex
-    })
     if (!options.preserveMotion) {
       if (options.scheduleFrame === false || state.walking) actionMotion?.stop().catch(() => {})
       else actionMotion?.start(targetAction, state.scale).catch(() => {})
@@ -1495,6 +1526,11 @@ const applyAnimationsConfig = (config = {}) => {
   clearIdleBehaviorTimers()
   state.autonomousPosture = ''
   clearHeadPettingState({ resetMotion: false })
+  stageAudioBridge?.stop?.()
+  if (config?.stagePreset?.runtimeOptions?.soundEnabled !== undefined) {
+    state.soundEnabled = Boolean(config.stagePreset.runtimeOptions.soundEnabled)
+    stageAudioBridge?.setMuted?.(!state.soundEnabled)
+  }
   state.walkRampTicks = 0
   state.renderMode = renderMode
   state.expressions = Array.isArray(model?.expressions) ? model.expressions.slice() : []
@@ -1676,6 +1712,11 @@ window.petAPI.onPetAction((payload) => {
       }
     }
     if (payload.runtimeOptions && typeof payload.runtimeOptions === 'object' && !Array.isArray(payload.runtimeOptions)) {
+      if (payload.runtimeOptions.soundEnabled !== undefined) {
+        state.soundEnabled = Boolean(payload.runtimeOptions.soundEnabled)
+        stageAudioBridge?.setMuted?.(!state.soundEnabled)
+        if (!state.soundEnabled) stageAudioBridge?.stop?.()
+      }
       petStage.setRuntimeOptions?.(payload.runtimeOptions)
     }
     if (payload.facing === -1 || payload.facing === 1) {
@@ -1748,7 +1789,10 @@ window.petAPI.onPetAction((payload) => {
       state.expressionResetTimer = 0
     }
     stopWalk()
-    setAction(payload.actionId, { announce: false, expression: payload.expression })
+    const nextOpts = { announce: false, expression: payload.expression }
+    if (payload.priority !== undefined) nextOpts.priority = payload.priority
+    if (payload.queueIfBusy !== undefined) nextOpts.queueIfBusy = payload.queueIfBusy
+    setAction(payload.actionId, nextOpts)
   } else {
     if (isNonSprite) {
       if (payload?.motionState?.posture) state.autonomousPosture = ''
@@ -1778,6 +1822,16 @@ pet.addEventListener('lostpointercapture', cancelDrag)
 pet.addEventListener('pointerleave', clearPointerHoverState)
 pet.addEventListener('dblclick', onPetDoubleClick)
 pet.addEventListener('contextmenu', showContextMenu)
+pet.addEventListener('wheel', (event) => {
+  if (!(event?.ctrlKey || event?.altKey) || !petStage || petStage.isSpriteMode()) return
+  const deltaY = Number(event.deltaY) || 0
+  if (deltaY === 0) return
+  event.preventDefault?.()
+  const curZoomRaw = Number(petStage.getInspectorState?.()?.camera?.zoom)
+  const curZoom = Number.isFinite(curZoomRaw) ? curZoomRaw : 1
+  const nextZoom = Math.max(0.5, Math.min(2.5, Math.round((curZoom + (deltaY < 0 ? 0.1 : -0.1)) * 100) / 100))
+  petStage.setCamera?.({ zoom: nextZoom })
+}, { passive: false })
 window.addEventListener('focus', () => {
   state.windowFocused = true
   state.cursorFocusRequested = false
@@ -1797,8 +1851,12 @@ window.addEventListener('blur', () => {
   clearPointerHoverState()
 })  // 窗口失焦时清理 hover 态
 window.addEventListener('resize', refreshMouseStateFromLastPoint)
-window.addEventListener('beforeunload', clearIdleBehaviorTimers)
-window.addEventListener('unload', clearIdleBehaviorTimers)
+const cleanupRendererResources = () => {
+  clearIdleBehaviorTimers()
+  stageAudioBridge?.dispose?.()
+}
+window.addEventListener('beforeunload', cleanupRendererResources)
+window.addEventListener('unload', cleanupRendererResources)
 
 /**
  * 启动流程：

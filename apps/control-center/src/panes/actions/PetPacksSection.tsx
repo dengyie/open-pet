@@ -76,6 +76,12 @@ export const getRigCapabilityChips = (
   if (rigSummary.hasDisplayInfo) {
     chips.push({ key: 'displayInfo', label: 'CDI', kind: 'feature' })
   }
+  if (rigSummary.hasUserData) {
+    const label = typeof rigSummary.userDataCount === 'number' && rigSummary.userDataCount > 0
+      ? `UserData ${rigSummary.userDataCount}`
+      : 'UserData'
+    chips.push({ key: 'userData', label, kind: 'feature' })
+  }
   return chips
 }
 

@@ -680,6 +680,88 @@
     return { hasTrack: false, value: fallbackOpacity }
   }
 
+  const parseSlotHexRgb = (raw) => {
+    if (typeof raw !== 'string') return null
+    const cleaned = raw.trim().replace(/^#/, '')
+    if (!/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(cleaned)) return null
+    return [
+      parseInt(cleaned.slice(0, 2), 16) / 255,
+      parseInt(cleaned.slice(2, 4), 16) / 255,
+      parseInt(cleaned.slice(4, 6), 16) / 255
+    ]
+  }
+
+  const resolveSlotTimelineEntry = (targetAnim, part) => {
+    const slots = targetAnim?.slots
+    if (!slots || typeof slots !== 'object' || Array.isArray(slots)) return null
+    if (part.slot && Object.hasOwn(slots, part.slot) && slots[part.slot] && typeof slots[part.slot] === 'object') {
+      return slots[part.slot]
+    }
+    if (part.id && Object.hasOwn(slots, part.id) && slots[part.id] && typeof slots[part.id] === 'object') {
+      return slots[part.id]
+    }
+    return null
+  }
+
+  const sampleAnimSlotRgb = (targetAnim, targetClipTimeMs, targetInterp, part) => {
+    const slotEntry = resolveSlotTimelineEntry(targetAnim, part)
+    if (!slotEntry) return null
+    const kfs = Array.isArray(slotEntry.rgb)
+      ? slotEntry.rgb
+      : (Array.isArray(slotEntry.rgba)
+          ? slotEntry.rgba
+          : (Array.isArray(slotEntry.color) ? slotEntry.color : null))
+    if (!kfs || kfs.length === 0) return null
+    const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
+    const kfRgb = (kf) => parseSlotHexRgb(kf?.color ?? kf?.rgb ?? kf?.rgba)
+    const firstRgb = kfRgb(kfs[0])
+    if (targetClipTimeMs <= kfTime(kfs[0])) return firstRgb
+    const last = kfs[kfs.length - 1]
+    if (targetClipTimeMs >= kfTime(last)) return kfRgb(last)
+    for (let i = 0; i < kfs.length - 1; i += 1) {
+      const k0 = kfs[i]
+      const k1 = kfs[i + 1]
+      const t0 = kfTime(k0)
+      const t1 = kfTime(k1)
+      if (targetClipTimeMs >= t0 && targetClipTimeMs <= t1) {
+        const c0 = kfRgb(k0)
+        const c1 = kfRgb(k1)
+        if (!c0 || !c1) return c0 || c1
+        const mode = k0.interpolation || (k0.curve === 'stepped' ? 'step' : targetInterp)
+        const handles = Array.isArray(k0.curveHandles) ? k0.curveHandles : null
+        return [
+          clamp(evalKeyframeSegment(t0, t1, c0[0], c1[0], targetClipTimeMs, mode, handles), 0, 1),
+          clamp(evalKeyframeSegment(t0, t1, c0[1], c1[1], targetClipTimeMs, mode, handles), 0, 1),
+          clamp(evalKeyframeSegment(t0, t1, c0[2], c1[2], targetClipTimeMs, mode, handles), 0, 1)
+        ]
+      }
+    }
+    return null
+  }
+
+  const sampleAnimSlotAttachment = (targetAnim, targetClipTimeMs, part) => {
+    const slotEntry = resolveSlotTimelineEntry(targetAnim, part)
+    const kfs = slotEntry && Array.isArray(slotEntry.attachment) ? slotEntry.attachment : null
+    if (!kfs || kfs.length === 0) return { hasTrack: false, visible: Boolean(part.visible) }
+    const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
+    let activeKf = null
+    let bestTime = -Infinity
+    for (const kf of kfs) {
+      if (!kf || typeof kf !== 'object') continue
+      const t = kfTime(kf)
+      if (Number.isFinite(t) && t <= targetClipTimeMs && t >= bestTime) {
+        bestTime = t
+        activeKf = kf
+      }
+    }
+    if (!activeKf) return { hasTrack: false, visible: Boolean(part.visible) }
+    const name = Object.hasOwn(activeKf, 'name') ? activeKf.name : activeKf.attachment
+    return {
+      hasTrack: true,
+      visible: typeof name === 'string' && name.trim().length > 0 && name.trim() !== 'null'
+    }
+  }
+
   const createRigEvaluator = (rig) => {
     const bones = Array.isArray(rig.bones) ? rig.bones : []
     const partDeltaScratch = new Map()
@@ -2027,7 +2109,25 @@
         if (manualPartOpacity !== null) {
           opacity = manualPartOpacity
         }
-        if (!part.visible || opacity <= 0) continue
+        const slotAtt = sampleAnimSlotAttachment(anim, clipTime, part)
+        const partVisible = slotAtt.hasTrack ? slotAtt.visible : Boolean(part.visible)
+        if (!partVisible || opacity <= 0) continue
+
+        const nextSlotRgb = sampleAnimSlotRgb(anim, clipTime, animInterp, part)
+        if (prevAnim && fadeAlpha < 1) {
+          const prevSlotRgb = sampleAnimSlotRgb(prevAnim, prevClipTime, prevAnimInterp, part)
+          if (nextSlotRgb || prevSlotRgb) {
+            const c0 = prevSlotRgb || [1, 1, 1]
+            const c1 = nextSlotRgb || [1, 1, 1]
+            partMul[0] *= clamp(lerp(c0[0], c1[0], fadeAlpha), 0, 1)
+            partMul[1] *= clamp(lerp(c0[1], c1[1], fadeAlpha), 0, 1)
+            partMul[2] *= clamp(lerp(c0[2], c1[2], fadeAlpha), 0, 1)
+          }
+        } else if (nextSlotRgb) {
+          partMul[0] *= nextSlotRgb[0]
+          partMul[1] *= nextSlotRgb[1]
+          partMul[2] *= nextSlotRgb[2]
+        }
 
         if (isExprCrossfade) {
           const prevMul = prevExprDef?.multiplyColor && Object.hasOwn(prevExprDef.multiplyColor, part.id)

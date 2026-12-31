@@ -2972,3 +2972,48 @@ test('Wave 24: OpenRigStage autoFrameCamera, PetStageController autoFrameCamera 
   assert.deepEqual(calls.at(-1), ['autoFrameCamera', 'portrait'])
   controller.dispose()
 })
+
+test('Wave 25: OpenRigStage MOTION_PRIORITY queue drain, once-per-clip onActionComplete, and soundEnabled enumerability', async () => {
+  const { MOTION_PRIORITY } = require('../../apps/desktop/src/stage/open-rig-stage')
+  const rig = buildLive2DOpenRig({
+    layers: [{ id: 'body', image: 'layers/body.png', x: 98, y: 120, width: 60, height: 100 }],
+    canvas: { width: 256, height: 256 }
+  })
+  rig.animations.wave = { durationMs: 300, loop: false, bones: {} }
+  rig.animations.nod = { durationMs: 300, loop: false, bones: {} }
+  const completions = []
+  const stage = createOpenRigStage({
+    canvas: createMockCanvas(),
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 60, height: 60 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {},
+    onActionComplete: (a) => completions.push(a)
+  })
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' } })
+
+  assert.equal(Object.prototype.propertyIsEnumerable.call(stage.getState().runtimeOptions, 'soundEnabled'), false)
+  stage.setRuntimeOptions({ soundEnabled: false })
+  assert.equal(stage.getState().runtimeOptions.soundEnabled, false)
+  assert.equal(Object.prototype.propertyIsEnumerable.call(stage.getState().runtimeOptions, 'soundEnabled'), true)
+
+  assert.equal(stage.setAction('wave', { priority: MOTION_PRIORITY.FORCE }), true)
+  assert.equal(stage.setAction('idle', { priority: MOTION_PRIORITY.IDLE }), false)
+  assert.equal(stage.setAction('nod', { priority: MOTION_PRIORITY.NORMAL, queueIfBusy: true }), false)
+  assert.equal(stage.getState().hasPendingMotion, true)
+
+  const t0 = Date.now()
+  stage.renderNow(t0 + 350) // pops queued nod
+  assert.equal(stage.getState().currentAction, 'nod')
+  assert.equal(stage.getState().hasPendingMotion, false)
+  assert.equal(completions.length, 0)
+
+  const t1 = Date.now()
+  stage.renderNow(t1 + 350)
+  stage.renderNow(t1 + 500)
+  assert.equal(completions.length, 1)
+  assert.equal(completions[0], 'nod')
+  assert.equal(stage.getState().motionFinished, true)
+  assert.equal(stage.getState().currentMotionPriority, MOTION_PRIORITY.NONE)
+  stage.dispose()
+})
