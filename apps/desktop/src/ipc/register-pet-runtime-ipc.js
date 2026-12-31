@@ -184,6 +184,12 @@ const registerPetRuntimeIpc = ({
           ...actions.map((action) => action?.expression)
         ].map((name) => (typeof name === 'string' ? name.trim() : '')).filter(Boolean))).slice(0, 16)
       : []
+    const menuPoseGroups = isNonSprite && Array.isArray(animationsConfig.model?.poseGroups)
+      ? animationsConfig.model.poseGroups.slice(0, 16)
+      : []
+    const menuSkins = isNonSprite && Array.isArray(animationsConfig.model?.skins)
+      ? animationsConfig.model.skins.slice(0, 16)
+      : []
     const bounds = win.getBounds()
     const { workArea } = screenService.getDisplayMatching(bounds)
     const settings = petService.getSettings?.() || {}
@@ -197,6 +203,18 @@ const registerPetRuntimeIpc = ({
       ...(menuExpressions.length > 0 ? {
         expressions: menuExpressions,
         onExpression: (expression) => sendMenuCommand({ command: 'expression', expression })
+      } : {}),
+      ...(menuPoseGroups.length > 0 ? {
+        poseGroups: menuPoseGroups,
+        onPosePart: ({ groupId, partId }) => sendMenuCommand({ command: 'pose', groupId, partId })
+      } : {}),
+      ...(menuSkins.length >= 2 ? {
+        skins: menuSkins,
+        onSkin: (skin) => sendMenuCommand({ command: 'skin', skin })
+      } : {}),
+      ...(isNonSprite ? {
+        cameraPresets: true,
+        onCamera: (mode) => sendMenuCommand({ command: 'camera', mode })
       } : {}),
       canChat: Boolean(petBubbleChatWindowService || petChatWindowService),
       onWalk: () => sendMenuCommand({ command: 'walk' }),

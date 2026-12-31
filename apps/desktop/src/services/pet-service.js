@@ -300,6 +300,22 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
   if (hasOwn(input, 'queueIfBusy') && typeof input.queueIfBusy === 'boolean') {
     out.queueIfBusy = input.queueIfBusy
   }
+  if (hasOwn(input, 'motionGroup') && typeof input.motionGroup === 'string') {
+    const group = normalizeText(input.motionGroup).slice(0, 64)
+    if (group && !FORBIDDEN_OBJECT_KEYS.has(group)) out.motionGroup = group
+  }
+  if (hasOwn(input, 'motionIndex')) {
+    const idx = toFiniteScalar(input.motionIndex)
+    if (idx !== null) out.motionIndex = Math.round(clampNumber(idx, 0, 64))
+  }
+  if (hasOwn(input, 'skin') && typeof input.skin === 'string') {
+    const skin = normalizeText(input.skin).slice(0, 64)
+    if (skin && !FORBIDDEN_OBJECT_KEYS.has(skin)) out.skin = skin
+  }
+  if (hasOwn(input, 'soundVolume')) {
+    const volume = toFiniteScalar(input.soundVolume)
+    if (volume !== null) out.soundVolume = clampNumber(volume, 0, 1)
+  }
   return out
 }
 

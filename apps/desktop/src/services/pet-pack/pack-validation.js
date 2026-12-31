@@ -213,6 +213,16 @@ const validatePackModelAssets = (pack) => {
       resolveSafePackFile(pack.rootPath, part.image, `rig.part(${part.id}).image`)
       checkedImages.add(part.image)
     }
+    if (check.rig.skins && typeof check.rig.skins === 'object') {
+      for (const [skinName, slotMap] of Object.entries(check.rig.skins)) {
+        if (!slotMap || typeof slotMap !== 'object') continue
+        for (const [slotName, entry] of Object.entries(slotMap)) {
+          if (!entry?.image || checkedImages.has(entry.image)) continue
+          resolveSafePackFile(pack.rootPath, entry.image, `rig.skins.${skinName}.${slotName}.image`)
+          checkedImages.add(entry.image)
+        }
+      }
+    }
     return
   }
 
@@ -380,6 +390,23 @@ const extractOpenRigInspectorSummary = (rig) => {
       return partIds.length >= 2 ? { id, ...(label ? { label } : {}), partIds } : null
     })
     .filter(Boolean)
+  const rawParts = Array.isArray(rig.parts) ? rig.parts : []
+  const parts = rawParts
+    .filter((p) => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim() && !FORBIDDEN_SUMMARY_KEYS.has(p.id.trim()))
+    .slice(0, 24)
+    .map((p) => {
+      const id = sanitizeQaText(p.id, 64)
+      const label = sanitizeQaText(typeof p.slot === 'string' && p.slot.trim() ? p.slot : p.id, 64)
+      return id ? { id, ...(label ? { label } : {}) } : null
+    })
+    .filter(Boolean)
+  const rawSkinNames = rig.skins && typeof rig.skins === 'object' && !Array.isArray(rig.skins)
+    ? Object.keys(rig.skins)
+      .filter((k) => typeof k === 'string' && k.trim() && !FORBIDDEN_SUMMARY_KEYS.has(k.trim()))
+      .map((k) => sanitizeQaText(k, 64))
+      .filter(Boolean)
+      .slice(0, 16)
+    : []
   const hasPhysics = Array.isArray(rig.physics) && rig.physics.length > 0
   return {
     ...(rawExpressions.length > 0 ? { expressionCount: rawExpressions.length } : {}),
@@ -389,6 +416,8 @@ const extractOpenRigInspectorSummary = (rig) => {
     ...(hitAreaCount > 0 ? { hitAreaCount } : {}),
     ...(hitAreas.length > 0 ? { hitAreas } : {}),
     ...(poseGroups.length > 0 ? { poseGroups } : {}),
+    ...(parts.length > 0 ? { parts } : {}),
+    ...(rawSkinNames.length >= 2 ? { skins: rawSkinNames } : {}),
     ...(hasPhysics ? { hasPhysics: true } : {})
   }
 }
@@ -598,6 +627,28 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
         return id ? { id, label: id } : null
       })
       .filter(Boolean)
+    const parts = []
+    if (Array.isArray(displayInfo?.Parts)) {
+      for (const item of displayInfo.Parts) {
+        if (parts.length >= 24) break
+        const rawPid = typeof item?.Id === 'string' ? item.Id.trim() : ''
+        if (!rawPid || FORBIDDEN_SUMMARY_KEYS.has(rawPid)) continue
+        const id = sanitizeQaText(rawPid, 64)
+        const label = sanitizeQaText(typeof item?.Name === 'string' && item.Name.trim() ? item.Name : rawPid, 64)
+        if (id && !parts.some((p) => p.id === id)) parts.push({ id, ...(label ? { label } : {}) })
+      }
+    }
+    if (parts.length === 0 && poseGroups.length > 0) {
+      for (const group of poseGroups) {
+        for (const pid of group.partIds) {
+          if (parts.length >= 24) break
+          if (!parts.some((p) => p.id === pid)) {
+            const label = group.partLabels?.[pid] || pid
+            parts.push({ id: pid, label })
+          }
+        }
+      }
+    }
     const rawVersion = model3?.Version ?? model?.cubismVersion
     const cubismVersion = Number.isFinite(Number(rawVersion)) && Number(rawVersion) > 0 ? Number(rawVersion) : 0
     return withQaSummary({
@@ -615,6 +666,7 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
       ...(hitAreaCount > 0 ? { hitAreaCount } : {}),
       ...(hitAreas.length > 0 ? { hitAreas } : {}),
       ...(poseGroups.length > 0 ? { poseGroups } : {}),
+      ...(parts.length > 0 ? { parts } : {}),
       ...(hasPhysics ? { hasPhysics: true } : {}),
       ...(hasPose ? { hasPose: true } : {}),
       ...(hasDisplayInfo ? { hasDisplayInfo: true } : {}),

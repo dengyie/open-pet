@@ -12,6 +12,8 @@ export interface Live2dStagePreset {
   }
   expression?: string
   expressionIntensity?: number
+  skin?: string
+  soundVolume?: number
   facing?: -1 | 1
   posture?: 'standing' | 'sitting' | 'sleeping' | 'peeking'
   poseParts?: Record<string, string>
@@ -1114,6 +1116,8 @@ export interface PetPackRigSummary {
   }>
   hitAreas?: Array<{ id: string; label?: string }>
   parameters?: Array<{ id: string; label?: string; min?: number; default?: number; max?: number }>
+  parts?: Array<{ id: string; label?: string }>
+  skins?: string[]
   qaSummary?: {
     ok: boolean
     passedCount: number
@@ -2623,6 +2627,10 @@ export interface PetActionPlaybackOptions {
   resetPartOpacities?: boolean
   expressionIntensity?: number
   hitAreaTest?: string
+  motionGroup?: string
+  motionIndex?: number
+  skin?: string
+  soundVolume?: number
 }
 
 export interface PetActionPlaybackResult extends OkResponse {

@@ -1467,3 +1467,78 @@ test('Wave 25: priority/queueIfBusy sanitization, rejected action preserves stat
   assert.equal(prevented, true)
   assert.ok(calls.some((c) => c[0] === 'setCamera' && c[1] > 1))
 })
+
+test('Wave 26: pet-service sanitization, adapter parts/skins parity, and renderer motionGroup/skin/soundVolume/menu command wiring', async () => {
+  const { sanitizePetActionPreviewOptions } = require('../../apps/desktop/src/services/pet-service')
+  const { createPetPackMutationResult } = require('../../packages/shared/runtime/adapters/actions-pet-packs-adapters.cjs')
+
+  const sanitized = sanitizePetActionPreviewOptions({
+    motionGroup: ' Wave ',
+    motionIndex: 2.7,
+    skin: ' royal ',
+    soundVolume: 1.8
+  })
+  assert.deepEqual(sanitized, { motionGroup: 'Wave', motionIndex: 3, skin: 'royal', soundVolume: 1 })
+  assert.equal(sanitizePetActionPreviewOptions({ motionGroup: '__proto__', skin: 'constructor' }).motionGroup, undefined)
+  assert.equal(sanitizePetActionPreviewOptions({ soundVolume: -1 }).soundVolume, 0)
+
+  const summary = createPetPackMutationResult({
+    pack: {
+      id: 'w26',
+      displayName: 'W26',
+      version: '1.0.0',
+      source: 'local',
+      rootPath: '/tmp/w26',
+      rigSummary: {
+        partCount: 2,
+        boneCount: 1,
+        ikCount: 0,
+        animationCount: 1,
+        requiresCubismCore: false,
+        parts: [{ id: 'head', label: '头部' }, { id: '__proto__', label: 'bad' }],
+        skins: ['default', 'royal', '__proto__']
+      }
+    }
+  }, { activePackId: 'w26', packs: [] }).pack.rigSummary
+  assert.deepEqual(summary.parts, [{ id: 'head', label: '头部' }])
+  assert.deepEqual(summary.skins, ['default', 'royal'])
+
+  const h = await createRendererMotionHarness({
+    actions: [{ id: 'idle', label: 'Idle', loop: true }]
+  })
+  const calls = []
+  h.context.__w26Calls = calls
+  vm.runInNewContext(`
+    petStage.setAction = (id, opts) => { __w26Calls.push(['setAction', id, opts]); return true; };
+    petStage.setSkin = (s) => { __w26Calls.push(['setSkin', s]); return true; };
+    petStage.setSoundVolume = (v) => { __w26Calls.push(['setSoundVolume', v]); return v; };
+    petStage.setPosePart = (p) => { __w26Calls.push(['setPosePart', p]); return true; };
+    petStage.autoFrameCamera = (m) => { __w26Calls.push(['autoFrameCamera', m]); return {}; };
+    petStage.resetCamera = () => { __w26Calls.push(['resetCamera']); return {}; };
+  `, h.context)
+
+  h.apiCallbacks.animationsChanged({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    stagePreset: { soundVolume: 0.35 },
+    actions: [{ id: 'idle', label: 'Idle', loop: true }]
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vm.runInNewContext('state.soundVolume', h.context), 0.35)
+
+  h.apiCallbacks.action({ actionId: '', motionGroup: 'TapBody', motionIndex: 1, skin: 'royal', soundVolume: 0.5 })
+  assert.equal(vm.runInNewContext('state.soundVolume', h.context), 0.5)
+  assert.ok(calls.some((c) => c[0] === 'setSkin' && c[1] === 'royal'))
+  assert.ok(calls.some((c) => c[0] === 'setSoundVolume' && c[1] === 0.5))
+  assert.ok(calls.some((c) => c[0] === 'setAction' && c[1] === 'TapBody' && c[2]?.motionIndex === 1))
+
+  h.apiCallbacks.menuCommand({ command: 'pose', groupId: 'outfit', partId: 'b' })
+  h.apiCallbacks.menuCommand({ command: 'skin', skin: 'winter' })
+  h.apiCallbacks.menuCommand({ command: 'camera', mode: 'portrait' })
+  h.apiCallbacks.menuCommand({ command: 'camera', mode: 'reset' })
+  assert.ok(calls.some((c) => c[0] === 'setPosePart' && c[1]?.groupId === 'outfit' && c[1]?.partId === 'b'))
+  assert.ok(calls.some((c) => c[0] === 'setSkin' && c[1] === 'winter'))
+  assert.ok(calls.some((c) => c[0] === 'autoFrameCamera' && c[1] === 'portrait'))
+  assert.ok(calls.some((c) => c[0] === 'resetCamera'))
+})

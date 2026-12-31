@@ -529,6 +529,50 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
           }
         }
       }
+      const partLabelById = {}
+      if (displayInfoRel) {
+        try {
+          const displayInfo = JSON.parse(fs.readFileSync(path.join(spriteRoot, displayInfoRel), 'utf-8'))
+          if (Array.isArray(displayInfo?.Parts)) {
+            for (const item of displayInfo.Parts) {
+              const pid = typeof item?.Id === 'string' ? item.Id.trim() : ''
+              if (!pid || FORBIDDEN_PRESET_KEYS.has(pid)) continue
+              const label = typeof item?.Name === 'string' && item.Name.trim() ? item.Name.trim().slice(0, 64) : pid
+              partLabelById[pid] = label
+            }
+          }
+        } catch {}
+      }
+      const poseGroups = []
+      if (poseRel) {
+        try {
+          const poseJson = JSON.parse(fs.readFileSync(path.join(spriteRoot, poseRel), 'utf-8'))
+          if (Array.isArray(poseJson?.Groups)) {
+            for (let gi = 0; gi < poseJson.Groups.length && poseGroups.length < 16; gi += 1) {
+              const rawGroup = poseJson.Groups[gi]
+              const items = Array.isArray(rawGroup)
+                ? rawGroup
+                : (Array.isArray(rawGroup?.Parts) ? rawGroup.Parts : [])
+              const partIds = []
+              const partLabels = {}
+              for (const item of items) {
+                const pid = typeof item?.Id === 'string' ? item.Id.trim() : ''
+                if (!pid || FORBIDDEN_PRESET_KEYS.has(pid) || partIds.length >= 16 || partIds.includes(pid)) continue
+                partIds.push(pid)
+                if (Object.hasOwn(partLabelById, pid)) partLabels[pid] = partLabelById[pid]
+              }
+              if (partIds.length >= 2) {
+                poseGroups.push({
+                  id: `pose-group-${gi}`,
+                  label: `Pose ${gi + 1}`,
+                  partIds,
+                  ...(Object.keys(partLabels).length > 0 ? { partLabels } : {})
+                })
+              }
+            }
+          }
+        } catch {}
+      }
       return {
         ...(mocRel ? { moc3Url: resolvePackFileUrl(spriteRoot, mocRel) } : {}),
         ...(physicsRel ? { physicsUrl: resolvePackFileUrl(spriteRoot, physicsRel) } : {}),
@@ -538,6 +582,7 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
         ...(textureUrls.length > 0 ? { textureUrls } : {}),
         ...(expressionUrls.length > 0 ? { expressionUrls } : {}),
         ...(expressions.length > 0 ? { expressions } : {}),
+        ...(poseGroups.length > 0 ? { poseGroups } : {}),
         ...(Object.keys(motionUrls).length > 0 ? { motionUrls } : {}),
         ...(Object.keys(motionSoundUrls).length > 0 ? { motionSoundUrls } : {}),
         ...(Object.keys(motionFadeMap).length > 0 && !model.motionFadeMap ? { motionFadeMap } : {})
@@ -554,7 +599,35 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
       const expressions = rig?.expressions && typeof rig.expressions === 'object' && !Array.isArray(rig.expressions)
         ? Object.keys(rig.expressions).map((key) => String(key || '').trim()).filter(Boolean).slice(0, 32)
         : []
-      return expressions.length > 0 ? { expressions } : {}
+      const poseGroups = []
+      if (Array.isArray(rig?.poseGroups)) {
+        for (const group of rig.poseGroups) {
+          if (poseGroups.length >= 16) break
+          if (!group || typeof group !== 'object' || Array.isArray(group)) continue
+          const id = typeof group.id === 'string' ? group.id.trim() : ''
+          if (!id || FORBIDDEN_PRESET_KEYS.has(id)) continue
+          const partIds = Array.isArray(group.partIds)
+            ? group.partIds
+              .map((p) => (typeof p === 'string' ? p.trim() : ''))
+              .filter((p) => p && !FORBIDDEN_PRESET_KEYS.has(p))
+              .slice(0, 16)
+            : []
+          if (partIds.length === 0) continue
+          const label = typeof group.label === 'string' && group.label.trim() ? group.label.trim().slice(0, 64) : id
+          poseGroups.push({ id, label, partIds })
+        }
+      }
+      const skins = rig?.skins && typeof rig.skins === 'object' && !Array.isArray(rig.skins)
+        ? Object.keys(rig.skins)
+          .map((key) => String(key || '').trim())
+          .filter((key) => key && !FORBIDDEN_PRESET_KEYS.has(key))
+          .slice(0, 16)
+        : []
+      return {
+        ...(expressions.length > 0 ? { expressions } : {}),
+        ...(poseGroups.length > 0 ? { poseGroups } : {}),
+        ...(skins.length >= 2 ? { skins } : {})
+      }
     } catch {
       return {}
     }
@@ -583,9 +656,16 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
           }
         }
       }
+      const skins = Array.isArray(converted?.interopReport?.availableSkins)
+        ? converted.interopReport.availableSkins
+          .map((s) => (typeof s === 'string' ? s.trim() : ''))
+          .filter((s) => s && !FORBIDDEN_PRESET_KEYS.has(s))
+          .slice(0, 16)
+        : []
       return {
         rigData: converted.rig,
-        interopReport: converted.interopReport
+        interopReport: converted.interopReport,
+        ...(skins.length >= 2 ? { skins } : {})
       }
     } catch {
       return {}

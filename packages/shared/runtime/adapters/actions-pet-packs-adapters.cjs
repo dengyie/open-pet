@@ -379,6 +379,27 @@ const createPetPackParametersView = (rawParams) => {
 }
 
 /**
+ * @param {unknown} rawParts
+ * @returns {NonNullable<PetPackRigSummary['parts']>}
+ */
+const createPetPackPartsView = (rawParts) => {
+  if (!Array.isArray(rawParts)) return []
+  const parts = []
+  for (const item of rawParts) {
+    if (parts.length >= 24) break
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const part = toRecord(item)
+    const rawId = typeof part.id === 'string' ? part.id.trim() : ''
+    if (!rawId || FORBIDDEN_RIG_SUMMARY_KEYS.has(rawId)) continue
+    const id = sanitizeQaSummaryText(rawId, 64)
+    if (!id) continue
+    const label = typeof part.label === 'string' ? sanitizeQaSummaryText(part.label, 64) : ''
+    parts.push({ id, ...(label ? { label } : {}) })
+  }
+  return parts
+}
+
+/**
  * @param {unknown} rigSummary
  * @returns {PetPackRigSummary | null | undefined}
  */
@@ -395,6 +416,8 @@ const createPetPackRigSummaryView = (rigSummary) => {
   const poseGroups = createPetPackPoseGroupsView(input.poseGroups)
   const hitAreas = createPetPackHitAreasView(input.hitAreas)
   const parameters = createPetPackParametersView(input.parameters)
+  const parts = createPetPackPartsView(input.parts)
+  const skins = sanitizeSummaryStringList(input.skins, 16)
   const expressionCount = toNonNegativeInteger(input.expressionCount)
   const parameterCount = toNonNegativeInteger(input.parameterCount)
   const hitAreaCount = toNonNegativeInteger(input.hitAreaCount)
@@ -416,6 +439,8 @@ const createPetPackRigSummaryView = (rigSummary) => {
     ...(input.hitAreaCount !== undefined && hitAreaCount > 0 ? { hitAreaCount } : {}),
     ...(hitAreas.length > 0 ? { hitAreas } : {}),
     ...(poseGroups.length > 0 ? { poseGroups } : {}),
+    ...(parts.length > 0 ? { parts } : {}),
+    ...(skins.length > 0 ? { skins } : {}),
     ...(input.hasPhysics === true ? { hasPhysics: true } : {}),
     ...(input.hasPose === true ? { hasPose: true } : {}),
     ...(input.hasDisplayInfo === true ? { hasDisplayInfo: true } : {}),

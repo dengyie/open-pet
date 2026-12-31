@@ -1991,6 +1991,7 @@
     let autonomousMicroLifeExplicit = false
     let debugOverlayExplicit = false
     let soundEnabledExplicit = false
+    let soundVolume = 0.85
     const runtimeOptions = {
       autoBlink: true,
       physicsEnabled: true,
@@ -2186,6 +2187,7 @@
       parameterOverrides.clear()
       partOpacityOverrides.clear()
       modelPartIndexById = new Map()
+      soundVolume = 0.85
       expressionIntensity = 1
       resetCamera()
       overlayActions.clear()
@@ -3631,6 +3633,12 @@
       return ''
     }
 
+    const lookupDrawableUserData = (drawableId) => {
+      if (!drawableId || !Array.isArray(drawableUserData) || drawableUserData.length === 0) return ''
+      const match = drawableUserData.find((d) => d && d.id === drawableId)
+      return match && typeof match.value === 'string' ? match.value : ''
+    }
+
     const hitTest = (clientX, clientY, { notify = true } = {}) => {
       const rect = canvas?.getBoundingClientRect?.() || { left: 0, top: 0, width: cssWidth, height: cssHeight }
       const inside = clientX >= rect.left && clientX <= rect.left + rect.width && clientY >= rect.top && clientY <= rect.top + rect.height
@@ -3662,11 +3670,13 @@
         if (dIdx >= 0 && pointHitsDrawable(mx, my, drawables, dIdx)) {
           const areaId = area.Name || area.name || areaDrawableId
           const matchedMotionGroup = resolveHitAreaMotionGroup(areaId) || resolveHitAreaMotionGroup(areaDrawableId)
+          const userData = lookupDrawableUserData(areaDrawableId)
           const res = {
             hit: true,
             areaId,
             partId: areaDrawableId,
-            ...(matchedMotionGroup ? { matchedMotionGroup } : {})
+            ...(matchedMotionGroup ? { matchedMotionGroup } : {}),
+            ...(userData ? { userData } : {})
           }
           if (notify) notifyHitArea(res)
           return res
@@ -3684,11 +3694,13 @@
           const lower = id.toLowerCase()
           const areaId = lower.includes('head') || lower.includes('face') ? 'head' : 'body'
           const matchedMotionGroup = resolveHitAreaMotionGroup(areaId)
+          const userData = lookupDrawableUserData(id)
           const res = {
             hit: true,
             areaId,
             partId: id,
-            ...(matchedMotionGroup ? { matchedMotionGroup } : {})
+            ...(matchedMotionGroup ? { matchedMotionGroup } : {}),
+            ...(userData ? { userData } : {})
           }
           if (notify) notifyHitArea(res)
           return res
@@ -3846,6 +3858,7 @@
       facing: targetFacing,
       facingScale,
       expressionIntensity,
+      soundVolume,
       camera: snapshotCamera(),
       motionState: snapshotMotionState(),
       overlayActions: snapshotOverlayActions(),
@@ -3978,6 +3991,11 @@
         partOpacityOverrides.clear()
         return true
       },
+      setSoundVolume(value) {
+        if (!isValidFinite(value)) return soundVolume
+        soundVolume = clamp(Number(value), 0, 1)
+        return soundVolume
+      },
       triggerHitArea(areaId, { notify = true } = {}) {
         if (typeof areaId !== 'string') return { hit: false, areaId: '', partId: '' }
         const target = areaId.trim().toLowerCase()
@@ -3990,11 +4008,13 @@
         const matchedDrawableId = String(matched.Id || matched.id || '')
         const matchedAreaId = String(matched.Name || matched.name || matchedDrawableId)
         const matchedMotionGroup = resolveHitAreaMotionGroup(matchedAreaId) || resolveHitAreaMotionGroup(matchedDrawableId)
+        const userData = lookupDrawableUserData(matchedDrawableId)
         const res = {
           hit: true,
           areaId: matchedAreaId,
           partId: matchedDrawableId,
-          ...(matchedMotionGroup ? { matchedMotionGroup } : {})
+          ...(matchedMotionGroup ? { matchedMotionGroup } : {}),
+          ...(userData ? { userData } : {})
         }
         if (notify) notifyHitArea(res)
         return res

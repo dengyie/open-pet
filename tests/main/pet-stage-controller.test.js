@@ -3017,3 +3017,59 @@ test('Wave 25: OpenRigStage MOTION_PRIORITY queue drain, once-per-clip onActionC
   assert.equal(stage.getState().currentMotionPriority, MOTION_PRIORITY.NONE)
   stage.dispose()
 })
+
+test('Wave 26: OpenRigStage setSkin preloads skin textures, setSoundVolume clamps, and PetStageController forwards & hydrates stagePreset skin/soundVolume', async () => {
+  const rig = buildLive2DOpenRig({
+    layers: [{ id: 'hat', image: 'layers/hat_default.png', x: 98, y: 20, width: 60, height: 40 }],
+    canvas: { width: 256, height: 256 }
+  })
+  rig.skins = {
+    default: { hat: { image: 'layers/hat_default.png', width: 60, height: 40 } },
+    royal: { hat: { image: 'layers/hat_royal.png', width: 72, height: 48 } }
+  }
+  rig.activeSkin = 'default'
+  const loadedUrls = []
+  const stage = createOpenRigStage({
+    canvas: createMockCanvas(),
+    fetchJson: async () => rig,
+    loadImage: async (url) => { loadedUrls.push(url); return { width: 60, height: 40 } },
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///pack/' } })
+  assert.ok(loadedUrls.some((u) => u.endsWith('layers/hat_royal.png')), 'skin images must be preloaded on load()')
+  assert.equal(stage.getState().currentSkin, 'default')
+  assert.deepEqual(stage.getState().availableSkins, ['default', 'royal'])
+  assert.equal(stage.setSkin('royal'), true)
+  assert.equal(stage.setSkin('__proto__'), false)
+  assert.equal(stage.setSkin('missing'), false)
+  assert.equal(stage.getState().currentSkin, 'royal')
+  assert.equal(stage.setSoundVolume(0.35), 0.35)
+  assert.equal(stage.setSoundVolume(2.5), 1)
+  assert.equal(stage.getState().soundVolume, 1)
+  stage.dispose()
+
+  const forwarded = []
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setSkin: (s) => { forwarded.push(['skin', s]); return true },
+      setSoundVolume: (v) => { forwarded.push(['vol', v]); return v },
+      getState: () => ({}),
+      dispose: () => {}
+    })
+  })
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' },
+    stagePreset: { skin: 'royal', soundVolume: 0.42 }
+  }, 0.5)
+  assert.deepEqual(forwarded, [['skin', 'royal'], ['vol', 0.42]])
+  assert.equal(controller.setSkin('default'), true)
+  assert.equal(controller.setSoundVolume(0.6), 0.6)
+  controller.dispose()
+})
