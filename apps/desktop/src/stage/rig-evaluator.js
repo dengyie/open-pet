@@ -91,7 +91,7 @@
     return clamp(s, 0, 1)
   }
 
-  const applyInterpolation = (t, mode = 'linear', curveHandles = null, spanSec = 0, k0TimeSec = 0, y0 = 0, y1 = 1) => {
+  const applyInterpolation = (t, mode = 'linear', curveHandles = null, spanSec = 0, k0TimeSec = 0, y0 = 0, y1 = 1, curveAbsolute = false) => {
     const u = clamp(Number(t) || 0, 0, 1)
     if (mode === 'step') return u >= 1 ? 1 : 0
     if (Array.isArray(curveHandles) && curveHandles.length >= 4) {
@@ -100,7 +100,11 @@
       const rawCx2 = Number(curveHandles[2])
       const rawCy2 = Number(curveHandles[3])
       if ([rawCx1, rawCy1, rawCx2, rawCy2].every(Number.isFinite)) {
-        const isSpine4Abs = spanSec > 0 && (rawCx1 < 0 || rawCx1 > 1 || rawCx2 < 0 || rawCx2 > 1)
+        const isSpine4Abs = spanSec > 1e-8 && (
+          Boolean(curveAbsolute) ||
+          rawCx1 < 0 || rawCx1 > 1 || rawCx2 < 0 || rawCx2 > 1 ||
+          rawCy1 < -1.5 || rawCy1 > 2.5 || rawCy2 < -1.5 || rawCy2 > 2.5
+        )
         let cx1 = rawCx1
         let cy1 = rawCy1
         let cx2 = rawCx2
@@ -133,26 +137,35 @@
     return u
   }
 
-  const evalKeyframeSegment = (k0TimeMs, k1TimeMs, y0, y1, timeMs, mode, handles) => {
+  const evalKeyframeSegment = (k0TimeMs, k1TimeMs, y0, y1, timeMs, mode, handles, curveAbsolute = false) => {
     const spanMs = k1TimeMs - k0TimeMs
     if (spanMs <= 1e-6) return y1
     const rawT = clamp((timeMs - k0TimeMs) / spanMs, 0, 1)
+    if (mode === 'step') return rawT >= 1 ? y1 : y0
     const spanSec = spanMs / 1000
     const k0TimeSec = k0TimeMs / 1000
-    if (Array.isArray(handles) && handles.length >= 4 && mode !== 'step') {
-      const cx1 = Number(handles[0])
-      const cy1 = Number(handles[1])
-      const cx2 = Number(handles[2])
-      const cy2 = Number(handles[3])
-      if ([cx1, cy1, cx2, cy2].every(Number.isFinite) && Math.abs(y1 - y0) <= 1e-8 && spanSec > 0 && (cx1 < 0 || cx1 > 1 || cx2 < 0 || cx2 > 1)) {
-        const nx1 = clamp((cx1 - k0TimeSec) / spanSec, 0, 1)
-        const nx2 = clamp((cx2 - k0TimeSec) / spanSec, 0, 1)
-        const s = solveUnitCubicBezier(nx1, cy1, nx2, cy2, rawT)
+    if (Array.isArray(handles) && handles.length >= 4) {
+      const rawCx1 = Number(handles[0])
+      const rawCy1 = Number(handles[1])
+      const rawCx2 = Number(handles[2])
+      const rawCy2 = Number(handles[3])
+      if (
+        [rawCx1, rawCy1, rawCx2, rawCy2].every(Number.isFinite) &&
+        spanSec > 1e-8 &&
+        (
+          Boolean(curveAbsolute) ||
+          rawCx1 < 0 || rawCx1 > 1 || rawCx2 < 0 || rawCx2 > 1 ||
+          rawCy1 < -1.5 || rawCy1 > 2.5 || rawCy2 < -1.5 || rawCy2 > 2.5
+        )
+      ) {
+        const nx1 = clamp((rawCx1 - k0TimeSec) / spanSec, 0, 1)
+        const nx2 = clamp((rawCx2 - k0TimeSec) / spanSec, 0, 1)
+        const s = solveUnitCubicBezier(nx1, 0, nx2, 1, rawT)
         const inv = 1 - s
-        return inv * inv * inv * y0 + 3 * inv * inv * s * cy1 + 3 * inv * s * s * cy2 + s * s * s * y1
+        return inv * inv * inv * y0 + 3 * inv * inv * s * rawCy1 + 3 * inv * s * s * rawCy2 + s * s * s * y1
       }
     }
-    const t = applyInterpolation(rawT, mode, handles, spanSec, k0TimeSec, y0, y1)
+    const t = applyInterpolation(rawT, mode, handles, spanSec, k0TimeSec, y0, y1, curveAbsolute)
     return lerp(y0, y1, t)
   }
 
@@ -172,7 +185,8 @@
           Number(k1[field] ?? fallback),
           timeMs,
           k0.interpolation || defaultInterpolation,
-          k0.curveHandles || null
+          k0.curveHandles || null,
+          Boolean(k0.curveAbsolute)
         )
       }
     }
@@ -192,9 +206,10 @@
         const handles = Array.isArray(k0.curveHandles) ? k0.curveHandles : null
         const handlesX = handles && handles.length >= 4 ? handles.slice(0, 4) : null
         const handlesY = handles && handles.length >= 8 ? handles.slice(4, 8) : handlesX
+        const isAbs = Boolean(k0.curveAbsolute)
         return [
-          evalKeyframeSegment(k0.timeMs, k1.timeMs, Number(k0.x ?? fallbackX), Number(k1.x ?? fallbackX), timeMs, mode, handlesX),
-          evalKeyframeSegment(k0.timeMs, k1.timeMs, Number(k0.y ?? fallbackY), Number(k1.y ?? fallbackY), timeMs, mode, handlesY)
+          evalKeyframeSegment(k0.timeMs, k1.timeMs, Number(k0.x ?? fallbackX), Number(k1.x ?? fallbackX), timeMs, mode, handlesX, isAbs),
+          evalKeyframeSegment(k0.timeMs, k1.timeMs, Number(k0.y ?? fallbackY), Number(k1.y ?? fallbackY), timeMs, mode, handlesY, isAbs)
         ]
       }
     }
@@ -277,6 +292,137 @@
     }
   }
 
+  const sampleAnimTransformConstraint = (targetAnim, targetClipTimeMs, tc) => {
+    const kfs = targetAnim?.transform && Object.hasOwn(targetAnim.transform, tc.id) ? targetAnim.transform[tc.id] : null
+    if (!Array.isArray(kfs) || kfs.length === 0) return null
+    const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
+    const pick = (kf) => ({
+      rotateMix: Number.isFinite(Number(kf.rotateMix)) ? clamp(Number(kf.rotateMix), 0, 1) : tc.rotateMix,
+      translateMix: Number.isFinite(Number(kf.translateMix)) ? clamp(Number(kf.translateMix), 0, 1) : tc.translateMix,
+      scaleMix: Number.isFinite(Number(kf.scaleMix)) ? clamp(Number(kf.scaleMix), 0, 1) : tc.scaleMix,
+      shearMix: Number.isFinite(Number(kf.shearMix)) ? clamp(Number(kf.shearMix), 0, 1) : tc.shearMix
+    })
+    const sorted = kfs.slice().sort((a, b) => kfTime(a) - kfTime(b))
+    if (targetClipTimeMs <= kfTime(sorted[0])) return pick(sorted[0])
+    if (targetClipTimeMs >= kfTime(sorted[sorted.length - 1])) return pick(sorted[sorted.length - 1])
+    for (let i = 0; i < sorted.length - 1; i += 1) {
+      const a = sorted[i]
+      const b = sorted[i + 1]
+      const ta = kfTime(a)
+      const tb = kfTime(b)
+      if (targetClipTimeMs >= ta && targetClipTimeMs <= tb) {
+        const pa = pick(a)
+        const pb = pick(b)
+        const mode = a.interpolation || 'linear'
+        const handles = a.curveHandles || null
+        const isAbs = Boolean(a.curveAbsolute)
+        return {
+          rotateMix: clamp(evalKeyframeSegment(ta, tb, pa.rotateMix, pb.rotateMix, targetClipTimeMs, mode, handles, isAbs), 0, 1),
+          translateMix: clamp(evalKeyframeSegment(ta, tb, pa.translateMix, pb.translateMix, targetClipTimeMs, mode, handles, isAbs), 0, 1),
+          scaleMix: clamp(evalKeyframeSegment(ta, tb, pa.scaleMix, pb.scaleMix, targetClipTimeMs, mode, handles, isAbs), 0, 1),
+          shearMix: clamp(evalKeyframeSegment(ta, tb, pa.shearMix, pb.shearMix, targetClipTimeMs, mode, handles, isAbs), 0, 1)
+        }
+      }
+    }
+    return null
+  }
+
+  const sampleAnimPathConstraint = (targetAnim, targetClipTimeMs, pc) => {
+    const entry = targetAnim?.path && Object.hasOwn(targetAnim.path, pc.id) ? targetAnim.path[pc.id] : null
+    if (!entry || typeof entry !== 'object') return null
+    const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
+    const sampleScalarProp = (arr, fallback) => {
+      if (!Array.isArray(arr) || arr.length === 0) return fallback
+      const sorted = arr.slice().sort((a, b) => kfTime(a) - kfTime(b))
+      const valOf = (kf) => (Number.isFinite(Number(kf?.value)) ? Number(kf.value) : fallback)
+      if (targetClipTimeMs <= kfTime(sorted[0])) return valOf(sorted[0])
+      if (targetClipTimeMs >= kfTime(sorted[sorted.length - 1])) return valOf(sorted[sorted.length - 1])
+      for (let i = 0; i < sorted.length - 1; i += 1) {
+        const a = sorted[i]
+        const b = sorted[i + 1]
+        const ta = kfTime(a)
+        const tb = kfTime(b)
+        if (targetClipTimeMs >= ta && targetClipTimeMs <= tb) {
+          return evalKeyframeSegment(ta, tb, valOf(a), valOf(b), targetClipTimeMs, a.interpolation || 'linear', a.curveHandles || null, Boolean(a.curveAbsolute))
+        }
+      }
+      return fallback
+    }
+    const out = {
+      position: sampleScalarProp(entry.position, Number(pc.position) || 0),
+      spacing: sampleScalarProp(entry.spacing, Number(pc.spacing) || 0),
+      rotateMix: Number(pc.rotateMix ?? 1),
+      translateMix: Number(pc.translateMix ?? 1)
+    }
+    if (Array.isArray(entry.mix) && entry.mix.length > 0) {
+      const sorted = entry.mix.slice().sort((a, b) => kfTime(a) - kfTime(b))
+      const pickMix = (kf) => ({
+        r: Number.isFinite(Number(kf.rotateMix)) ? clamp(Number(kf.rotateMix), 0, 1) : out.rotateMix,
+        t: Number.isFinite(Number(kf.translateMix)) ? clamp(Number(kf.translateMix), 0, 1) : out.translateMix
+      })
+      if (targetClipTimeMs <= kfTime(sorted[0])) {
+        const p = pickMix(sorted[0])
+        out.rotateMix = p.r
+        out.translateMix = p.t
+      } else if (targetClipTimeMs >= kfTime(sorted[sorted.length - 1])) {
+        const p = pickMix(sorted[sorted.length - 1])
+        out.rotateMix = p.r
+        out.translateMix = p.t
+      } else {
+        for (let i = 0; i < sorted.length - 1; i += 1) {
+          const a = sorted[i]
+          const b = sorted[i + 1]
+          const ta = kfTime(a)
+          const tb = kfTime(b)
+          if (targetClipTimeMs >= ta && targetClipTimeMs <= tb) {
+            const pa = pickMix(a)
+            const pb = pickMix(b)
+            out.rotateMix = evalKeyframeSegment(ta, tb, pa.r, pb.r, targetClipTimeMs, a.interpolation || 'linear', a.curveHandles || null, Boolean(a.curveAbsolute))
+            out.translateMix = evalKeyframeSegment(ta, tb, pa.t, pb.t, targetClipTimeMs, a.interpolation || 'linear', a.curveHandles || null, Boolean(a.curveAbsolute))
+            break
+          }
+        }
+      }
+    }
+    return out
+  }
+
+  const sampleAnimPhysicsConstraint = (targetAnim, targetClipTimeMs, chain) => {
+    const entry = targetAnim?.physics && Object.hasOwn(targetAnim.physics, chain.id) ? targetAnim.physics[chain.id] : null
+    if (!entry || typeof entry !== 'object') return null
+    const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
+    const sampleProp = (arr, fallback) => {
+      if (!Array.isArray(arr) || arr.length === 0) return null
+      const sorted = arr.slice().sort((a, b) => kfTime(a) - kfTime(b))
+      const valOf = (kf) => (Number.isFinite(Number(kf?.value)) ? Number(kf.value) : fallback)
+      if (targetClipTimeMs <= kfTime(sorted[0])) return valOf(sorted[0])
+      if (targetClipTimeMs >= kfTime(sorted[sorted.length - 1])) return valOf(sorted[sorted.length - 1])
+      for (let i = 0; i < sorted.length - 1; i += 1) {
+        const a = sorted[i]
+        const b = sorted[i + 1]
+        const ta = kfTime(a)
+        const tb = kfTime(b)
+        if (targetClipTimeMs >= ta && targetClipTimeMs <= tb) {
+          return evalKeyframeSegment(ta, tb, valOf(a), valOf(b), targetClipTimeMs, a.interpolation || 'linear', a.curveHandles || null, Boolean(a.curveAbsolute))
+        }
+      }
+      return null
+    }
+    return {
+      wind: sampleProp(entry.wind, 0),
+      gravity: sampleProp(entry.gravity, Number(chain.gravity) || 1),
+      strength: sampleProp(entry.strength, Number(chain.stiffness) || 22),
+      damping: sampleProp(entry.damping, Number(chain.damping) || 0.35),
+      mix: sampleProp(entry.mix, 1)
+    }
+  }
+
+  const isConstraintActiveForSkins = (constraint, activeSkinSet) => {
+    if (!Array.isArray(constraint?.skins) || constraint.skins.length === 0) return true
+    if (!activeSkinSet) return false
+    return constraint.skins.some((s) => activeSkinSet.has(s))
+  }
+
   const sampleAnimIkConstraint = (targetAnim, targetClipTimeMs, ik) => {
     const kfs = targetAnim?.ik && Object.hasOwn(targetAnim.ik, ik.id) ? targetAnim.ik[ik.id] : null
     if (!Array.isArray(kfs) || kfs.length === 0) return null
@@ -308,14 +454,16 @@
       const ta = kfTime(a)
       const tb = kfTime(b)
       if (targetClipTimeMs >= ta && targetClipTimeMs <= tb) {
-        const u = tb > ta ? clamp((targetClipTimeMs - ta) / (tb - ta), 0, 1) : 0
         const mixA = Number.isFinite(Number(a.mix)) ? clamp(Number(a.mix), 0, 1) : ik.mix
         const mixB = Number.isFinite(Number(b.mix)) ? clamp(Number(b.mix), 0, 1) : ik.mix
         const softA = Number.isFinite(Number(a.softness)) ? Math.max(0, Number(a.softness)) : (ik.softness || 0)
         const softB = Number.isFinite(Number(b.softness)) ? Math.max(0, Number(b.softness)) : (ik.softness || 0)
+        const mode = a.interpolation || 'linear'
+        const handles = a.curveHandles || null
+        const isAbs = Boolean(a.curveAbsolute)
         return {
-          mix: lerp(mixA, mixB, u),
-          softness: lerp(softA, softB, u),
+          mix: clamp(evalKeyframeSegment(ta, tb, mixA, mixB, targetClipTimeMs, mode, handles, isAbs), 0, 1),
+          softness: Math.max(0, evalKeyframeSegment(ta, tb, softA, softB, targetClipTimeMs, mode, handles, isAbs)),
           bendDirection: a.bendDirection === -1 || a.bendDirection === 1 ? a.bendDirection : ik.bendDirection,
           compress: typeof a.compress === 'boolean' ? a.compress : Boolean(ik.compress),
           stretch: typeof a.stretch === 'boolean' ? a.stretch : Boolean(ik.stretch)
@@ -766,7 +914,7 @@
         const spanMs = t1 - t0
         if (spanMs <= 1e-6) return expandDeformKeyframe(k1, len)
         const rawT = clamp((clipTimeMs - t0) / spanMs, 0, 1)
-        const u = applyInterpolation(rawT, k0.interpolation || defaultInterp, k0.curveHandles || null, spanMs / 1000, t0 / 1000, 0, 1)
+        const u = applyInterpolation(rawT, k0.interpolation || defaultInterp, k0.curveHandles || null, spanMs / 1000, t0 / 1000, 0, 1, Boolean(k0.curveAbsolute))
         const d0 = expandDeformKeyframe(k0, len)
         const d1 = expandDeformKeyframe(k1, len)
         const out = new Float32Array(len)
@@ -846,10 +994,14 @@
         if (!c0 || !c1) return c0 || c1
         const mode = k0.interpolation || (k0.curve === 'stepped' ? 'step' : targetInterp)
         const handles = Array.isArray(k0.curveHandles) ? k0.curveHandles : null
+        const handlesR = handles && handles.length >= 4 ? handles.slice(0, 4) : null
+        const handlesG = handles && handles.length >= 8 ? handles.slice(4, 8) : handlesR
+        const handlesB = handles && handles.length >= 12 ? handles.slice(8, 12) : handlesR
+        const isAbs = Boolean(k0.curveAbsolute)
         return [
-          clamp(evalKeyframeSegment(t0, t1, c0[0], c1[0], targetClipTimeMs, mode, handles), 0, 1),
-          clamp(evalKeyframeSegment(t0, t1, c0[1], c1[1], targetClipTimeMs, mode, handles), 0, 1),
-          clamp(evalKeyframeSegment(t0, t1, c0[2], c1[2], targetClipTimeMs, mode, handles), 0, 1)
+          clamp(evalKeyframeSegment(t0, t1, c0[0], c1[0], targetClipTimeMs, mode, handlesR, isAbs), 0, 1),
+          clamp(evalKeyframeSegment(t0, t1, c0[1], c1[1], targetClipTimeMs, mode, handlesG, isAbs), 0, 1),
+          clamp(evalKeyframeSegment(t0, t1, c0[2], c1[2], targetClipTimeMs, mode, handlesB, isAbs), 0, 1)
         ]
       }
     }
@@ -882,10 +1034,14 @@
         if (!c0 || !c1) return c0 || c1
         const mode = k0.interpolation || (k0.curve === 'stepped' ? 'step' : targetInterp)
         const handles = Array.isArray(k0.curveHandles) ? k0.curveHandles : null
+        const handlesR = handles && handles.length >= 4 ? handles.slice(0, 4) : null
+        const handlesG = handles && handles.length >= 8 ? handles.slice(4, 8) : handlesR
+        const handlesB = handles && handles.length >= 12 ? handles.slice(8, 12) : handlesR
+        const isAbs = Boolean(k0.curveAbsolute)
         return [
-          clamp(evalKeyframeSegment(t0, t1, c0[0], c1[0], targetClipTimeMs, mode, handles), 0, 1),
-          clamp(evalKeyframeSegment(t0, t1, c0[1], c1[1], targetClipTimeMs, mode, handles), 0, 1),
-          clamp(evalKeyframeSegment(t0, t1, c0[2], c1[2], targetClipTimeMs, mode, handles), 0, 1)
+          clamp(evalKeyframeSegment(t0, t1, c0[0], c1[0], targetClipTimeMs, mode, handlesR, isAbs), 0, 1),
+          clamp(evalKeyframeSegment(t0, t1, c0[1], c1[1], targetClipTimeMs, mode, handlesG, isAbs), 0, 1),
+          clamp(evalKeyframeSegment(t0, t1, c0[2], c1[2], targetClipTimeMs, mode, handlesB, isAbs), 0, 1)
         ]
       }
     }
@@ -1002,7 +1158,9 @@
     boneById,
     boneOrder,
     boneLocalPose = null,
-    bindInvWorld = null
+    bindInvWorld = null,
+    overridesById = null,
+    activeSkinSet = null
   }) => {
     if (!Array.isArray(pathConstraints) || pathConstraints.length === 0) return
     const constrainedBones = new Set()
@@ -1010,6 +1168,8 @@
 
     for (const pc of pathConstraints) {
       if (!pc || !Array.isArray(pc.vertices) || pc.vertices.length < 6 || !Array.isArray(pc.bones) || pc.bones.length === 0) continue
+      if (activeSkinSet && !isConstraintActiveForSkins(pc, activeSkinSet)) continue
+      const ov = overridesById ? overridesById.get(pc.id) : null
       const targetWorld = bindInvWorld && pc.targetBoneId ? worldMatrices.get(pc.targetBoneId) : null
       const targetBindInv = bindInvWorld && pc.targetBoneId ? bindInvWorld.get(pc.targetBoneId) : null
       const pathDelta = (targetWorld && targetBindInv) ? mulMat2D(targetWorld, targetBindInv) : null
@@ -1024,17 +1184,19 @@
         : pc.vertices
       const table = buildPathArcTable(verts, Boolean(pc.closed), 16)
       if (!table) continue
-      const rMix = clamp(Number(pc.rotateMix ?? 1), 0, 1)
-      const tMix = clamp(Number(pc.translateMix ?? 1), 0, 1)
+      const rMix = clamp(Number(ov ? ov.rotateMix : (pc.rotateMix ?? 1)), 0, 1)
+      const tMix = clamp(Number(ov ? ov.translateMix : (pc.translateMix ?? 1)), 0, 1)
       const offRot = Number(pc.offsetRotation) || 0
       const isChain = pc.rotateMode === 'chain' || pc.rotateMode === 'chainScale'
-      let cursorDist = pc.positionMode === 'fixed' ? (Number(pc.position) || 0) : (Number(pc.position) || 0) * table.totalLen
+      const posVal = ov ? (Number(ov.position) || 0) : (Number(pc.position) || 0)
+      const spacingVal = ov ? (Number(ov.spacing) || 0) : (Number(pc.spacing) || 0)
+      let cursorDist = pc.positionMode === 'fixed' ? posVal : posVal * table.totalLen
 
       const stepLen = (bone) => {
-        if (pc.spacingMode === 'percent') return (Number(pc.spacing) || 0) * table.totalLen
+        if (pc.spacingMode === 'percent') return spacingVal * table.totalLen
         if (pc.spacingMode === 'proportional') return table.totalLen / Math.max(1, pc.bones.length)
-        if (pc.spacingMode === 'fixed') return Number(pc.spacing) || 0
-        return (Number(bone?.length) || 20) + (Number(pc.spacing) || 0)
+        if (pc.spacingMode === 'fixed') return spacingVal
+        return (Number(bone?.length) || 20) + spacingVal
       }
 
       const sampleCount = isChain ? pc.bones.length + 1 : pc.bones.length
@@ -1348,6 +1510,7 @@
       expression = '',
       previousExpression = '',
       expressionBlendAlpha = 1,
+      overlayExpressions = null,
       lookAtX = 0,
       lookAtY = 0,
       headLookAtX = null,
@@ -1657,6 +1820,30 @@
               const targetVal = microPreset[paramId]
               params[paramId] = exprIntensity === 1 ? targetVal : lerp(baseVal, targetVal, exprIntensity)
             }
+          }
+        }
+      }
+
+      const safeOverlayExprDefs = []
+      if (Array.isArray(overlayExpressions) && overlayExpressions.length > 0) {
+        const seenOvExpr = new Set()
+        for (const rawOv of overlayExpressions) {
+          if (safeOverlayExprDefs.length >= 8) break
+          const ovName = typeof rawOv === 'string' ? rawOv.trim() : ''
+          if (!ovName || ovName === expression || FORBIDDEN_POSE_KEYS.has(ovName) || seenOvExpr.has(ovName)) continue
+          seenOvExpr.add(ovName)
+          const ovDef = rig.expressions && Object.hasOwn(rig.expressions, ovName) ? rig.expressions[ovName] : null
+          if (ovDef) safeOverlayExprDefs.push({ name: ovName, def: ovDef })
+        }
+      }
+      for (const { def: ovDef } of safeOverlayExprDefs) {
+        if (ovDef?.parameters) {
+          for (const [paramId, val] of Object.entries(ovDef.parameters)) {
+            if (FORBIDDEN_POSE_KEYS.has(paramId)) continue
+            exprDrivenParams.add(paramId)
+            const baseVal = Number(params[paramId] ?? 0)
+            const targetVal = Number(val)
+            params[paramId] = exprIntensity === 1 ? targetVal : lerp(baseVal, targetVal, exprIntensity)
           }
         }
       }
@@ -2002,6 +2189,26 @@
         params.ParamBodyAngleY = clamp((Number(params.ParamBodyAngleY) || 0) + breathOffset * breathGain + idleSighBoost * 1.4, minY, maxY)
       }
 
+      // Active skins set for skin-scoped constraints (transform, ik, path, physics)
+      const validMultiSkins = Array.isArray(skins)
+        ? skins.filter((s) => typeof s === 'string' && s.trim() && !FORBIDDEN_POSE_KEYS.has(s.trim()) && rig.skins && Object.hasOwn(rig.skins, s.trim())).map((s) => s.trim())
+        : []
+      const explicitSkin = typeof skin === 'string' ? skin.trim() : ''
+      const rawEffectiveSkin = validMultiSkins.length > 0
+        ? validMultiSkins[0]
+        : ((explicitSkin && !FORBIDDEN_POSE_KEYS.has(explicitSkin))
+          ? explicitSkin
+          : (typeof rig.activeSkin === 'string' && rig.activeSkin && !FORBIDDEN_POSE_KEYS.has(rig.activeSkin)
+              ? rig.activeSkin
+              : (typeof rig.skin === 'string' && rig.skin && !FORBIDDEN_POSE_KEYS.has(rig.skin) ? rig.skin : '')))
+      const activeSkinName = rawEffectiveSkin
+      const activeSkinSet = new Set(['default'])
+      if (validMultiSkins.length > 0) {
+        for (const sn of validMultiSkins) activeSkinSet.add(sn)
+      } else if (activeSkinName) {
+        activeSkinSet.add(activeSkinName)
+      }
+
       // Multi-segment spring-damper physics chains
       const resolvedPhysics = {}
       const boneExtraRotation = new Map()
@@ -2020,12 +2227,32 @@
       } else {
         const moodMotionGain = 1 - negMood * 0.45
         for (const chain of rig.physics || []) {
+          if (!isConstraintActiveForSkins(chain, activeSkinSet)) continue
           const st = physicsState.get(chain.id)
+          const animPhys = sampleAnimPhysicsConstraint(anim, clipTime, chain)
+          const prevPhys = prevAnim && fadeAlpha < 1 ? sampleAnimPhysicsConstraint(prevAnim, prevClipTime, chain) : null
+          const physWind = animPhys?.wind != null
+            ? (prevPhys?.wind != null ? lerp(prevPhys.wind, animPhys.wind, fadeAlpha) : animPhys.wind)
+            : (prevPhys?.wind ?? null)
+          const physGravity = animPhys?.gravity != null
+            ? (prevPhys?.gravity != null ? lerp(prevPhys.gravity, animPhys.gravity, fadeAlpha) : animPhys.gravity)
+            : (prevPhys?.gravity ?? null)
+          const physStrength = animPhys?.strength != null
+            ? (prevPhys?.strength != null ? lerp(prevPhys.strength, animPhys.strength, fadeAlpha) : animPhys.strength)
+            : (prevPhys?.strength ?? null)
+          const physDamping = animPhys?.damping != null
+            ? (prevPhys?.damping != null ? lerp(prevPhys.damping, animPhys.damping, fadeAlpha) : animPhys.damping)
+            : (prevPhys?.damping ?? null)
+          const physMix = animPhys?.mix != null
+            ? clamp(prevPhys?.mix != null ? lerp(prevPhys.mix, animPhys.mix, fadeAlpha) : animPhys.mix, 0, 1)
+            : (prevPhys?.mix != null ? clamp(prevPhys.mix, 0, 1) : 1)
           const maxDeg = Math.max(1, Number(chain.maxAngleDeg) || 25)
-          const stiffness = Math.max(1, Number(chain.stiffness) || 22) * tuningStiffnessScale
-          const baseDamping = clamp((Number(chain.damping) || 0.35) * tuningDampingScale, 0.05, 1)
+          const baseStiffness = physStrength != null ? Math.max(1, Math.min(120, physStrength * 0.55)) : Math.max(1, Number(chain.stiffness) || 22)
+          const stiffness = baseStiffness * tuningStiffnessScale
+          const rawDamp = physDamping != null ? physDamping : (Number(chain.damping) || 0.35)
+          const baseDamping = clamp(rawDamp * tuningDampingScale, 0.05, 1)
           const damping = negMood > 0 ? clamp(baseDamping * (1 + negMood * 0.35), 0.05, 1) : baseDamping
-          const gravity = Number.isFinite(Number(chain.gravity)) ? Number(chain.gravity) : 1
+          const gravity = physGravity != null ? physGravity : (Number.isFinite(Number(chain.gravity)) ? Number(chain.gravity) : 1)
           const effectiveGravity = tuningGravityScale === 1
             ? Math.max(0.25, Math.abs(gravity))
             : Math.max(0.15, Math.abs(gravity * tuningGravityScale))
@@ -2053,7 +2280,9 @@
           const dizzyWhipX = dizzyLevel > 0 ? Math.sin(tSecPhys * 9.5) * 18 * dizzyLevel : 0
           const dizzyWhipY = dizzyLevel > 0 ? Math.cos(tSecPhys * 9.5) * 8 * dizzyLevel : 0
           rootTargetInput += dragChainTarget + moveChainTarget + microTwitch + happyEarTailWave + pettingEarSway + dizzyWhipX
-          if (windScale !== 0) {
+          if (physWind != null) {
+            rootTargetInput += clamp(physWind * 0.45, -40, 40) * moodMotionGain
+          } else if (windScale !== 0) {
             rootTargetInput += windScale * Math.sin(safeTimeMs * 0.0023) * 4 * moodMotionGain
           }
           const tuningWindForce = tuningWindStrength !== 0
@@ -2085,18 +2314,18 @@
             angleSum += seg.angle
             if (Array.isArray(chain.boneIds) && chain.boneIds[sIdx]) {
               const bid = chain.boneIds[sIdx]
-              boneExtraRotation.set(bid, (boneExtraRotation.get(bid) || 0) + seg.angle)
+              boneExtraRotation.set(bid, (boneExtraRotation.get(bid) || 0) + seg.angle * physMix)
             }
           }
 
-          st.angle = clamp(angleSum / st.segments.length, -maxDeg, maxDeg)
+          st.angle = clamp((angleSum / st.segments.length) * physMix, -maxDeg, maxDeg)
           st.velocity = st.segments[0].velocity
           st.swayX = Math.sin(st.angle * DEG_TO_RAD) * 28
           resolvedPhysics[chain.id] = {
             angle: st.angle,
             swayX: st.swayX,
             ...(st.segments.length > 1
-              ? { segments: st.segments.map((seg) => ({ angle: seg.angle, swayX: seg.swayX })) }
+              ? { segments: st.segments.map((seg) => ({ angle: seg.angle * physMix, swayX: seg.swayX * physMix })) }
               : {})
           }
           if (chain.boneId && (!Array.isArray(chain.boneIds) || !chain.boneIds.includes(chain.boneId))) {
@@ -2117,9 +2346,15 @@
       for (const bone of boneOrder) {
         const track = anim?.bones?.[bone.id]
         const nextRot = track?.rotate ? sampleScalarTrack(track.rotate, clipTime, 'angle', 0, animInterp) : 0
-        const [nextTx, nextTy] = track?.translate ? sampleTranslateTrack(track.translate, clipTime, animInterp, 0, 0) : [0, 0]
-        const [nextSx, nextSy] = track?.scale ? sampleTranslateTrack(track.scale, clipTime, animInterp, 1, 1) : [1, 1]
-        const [nextShX, nextShY] = track?.shear ? sampleTranslateTrack(track.shear, clipTime, animInterp, 0, 0) : [0, 0]
+        const [nextTxU, nextTyU] = track?.translate ? sampleTranslateTrack(track.translate, clipTime, animInterp, 0, 0) : [0, 0]
+        const nextTx = nextTxU + (track?.translateX ? sampleScalarTrack(track.translateX, clipTime, 'value', 0, animInterp) : 0)
+        const nextTy = nextTyU + (track?.translateY ? sampleScalarTrack(track.translateY, clipTime, 'value', 0, animInterp) : 0)
+        const [nextSxU, nextSyU] = track?.scale ? sampleTranslateTrack(track.scale, clipTime, animInterp, 1, 1) : [1, 1]
+        const nextSx = nextSxU * (track?.scaleX ? sampleScalarTrack(track.scaleX, clipTime, 'value', 1, animInterp) : 1)
+        const nextSy = nextSyU * (track?.scaleY ? sampleScalarTrack(track.scaleY, clipTime, 'value', 1, animInterp) : 1)
+        const [nextShXU, nextShYU] = track?.shear ? sampleTranslateTrack(track.shear, clipTime, animInterp, 0, 0) : [0, 0]
+        const nextShX = nextShXU + (track?.shearX ? sampleScalarTrack(track.shearX, clipTime, 'value', 0, animInterp) : 0)
+        const nextShY = nextShYU + (track?.shearY ? sampleScalarTrack(track.shearY, clipTime, 'value', 0, animInterp) : 0)
 
         let rotTrack = nextRot
         let txOffset = nextTx
@@ -2132,9 +2367,15 @@
         if (prevAnim && fadeAlpha < 1) {
           const prevTrack = prevAnim.bones?.[bone.id]
           const prevRot = prevTrack?.rotate ? sampleScalarTrack(prevTrack.rotate, prevClipTime, 'angle', 0, prevAnimInterp) : 0
-          const [prevTx, prevTy] = prevTrack?.translate ? sampleTranslateTrack(prevTrack.translate, prevClipTime, prevAnimInterp, 0, 0) : [0, 0]
-          const [prevSx, prevSy] = prevTrack?.scale ? sampleTranslateTrack(prevTrack.scale, prevClipTime, prevAnimInterp, 1, 1) : [1, 1]
-          const [prevShX, prevShY] = prevTrack?.shear ? sampleTranslateTrack(prevTrack.shear, prevClipTime, prevAnimInterp, 0, 0) : [0, 0]
+          const [prevTxU, prevTyU] = prevTrack?.translate ? sampleTranslateTrack(prevTrack.translate, prevClipTime, prevAnimInterp, 0, 0) : [0, 0]
+          const prevTx = prevTxU + (prevTrack?.translateX ? sampleScalarTrack(prevTrack.translateX, prevClipTime, 'value', 0, prevAnimInterp) : 0)
+          const prevTy = prevTyU + (prevTrack?.translateY ? sampleScalarTrack(prevTrack.translateY, prevClipTime, 'value', 0, prevAnimInterp) : 0)
+          const [prevSxU, prevSyU] = prevTrack?.scale ? sampleTranslateTrack(prevTrack.scale, prevClipTime, prevAnimInterp, 1, 1) : [1, 1]
+          const prevSx = prevSxU * (prevTrack?.scaleX ? sampleScalarTrack(prevTrack.scaleX, prevClipTime, 'value', 1, prevAnimInterp) : 1)
+          const prevSy = prevSyU * (prevTrack?.scaleY ? sampleScalarTrack(prevTrack.scaleY, prevClipTime, 'value', 1, prevAnimInterp) : 1)
+          const [prevShXU, prevShYU] = prevTrack?.shear ? sampleTranslateTrack(prevTrack.shear, prevClipTime, prevAnimInterp, 0, 0) : [0, 0]
+          const prevShX = prevShXU + (prevTrack?.shearX ? sampleScalarTrack(prevTrack.shearX, prevClipTime, 'value', 0, prevAnimInterp) : 0)
+          const prevShY = prevShYU + (prevTrack?.shearY ? sampleScalarTrack(prevTrack.shearY, prevClipTime, 'value', 0, prevAnimInterp) : 0)
           rotTrack = lerp(prevRot, nextRot, fadeAlpha)
           txOffset = lerp(prevTx, nextTx, fadeAlpha)
           tyOffset = lerp(prevTy, nextTy, fadeAlpha)
@@ -2259,18 +2500,21 @@
       }
       rebuildFk()
 
-      // Spine transform constraints pass (before IK)
+      // Spine transform constraints pass (before IK, skin-scoped + animated mix timelines)
       if (Array.isArray(rig.transformConstraints) && rig.transformConstraints.length > 0) {
         let appliedTransform = false
         for (const tc of rig.transformConstraints) {
           if (!tc || !tc.targetBoneId) continue
+          if (!isConstraintActiveForSkins(tc, activeSkinSet)) continue
           const targetWorld = worldMatrices.get(tc.targetBoneId)
           const targetPose = boneLocalPose.get(tc.targetBoneId)
           if (!targetWorld || !targetPose) continue
-          const rMix = clamp(Number(tc.rotateMix ?? 1), 0, 1)
-          const tMix = clamp(Number(tc.translateMix ?? 1), 0, 1)
-          const sMix = clamp(Number(tc.scaleMix ?? 1), 0, 1)
-          const shMix = clamp(Number(tc.shearMix ?? 0), 0, 1)
+          const sampledTc = sampleAnimTransformConstraint(anim, clipTime, tc)
+          const prevTc = prevAnim && fadeAlpha < 1 ? sampleAnimTransformConstraint(prevAnim, prevClipTime, tc) : null
+          const rMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.rotateMix, sampledTc.rotateMix, fadeAlpha) : sampledTc.rotateMix) : (prevTc ? lerp(prevTc.rotateMix, tc.rotateMix ?? 1, fadeAlpha) : (tc.rotateMix ?? 1))), 0, 1)
+          const tMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.translateMix, sampledTc.translateMix, fadeAlpha) : sampledTc.translateMix) : (prevTc ? lerp(prevTc.translateMix, tc.translateMix ?? 1, fadeAlpha) : (tc.translateMix ?? 1))), 0, 1)
+          const sMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.scaleMix, sampledTc.scaleMix, fadeAlpha) : sampledTc.scaleMix) : (prevTc ? lerp(prevTc.scaleMix, tc.scaleMix ?? 1, fadeAlpha) : (tc.scaleMix ?? 1))), 0, 1)
+          const shMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.shearMix, sampledTc.shearMix, fadeAlpha) : sampledTc.shearMix) : (prevTc ? lerp(prevTc.shearMix, tc.shearMix ?? 0, fadeAlpha) : (tc.shearMix ?? 0))), 0, 1)
           const offRot = Number(tc.offsetRotation) || 0
           const offX = Number(tc.offsetX) || 0
           const offY = Number(tc.offsetY) || 0
@@ -2350,8 +2594,9 @@
         if (appliedTransform) rebuildFk()
       }
 
-      // 2-bone IK pass (with Spine softness, compress, stretch, uniform & animated ik timelines)
+      // 2-bone IK pass (with Spine softness, compress, stretch, uniform, skin-scope & animated ik timelines)
       for (const ik of rig.ikConstraints || []) {
+        if (!isConstraintActiveForSkins(ik, activeSkinSet)) continue
         const sampledIk = sampleAnimIkConstraint(anim, clipTime, ik)
         let effMix = sampledIk ? sampledIk.mix : ik.mix
         let effSoftness = sampledIk ? sampledIk.softness : (ik.softness || 0)
@@ -2407,13 +2652,37 @@
         rebuildFk()
       }
 
-      // Spine path constraints pass (after 2-bone IK so direct world-matrix updates are preserved)
+      // Spine path constraints pass (after 2-bone IK so direct world-matrix updates are preserved, skin-scoped + animated timelines)
       if (Array.isArray(rig.pathConstraints) && rig.pathConstraints.length > 0) {
+        let pathOverrides = null
+        for (const pc of rig.pathConstraints) {
+          if (!pc || !isConstraintActiveForSkins(pc, activeSkinSet)) continue
+          const sampledPath = sampleAnimPathConstraint(anim, clipTime, pc)
+          const prevPath = prevAnim && fadeAlpha < 1 ? sampleAnimPathConstraint(prevAnim, prevClipTime, pc) : null
+          if (!sampledPath && !prevPath) continue
+          if (!pathOverrides) pathOverrides = new Map()
+          const base = {
+            position: Number(pc.position) || 0,
+            spacing: Number(pc.spacing) || 0,
+            rotateMix: Number(pc.rotateMix ?? 1),
+            translateMix: Number(pc.translateMix ?? 1)
+          }
+          const next = sampledPath || base
+          const prev = prevPath || base
+          pathOverrides.set(pc.id, fadeAlpha < 1 && prevPath ? {
+            position: lerp(prev.position, next.position, fadeAlpha),
+            spacing: lerp(prev.spacing, next.spacing, fadeAlpha),
+            rotateMix: lerp(prev.rotateMix, next.rotateMix, fadeAlpha),
+            translateMix: lerp(prev.translateMix, next.translateMix, fadeAlpha)
+          } : next)
+        }
         applyPathConstraintsToWorldMatrices(worldMatrices, rig.pathConstraints, {
           boneById,
           boneOrder,
           boneLocalPose,
-          bindInvWorld
+          bindInvWorld,
+          overridesById: pathOverrides,
+          activeSkinSet
         })
       }
 
@@ -2482,18 +2751,6 @@
       const orderedPartMeshes = activeDrawOrderKf
         ? orderedSlotBuckets.flatMap((bucket) => bucket.items)
         : baseSortedPartMeshes
-      const validMultiSkins = Array.isArray(skins)
-        ? skins.filter((s) => typeof s === 'string' && s.trim() && !FORBIDDEN_POSE_KEYS.has(s.trim()) && rig.skins && Object.hasOwn(rig.skins, s.trim())).map((s) => s.trim())
-        : []
-      const explicitSkin = typeof skin === 'string' ? skin.trim() : ''
-      const rawEffectiveSkin = validMultiSkins.length > 0
-        ? validMultiSkins[0]
-        : ((explicitSkin && !FORBIDDEN_POSE_KEYS.has(explicitSkin))
-          ? explicitSkin
-          : (typeof rig.activeSkin === 'string' && rig.activeSkin && !FORBIDDEN_POSE_KEYS.has(rig.activeSkin)
-              ? rig.activeSkin
-              : (typeof rig.skin === 'string' && rig.skin && !FORBIDDEN_POSE_KEYS.has(rig.skin) ? rig.skin : '')))
-      const activeSkinName = rawEffectiveSkin
       const skinSlotMap = validMultiSkins.length >= 2
         ? resolveCombinedSkinSlotMap(validMultiSkins)
         : ((activeSkinName && rig.skins && typeof rig.skins === 'object' && Object.hasOwn(rig.skins, activeSkinName))
@@ -2595,6 +2852,12 @@
           targetExprOpacity = clamp(lerp(prevOpacity, nextOpacity, exprAlpha), 0, 1)
         }
         let opacity = exprIntensity === 1 ? targetExprOpacity : clamp(lerp(animOpacity, targetExprOpacity, exprIntensity), 0, 1)
+        for (const { def: ovDef } of safeOverlayExprDefs) {
+          if (ovDef?.partOpacity && Object.hasOwn(ovDef.partOpacity, part.id)) {
+            const ovOp = Number(ovDef.partOpacity[part.id])
+            opacity = exprIntensity === 1 ? clamp(ovOp, 0, 1) : clamp(lerp(opacity, ovOp, exprIntensity), 0, 1)
+          }
+        }
         const effectiveCheek = overrideKeys.has('ParamCheek')
           ? clamp(Number(params.ParamCheek) || 0, 0, 1)
           : clamp(Math.max(Number(params.ParamCheek) || 0, petLevel * 0.9), 0, 1)
@@ -2766,6 +3029,30 @@
             const scG = exprScr[1] * exprIntensity
             const scB = exprScr[2] * exprIntensity
             const scA = exprScr[3] * exprIntensity
+            partScr[0] = clamp(partScr[0] + scR - partScr[0] * scR, 0, 1)
+            partScr[1] = clamp(partScr[1] + scG - partScr[1] * scG, 0, 1)
+            partScr[2] = clamp(partScr[2] + scB - partScr[2] * scB, 0, 1)
+            partScr[3] = Math.max(partScr[3], scA)
+          }
+        }
+
+        for (const { def: ovDef } of safeOverlayExprDefs) {
+          const ovMul = ovDef?.multiplyColor && Object.hasOwn(ovDef.multiplyColor, part.id)
+            ? ovDef.multiplyColor[part.id]
+            : null
+          if (Array.isArray(ovMul) && ovMul.length === 4) {
+            for (let c = 0; c < 4; c += 1) {
+              partMul[c] *= exprIntensity === 1 ? ovMul[c] : lerp(1, ovMul[c], exprIntensity)
+            }
+          }
+          const ovScr = ovDef?.screenColor && Object.hasOwn(ovDef.screenColor, part.id)
+            ? ovDef.screenColor[part.id]
+            : null
+          if (Array.isArray(ovScr) && ovScr.length === 4) {
+            const scR = ovScr[0] * exprIntensity
+            const scG = ovScr[1] * exprIntensity
+            const scB = ovScr[2] * exprIntensity
+            const scA = ovScr[3] * exprIntensity
             partScr[0] = clamp(partScr[0] + scR - partScr[0] * scR, 0, 1)
             partScr[1] = clamp(partScr[1] + scG - partScr[1] * scG, 0, 1)
             partScr[2] = clamp(partScr[2] + scB - partScr[2] * scB, 0, 1)

@@ -89,6 +89,19 @@ const sanitizeLive2dStagePreset = (raw) => {
     if (expr) preset.expression = expr
   }
 
+  if (hasOwn(raw, 'overlayExpressions') && Array.isArray(raw.overlayExpressions)) {
+    const seen = new Set()
+    const nextOverlayExprs = []
+    for (const rawItem of raw.overlayExpressions) {
+      if (nextOverlayExprs.length >= 8) break
+      const item = sanitizeKey(rawItem)
+      if (!item || seen.has(item)) continue
+      seen.add(item)
+      nextOverlayExprs.push(item)
+    }
+    if (nextOverlayExprs.length > 0) preset.overlayExpressions = nextOverlayExprs
+  }
+
   if (hasOwn(raw, 'expressionIntensity')) {
     const intensity = toFiniteScalar(raw.expressionIntensity)
     if (intensity !== null) preset.expressionIntensity = Number(clamp(intensity, 0, 1).toFixed(4))

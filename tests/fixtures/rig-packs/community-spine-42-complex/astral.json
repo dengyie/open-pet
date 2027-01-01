@@ -765,6 +765,34 @@
               "time": 1,
               "value": 0
             }
+          ],
+          "translatex": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.5,
+              "value": 4
+            },
+            {
+              "time": 1,
+              "value": 0
+            }
+          ],
+          "translatey": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.5,
+              "value": 3
+            },
+            {
+              "time": 1,
+              "value": 0
+            }
           ]
         }
       }
@@ -818,6 +846,69 @@
             "stretch": true
           }
         ]
+      },
+      "transform": {
+        "orb_follow": [
+          {
+            "time": 0,
+            "mixRotate": 0.5,
+            "mixX": 0.5,
+            "mixY": 0.5,
+            "mixScaleX": 0,
+            "mixShearY": 0
+          },
+          {
+            "time": 0.45,
+            "mixRotate": 1,
+            "mixX": 1,
+            "mixY": 1,
+            "mixScaleX": 0,
+            "mixShearY": 0
+          },
+          {
+            "time": 0.9,
+            "mixRotate": 0.5,
+            "mixX": 0.5,
+            "mixY": 0.5,
+            "mixScaleX": 0,
+            "mixShearY": 0
+          }
+        ]
+      },
+      "path": {
+        "scarf_path": {
+          "position": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.45,
+              "value": 0.18
+            },
+            {
+              "time": 0.9,
+              "value": 0
+            }
+          ]
+        }
+      },
+      "physics": {
+        "cape_phys": {
+          "wind": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.45,
+              "value": -18
+            },
+            {
+              "time": 0.9
+            }
+          ]
+        }
       },
       "deform": {
         "default": {
@@ -909,6 +1000,58 @@
               "name": null
             }
           ]
+        }
+      },
+      "attachments": {
+        "default": {
+          "torso_slot": {
+            "torso": {
+              "deform": [
+                {
+                  "time": 0,
+                  "offset": 0,
+                  "vertices": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                },
+                {
+                  "time": 0.45,
+                  "offset": 0,
+                  "vertices": [
+                    -4,
+                    6,
+                    4,
+                    6,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                },
+                {
+                  "time": 0.9,
+                  "offset": 0,
+                  "vertices": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                }
+              ]
+            }
+          }
         }
       }
     }

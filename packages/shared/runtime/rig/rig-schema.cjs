@@ -426,6 +426,12 @@ const normalizeRigDocument = (rawRig) => {
     if (ik.targetBoneId && !boneIds.has(ik.targetBoneId)) {
       throw new Error(`ikConstraints[${i}].targetBoneId references missing bone "${ik.targetBoneId}"`)
     }
+    let ikSkins
+    if (Array.isArray(ik.skins) && ik.skins.length > 0) {
+      const normalizedIkSkins = normalizeStringIdList(ik.skins, `ikConstraints[${i}].skins`) || []
+      const safeIkSkins = normalizedIkSkins.filter((s) => !FORBIDDEN_KEYS.has(s)).slice(0, 32)
+      if (safeIkSkins.length > 0) ikSkins = safeIkSkins
+    }
     return {
       id: ik.id.trim(),
       bones: [ik.bones[0], ik.bones[1]],
@@ -439,7 +445,8 @@ const normalizeRigDocument = (rawRig) => {
       ...(ik.uniform === true ? { uniform: true } : {}),
       ...(ik.softness !== undefined && ik.softness !== null && ik.softness !== '' && typeof ik.softness !== 'boolean' && Number.isFinite(Number(ik.softness)) && Number(ik.softness) > 0
         ? { softness: Number(ik.softness) }
-        : {})
+        : {}),
+      ...(ikSkins ? { skins: ikSkins } : {})
     }
   })
 
@@ -451,6 +458,12 @@ const normalizeRigDocument = (rawRig) => {
       throw new Error(`physics[${i}].boneId references missing bone "${chain.boneId}"`)
     }
     const normalizedBoneIds = normalizeStringIdList(chain.boneIds, `physics[${i}].boneIds`, boneIds) || []
+    let physicsSkins
+    if (Array.isArray(chain.skins) && chain.skins.length > 0) {
+      const normalizedPhysSkins = normalizeStringIdList(chain.skins, `physics[${i}].skins`) || []
+      const safePhysSkins = normalizedPhysSkins.filter((s) => !FORBIDDEN_KEYS.has(s)).slice(0, 32)
+      if (safePhysSkins.length > 0) physicsSkins = safePhysSkins
+    }
     let segments = 1
     if (chain.segments !== undefined && chain.segments !== null) {
       const parsedSegments = Number(chain.segments)
@@ -481,7 +494,8 @@ const normalizeRigDocument = (rawRig) => {
       stiffness: Math.max(1, Number(chain.stiffness ?? 22) || 22),
       damping: Math.max(0.05, Math.min(1, Number(chain.damping ?? 0.35) || 0.35)),
       maxAngleDeg: Math.max(1, Math.min(85, Number(chain.maxAngleDeg ?? 25) || 25)),
-      gravity: Number(chain.gravity ?? 1) || 1
+      gravity: Number(chain.gravity ?? 1) || 1,
+      ...(physicsSkins ? { skins: physicsSkins } : {})
     }
   })
 
@@ -577,6 +591,64 @@ const normalizeRigDocument = (rawRig) => {
           else delete anim.ik
         } else {
           delete anim.ik
+        }
+      }
+      if (rawAnim.transform !== undefined && rawAnim.transform !== null) {
+        if (isPlainObject(rawAnim.transform)) {
+          const safeTransform = {}
+          for (const [tKey, tTrack] of Object.entries(rawAnim.transform)) {
+            const safeKey = typeof tKey === 'string' ? tKey.trim() : ''
+            if (!safeKey || FORBIDDEN_KEYS.has(safeKey) || !Array.isArray(tTrack)) continue
+            safeTransform[safeKey] = structuredClone(tTrack)
+          }
+          if (Object.keys(safeTransform).length > 0) anim.transform = safeTransform
+          else delete anim.transform
+        } else {
+          delete anim.transform
+        }
+      }
+      if (rawAnim.path !== undefined && rawAnim.path !== null) {
+        if (isPlainObject(rawAnim.path)) {
+          const safePath = {}
+          for (const [pKey, pChannels] of Object.entries(rawAnim.path)) {
+            const safeKey = typeof pKey === 'string' ? pKey.trim() : ''
+            if (!safeKey || FORBIDDEN_KEYS.has(safeKey)) continue
+            if (Array.isArray(pChannels)) {
+              safePath[safeKey] = structuredClone(pChannels)
+            } else if (isPlainObject(pChannels)) {
+              const safeChans = {}
+              for (const [chKey, chArr] of Object.entries(pChannels)) {
+                const safeCh = typeof chKey === 'string' ? chKey.trim() : ''
+                if (!safeCh || FORBIDDEN_KEYS.has(safeCh) || !Array.isArray(chArr)) continue
+                safeChans[safeCh] = structuredClone(chArr)
+              }
+              if (Object.keys(safeChans).length > 0) safePath[safeKey] = safeChans
+            }
+          }
+          if (Object.keys(safePath).length > 0) anim.path = safePath
+          else delete anim.path
+        } else {
+          delete anim.path
+        }
+      }
+      if (rawAnim.physics !== undefined && rawAnim.physics !== null) {
+        if (isPlainObject(rawAnim.physics)) {
+          const safePhysics = {}
+          for (const [phKey, phChannels] of Object.entries(rawAnim.physics)) {
+            const safeKey = typeof phKey === 'string' ? phKey.trim() : ''
+            if (!safeKey || FORBIDDEN_KEYS.has(safeKey) || !isPlainObject(phChannels)) continue
+            const safeChans = {}
+            for (const [chKey, chArr] of Object.entries(phChannels)) {
+              const safeCh = typeof chKey === 'string' ? chKey.trim() : ''
+              if (!safeCh || FORBIDDEN_KEYS.has(safeCh) || !Array.isArray(chArr)) continue
+              safeChans[safeCh] = structuredClone(chArr)
+            }
+            if (Object.keys(safeChans).length > 0) safePhysics[safeKey] = safeChans
+          }
+          if (Object.keys(safePhysics).length > 0) anim.physics = safePhysics
+          else delete anim.physics
+        } else {
+          delete anim.physics
         }
       }
       animations[clipId] = anim
@@ -712,6 +784,12 @@ const normalizeRigDocument = (rawRig) => {
       if (!targetBoneId || !boneIds.has(targetBoneId)) {
         throw new Error(`transformConstraints[${ti}].targetBoneId references missing bone "${targetBoneId}"`)
       }
+      let tcSkins
+      if (Array.isArray(tc.skins) && tc.skins.length > 0) {
+        const normalizedTcSkins = normalizeStringIdList(tc.skins, `transformConstraints[${ti}].skins`) || []
+        const safeTcSkins = normalizedTcSkins.filter((s) => !FORBIDDEN_KEYS.has(s)).slice(0, 32)
+        if (safeTcSkins.length > 0) tcSkins = safeTcSkins
+      }
       transformConstraints.push({
         id,
         bones: tcBones,
@@ -727,7 +805,8 @@ const normalizeRigDocument = (rawRig) => {
         offsetScaleY: finiteOrZero(tc.offsetScaleY),
         offsetShearY: finiteOrZero(tc.offsetShearY),
         local: Boolean(tc.local),
-        relative: Boolean(tc.relative)
+        relative: Boolean(tc.relative),
+        ...(tcSkins ? { skins: tcSkins } : {})
       })
     }
   }
@@ -762,6 +841,12 @@ const normalizeRigDocument = (rawRig) => {
       const posMode = typeof pc.positionMode === 'string' && PATH_POSITION_MODES.has(pc.positionMode) ? pc.positionMode : 'percent'
       const spMode = typeof pc.spacingMode === 'string' && PATH_SPACING_MODES.has(pc.spacingMode) ? pc.spacingMode : 'length'
       const rotMode = typeof pc.rotateMode === 'string' && PATH_ROTATE_MODES.has(pc.rotateMode) ? pc.rotateMode : 'tangent'
+      let pcSkins
+      if (Array.isArray(pc.skins) && pc.skins.length > 0) {
+        const normalizedPcSkins = normalizeStringIdList(pc.skins, `pathConstraints[${pi}].skins`) || []
+        const safePcSkins = normalizedPcSkins.filter((s) => !FORBIDDEN_KEYS.has(s)).slice(0, 32)
+        if (safePcSkins.length > 0) pcSkins = safePcSkins
+      }
       pathConstraints.push({
         id,
         bones: pcBones,
@@ -776,7 +861,8 @@ const normalizeRigDocument = (rawRig) => {
         position: finiteOrZero(pc.position),
         spacing: finiteOrZero(pc.spacing),
         rotateMix: clampUnit(pc.rotateMix, 1),
-        translateMix: clampUnit(pc.translateMix, 1)
+        translateMix: clampUnit(pc.translateMix, 1),
+        ...(pcSkins ? { skins: pcSkins } : {})
       })
     }
   }

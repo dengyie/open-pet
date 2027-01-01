@@ -530,6 +530,7 @@ const buildMeshAttachment = ({ attachment, region, page, bones, bindWorld, paren
   const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
   const vertices = []
   const boneWeights = []
+  let deformMeta = null
   let isWeighted = false
 
   if (rawVerts.length === vertexCount * 2) {
@@ -540,9 +541,11 @@ const buildMeshAttachment = ({ attachment, region, page, bones, bindWorld, paren
       vertices.push(wx, wy)
       boneWeights.push([{ boneId: parentBoneId, weight: 1 }])
     }
+    deformMeta = { isWeighted: false, vertexCount, parentMatrix }
     if (attachment.type === 'weightedmesh') isWeighted = true
   } else if (rawVerts.length > vertexCount * 2) {
     isWeighted = true
+    const influencesByVertex = []
     let cursor = 0
     for (let v = 0; v < vertexCount; v += 1) {
       if (cursor >= rawVerts.length) return null
@@ -551,6 +554,7 @@ const buildMeshAttachment = ({ attachment, region, page, bones, bindWorld, paren
         return null
       }
       const influences = []
+      const metaInfluences = []
       let wx = 0
       let wy = 0
       let wSum = 0
@@ -570,12 +574,16 @@ const buildMeshAttachment = ({ attachment, region, page, bones, bindWorld, paren
           wy += twy * weight
           wSum += weight
           influences.push({ boneId: bone.id, weight })
+          metaInfluences.push({ boneMatrix: m, weight })
+        } else {
+          metaInfluences.push({ boneMatrix: parentMatrix, weight: 0 })
         }
       }
       if (wSum > 1e-6) {
         wx /= wSum
         wy /= wSum
         for (const inf of influences) inf.weight /= wSum
+        for (const mi of metaInfluences) mi.weight /= wSum
       } else {
         const [fx, fy] = transformPoint(parentMatrix, 0, 0)
         wx = fx
@@ -584,7 +592,9 @@ const buildMeshAttachment = ({ attachment, region, page, bones, bindWorld, paren
       }
       vertices.push(wx, wy)
       boneWeights.push(influences)
+      influencesByVertex.push(metaInfluences)
     }
+    deformMeta = { isWeighted: true, vertexCount, influencesByVertex }
   } else {
     return null
   }
@@ -609,11 +619,12 @@ const buildMeshAttachment = ({ attachment, region, page, bones, bindWorld, paren
     uvs,
     triangles: rawTris.map((i) => Math.trunc(Number(i))),
     boneWeights,
-    isWeighted
+    isWeighted,
+    deformMeta
   }
 }
 
-const parseSpineCurve = (kf) => {
+const parseSpineCurve = (kf, { isSpine4 = false, t0 = 0, t1 = null, negateVal = false, negateSecondHalf = false } = {}) => {
   if (!kf || typeof kf !== 'object') return {}
   const { curve } = kf
   if (curve === undefined || curve === null) return {}
@@ -638,7 +649,44 @@ const parseSpineCurve = (kf) => {
     const handles = curve.map((v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? Number(v) : NaN))
       .filter((n) => Number.isFinite(n))
     if (handles.length >= 4) {
-      return { interpolation: 'ease-in-out', curveHandles: handles }
+      if (!isSpine4) {
+        return { interpolation: 'ease-in-out', curveHandles: handles }
+      }
+      const outHandles = handles.slice()
+      let curveAbsolute = false
+      if (t1 !== null && Number.isFinite(t1) && t1 > t0) {
+        let anyOutsideUnit = false
+        let allWithinSpan = true
+        for (let i = 0; i + 3 < outHandles.length; i += 4) {
+          const cx1 = outHandles[i]
+          const cy1 = outHandles[i + 1]
+          const cx2 = outHandles[i + 2]
+          const cy2 = outHandles[i + 3]
+          if (cx1 < 0 || cx1 > 1 || cx2 < 0 || cx2 > 1 || cy1 < -1.5 || cy1 > 2.5 || cy2 < -1.5 || cy2 > 2.5) {
+            anyOutsideUnit = true
+          }
+          if (!(cx1 >= t0 - 1e-3 && cx1 <= t1 + 1e-3 && cx2 >= t0 - 1e-3 && cx2 <= t1 + 1e-3)) {
+            allWithinSpan = false
+          }
+        }
+        if (anyOutsideUnit || allWithinSpan) curveAbsolute = true
+      }
+      if (curveAbsolute) {
+        const neg = (v) => (v === 0 ? 0 : -v)
+        if (negateVal) {
+          outHandles[1] = neg(outHandles[1])
+          outHandles[3] = neg(outHandles[3])
+        }
+        if (negateSecondHalf && outHandles.length >= 8) {
+          outHandles[5] = neg(outHandles[5])
+          outHandles[7] = neg(outHandles[7])
+        }
+      }
+      return {
+        interpolation: 'ease-in-out',
+        curveHandles: outHandles,
+        ...(curveAbsolute ? { curveAbsolute: true } : {})
+      }
     }
     if (curve.some((entry) => String(entry).trim().toLowerCase() === 'stepped')) {
       return { interpolation: 'step' }
@@ -728,6 +776,17 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   }
 
   const meta = skeletonJson.skeleton || {}
+  const isSpine4 = /^([4-9]|\d{2,})\./.test(String(meta.spine || '').trim())
+  const nextKfTime = (arr, idx) => {
+    if (!Array.isArray(arr) || idx + 1 >= arr.length) return null
+    const raw = Number(arr[idx + 1]?.time ?? 0)
+    return Number.isFinite(raw) ? raw : null
+  }
+  const sortKfsByTime = (arr) => arr.slice().sort((a, b) => {
+    const ta = Number(a?.time || 0)
+    const tb = Number(b?.time || 0)
+    return (Number.isFinite(ta) ? ta : 0) - (Number.isFinite(tb) ? tb : 0)
+  })
   const hasExplicitBounds = (
     meta.x !== undefined && meta.x !== null && meta.x !== '' && typeof meta.x !== 'boolean' && Number.isFinite(Number(meta.x)) &&
     meta.y !== undefined && meta.y !== null && meta.y !== '' && typeof meta.y !== 'boolean' && Number.isFinite(Number(meta.y)) &&
@@ -806,6 +865,31 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     const n = Number(raw)
     return Number.isFinite(n) ? n : 0
   }
+  const FORBIDDEN_SKIN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  const addOwner = (map, rawName, skinName) => {
+    if (typeof rawName !== 'string' || !rawName.trim() || FORBIDDEN_SKIN_KEYS.has(rawName.trim())) return
+    const key = rawName.trim()
+    let list = map.get(key)
+    if (!list) {
+      list = []
+      map.set(key, list)
+    }
+    if (!list.includes(skinName)) list.push(skinName)
+  }
+  const skinTransformOwners = new Map()
+  const skinIkOwners = new Map()
+  const skinPathOwners = new Map()
+  const skinPhysicsOwners = new Map()
+  if (Array.isArray(skeletonJson.skins)) {
+    for (const skinObj of skeletonJson.skins) {
+      const sName = typeof skinObj?.name === 'string' ? skinObj.name.trim() : ''
+      if (!sName || FORBIDDEN_SKIN_KEYS.has(sName)) continue
+      if (Array.isArray(skinObj.transform)) skinObj.transform.forEach((n) => addOwner(skinTransformOwners, n, sName))
+      if (Array.isArray(skinObj.ik)) skinObj.ik.forEach((n) => addOwner(skinIkOwners, n, sName))
+      if (Array.isArray(skinObj.path)) skinObj.path.forEach((n) => addOwner(skinPathOwners, n, sName))
+      if (Array.isArray(skinObj.physics)) skinObj.physics.forEach((n) => addOwner(skinPhysicsOwners, n, sName))
+    }
+  }
   const transformConstraints = []
   for (let i = 0; i < rawTransforms.length; i += 1) {
     const tc = rawTransforms[i]
@@ -817,6 +901,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       : []
     const targetBoneId = typeof tc.target === 'string' && boneSet.has(tc.target) ? tc.target : ''
     if (validBones.length === 0 || !targetBoneId) continue
+    const tcOwners = skinTransformOwners.get(rawName) || []
     transformConstraints.push({
       id: rawName,
       bones: validBones,
@@ -832,7 +917,8 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       offsetScaleY: finiteOrZero(tc.scaleY),
       offsetShearY: finiteOrZero(tc.shearY),
       local: Boolean(tc.local),
-      relative: Boolean(tc.relative)
+      relative: Boolean(tc.relative),
+      ...(tcOwners.length > 0 ? { skins: tcOwners.slice(0, 32) } : {})
     })
   }
   if (rawTransforms.length > 0 && transformConstraints.length === 0) {
@@ -843,7 +929,6 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   const hasFiniteScalar = (raw) => (
     raw !== undefined && raw !== null && raw !== '' && typeof raw !== 'boolean' && Number.isFinite(Number(raw))
   )
-  const FORBIDDEN_SKIN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
   const importedPhysics = []
   for (let i = 0; i < rawPhysics.length; i += 1) {
     const p = rawPhysics[i]
@@ -852,6 +937,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     if (FORBIDDEN_SKIN_KEYS.has(rawName)) continue
     const boneId = typeof p.bone === 'string' && boneSet.has(p.bone) ? p.bone : ''
     if (!boneId) continue
+    const pOwners = skinPhysicsOwners.get(rawName) || []
     importedPhysics.push({
       id: rawName,
       boneId,
@@ -860,25 +946,31 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       gravity: hasFiniteScalar(p.gravity) ? Number(p.gravity) : 1,
       windScale: hasFiniteScalar(p.wind) ? Math.max(0, Math.abs(Number(p.wind))) : 0,
       maxAngleDeg: Math.max(5, Math.min(85, Math.round(Math.max(Math.abs(finiteOrZero(p.rotate)) * 25, Math.abs(finiteOrZero(p.x)) * 0.5, 20)))),
-      inputParams: [{ id: 'ParamAngleX', weight: hasFiniteScalar(p.inertia) ? Number(p.inertia) * 0.5 : 0.5 }]
+      inputParams: [{ id: 'ParamAngleX', weight: hasFiniteScalar(p.inertia) ? Number(p.inertia) * 0.5 : 0.5 }],
+      ...(pOwners.length > 0 ? { skins: pOwners.slice(0, 32) } : {})
     })
   }
 
   const ikConstraints = (Array.isArray(skeletonJson.ik) ? skeletonJson.ik : [])
     .filter((ik) => Array.isArray(ik.bones) && ik.bones.length === 2 && boneSet.has(ik.bones[0]) && boneSet.has(ik.bones[1]))
-    .map((ik, i) => ({
-      id: String(ik.name || `ik_${i}`),
-      bones: [ik.bones[0], ik.bones[1]],
-      targetBoneId: boneSet.has(ik.target) ? ik.target : undefined,
-      targetX: originX,
-      targetY: originY,
-      bendDirection: ik.bendPositive === false ? 1 : -1,
-      mix: Number(ik.mix ?? 1),
-      ...(ik.compress === true ? { compress: true } : {}),
-      ...(ik.stretch === true ? { stretch: true } : {}),
-      ...(ik.uniform === true ? { uniform: true } : {}),
-      ...(hasFiniteScalar(ik.softness) && Number(ik.softness) > 0 ? { softness: Number(ik.softness) } : {})
-    }))
+    .map((ik, i) => {
+      const ikId = String(ik.name || `ik_${i}`)
+      const ikOwners = skinIkOwners.get(ikId) || []
+      return {
+        id: ikId,
+        bones: [ik.bones[0], ik.bones[1]],
+        targetBoneId: boneSet.has(ik.target) ? ik.target : undefined,
+        targetX: originX,
+        targetY: originY,
+        bendDirection: ik.bendPositive === false ? 1 : -1,
+        mix: Number(ik.mix ?? 1),
+        ...(ik.compress === true ? { compress: true } : {}),
+        ...(ik.stretch === true ? { stretch: true } : {}),
+        ...(ik.uniform === true ? { uniform: true } : {}),
+        ...(hasFiniteScalar(ik.softness) && Number(ik.softness) > 0 ? { softness: Number(ik.softness) } : {}),
+        ...(ikOwners.length > 0 ? { skins: ikOwners.slice(0, 32) } : {})
+      }
+    })
 
   const {
     slotMap: slotAttachments,
@@ -901,6 +993,61 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   const importedHitAreas = []
   let activeClip = null
   const pathAttachmentBySlot = new Map()
+  const meshDeformMetaByKey = new Map()
+  const recordMeshDeformMeta = (skinKey, slotName, attName, meta) => {
+    if (!meta || !slotName || !attName) return
+    if (skinKey) meshDeformMetaByKey.set(`${skinKey}\0${slotName}\0${attName}`, meta)
+    if (!meshDeformMetaByKey.has(`${slotName}\0${attName}`)) {
+      meshDeformMetaByKey.set(`${slotName}\0${attName}`, meta)
+    }
+  }
+  const convertSpineDeformKeyframe = (kf, meta, fromAttachmentsTimeline) => {
+    const rawOffset = Number.isFinite(Number(kf?.offset)) ? Math.max(0, Math.trunc(Number(kf.offset))) : 0
+    const rawVerts = Array.isArray(kf?.vertices) ? kf.vertices.map((n) => Number(n) || 0) : []
+    if (!rawVerts.length) {
+      return { offset: 0, vertices: [] }
+    }
+    if (meta && meta.isWeighted && Array.isArray(meta.influencesByVertex)) {
+      const vCount = meta.vertexCount
+      const out = new Array(vCount * 2).fill(0)
+      let flatCursor = 0
+      for (let v = 0; v < vCount; v += 1) {
+        const influences = meta.influencesByVertex[v] || []
+        let dwx = 0
+        let dwy = 0
+        for (let b = 0; b < influences.length; b += 1) {
+          const idxX = flatCursor - rawOffset
+          const idxY = idxX + 1
+          const dlx = idxX >= 0 && idxX < rawVerts.length ? rawVerts[idxX] : 0
+          const dly = idxY >= 0 && idxY < rawVerts.length ? -rawVerts[idxY] : 0
+          flatCursor += 2
+          if (dlx === 0 && dly === 0) continue
+          const inf = influences[b]
+          if (!inf || !(inf.weight > 0) || !inf.boneMatrix) continue
+          const m = inf.boneMatrix
+          dwx += (m[0] * dlx + m[2] * dly) * inf.weight
+          dwy += (m[1] * dlx + m[3] * dly) * inf.weight
+        }
+        out[v * 2] = Number.isFinite(dwx) ? dwx : 0
+        out[v * 2 + 1] = Number.isFinite(dwy) ? dwy : 0
+      }
+      return { offset: 0, vertices: out }
+    }
+    if (fromAttachmentsTimeline && meta && !meta.isWeighted && meta.parentMatrix) {
+      const m = meta.parentMatrix
+      const out = new Array(rawVerts.length)
+      for (let i = 0; i < rawVerts.length; i += 2) {
+        const dlx = rawVerts[i] || 0
+        const dly = i + 1 < rawVerts.length ? -(rawVerts[i + 1] || 0) : 0
+        out[i] = Number.isFinite(m[0] * dlx + m[2] * dly) ? (m[0] * dlx + m[2] * dly) : 0
+        if (i + 1 < rawVerts.length) {
+          out[i + 1] = Number.isFinite(m[1] * dlx + m[3] * dly) ? (m[1] * dlx + m[3] * dly) : 0
+        }
+      }
+      return { offset: rawOffset, vertices: out }
+    }
+    return { offset: rawOffset, vertices: rawVerts }
+  }
   const defaultPageRel = atlasDirRelative
     ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), defaultPage.name)
     : defaultPage.name
@@ -1119,6 +1266,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     const rawPosMode = typeof pc.positionMode === 'string' ? pc.positionMode.trim().toLowerCase() : 'percent'
     const rawSpMode = typeof pc.spacingMode === 'string' ? pc.spacingMode.trim().toLowerCase() : 'length'
     const rawRotMode = typeof pc.rotateMode === 'string' ? pc.rotateMode.trim().toLowerCase() : 'tangent'
+    const pcOwners = skinPathOwners.get(rawName) || []
     pathConstraints.push({
       id: rawName,
       bones: validBones,
@@ -1133,7 +1281,8 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       position: finiteOrZero(pc.position),
       spacing: finiteOrZero(pc.spacing),
       rotateMix: clampMix(pc.mixRotate ?? pc.rotateMix, 1),
-      translateMix: clampMix(pc.mixX ?? pc.mixY ?? pc.translateMix, 1)
+      translateMix: clampMix(pc.mixX ?? pc.mixY ?? pc.translateMix, 1),
+      ...(pcOwners.length > 0 ? { skins: pcOwners.slice(0, 32) } : {})
     })
   }
   if (rawPaths.length > 0 && pathConstraints.length === 0) {
@@ -1297,6 +1446,9 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       } else if (!geom && !isLinkedMeshResolved) {
         warnings.push(`Slot "${slotName}" mesh attachment "${attachmentName}" was incomplete; approximated as region`)
       }
+      if (geom?.deformMeta) {
+        recordMeshDeformMeta(selectedSkin || 'default', slotName, attachmentName, geom.deformMeta)
+      }
     }
     if (!geom) {
       geom = buildRegionMesh({ attachment: effectiveAttachment, region: lookup?.region, page, boneMatrix: parentMatrix })
@@ -1350,6 +1502,102 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     })
   }
 
+  const partBySlot = new Map(parts.filter((p) => !p.maskOnly).map((p) => [p.slot, p]))
+  let rigSkins
+  if (availableSkins.length > 1) {
+    const defaultSkinAttachments = getSkinAttachmentsByName(skeletonJson.skins, 'default') || {}
+    rigSkins = {}
+    for (const sName of availableSkins) {
+      if (!sName || FORBIDDEN_SKIN_KEYS.has(sName)) continue
+      const chosenAttachments = sName === 'default'
+        ? defaultSkinAttachments
+        : (getSkinAttachmentsByName(skeletonJson.skins, sName) || {})
+      const mergedBySlot = new Map()
+      for (const [sn, entries] of Object.entries(defaultSkinAttachments)) {
+        if (entries && typeof entries === 'object') mergedBySlot.set(sn, { ...entries })
+      }
+      const chosenOnlyBySlot = new Map()
+      for (const [sn, entries] of Object.entries(chosenAttachments)) {
+        if (!entries || typeof entries !== 'object') continue
+        chosenOnlyBySlot.set(sn, { ...entries })
+        mergedBySlot.set(sn, { ...(mergedBySlot.get(sn) || {}), ...entries })
+      }
+      const slotEntries = {}
+      rawSlots.forEach((slot, idx) => {
+        const slotName = String(slot.name || `slot_${idx}`)
+        if (FORBIDDEN_SKIN_KEYS.has(slotName)) return
+        const attachments = mergedBySlot.get(slotName) || {}
+        const chosenOnly = chosenOnlyBySlot.get(slotName) || null
+        let attachmentName = slot.attachment || Object.keys(attachments)[0]
+        if (sName !== 'default' && chosenOnly && Object.keys(chosenOnly).length > 0) {
+          attachmentName = (slot.attachment && Object.hasOwn(chosenOnly, slot.attachment))
+            ? slot.attachment
+            : Object.keys(chosenOnly)[0]
+        }
+        const attachment = (attachmentName && attachments[attachmentName]) || {}
+        if (['path', 'boundingbox', 'point', 'clipping'].includes(attachment.type)) return
+        const basePart = partBySlot.get(slotName)
+        const hasAttachment = Boolean(attachmentName && Object.hasOwn(attachments, attachmentName))
+        if (!hasAttachment) {
+          if (basePart && basePart.mesh) {
+            slotEntries[slotName] = {
+              image: basePart.image,
+              width: basePart.width,
+              height: basePart.height,
+              visible: false,
+              own: false,
+              mesh: basePart.mesh
+            }
+          }
+          return
+        }
+        const isOwnSlotEntry = sName === 'default'
+          ? Boolean(Object.hasOwn(defaultSkinAttachments, slotName) && Object.hasOwn(defaultSkinAttachments[slotName] || {}, attachmentName))
+          : Boolean(chosenOnly && Object.hasOwn(chosenOnly, attachmentName))
+        let effectiveAttachment = attachment
+        if (attachment.type === 'linkedmesh') {
+          const resolvedLinked = resolveLinkedMeshAttachment(attachment, attachmentName, slotName, skeletonJson.skins, mergedBySlot, sName)
+          if (resolvedLinked) effectiveAttachment = resolvedLinked
+        }
+        const regionKey = effectiveAttachment.path || effectiveAttachment.name || attachmentName || slotName
+        const lookup = pageByRegion.get(regionKey)
+        const page = lookup?.page || defaultPage
+        const imageRel = (atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), page.name) : page.name)
+        const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
+        const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
+        let geom = null
+        if (effectiveAttachment.type === 'mesh' || effectiveAttachment.type === 'weightedmesh') {
+          geom = buildMeshAttachment({ attachment: effectiveAttachment, region: lookup?.region, page, bones, bindWorld, parentBoneId })
+          if (geom?.deformMeta) {
+            recordMeshDeformMeta(sName, slotName, attachmentName, geom.deformMeta)
+          }
+        }
+        if (!geom) {
+          geom = buildRegionMesh({ attachment: effectiveAttachment, region: lookup?.region, page, boneMatrix: parentMatrix })
+        }
+        const boneWeights = geom.boneWeights || Array.from(
+          { length: geom.vertices.length / 2 },
+          () => [{ boneId: parentBoneId, weight: 1 }]
+        )
+        slotEntries[slotName] = {
+          image: imageRel,
+          width: Math.max(1, Math.round(geom.width)),
+          height: Math.max(1, Math.round(geom.height)),
+          visible: Boolean(slot.attachment || (sName !== 'default' && chosenOnly && Object.hasOwn(chosenOnly, attachmentName))),
+          own: isOwnSlotEntry,
+          ...(attachmentName ? { attachment: attachmentName } : {}),
+          mesh: {
+            vertices: geom.vertices,
+            uvs: geom.uvs,
+            triangles: geom.triangles,
+            boneWeights
+          }
+        }
+      })
+      if (Object.keys(slotEntries).length > 0) rigSkins[sName] = slotEntries
+    }
+  }
+
   const animations = {}
   let slotTimelinesCount = 0
   let shearTimelinesCount = 0
@@ -1357,7 +1605,13 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   let drawOrderTimelinesCount = 0
   let deformTimelinesCount = 0
   let importedIkTimelines = 0
+  let importedTransformTimelines = 0
+  let importedPathTimelines = 0
+  let importedPhysicsTimelines = 0
   const ikIdSet = new Set(ikConstraints.map((ik) => ik.id))
+  const transformIdSet = new Set(transformConstraints.map((tc) => tc.id))
+  const pathIdSet = new Set(pathConstraints.map((pc) => pc.id))
+  const physicsIdSet = new Set(importedPhysics.map((p) => p.id))
   for (const [animName, animData] of Object.entries(skeletonJson.animations || {})) {
     let maxTimeSec = 0
     const boneTracks = {}
@@ -1365,43 +1619,50 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       if (!boneSet.has(boneName) || !channels || typeof channels !== 'object') continue
       const track = {}
       if (Array.isArray(channels.rotate)) {
-        track.rotate = channels.rotate.map((kf) => {
+        const kfs = sortKfsByTime(channels.rotate)
+        track.rotate = kfs.map((kf, idx) => {
           const t = Number(kf?.time || 0)
-          if (Number.isFinite(t) && t > maxTimeSec) maxTimeSec = t
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
           return {
-            timeMs: Math.round((Number.isFinite(t) ? t : 0) * 1000),
+            timeMs: Math.round(safeT * 1000),
             angle: -Number(kf?.value ?? kf?.angle ?? 0),
-            ...parseSpineCurve(kf)
+            ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(kfs, idx), negateVal: true })
           }
         })
       }
       if (Array.isArray(channels.translate)) {
-        track.translate = channels.translate.map((kf) => {
+        const kfs = sortKfsByTime(channels.translate)
+        track.translate = kfs.map((kf, idx) => {
           const t = Number(kf?.time || 0)
-          if (Number.isFinite(t) && t > maxTimeSec) maxTimeSec = t
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
           return {
-            timeMs: Math.round((Number.isFinite(t) ? t : 0) * 1000),
+            timeMs: Math.round(safeT * 1000),
             x: Number(kf?.x || 0),
             y: -Number(kf?.y || 0),
-            ...parseSpineCurve(kf)
+            ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(kfs, idx), negateSecondHalf: true })
           }
         })
       }
       if (Array.isArray(channels.scale)) {
-        track.scale = channels.scale.map((kf) => {
+        const kfs = sortKfsByTime(channels.scale)
+        track.scale = kfs.map((kf, idx) => {
           const t = Number(kf?.time || 0)
-          if (Number.isFinite(t) && t > maxTimeSec) maxTimeSec = t
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
           return {
-            timeMs: Math.round((Number.isFinite(t) ? t : 0) * 1000),
+            timeMs: Math.round(safeT * 1000),
             x: Number(kf?.x ?? 1),
             y: Number(kf?.y ?? 1),
-            ...parseSpineCurve(kf)
+            ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(kfs, idx) })
           }
         })
       }
       if (Array.isArray(channels.shear) && channels.shear.length > 0) {
         shearTimelinesCount += 1
-        track.shear = channels.shear.map((kf) => {
+        const kfs = sortKfsByTime(channels.shear)
+        track.shear = kfs.map((kf, idx) => {
           const t = Number(kf?.time || 0)
           const safeT = Number.isFinite(t) ? t : 0
           if (safeT > maxTimeSec) maxTimeSec = safeT
@@ -1409,7 +1670,33 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
             timeMs: Math.round(safeT * 1000),
             x: Number(kf?.x || 0),
             y: Number(kf?.y || 0),
-            ...parseSpineCurve(kf)
+            ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(kfs, idx) })
+          }
+        })
+      }
+      const splitAxisSpecs = [
+        ['translatex', 'translateX', 0, 1],
+        ['translatey', 'translateY', 0, -1],
+        ['scalex', 'scaleX', 1, 1],
+        ['scaley', 'scaleY', 1, 1],
+        ['shearx', 'shearX', 0, 1],
+        ['sheary', 'shearY', 0, 1]
+      ]
+      for (const [srcKey, dstKey, defVal, sign] of splitAxisSpecs) {
+        const axisKfs = Array.isArray(channels[srcKey]) ? channels[srcKey] : (Array.isArray(channels[dstKey]) ? channels[dstKey] : null)
+        if (!axisKfs || axisKfs.length === 0) continue
+        if (srcKey === 'shearx' || srcKey === 'sheary') shearTimelinesCount += 1
+        const sortedAxis = sortKfsByTime(axisKfs)
+        track[dstKey] = sortedAxis.map((kf, idx) => {
+          const t = Number(kf?.time || 0)
+          const safeT = Number.isFinite(t) ? t : 0
+          if (safeT > maxTimeSec) maxTimeSec = safeT
+          const rawVal = kf?.value
+          const numVal = hasFiniteScalar(rawVal) ? Number(rawVal) : defVal
+          return {
+            timeMs: Math.round(safeT * 1000),
+            value: numVal * sign,
+            ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedAxis, idx), negateVal: sign === -1 })
           }
         })
       }
@@ -1431,7 +1718,9 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
         if (!Array.isArray(channels[colorKey]) || channels[colorKey].length === 0) continue
         slotTimelinesCount += 1
         const colorFrames = []
-        for (const kf of channels[colorKey]) {
+        const sortedColorKfs = sortKfsByTime(channels[colorKey])
+        for (let idx = 0; idx < sortedColorKfs.length; idx += 1) {
+          const kf = sortedColorKfs[idx]
           const t = Number(kf?.time || 0)
           const safeT = Number.isFinite(t) ? t : 0
           if (safeT > maxTimeSec) maxTimeSec = safeT
@@ -1440,7 +1729,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
           if (!parsedColor.ok) {
             warnings.push(`Animation "${animName}" slot "${slotName}" ${colorKey} keyframe has invalid color "${rawColor}"`)
           }
-          const curveMeta = parseSpineCurve(kf)
+          const curveMeta = parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedColorKfs, idx) })
           const timeMs = Math.round(safeT * 1000)
           colorFrames.push({
             timeMs,
@@ -1448,10 +1737,16 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
             alpha: parsedColor.alpha,
             ...curveMeta
           })
+          const alphaCurveMeta = Array.isArray(curveMeta.curveHandles) && curveMeta.curveHandles.length >= 16
+            ? {
+                ...curveMeta,
+                curveHandles: curveMeta.curveHandles.slice(12, 16)
+              }
+            : curveMeta
           alphaKeyframes.push({
             timeMs,
             value: parsedColor.alpha,
-            ...curveMeta
+            ...alphaCurveMeta
           })
         }
         slotTrack[colorKey] = colorFrames
@@ -1459,7 +1754,9 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
 
       if (Array.isArray(channels.alpha) && channels.alpha.length > 0) {
         slotTimelinesCount += 1
-        for (const kf of channels.alpha) {
+        const sortedAlphaKfs = sortKfsByTime(channels.alpha)
+        for (let idx = 0; idx < sortedAlphaKfs.length; idx += 1) {
+          const kf = sortedAlphaKfs[idx]
           const t = Number(kf?.time || 0)
           const safeT = Number.isFinite(t) ? t : 0
           if (safeT > maxTimeSec) maxTimeSec = safeT
@@ -1469,14 +1766,15 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
           alphaKeyframes.push({
             timeMs: Math.round(safeT * 1000),
             value: alpha,
-            ...parseSpineCurve(kf)
+            ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedAlphaKfs, idx) })
           })
         }
       }
 
       if (Array.isArray(channels.rgb) && channels.rgb.length > 0) {
         slotTimelinesCount += 1
-        slotTrack.rgb = channels.rgb.map((kf) => {
+        const sortedRgbKfs = sortKfsByTime(channels.rgb)
+        slotTrack.rgb = sortedRgbKfs.map((kf, idx) => {
           const t = Number(kf?.time || 0)
           const safeT = Number.isFinite(t) ? t : 0
           if (safeT > maxTimeSec) maxTimeSec = safeT
@@ -1485,7 +1783,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
           return {
             timeMs: Math.round(safeT * 1000),
             color: parsed.hex ? parsed.hex.slice(0, 6) : 'ffffff',
-            ...parseSpineCurve(kf)
+            ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedRgbKfs, idx) })
           }
         })
       }
@@ -1495,12 +1793,14 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
         slotTimelinesCount += 1
         const darkKeyframes = []
         const lightRgbKeyframes = []
-        for (const kf of channels[twoColorKey]) {
+        const sortedTwoKfs = sortKfsByTime(channels[twoColorKey])
+        for (let idx = 0; idx < sortedTwoKfs.length; idx += 1) {
+          const kf = sortedTwoKfs[idx]
           const t = Number(kf?.time || 0)
           const safeT = Number.isFinite(t) ? t : 0
           if (safeT > maxTimeSec) maxTimeSec = safeT
           const timeMs = Math.round(safeT * 1000)
-          const curveMeta = parseSpineCurve(kf)
+          const curveMeta = parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedTwoKfs, idx) })
           if (kf?.light !== undefined) {
             const parsedLight = parseHexColorAlpha(kf.light)
             if (parsedLight.ok) {
@@ -1607,34 +1907,41 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     }
 
     let deform = null
-    if (animData?.deform && typeof animData.deform === 'object' && !Array.isArray(animData.deform)) {
-      const parsedDeform = {}
-      for (const [dSkin, skinSlots] of Object.entries(animData.deform)) {
-        if (!skinSlots || typeof skinSlots !== 'object') continue
-        const skinOut = {}
+    const appendDeformMap = (rawDeformSource, fromAttachmentsTimeline) => {
+      if (!rawDeformSource || typeof rawDeformSource !== 'object' || Array.isArray(rawDeformSource)) return
+      const parsedDeform = deform || {}
+      for (const [dSkin, skinSlots] of Object.entries(rawDeformSource)) {
+        if (!skinSlots || typeof skinSlots !== 'object' || FORBIDDEN_SKIN_KEYS.has(dSkin)) continue
+        const skinOut = parsedDeform[dSkin] || {}
         for (const [slotName, attMap] of Object.entries(skinSlots)) {
-          if (!attMap || typeof attMap !== 'object') continue
+          if (!attMap || typeof attMap !== 'object' || FORBIDDEN_SKIN_KEYS.has(slotName)) continue
           if (slotSet.size > 0 && !slotSet.has(slotName)) {
             warnings.push(`Animation "${animName}" deform references unknown slot "${slotName}"; skipped`)
             continue
           }
-          const attOut = {}
-          for (const [attName, keyframes] of Object.entries(attMap)) {
+          const attOut = skinOut[slotName] || {}
+          for (const [attName, attPayload] of Object.entries(attMap)) {
+            if (!attName || FORBIDDEN_SKIN_KEYS.has(attName)) continue
+            const keyframes = fromAttachmentsTimeline
+              ? (Array.isArray(attPayload?.deform) ? attPayload.deform : null)
+              : (Array.isArray(attPayload) ? attPayload : null)
             if (!Array.isArray(keyframes) || keyframes.length === 0) continue
+            const meta = meshDeformMetaByKey.get(`${dSkin}\0${slotName}\0${attName}`) || meshDeformMetaByKey.get(`${slotName}\0${attName}`) || null
             deformTimelinesCount += 1
-            attOut[attName] = keyframes
-              .map((kf) => {
+            const sortedDeform = sortKfsByTime(keyframes)
+            attOut[attName] = sortedDeform
+              .map((kf, idx) => {
                 const t = Number(kf?.time || 0)
                 const safeT = Number.isFinite(t) ? t : 0
                 if (safeT > maxTimeSec) maxTimeSec = safeT
+                const converted = convertSpineDeformKeyframe(kf, meta, fromAttachmentsTimeline)
                 return {
                   timeMs: Math.round(safeT * 1000),
-                  offset: Number.isFinite(Number(kf?.offset)) ? Math.trunc(Number(kf.offset)) : 0,
-                  vertices: Array.isArray(kf?.vertices) ? kf.vertices.map((n) => Number(n) || 0) : [],
-                  ...parseSpineCurve(kf)
+                  offset: converted.offset,
+                  vertices: converted.vertices,
+                  ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedDeform, idx) })
                 }
               })
-              .sort((a, b) => a.timeMs - b.timeMs)
           }
           if (Object.keys(attOut).length > 0) skinOut[slotName] = attOut
         }
@@ -1642,6 +1949,8 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       }
       if (Object.keys(parsedDeform).length > 0) deform = parsedDeform
     }
+    appendDeformMap(animData?.deform, false)
+    appendDeformMap(animData?.attachments, true)
 
     let ikTracks = null
     if (animData?.ik && typeof animData.ik === 'object' && !Array.isArray(animData.ik)) {
@@ -1649,14 +1958,15 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       for (const [ikName, keyframes] of Object.entries(animData.ik)) {
         if (!ikName || FORBIDDEN_SKIN_KEYS.has(ikName) || !ikIdSet.has(ikName) || !Array.isArray(keyframes) || keyframes.length === 0) continue
         importedIkTimelines += 1
-        parsedIk[ikName] = keyframes
-          .map((kf) => {
+        const sortedIk = sortKfsByTime(keyframes)
+        parsedIk[ikName] = sortedIk
+          .map((kf, idx) => {
             const t = Number(kf?.time || 0)
             const safeT = Number.isFinite(t) ? t : 0
             if (safeT > maxTimeSec) maxTimeSec = safeT
             const entry = {
               timeMs: Math.round(safeT * 1000),
-              ...parseSpineCurve(kf)
+              ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedIk, idx) })
             }
             if (hasFiniteScalar(kf?.mix)) entry.mix = Math.min(1, Math.max(0, Number(kf.mix)))
             if (hasFiniteScalar(kf?.softness)) entry.softness = Math.max(0, Number(kf.softness))
@@ -1665,9 +1975,112 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
             if (typeof kf?.stretch === 'boolean') entry.stretch = kf.stretch
             return entry
           })
-          .sort((a, b) => a.timeMs - b.timeMs)
       }
       if (Object.keys(parsedIk).length > 0) ikTracks = parsedIk
+    }
+
+    let transformTracks = null
+    if (animData?.transform && typeof animData.transform === 'object' && !Array.isArray(animData.transform)) {
+      const parsedTransform = {}
+      for (const [tcName, keyframes] of Object.entries(animData.transform)) {
+        if (!tcName || FORBIDDEN_SKIN_KEYS.has(tcName) || !transformIdSet.has(tcName) || !Array.isArray(keyframes) || keyframes.length === 0) continue
+        importedTransformTimelines += 1
+        const sortedTc = sortKfsByTime(keyframes)
+        parsedTransform[tcName] = sortedTc
+          .map((kf, idx) => {
+            const t = Number(kf?.time || 0)
+            const safeT = Number.isFinite(t) ? t : 0
+            if (safeT > maxTimeSec) maxTimeSec = safeT
+            const hasExplicitMix = (
+              hasFiniteScalar(kf?.mixRotate ?? kf?.rotateMix) ||
+              hasFiniteScalar(kf?.mixX ?? kf?.mixY ?? kf?.translateMix) ||
+              hasFiniteScalar(kf?.mixScaleX ?? kf?.mixScaleY ?? kf?.scaleMix) ||
+              hasFiniteScalar(kf?.mixShearY ?? kf?.shearMix)
+            )
+            return {
+              timeMs: Math.round(safeT * 1000),
+              ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedTc, idx) }),
+              rotateMix: clampMix(kf?.mixRotate ?? kf?.rotateMix, 1),
+              translateMix: clampMix(kf?.mixX ?? kf?.mixY ?? kf?.translateMix, 1),
+              scaleMix: clampMix(kf?.mixScaleX ?? kf?.mixScaleY ?? kf?.scaleMix, 1),
+              shearMix: clampMix(kf?.mixShearY ?? kf?.shearMix, hasExplicitMix ? 0 : 1)
+            }
+          })
+      }
+      if (Object.keys(parsedTransform).length > 0) transformTracks = parsedTransform
+    }
+
+    let pathTracks = null
+    if (animData?.path && typeof animData.path === 'object' && !Array.isArray(animData.path)) {
+      const parsedPath = {}
+      for (const [pcName, channels] of Object.entries(animData.path)) {
+        if (!pcName || FORBIDDEN_SKIN_KEYS.has(pcName) || !pathIdSet.has(pcName) || !channels || typeof channels !== 'object') continue
+        const outChans = {}
+        let hasAny = false
+        for (const chKey of ['position', 'spacing']) {
+          if (!Array.isArray(channels[chKey]) || channels[chKey].length === 0) continue
+          const sortedPathCh = sortKfsByTime(channels[chKey])
+          outChans[chKey] = sortedPathCh
+            .map((kf, idx) => {
+              const t = Number(kf?.time || 0)
+              const safeT = Number.isFinite(t) ? t : 0
+              if (safeT > maxTimeSec) maxTimeSec = safeT
+              const val = hasFiniteScalar(kf?.value ?? kf?.[chKey]) ? Number(kf?.value ?? kf?.[chKey]) : 0
+              return { timeMs: Math.round(safeT * 1000), value: val, ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedPathCh, idx) }) }
+            })
+          hasAny = true
+        }
+        if (Array.isArray(channels.mix) && channels.mix.length > 0) {
+          const sortedPathMix = sortKfsByTime(channels.mix)
+          outChans.mix = sortedPathMix
+            .map((kf, idx) => {
+              const t = Number(kf?.time || 0)
+              const safeT = Number.isFinite(t) ? t : 0
+              if (safeT > maxTimeSec) maxTimeSec = safeT
+              return {
+                timeMs: Math.round(safeT * 1000),
+                ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedPathMix, idx) }),
+                rotateMix: clampMix(kf?.mixRotate ?? kf?.rotateMix, 1),
+                translateMix: clampMix(kf?.mixX ?? kf?.mixY ?? kf?.translateMix, 1)
+              }
+            })
+          hasAny = true
+        }
+        if (hasAny) {
+          importedPathTimelines += 1
+          parsedPath[pcName] = outChans
+        }
+      }
+      if (Object.keys(parsedPath).length > 0) pathTracks = parsedPath
+    }
+
+    let physicsTracks = null
+    if (animData?.physics && typeof animData.physics === 'object' && !Array.isArray(animData.physics)) {
+      const parsedPhysics = {}
+      const propDefaults = { wind: 0, gravity: 0, strength: 0, damping: 0, inertia: 0, mix: 1 }
+      for (const [phName, channels] of Object.entries(animData.physics)) {
+        if (!phName || FORBIDDEN_SKIN_KEYS.has(phName) || !physicsIdSet.has(phName) || !channels || typeof channels !== 'object' || Array.isArray(channels)) continue
+        const outChans = {}
+        let hasAny = false
+        for (const [propKey, defVal] of Object.entries(propDefaults)) {
+          if (!Array.isArray(channels[propKey]) || channels[propKey].length === 0) continue
+          const sortedPhCh = sortKfsByTime(channels[propKey])
+          outChans[propKey] = sortedPhCh
+            .map((kf, idx) => {
+              const t = Number(kf?.time || 0)
+              const safeT = Number.isFinite(t) ? t : 0
+              if (safeT > maxTimeSec) maxTimeSec = safeT
+              const val = hasFiniteScalar(kf?.value) ? Number(kf.value) : defVal
+              return { timeMs: Math.round(safeT * 1000), value: val, ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedPhCh, idx) }) }
+            })
+          hasAny = true
+        }
+        if (hasAny) {
+          importedPhysicsTimelines += 1
+          parsedPhysics[phName] = outChans
+        }
+      }
+      if (Object.keys(parsedPhysics).length > 0) physicsTracks = parsedPhysics
     }
 
     animations[animName] = {
@@ -1677,102 +2090,12 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       ...(Object.keys(partOpacity).length > 0 ? { partOpacity } : {}),
       ...(Object.keys(slotTracks).length > 0 ? { slots: slotTracks } : {}),
       ...(ikTracks ? { ik: ikTracks } : {}),
+      ...(transformTracks ? { transform: transformTracks } : {}),
+      ...(pathTracks ? { path: pathTracks } : {}),
+      ...(physicsTracks ? { physics: physicsTracks } : {}),
       ...(events ? { events } : {}),
       ...(drawOrder ? { drawOrder } : {}),
       ...(deform ? { deform } : {})
-    }
-  }
-
-  const partBySlot = new Map(parts.filter((p) => !p.maskOnly).map((p) => [p.slot, p]))
-  let rigSkins
-  if (availableSkins.length > 1) {
-    const defaultSkinAttachments = getSkinAttachmentsByName(skeletonJson.skins, 'default') || {}
-    rigSkins = {}
-    for (const sName of availableSkins) {
-      if (!sName || FORBIDDEN_SKIN_KEYS.has(sName)) continue
-      const chosenAttachments = sName === 'default'
-        ? defaultSkinAttachments
-        : (getSkinAttachmentsByName(skeletonJson.skins, sName) || {})
-      const mergedBySlot = new Map()
-      for (const [sn, entries] of Object.entries(defaultSkinAttachments)) {
-        if (entries && typeof entries === 'object') mergedBySlot.set(sn, { ...entries })
-      }
-      const chosenOnlyBySlot = new Map()
-      for (const [sn, entries] of Object.entries(chosenAttachments)) {
-        if (!entries || typeof entries !== 'object') continue
-        chosenOnlyBySlot.set(sn, { ...entries })
-        mergedBySlot.set(sn, { ...(mergedBySlot.get(sn) || {}), ...entries })
-      }
-      const slotEntries = {}
-      rawSlots.forEach((slot, idx) => {
-        const slotName = String(slot.name || `slot_${idx}`)
-        if (FORBIDDEN_SKIN_KEYS.has(slotName)) return
-        const attachments = mergedBySlot.get(slotName) || {}
-        const chosenOnly = chosenOnlyBySlot.get(slotName) || null
-        let attachmentName = slot.attachment || Object.keys(attachments)[0]
-        if (sName !== 'default' && chosenOnly && Object.keys(chosenOnly).length > 0) {
-          attachmentName = (slot.attachment && Object.hasOwn(chosenOnly, slot.attachment))
-            ? slot.attachment
-            : Object.keys(chosenOnly)[0]
-        }
-        const attachment = (attachmentName && attachments[attachmentName]) || {}
-        if (['path', 'boundingbox', 'point', 'clipping'].includes(attachment.type)) return
-        const basePart = partBySlot.get(slotName)
-        const hasAttachment = Boolean(attachmentName && Object.hasOwn(attachments, attachmentName))
-        if (!hasAttachment) {
-          if (basePart && basePart.mesh) {
-            slotEntries[slotName] = {
-              image: basePart.image,
-              width: basePart.width,
-              height: basePart.height,
-              visible: false,
-              own: false,
-              mesh: basePart.mesh
-            }
-          }
-          return
-        }
-        const isOwnSlotEntry = sName === 'default'
-          ? Boolean(Object.hasOwn(defaultSkinAttachments, slotName) && Object.hasOwn(defaultSkinAttachments[slotName] || {}, attachmentName))
-          : Boolean(chosenOnly && Object.hasOwn(chosenOnly, attachmentName))
-        let effectiveAttachment = attachment
-        if (attachment.type === 'linkedmesh') {
-          const resolvedLinked = resolveLinkedMeshAttachment(attachment, attachmentName, slotName, skeletonJson.skins, mergedBySlot, sName)
-          if (resolvedLinked) effectiveAttachment = resolvedLinked
-        }
-        const regionKey = effectiveAttachment.path || effectiveAttachment.name || attachmentName || slotName
-        const lookup = pageByRegion.get(regionKey)
-        const page = lookup?.page || defaultPage
-        const imageRel = (atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), page.name) : page.name)
-        const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
-        const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
-        let geom = null
-        if (effectiveAttachment.type === 'mesh' || effectiveAttachment.type === 'weightedmesh') {
-          geom = buildMeshAttachment({ attachment: effectiveAttachment, region: lookup?.region, page, bones, bindWorld, parentBoneId })
-        }
-        if (!geom) {
-          geom = buildRegionMesh({ attachment: effectiveAttachment, region: lookup?.region, page, boneMatrix: parentMatrix })
-        }
-        const boneWeights = geom.boneWeights || Array.from(
-          { length: geom.vertices.length / 2 },
-          () => [{ boneId: parentBoneId, weight: 1 }]
-        )
-        slotEntries[slotName] = {
-          image: imageRel,
-          width: Math.max(1, Math.round(geom.width)),
-          height: Math.max(1, Math.round(geom.height)),
-          visible: Boolean(slot.attachment || (sName !== 'default' && chosenOnly && Object.hasOwn(chosenOnly, attachmentName))),
-          own: isOwnSlotEntry,
-          ...(attachmentName ? { attachment: attachmentName } : {}),
-          mesh: {
-            vertices: geom.vertices,
-            uvs: geom.uvs,
-            triangles: geom.triangles,
-            boneWeights
-          }
-        }
-      })
-      if (Object.keys(slotEntries).length > 0) rigSkins[sName] = slotEntries
     }
   }
 
@@ -1810,8 +2133,11 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       importedIk: ikConstraints.length,
       importedIkTimelines,
       importedTransformConstraints: transformConstraints.length,
+      importedTransformTimelines,
       importedPathConstraints: pathConstraints.length,
+      importedPathTimelines,
       importedPhysicsConstraints: importedPhysics.length,
+      importedPhysicsTimelines,
       importedWeightedMeshes,
       importedLinkedMeshes,
       importedBoundingBoxes,

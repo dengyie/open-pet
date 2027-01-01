@@ -2944,3 +2944,184 @@ test('Wave 30: combinatorial multi-skin own-slot merging, IK softness/compress/s
   })
   assert.deepEqual(sanitized.skins, ['skin-base', 'eyes/violet', 'hair/pink'])
 })
+
+test('Wave 31: Spine 4.2 split-axis bones, attachments FFD deform (unweighted & weighted), animated transform/path/physics, skin-scoped constraints, and stacked overlayExpressions', () => {
+  const { sanitizeLive2dStagePreset } = require('../../packages/shared/runtime/rig/live2d-presets.cjs')
+  const spDir = path.resolve(__dirname, '../fixtures/rig-packs/community-spine-42-complex')
+  const imported = importSpineToOpenRig({
+    skeletonJson: JSON.parse(fs.readFileSync(path.join(spDir, 'astral.json'), 'utf8')),
+    atlasText: fs.readFileSync(path.join(spDir, 'astral.atlas'), 'utf8')
+  })
+  assert.equal(imported.interopReport.warnings.length, 0)
+  assert.ok(imported.interopReport.importedTransformTimelines >= 1)
+  assert.ok(imported.interopReport.importedPathTimelines >= 1)
+  assert.ok(imported.interopReport.importedPhysicsTimelines >= 1)
+  assert.ok(imported.interopReport.deformTimelinesCount >= 2)
+  assert.ok(Array.isArray(imported.rig.animations.wave.bones.head.translateX))
+  assert.ok(Array.isArray(imported.rig.animations.wave.bones.head.translateY))
+  assert.ok(Array.isArray(imported.rig.animations.casting.transform.orb_follow))
+  assert.ok(Array.isArray(imported.rig.animations.casting.path.scarf_path.position))
+  assert.ok(Array.isArray(imported.rig.animations.casting.physics.cape_phys.wind))
+
+  const ev = createRigEvaluator(imported.rig)
+  const w0 = ev.step({ timeMs: 0, dtMs: 16.67, actionId: 'wave', physicsEnabled: false })
+  const wMid = ev.step({ timeMs: 500, dtMs: 16.67, actionId: 'wave', physicsEnabled: false })
+  assert.notDeepEqual(w0.bonesWorld.head.matrix, wMid.bonesWorld.head.matrix)
+
+  const c0 = ev.step({ timeMs: 0, dtMs: 16.67, actionId: 'casting' })
+  let cMid = c0
+  for (let i = 1; i <= 27; i += 1) {
+    cMid = ev.step({ timeMs: i * 16.67, dtMs: 16.67, actionId: 'casting' })
+  }
+  assert.notDeepEqual(c0.bonesWorld.scarf_1.matrix, cMid.bonesWorld.scarf_1.matrix)
+  assert.ok(Number.isFinite(cMid.physicsState.cape_phys.angle))
+
+  // Weighted mesh Spine 4.2 attachments.deform + skin-scoped transform constraint
+  const weightedAtlas = ['p.png', 'size: 64, 64', 'cloth', '  bounds: 0, 0, 32, 32', ''].join('\n')
+  const weightedSkel = {
+    skeleton: { spine: '4.2.22', width: 128, height: 128 },
+    bones: [
+      { name: 'root' },
+      { name: 'b1', parent: 'root', x: 0, y: 0, rotation: 90 },
+      { name: 'target', parent: 'root', x: 40, y: 20 }
+    ],
+    transform: [
+      { name: 'skin_tc', bones: ['b1'], target: 'target', mixX: 1, mixY: 1, mixRotate: 0, skin: true }
+    ],
+    slots: [{ name: 'cloth_slot', bone: 'b1', attachment: 'cloth' }],
+    skins: [
+      {
+        name: 'default',
+        attachments: {
+          cloth_slot: {
+            cloth: {
+              type: 'mesh',
+              uvs: [0, 0, 1, 0, 1, 1, 0, 1],
+              triangles: [0, 1, 2, 0, 2, 3],
+              vertices: [
+                1, 1, -10, 10, 1,
+                1, 1, 10, 10, 1,
+                1, 1, 10, -10, 1,
+                1, 1, -10, -10, 1
+              ]
+            }
+          }
+        }
+      },
+      { name: 'special', transform: ['skin_tc'], attachments: {} }
+    ],
+    animations: {
+      billow: {
+        attachments: {
+          default: {
+            cloth_slot: {
+              cloth: {
+                deform: [
+                  { time: 0, offset: 0, vertices: [0, 0] },
+                  { time: 0.5, offset: 2, vertices: [10, 0] },
+                  { time: 1.0, offset: 0, vertices: [0, 0] }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  const wImp = importSpineToOpenRig({ skeletonJson: weightedSkel, atlasText: weightedAtlas })
+  assert.equal(wImp.interopReport.deformTimelinesCount, 1)
+  assert.deepEqual(wImp.rig.transformConstraints[0].skins, ['special'])
+  const wEv = createRigEvaluator(wImp.rig)
+  const offSkin = wEv.step({ timeMs: 0, dtMs: 16.67, actionId: 'billow', skin: 'default' })
+  const onSkin = wEv.step({ timeMs: 0, dtMs: 16.67, actionId: 'billow', skin: 'special' })
+  assert.ok(Math.abs(onSkin.bonesWorld.b1.x - offSkin.bonesWorld.b1.x) > 10, 'skin-scoped transform constraint activates only with owning skin')
+  const defMid = wEv.step({ timeMs: 500, dtMs: 16.67, actionId: 'billow', skin: 'default' })
+  assert.ok(Math.abs(defMid.drawList[0].vertices[3] - offSkin.drawList[0].vertices[3]) > 5, 'weighted Spine 4.2 deform rotates delta into bind-world space')
+
+  // RigEvaluator stacked overlayExpressions
+  const exprRig = structuredClone(imported.rig)
+  exprRig.parameters.push({ id: 'ParamCheek', min: 0, default: 0, max: 1 }, { id: 'ParamMouthForm', min: -1, default: 0, max: 1 })
+  exprRig.expressions.happy = { parameters: { ParamMouthForm: 0.8 } }
+  exprRig.expressions.blush = { parameters: { ParamCheek: 0.9 } }
+  const exprEv = createRigEvaluator(exprRig)
+  const stacked = exprEv.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle', expression: 'happy', overlayExpressions: ['blush', 'happy', '__proto__'] })
+  assert.equal(stacked.parameters.ParamMouthForm, 0.8)
+  assert.equal(stacked.parameters.ParamCheek, 0.9)
+
+  // live2d-presets overlayExpressions sanitization
+  const preset = sanitizeLive2dStagePreset({ overlayExpressions: ['blush', '__proto__', 'wink', 'blush'] })
+  assert.deepEqual(preset.overlayExpressions, ['blush', 'wink'])
+})
+
+test('Spine 4.2 absolute Bezier curves within [0,1] time span evaluate smoothly and negate handles on negated channels', () => {
+  const atlasText = [
+    'sheet.png',
+    'size: 256,256',
+    'board',
+    '  xy: 0, 0',
+    '  size: 64, 32',
+    '  orig: 64, 32'
+  ].join('\n')
+  const skel = {
+    skeleton: { spine: '4.2.22', width: 512, height: 512 },
+    bones: [
+      { name: 'root' },
+      { name: 'hoverboard-controller', parent: 'root', x: 0, y: 0 }
+    ],
+    slots: [
+      { name: 'board_slot', bone: 'hoverboard-controller', attachment: 'board' }
+    ],
+    skins: [
+      {
+        name: 'default',
+        attachments: {
+          board_slot: { board: { width: 64, height: 32 } }
+        }
+      }
+    ],
+    animations: {
+      hoverboard: {
+        bones: {
+          'hoverboard-controller': {
+            translate: [
+              { time: 0, x: 309, y: 10, curve: [0.064, 319.55, 0.2, 347.85, 0.064, 16.34, 0.2, 9.67] },
+              { time: 0.2667, x: 357, y: 20 }
+            ],
+            rotate: [
+              { time: 0, value: 5, curve: [0.064, 12, 0.2, 22] },
+              { time: 0.2667, value: 30 },
+              { time: 0.5333, value: 30, curve: [0.35, 42, 0.45, 42] },
+              { time: 0.8, value: 30 }
+            ]
+          }
+        }
+      }
+    }
+  }
+
+  const imported = importSpineToOpenRig({ skeletonJson: skel, atlasText })
+  assert.equal(validateRigDocument(imported.rig).ok, true)
+  const trKf0 = imported.rig.animations.hoverboard.bones['hoverboard-controller'].translate[0]
+  assert.equal(trKf0.curveAbsolute, true)
+  assert.deepEqual(trKf0.curveHandles, [0.064, 319.55, 0.2, 347.85, 0.064, -16.34, 0.2, -9.67])
+
+  const rotKf0 = imported.rig.animations.hoverboard.bones['hoverboard-controller'].rotate[0]
+  assert.equal(rotKf0.curveAbsolute, true)
+  assert.deepEqual(rotKf0.curveHandles, [0.064, -12, 0.2, -22])
+
+  const rotKfBump = imported.rig.animations.hoverboard.bones['hoverboard-controller'].rotate[2]
+  assert.equal(rotKfBump.curveAbsolute, true)
+  assert.deepEqual(rotKfBump.curveHandles, [0.35, -42, 0.45, -42])
+
+  const ev = createRigEvaluator(imported.rig)
+  const rootPos = ev.step({ timeMs: 0, dtMs: 16.67, actionId: 'hoverboard' }).bonesWorld.root
+  const mid = ev.step({ timeMs: 133, dtMs: 16.67, actionId: 'hoverboard' })
+  const relX = mid.bonesWorld['hoverboard-controller'].x - rootPos.x
+  const relY = mid.bonesWorld['hoverboard-controller'].y - rootPos.y
+  assert.ok(relX >= 309 && relX <= 357, `expected smooth X in [309, 357], got ${relX}`)
+  assert.ok(relY >= -20 && relY <= -9, `expected smooth negated Y in [-20, -9], got ${relY}`)
+
+  const bump = ev.step({ timeMs: 666, dtMs: 16.67, actionId: 'hoverboard' })
+  const bumpAngleDeg = Math.atan2(bump.bonesWorld['hoverboard-controller'].matrix[1], bump.bonesWorld['hoverboard-controller'].matrix[0]) * (180 / Math.PI)
+  assert.ok(bumpAngleDeg < -32 && bumpAngleDeg > -45, `expected y0===y1 curved bump angle in (-45, -32), got ${bumpAngleDeg}`)
+})
