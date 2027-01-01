@@ -1390,9 +1390,14 @@
         }
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img)
+        if (typeof gl.generateMipmap === 'function' && gl.LINEAR_MIPMAP_LINEAR !== undefined && (img?.width || 0) > 0 && (img?.height || 0) > 0) {
+          gl.generateMipmap(gl.TEXTURE_2D)
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+        } else {
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+        }
         glTextures.push(tex)
       }
     }
@@ -2016,6 +2021,7 @@
     let currentAction = 'idle'
     let currentMotionGroupKey = ''
     let currentMotionIndex = 0
+    let motionIndexPinned = false
     let currentMotionPriority = MOTION_PRIORITY.NONE
     let currentMotionFinished = false
     let pendingMotion = null
@@ -2030,6 +2036,7 @@
     let motionFadeStartedTs = 0
     let motionFadeDurationMs = 0
     let currentExpression = 'normal'
+    let overlayExpressions = []
     let prevExpression = ''
     let prevExprStartWeight = 1
     let exprFadeStartedTs = 0
@@ -2495,6 +2502,7 @@
       resetMotionAndFacing()
       currentMotionGroupKey = ''
       currentMotionIndex = 0
+      motionIndexPinned = false
       currentMotionPriority = MOTION_PRIORITY.NONE
       currentMotionFinished = false
       pendingMotion = null
@@ -2502,6 +2510,7 @@
       prevMotionGroupKey = ''
       prevMotionIndex = 0
       motionFadeDurationMs = 0
+      overlayExpressions = []
       prevExpression = ''
       prevExprStartWeight = 1
       lastModelOpacity = 1
@@ -2677,6 +2686,24 @@
       }
     }
 
+    const isIdleMotionGroup = (name) => /^idle$/i.test(String(name || '').trim())
+
+    const setOverlayExpressions = (list) => {
+      if (!Array.isArray(list)) return overlayExpressions.slice()
+      const seen = new Set()
+      const next = []
+      for (const rawName of list) {
+        if (next.length >= 8) break
+        if (typeof rawName !== 'string') continue
+        const trimmed = rawName.trim()
+        if (!trimmed || FORBIDDEN_KEYS.has(trimmed) || seen.has(trimmed)) continue
+        seen.add(trimmed)
+        next.push(trimmed)
+      }
+      overlayExpressions = next
+      return overlayExpressions.slice()
+    }
+
     const setParam = (id, val, mode = 'Overwrite') => {
       const idx = paramIndexById.get(id)
       const params = model?.parameters
@@ -2687,6 +2714,13 @@
       if (!Number.isFinite(next)) return
       if (mode === 'Add') next = params.values[idx] + next
       else if (mode === 'Multiply') next = params.values[idx] * next
+      const isRepeat = Boolean(params.repeats?.[idx])
+      if (isRepeat && Number.isFinite(minV) && Number.isFinite(maxV) && maxV > minV) {
+        const span = maxV - minV
+        next = minV + ((((next - minV) % span) + span) % span)
+        params.values[idx] = next
+        return
+      }
       params.values[idx] = clamp(next, minV, maxV)
     }
 
@@ -2704,9 +2738,10 @@
       const nextList = nextGroupKey ? motions.get(nextGroupKey) : null
 
       let nextMotionIndex = 0
+      const hasExplicitMotionIndex = opts.motionIndex != null && Number.isFinite(Number(opts.motionIndex))
       if (Array.isArray(nextList) && nextList.length > 0) {
         const len = nextList.length
-        if (opts.motionIndex != null && Number.isFinite(Number(opts.motionIndex))) {
+        if (hasExplicitMotionIndex) {
           nextMotionIndex = ((Math.floor(Number(opts.motionIndex)) % len) + len) % len
         } else if (len > 1) {
           const cursor = motionCycleCursor.get(nextGroupKey) ?? 0
@@ -2714,6 +2749,7 @@
         }
         motionCycleCursor.set(nextGroupKey, (nextMotionIndex + 1) % len)
       }
+      motionIndexPinned = hasExplicitMotionIndex && !opts._autoPlaylistAdvance
 
       const isMotionChanged =
         nextAction !== currentAction ||
@@ -2858,24 +2894,43 @@
       const activeIdx = Array.isArray(motionList) && motionList.length > 0
         ? clamp(currentMotionIndex, 0, motionList.length - 1)
         : 0
-      const activeMotion = Array.isArray(motionList) && motionList.length > 0 ? motionList[activeIdx] : null
-      const elapsedMs = motionElapsedMs
+      let activeMotion = Array.isArray(motionList) && motionList.length > 0 ? motionList[activeIdx] : null
+      let elapsedMs = motionElapsedMs
       let activeTSec = 0
       if (activeMotion) {
         const durSec = Math.max(0.01, Number(activeMotion.Meta?.Duration) || 1)
         const loopMotion = activeMotion.Meta?.Loop !== false
-        const cycleIndex = loopMotion ? Math.floor((elapsedMs / 1000) / durSec) : 0
-        activeTSec = loopMotion ? ((elapsedMs / 1000) % durSec) : clamp(elapsedMs / 1000, 0, durSec)
-        dispatchMotionUserData(activeMotion, cycleIndex, activeTSec, durSec, activeIdx)
-        if (!loopMotion && elapsedMs >= durSec * 1000 && !currentMotionFinished) {
-          currentMotionFinished = true
-          currentMotionPriority = MOTION_PRIORITY.NONE
-          if (pendingMotion) {
-            const next = pendingMotion
-            pendingMotion = null
-            applyActionInternal(next.actionId, next.opts, next.priority)
-          } else {
-            onActionComplete(currentAction)
+        const canAutoCycleIdle = (
+          Array.isArray(motionList) &&
+          motionList.length > 1 &&
+          !motionIndexPinned &&
+          currentMotionPriority <= MOTION_PRIORITY.IDLE &&
+          isIdleMotionGroup(currentMotionGroupKey || currentAction)
+        )
+        if (canAutoCycleIdle && elapsedMs >= durSec * 1000) {
+          const nextIdx = (activeIdx + 1) % motionList.length
+          applyActionInternal(currentAction, {
+            motionGroup: currentMotionGroupKey || currentAction,
+            motionIndex: nextIdx,
+            _autoPlaylistAdvance: true
+          }, currentMotionPriority)
+          activeMotion = motionList[nextIdx] || activeMotion
+          elapsedMs = 0
+          activeTSec = 0
+        } else {
+          const cycleIndex = loopMotion ? Math.floor((elapsedMs / 1000) / durSec) : 0
+          activeTSec = loopMotion ? ((elapsedMs / 1000) % durSec) : clamp(elapsedMs / 1000, 0, durSec)
+          dispatchMotionUserData(activeMotion, cycleIndex, activeTSec, durSec, activeIdx)
+          if (!loopMotion && elapsedMs >= durSec * 1000 && !currentMotionFinished) {
+            currentMotionFinished = true
+            currentMotionPriority = MOTION_PRIORITY.NONE
+            if (pendingMotion) {
+              const next = pendingMotion
+              pendingMotion = null
+              applyActionInternal(next.actionId, next.opts, next.priority)
+            } else {
+              onActionComplete(currentAction)
+            }
           }
         }
       }
@@ -3157,6 +3212,22 @@
             if (idx != null && params?.values) {
               setParam(pid, evaluateExpressionEntry(params.values[idx], entry, expressionIntensity), 'Overwrite')
             }
+          }
+        }
+      }
+
+      // Stacked overlay expressions (skipping base currentExpression)
+      if (overlayExpressions.length > 0 && params?.values) {
+        for (const ovExprName of overlayExpressions) {
+          if (!ovExprName || ovExprName === currentExpression) continue
+          const ovDef = resolveExpressionDef(ovExprName)
+          if (!ovDef) continue
+          const ovEntries = normalizeExpressionEntries(ovDef)
+          for (const [pid, entry] of ovEntries.entries()) {
+            exprDrivenParams.add(pid)
+            const idx = paramIndexById.get(pid)
+            if (idx == null) continue
+            setParam(pid, evaluateExpressionEntry(params.values[idx], entry, expressionIntensity), 'Overwrite')
           }
         }
       }
@@ -4229,6 +4300,7 @@
       motionFinished: currentMotionFinished,
       hasPendingMotion: Boolean(pendingMotion),
       currentExpression,
+      overlayExpressions: overlayExpressions.slice(),
       lookAtX,
       lookAtY,
       lipSync,
@@ -4338,6 +4410,7 @@
         }
         transitionExpression(expr, opts)
       },
+      setOverlayExpressions,
       setExpressionIntensity(value) {
         if (!isValidFinite(value)) return expressionIntensity
         expressionIntensity = clamp(Number(value), 0, 1)

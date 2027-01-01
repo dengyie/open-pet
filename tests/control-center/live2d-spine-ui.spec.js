@@ -2110,4 +2110,127 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     await expect(page.getByTestId('rig-skin-btn-acc/star-brooch')).toHaveAttribute('aria-pressed', 'true')
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 31: stacked overlayExpressions toggle persists across reload and preset JSON export/import handles valid & invalid JSON', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    await page.addInitScript(({ previewUrl }) => {
+      const storageKey = 'openpet.controlCenter.demoState'
+      const existing = window.sessionStorage.getItem(storageKey)
+      if (existing) return
+      window.sessionStorage.setItem(storageKey, JSON.stringify({
+        settings: {
+          scale: 1,
+          walkSpeed: 100,
+          walkDuration: 5000,
+          bubbleDuration: 3000,
+          menuPosition: 'auto',
+          autoStart: false,
+          selectedCursorId: 'system-default',
+          customCursor: { enabled: false, assetPath: '', assetUrl: '', fileName: '', width: 32, height: 32, hotspotX: 0, hotspotY: 0 },
+          customCursors: [],
+          hiddenCursorIds: [],
+          customCursorScope: 'openpet',
+          systemCursorStatus: { supported: false, platform: 'win32', active: false, helperPid: 0 },
+          grounded: true,
+          home: { enabled: false, radius: 'medium', hasAnchor: false },
+          petBubbleChat: { enabled: true, autoPopup: true, autoHide: true, pinOnInteraction: true },
+          companion: {
+            enabled: false,
+            focusedSessionKey: '',
+            noticeCooldownMs: { completed: 0, waiting: 0, failed: 0 },
+            quietHours: { enabled: false, start: '23:00', end: '08:00' },
+            voice: { enabled: false, language: 'zh-CN', volume: 0.8 },
+            idleMotion: { enabled: false, intensity: 0.5 }
+          },
+          live2d: { enabled: true, packPresets: {} }
+        },
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, durationMs: 1000, frameCount: 1, expression: 'happy' },
+            { id: 'wave', label: 'Wave', kind: 'custom', loop: false, durationMs: 900, frameCount: 1 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'wave31-exprstack',
+          packs: [
+            {
+              id: 'wave31-exprstack',
+              displayName: 'Wave31 ExprStack',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave31-exprstack',
+              active: true,
+              renderMode: 'live2d-open',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 8,
+                boneCount: 6,
+                ikCount: 0,
+                animationCount: 2,
+                requiresCubismCore: false,
+                expressions: ['happy', 'blush', 'wink']
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    const mixToggle = page.getByTestId('rig-expression-mix-toggle')
+    await expect(mixToggle).toHaveText('单选')
+    await expect(page.getByTestId('rig-selected-expression')).toHaveText('happy')
+
+    // Switch to stacking mode and add 'blush'
+    await mixToggle.click()
+    await expect(mixToggle).toHaveText('叠加')
+    await page.evaluate(() => { window.__openpetDemoActionPlaybacks = [] })
+    await page.getByTestId('rig-expression-btn-blush').click()
+    await expect(page.getByTestId('rig-selected-expression')).toHaveText('happy +1')
+    const playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ overlayExpressions: ['blush'] })
+
+    // Save preset, reload, verify hydration
+    await page.getByTestId('rig-save-preset-btn').click()
+    await expect(page.getByTestId('rig-preset-saved-badge')).toBeVisible()
+    await page.reload()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-expression-mix-toggle')).toHaveText('叠加')
+    await expect(page.getByTestId('rig-selected-expression')).toHaveText('happy +1')
+
+    // Export preset JSON
+    await page.getByTestId('rig-preset-export-btn').click()
+    await expect(page.getByTestId('rig-preset-json-panel')).toBeVisible()
+    const exportedRaw = await page.getByTestId('rig-preset-json-input').inputValue()
+    const exportedObj = JSON.parse(exportedRaw)
+    expect(exportedObj.overlayExpressions).toEqual(['blush'])
+
+    // Invalid JSON displays inline error without crashing
+    await page.getByTestId('rig-preset-json-input').fill('{broken')
+    await page.getByTestId('rig-preset-import-apply-btn').click()
+    await expect(page.getByTestId('rig-preset-json-error')).toBeVisible()
+
+    // Valid modified JSON applies cleanly and dispatches live playback options
+    await page.evaluate(() => { window.__openpetDemoActionPlaybacks = [] })
+    await page.getByTestId('rig-preset-json-input').fill(JSON.stringify({
+      expression: 'happy',
+      overlayExpressions: ['blush', 'wink'],
+      timeScale: 1.5
+    }))
+    await page.getByTestId('rig-preset-import-apply-btn').click()
+    await expect(page.getByTestId('rig-preset-json-error')).toHaveCount(0)
+    await expect(page.getByTestId('rig-selected-expression')).toHaveText('happy +2')
+    const importPlaybacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(importPlaybacks.at(-1)?.options?.overlayExpressions).toEqual(['blush', 'wink'])
+    expect(importPlaybacks.at(-1)?.options?.timeScale).toBe(1.5)
+    expect(pageErrors).toEqual([])
+  })
 })

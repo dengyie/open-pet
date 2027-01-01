@@ -362,6 +362,19 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
     }
     if (skins.length > 0) out.skins = skins
   }
+  if (hasOwn(input, 'overlayExpressions') && Array.isArray(input.overlayExpressions)) {
+    const seen = new Set()
+    const overlayExpressions = []
+    for (const rawItem of input.overlayExpressions) {
+      if (overlayExpressions.length >= 8) break
+      if (typeof rawItem !== 'string') continue
+      const item = normalizeText(rawItem).slice(0, 64)
+      if (!item || FORBIDDEN_OBJECT_KEYS.has(item) || seen.has(item)) continue
+      seen.add(item)
+      overlayExpressions.push(item)
+    }
+    out.overlayExpressions = overlayExpressions
+  }
   if (hasOwn(input, 'soundVolume')) {
     const volume = toFiniteScalar(input.soundVolume)
     if (volume !== null) out.soundVolume = clampNumber(volume, 0, 1)

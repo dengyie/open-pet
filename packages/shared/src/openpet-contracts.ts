@@ -17,6 +17,7 @@ export interface Live2dStagePreset {
     offsetY?: number
   }
   expression?: string
+  overlayExpressions?: string[]
   expressionIntensity?: number
   skin?: string
   skins?: string[]
@@ -1095,8 +1096,11 @@ export interface PetPackRigInteropReport {
   importedIk?: number
   importedIkTimelines?: number
   importedTransformConstraints?: number
+  importedTransformTimelines?: number
   importedPathConstraints?: number
+  importedPathTimelines?: number
   importedPhysicsConstraints?: number
+  importedPhysicsTimelines?: number
   importedLinkedMeshes?: number
   importedBoundingBoxes?: number
   importedClippingMasks?: number
@@ -2648,6 +2652,7 @@ export interface PetActionPlaybackOptions {
   motionIndex?: number
   skin?: string
   skins?: string[]
+  overlayExpressions?: string[]
   soundVolume?: number
   timeScale?: number
   paused?: boolean

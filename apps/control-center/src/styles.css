@@ -3597,6 +3597,45 @@ button.creator-asset-thumb-fallback {
   gap: var(--op-space-2);
 }
 
+.rig-preset-json-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--op-space-2);
+  width: 100%;
+  margin-top: var(--op-space-2);
+  padding: var(--op-space-2);
+  border: 1px solid var(--op-color-border-soft);
+  border-radius: var(--op-radius-sm);
+  background: var(--op-color-surface-subtle, var(--op-color-surface));
+}
+
+.rig-preset-json-input {
+  width: 100%;
+  min-height: 92px;
+  resize: vertical;
+  font-family: var(--op-font-mono);
+  font-size: var(--op-font-size-xs, 11px);
+  color: var(--op-color-text-strong);
+  background: var(--op-color-surface);
+  border: 1px solid var(--op-color-border-soft);
+  border-radius: var(--op-radius-sm);
+  padding: var(--op-space-2);
+  box-sizing: border-box;
+}
+
+.rig-preset-json-error {
+  font-size: var(--op-font-size-xs, 11px);
+  color: var(--op-color-danger);
+}
+
+.rig-preset-json-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--op-space-2);
+}
+
 .rig-viseme-row {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

@@ -740,7 +740,11 @@ async function generateCommunitySpine42Complex() {
       wave: {
         bones: {
           arm_u: { rotate: [{ time: 0, value: 0 }, { time: 0.25, value: 42 }, { time: 0.5, value: 24 }, { time: 0.75, value: 42 }, { time: 1.0, value: 0 }] },
-          head: { rotate: [{ time: 0, value: 0 }, { time: 0.5, value: 8 }, { time: 1.0, value: 0 }] }
+          head: {
+            rotate: [{ time: 0, value: 0 }, { time: 0.5, value: 8 }, { time: 1.0, value: 0 }],
+            translatex: [{ time: 0, value: 0 }, { time: 0.5, value: 4 }, { time: 1.0, value: 0 }],
+            translatey: [{ time: 0, value: 0 }, { time: 0.5, value: 3 }, { time: 1.0, value: 0 }]
+          }
         }
       },
       casting: {
@@ -753,6 +757,31 @@ async function generateCommunitySpine42Complex() {
             { time: 0.45, mix: 1, softness: 4, bendPositive: false, compress: true, stretch: true },
             { time: 0.9, mix: 0.7, softness: 8, bendPositive: false, compress: true, stretch: true }
           ]
+        },
+        transform: {
+          orb_follow: [
+            { time: 0, mixRotate: 0.5, mixX: 0.5, mixY: 0.5, mixScaleX: 0, mixShearY: 0 },
+            { time: 0.45, mixRotate: 1, mixX: 1, mixY: 1, mixScaleX: 0, mixShearY: 0 },
+            { time: 0.9, mixRotate: 0.5, mixX: 0.5, mixY: 0.5, mixScaleX: 0, mixShearY: 0 }
+          ]
+        },
+        path: {
+          scarf_path: {
+            position: [
+              { time: 0, value: 0 },
+              { time: 0.45, value: 0.18 },
+              { time: 0.9, value: 0 }
+            ]
+          }
+        },
+        physics: {
+          cape_phys: {
+            wind: [
+              { time: 0, value: 0 },
+              { time: 0.45, value: -18 },
+              { time: 0.9 }
+            ]
+          }
         },
         deform: {
           default: {
@@ -775,6 +804,19 @@ async function generateCommunitySpine42Complex() {
       portal: {
         slots: {
           portal_clip: { attachment: [{ time: 0, name: 'portal_poly' }, { time: 0.8, name: null }] }
+        },
+        attachments: {
+          default: {
+            torso_slot: {
+              torso: {
+                deform: [
+                  { time: 0, offset: 0, vertices: [0, 0, 0, 0, 0, 0, 0, 0] },
+                  { time: 0.45, offset: 0, vertices: [-4, 6, 4, 6, 0, 0, 0, 0] },
+                  { time: 0.9, offset: 0, vertices: [0, 0, 0, 0, 0, 0, 0, 0] }
+                ]
+              }
+            }
+          }
         }
       }
     }

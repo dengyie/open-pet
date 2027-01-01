@@ -3848,3 +3848,185 @@ test('Wave 30: Soft-Alpha Mask FBO, hidden/zero-opacity mask skip, per-curve Fad
   assert.ok(fboCalls.some((c) => c[0] === 'enable' && c[1] === 0x0b90), 'expected stencil fallback when FBO incomplete')
   stage.dispose()
 })
+
+test('Wave 31: Cubism 5 parameters.repeats wrapping, multi-clip Idle playlist auto-cycling, stacked overlayExpressions, and mipmap anti-aliasing', async () => {
+  const mipmapCalls = []
+  const texFilterCalls = []
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    LINEAR_MIPMAP_LINEAR: 0x2703,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    STENCIL_TEST: 0x0b90,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    getError: () => 0,
+    isContextLost: () => false,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: (_t, pname, val) => texFilterCalls.push([pname, val]),
+    texImage2D: () => {},
+    generateMipmap: (t) => mipmapCalls.push(t),
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: () => {},
+    disable: () => {},
+    colorMask: () => {},
+    stencilFunc: () => {},
+    stencilOp: () => {},
+    blendFuncSeparate: () => {},
+    useProgram: () => {},
+    uniform1f: () => {},
+    uniform1i: () => {},
+    uniform2f: () => {},
+    uniform4f: () => {},
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: () => {}
+  }
+  const canvas = { width: 256, height: 256, style: {}, getContext: (t) => (t === 'webgl2' ? gl : null) }
+  const values = new Float32Array([0, 0, 0])
+  const model = {
+    canvasinfo: { CanvasWidth: 256, CanvasHeight: 256, CentralPosX: 128, CentralPosY: 128, PixelsPerUnit: 128 },
+    parameters: {
+      count: 3,
+      ids: ['ParamSpin', 'ParamCheek', 'ParamMouthForm'],
+      values,
+      defaultValues: new Float32Array([0, 0, 0]),
+      minimumValues: new Float32Array([0, 0, -1]),
+      maximumValues: new Float32Array([10, 1, 1]),
+      repeats: new Uint8Array([1, 0, 0])
+    },
+    drawables: {
+      count: 1,
+      ids: ['Body'],
+      constantFlags: new Uint8Array([0]),
+      dynamicFlags: new Uint8Array([1]),
+      textureIndices: new Int32Array([0]),
+      renderOrders: new Int32Array([0]),
+      opacities: new Float32Array([1]),
+      maskCounts: new Int32Array([0]),
+      masks: [new Int32Array([])],
+      vertexPositions: [new Float32Array([-0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5, -0.5])],
+      vertexUvs: [new Float32Array([0, 1, 1, 1, 1, 0, 0, 0])],
+      indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+    },
+    update() {}
+  }
+  const core = { Moc: { fromArrayBuffer: () => ({ _release: () => {} }) }, Model: { fromMoc: () => model } }
+  const fixtures = {
+    'file:///w31/M.model3.json': {
+      Version: 4,
+      FileReferences: {
+        Moc: 'M.moc3',
+        Textures: ['t.png'],
+        Expressions: [
+          { Name: 'happy', File: 'happy.exp3.json' },
+          { Name: 'blush', File: 'blush.exp3.json' }
+        ],
+        Motions: {
+          Idle: [{ File: 'idle0.motion3.json' }, { File: 'idle1.motion3.json' }]
+        }
+      }
+    },
+    'file:///w31/happy.exp3.json': { Type: 'Live2D Expression', Parameters: [{ Id: 'ParamMouthForm', Value: 0.9, Blend: 'Overwrite' }] },
+    'file:///w31/blush.exp3.json': { Type: 'Live2D Expression', Parameters: [{ Id: 'ParamCheek', Value: 0.8, Blend: 'Overwrite' }] },
+    'file:///w31/idle0.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 0.5, Loop: true },
+      Curves: [{ Target: 'Parameter', Id: 'ParamSpin', Segments: [0, 13, 0, 0.5, 13] }]
+    },
+    'file:///w31/idle1.motion3.json': {
+      Version: 3,
+      Meta: { Duration: 0.5, Loop: true },
+      Curves: [{ Target: 'Parameter', Id: 'ParamSpin', Segments: [0, -2, 0, 0.5, -2] }]
+    }
+  }
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (u) => fixtures[u],
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///w31/M.model3.json', baseUrl: 'file:///w31/' } })
+
+  // 1. Mipmap generation invoked for textures with valid dimensions
+  assert.ok(mipmapCalls.length >= 1)
+  assert.ok(texFilterCalls.some(([p, v]) => p === 0x2801 && v === 0x2703))
+
+  // 2. parameters.repeats wraps 13 in [0, 10] -> 3 (rather than clamping to 10)
+  assert.ok(Math.abs(values[0] - 3) < 0.01, `expected repeat wrap 13 -> 3, got ${values[0]}`)
+
+  // 3. Stacked overlayExpressions apply alongside base expression without clobbering
+  stage.setExpression('happy', { fadeMs: 0 })
+  assert.deepEqual(stage.setOverlayExpressions(['blush', 'happy', '__proto__']), ['blush', 'happy'])
+  assert.deepEqual(stage.getState().overlayExpressions, ['blush', 'happy'])
+  stage.renderNow(Date.now() + 10)
+  assert.ok(Math.abs(values[2] - 0.9) < 0.01, `expected happy ParamMouthForm=0.9, got ${values[2]}`)
+  assert.ok(Math.abs(values[1] - 0.8) < 0.01, `expected blush ParamCheek=0.8, got ${values[1]}`)
+
+  // 4. Multi-clip Idle playlist auto-advances across cycle boundary when unpinned (load started at index 0)
+  const startNow = Date.now()
+  stage.seekMotion(0)
+  assert.equal(stage.getInspectorState().currentMotionIndex, 0)
+  stage.renderNow(startNow)
+  stage.renderNow(startNow + 600)
+  assert.equal(stage.getInspectorState().currentMotionIndex, 1)
+
+  // Pinned motionIndex does NOT auto-cycle
+  const pinNow = Date.now()
+  stage.setAction('idle', { motionGroup: 'Idle', motionIndex: 0, priority: 1 })
+  stage.renderNow(pinNow)
+  stage.renderNow(pinNow + 600)
+  assert.equal(stage.getInspectorState().currentMotionIndex, 0)
+
+  // 5. Dispose clears overlayExpressions
+  stage.dispose()
+  assert.deepEqual(stage.getState().overlayExpressions, [])
+})

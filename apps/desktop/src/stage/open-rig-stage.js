@@ -44,6 +44,10 @@
     precision mediump float;
     in vec2 v_uv;
     uniform sampler2D u_tex;
+    uniform sampler2D u_maskTex;
+    uniform vec2 u_viewportSize;
+    uniform float u_useMaskTex;
+    uniform float u_solidMask;
     uniform float u_opacity;
     uniform float u_alphaCutoff;
     uniform float u_premultiply;
@@ -51,10 +55,19 @@
     uniform vec4 u_screenColor;
     out vec4 outColor;
     void main() {
+      if (u_solidMask > 0.5) {
+        outColor = vec4(1.0, 1.0, 1.0, 1.0);
+        return;
+      }
       vec4 c = texture(u_tex, v_uv);
       float a = c.a * u_opacity * u_multiplyColor.a;
       if (u_alphaCutoff > 0.0 && c.a <= u_alphaCutoff) {
         discard;
+      }
+      if (u_useMaskTex > 0.5) {
+        vec2 maskUv = gl_FragCoord.xy / max(u_viewportSize, vec2(1.0));
+        float maskAlpha = texture(u_maskTex, maskUv).a;
+        a *= (u_useMaskTex > 1.5) ? (1.0 - maskAlpha) : maskAlpha;
       }
       vec3 rgb = c.rgb * u_multiplyColor.rgb;
       rgb = rgb + u_screenColor.rgb - rgb * u_screenColor.rgb;
@@ -241,9 +254,28 @@
     let premultiplyLoc = null
     let multiplyColorLoc = null
     let screenColorLoc = null
+    let maskTexLoc = null
+    let viewportSizeLoc = null
+    let useMaskTexLoc = null
+    let solidMaskLoc = null
     let posBuf = null
     let uvBuf = null
     let idxBuf = null
+    let maskFbo = null
+    let maskTex = null
+    let maskWidth = 0
+    let maskHeight = 0
+    let maskFboSupported = (
+      typeof gl.createFramebuffer === 'function' &&
+      typeof gl.bindFramebuffer === 'function' &&
+      typeof gl.framebufferTexture2D === 'function' &&
+      typeof gl.checkFramebufferStatus === 'function' &&
+      gl.FRAMEBUFFER !== undefined &&
+      gl.COLOR_ATTACHMENT0 !== undefined &&
+      gl.FRAMEBUFFER_COMPLETE !== undefined &&
+      gl.TEXTURE1 !== undefined &&
+      typeof gl.activeTexture === 'function'
+    )
     let debugProgram = null
     let debugPosLoc = -1
     let debugResLoc = null
@@ -313,12 +345,67 @@
       premultiplyLoc = gl.getUniformLocation(program, 'u_premultiply')
       multiplyColorLoc = gl.getUniformLocation(program, 'u_multiplyColor')
       screenColorLoc = gl.getUniformLocation(program, 'u_screenColor')
+      maskTexLoc = gl.getUniformLocation(program, 'u_maskTex')
+      viewportSizeLoc = gl.getUniformLocation(program, 'u_viewportSize')
+      useMaskTexLoc = gl.getUniformLocation(program, 'u_useMaskTex')
+      solidMaskLoc = gl.getUniformLocation(program, 'u_solidMask')
       posBuf = gl.createBuffer()
       uvBuf = gl.createBuffer()
       idxBuf = gl.createBuffer()
       if (debugResourcesWanted) {
         initDebugResources()
       }
+      return true
+    }
+
+    const destroyMaskFbo = () => {
+      if (maskFbo && !gl.isContextLost?.()) {
+        gl.deleteFramebuffer?.(maskFbo)
+      }
+      if (maskTex && !gl.isContextLost?.()) {
+        gl.deleteTexture?.(maskTex)
+      }
+      maskFbo = null
+      maskTex = null
+      maskWidth = 0
+      maskHeight = 0
+    }
+
+    const ensureMaskFbo = (w, h) => {
+      if (!maskFboSupported) return false
+      const targetW = Math.max(1, Math.round(w))
+      const targetH = Math.max(1, Math.round(h))
+      if (maskFbo && maskTex && maskWidth === targetW && maskHeight === targetH) return true
+      destroyMaskFbo()
+      const nextTex = gl.createTexture()
+      const nextFbo = gl.createFramebuffer()
+      if (!nextTex || !nextFbo) {
+        if (nextTex) gl.deleteTexture?.(nextTex)
+        if (nextFbo) gl.deleteFramebuffer?.(nextFbo)
+        maskFboSupported = false
+        return false
+      }
+      gl.bindTexture(gl.TEXTURE_2D, nextTex)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, targetW, targetH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+      gl.bindTexture(gl.TEXTURE_2D, null)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, nextFbo)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, nextTex, 0)
+      const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      if (!complete) {
+        gl.deleteFramebuffer?.(nextFbo)
+        gl.deleteTexture?.(nextTex)
+        maskFboSupported = false
+        return false
+      }
+      maskFbo = nextFbo
+      maskTex = nextTex
+      maskWidth = targetW
+      maskHeight = targetH
       return true
     }
 
@@ -332,6 +419,10 @@
       posBuf = null
       uvBuf = null
       idxBuf = null
+      maskFbo = null
+      maskTex = null
+      maskWidth = 0
+      maskHeight = 0
       if (debugBuf) gl.deleteBuffer?.(debugBuf)
       if (debugProgram) gl.deleteProgram?.(debugProgram)
       debugProgram = null
@@ -346,6 +437,17 @@
     const handleContextRestored = () => {
       contextLost = false
       textures.clear()
+      maskFboSupported = (
+        typeof gl.createFramebuffer === 'function' &&
+        typeof gl.bindFramebuffer === 'function' &&
+        typeof gl.framebufferTexture2D === 'function' &&
+        typeof gl.checkFramebufferStatus === 'function' &&
+        gl.FRAMEBUFFER !== undefined &&
+        gl.COLOR_ATTACHMENT0 !== undefined &&
+        gl.FRAMEBUFFER_COMPLETE !== undefined &&
+        gl.TEXTURE1 !== undefined &&
+        typeof gl.activeTexture === 'function'
+      )
       if (initResources()) {
         notifyContextRestored?.()
       }
@@ -363,9 +465,14 @@
       }
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img)
+      if (typeof gl.generateMipmap === 'function' && gl.LINEAR_MIPMAP_LINEAR !== undefined && (img?.width || 0) > 0 && (img?.height || 0) > 0) {
+        gl.generateMipmap(gl.TEXTURE_2D)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+      } else {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      }
       textures.set(key, tex)
       return tex
     }
@@ -459,6 +566,12 @@
       gl.useProgram(program)
       gl.uniform2f(resLoc, evaluated.canvas.width, evaluated.canvas.height)
       if (cameraLoc != null) gl.uniform3f?.(cameraLoc, camZoom, camOffX, camOffY)
+      if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, 0.0)
+      if (solidMaskLoc != null) gl.uniform1f(solidMaskLoc, 0.0)
+      if (maskTexLoc != null && typeof gl.uniform1i === 'function') gl.uniform1i(maskTexLoc, 1)
+      if (viewportSizeLoc != null && typeof gl.uniform2f === 'function') {
+        gl.uniform2f(viewportSizeLoc, Math.max(1, canvas.width), Math.max(1, canvas.height))
+      }
 
       const drawablesById = new Map(evaluated.drawList.map((d) => [d.id, d]))
 
@@ -473,25 +586,63 @@
         const effectiveOpacity = (item.opacity ?? 1) * tintOpacity
 
         if (maskItems.length > 0) {
-          gl.enable(gl.STENCIL_TEST)
-          gl.clear(gl.STENCIL_BUFFER_BIT)
-          gl.colorMask(false, false, false, false)
-          gl.stencilFunc(gl.ALWAYS, 1, 0xFF)
-          gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
-          gl.uniform1f(premultiplyLoc, 0.0)
-          for (const maskItem of maskItems) {
-            const isSolidMask = maskItem.maskOnly === true
-            const maskTex = imagesByRelPath[maskItem.image]
-              ? getTexture(maskItem.image, imagesByRelPath[maskItem.image])
-              : tex
-            drawGeometry(maskItem, maskTex, 1.0, isSolidMask ? 0.0 : 0.05, false)
+          if (ensureMaskFbo(canvas.width, canvas.height)) {
+            gl.disable(gl.STENCIL_TEST)
+            gl.activeTexture(gl.TEXTURE1)
+            gl.bindTexture(gl.TEXTURE_2D, null)
+            gl.activeTexture(gl.TEXTURE0)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, maskFbo)
+            gl.clearColor(0, 0, 0, 0)
+            gl.clear(gl.COLOR_BUFFER_BIT)
+            gl.blendEquation(gl.FUNC_ADD)
+            gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+            if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, 0.0)
+            gl.uniform1f(premultiplyLoc, 1.0)
+            for (const maskItem of maskItems) {
+              const isSolidMask = maskItem.maskOnly === true
+              const maskTexObj = imagesByRelPath[maskItem.image]
+                ? getTexture(maskItem.image, imagesByRelPath[maskItem.image])
+                : tex
+              if (solidMaskLoc != null) gl.uniform1f(solidMaskLoc, isSolidMask ? 1.0 : 0.0)
+              drawGeometry(maskItem, maskTexObj, 1.0, 0.0, false)
+            }
+            if (solidMaskLoc != null) gl.uniform1f(solidMaskLoc, 0.0)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+            gl.activeTexture(gl.TEXTURE1)
+            gl.bindTexture(gl.TEXTURE_2D, maskTex)
+            if (maskTexLoc != null && typeof gl.uniform1i === 'function') gl.uniform1i(maskTexLoc, 1)
+            if (viewportSizeLoc != null && typeof gl.uniform2f === 'function') {
+              gl.uniform2f(viewportSizeLoc, Math.max(1, canvas.width), Math.max(1, canvas.height))
+            }
+            if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, item.invertedMask ? 2.0 : 1.0)
+            gl.activeTexture(gl.TEXTURE0)
+            applyBlendMode(item.blendMode)
+            drawGeometry(item, tex, effectiveOpacity, 0.0, true, tintMul, tintScr)
+            if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, 0.0)
+            gl.activeTexture(gl.TEXTURE1)
+            gl.bindTexture(gl.TEXTURE_2D, null)
+            gl.activeTexture(gl.TEXTURE0)
+          } else {
+            gl.enable(gl.STENCIL_TEST)
+            gl.clear(gl.STENCIL_BUFFER_BIT)
+            gl.colorMask(false, false, false, false)
+            gl.stencilFunc(gl.ALWAYS, 1, 0xFF)
+            gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
+            gl.uniform1f(premultiplyLoc, 0.0)
+            for (const maskItem of maskItems) {
+              const isSolidMask = maskItem.maskOnly === true
+              const maskTexObj = imagesByRelPath[maskItem.image]
+                ? getTexture(maskItem.image, imagesByRelPath[maskItem.image])
+                : tex
+              drawGeometry(maskItem, maskTexObj, 1.0, isSolidMask ? 0.0 : 0.05, false)
+            }
+            gl.colorMask(true, true, true, true)
+            gl.stencilFunc(item.invertedMask ? (gl.NOTEQUAL ?? 0x0205) : gl.EQUAL, 1, 0xFF)
+            gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+            applyBlendMode(item.blendMode)
+            drawGeometry(item, tex, effectiveOpacity, 0.0, true, tintMul, tintScr)
+            gl.disable(gl.STENCIL_TEST)
           }
-          gl.colorMask(true, true, true, true)
-          gl.stencilFunc(item.invertedMask ? (gl.NOTEQUAL ?? 0x0205) : gl.EQUAL, 1, 0xFF)
-          gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
-          applyBlendMode(item.blendMode)
-          drawGeometry(item, tex, effectiveOpacity, 0.0, true, tintMul, tintScr)
-          gl.disable(gl.STENCIL_TEST)
         } else {
           applyBlendMode(item.blendMode)
           drawGeometry(item, tex, effectiveOpacity, 0.0, true, tintMul, tintScr)
@@ -539,6 +690,7 @@
       canvas?.removeEventListener?.('webglcontextlost', handleContextLost)
       canvas?.removeEventListener?.('webglcontextrestored', handleContextRestored)
       if (!contextLost && !gl.isContextLost?.()) {
+        destroyMaskFbo()
         for (const tex of textures.values()) gl.deleteTexture(tex)
         if (posBuf) gl.deleteBuffer(posBuf)
         if (uvBuf) gl.deleteBuffer(uvBuf)
@@ -552,6 +704,14 @@
       posBuf = null
       uvBuf = null
       idxBuf = null
+      maskTexLoc = null
+      viewportSizeLoc = null
+      useMaskTexLoc = null
+      solidMaskLoc = null
+      maskFbo = null
+      maskTex = null
+      maskWidth = 0
+      maskHeight = 0
       debugProgram = null
       debugPosLoc = -1
       debugResLoc = null
@@ -843,6 +1003,7 @@
     const partOpacityOverrides = new Map()
     let currentSkin = ''
     let currentSkins = []
+    let overlayExpressions = []
     let soundVolume = 0.85
     let expressionIntensity = 1
     const camera = { zoom: 1, offsetX: 0, offsetY: 0 }
@@ -1334,6 +1495,7 @@
         expression: currentExpression,
         previousExpression: prevExpression,
         expressionBlendAlpha,
+        overlayExpressions,
         lookAtX: gazeX,
         lookAtY: gazeY,
         headLookAtX: headGazeX,
@@ -1473,6 +1635,7 @@
         rig.skins &&
         Object.prototype.hasOwnProperty.call(rig.skins, rig.activeSkin)
       ) ? rig.activeSkin : ''
+      overlayExpressions = []
       if (Array.isArray(rig.activeSkins) && rig.activeSkins.length > 0 && rig.skins && typeof rig.skins === 'object') {
         const seen = new Set()
         const valid = []
@@ -1698,6 +1861,22 @@
       if (!isValidFinite(value)) return expressionIntensity
       expressionIntensity = clampVal(Number(value), 0, 1)
       return expressionIntensity
+    }
+
+    const setOverlayExpressions = (list) => {
+      if (!Array.isArray(list)) return overlayExpressions.slice()
+      const seen = new Set()
+      const next = []
+      for (const rawName of list) {
+        if (next.length >= 8) break
+        if (typeof rawName !== 'string') continue
+        const trimmed = rawName.trim()
+        if (!trimmed || FORBIDDEN_KEYS.has(trimmed) || seen.has(trimmed)) continue
+        seen.add(trimmed)
+        next.push(trimmed)
+      }
+      overlayExpressions = next
+      return overlayExpressions.slice()
     }
 
     const setPosePart = (partIdOrOpts, maybeGroupId = '') => {
@@ -1960,6 +2139,7 @@
       motionFinished: currentMotionFinished,
       hasPendingMotion: Boolean(pendingMotion),
       currentExpression,
+      overlayExpressions: overlayExpressions.slice(),
       expressionIntensity,
       currentSkin,
       currentSkins: currentSkins.slice(),
@@ -2034,6 +2214,7 @@
       motionFinished: currentMotionFinished,
       hasPendingMotion: Boolean(pendingMotion),
       currentExpression,
+      overlayExpressions: overlayExpressions.slice(),
       expressionIntensity,
       currentSkin,
       currentSkins: currentSkins.slice(),
@@ -2085,6 +2266,7 @@
       partOpacityOverrides.clear()
       currentSkin = ''
       currentSkins = []
+      overlayExpressions = []
       soundVolume = 0.85
       timeScale = 1
       paused = false
@@ -2106,6 +2288,7 @@
       setOverlayAction,
       clearOverlayAction,
       setExpression,
+      setOverlayExpressions,
       setExpressionIntensity,
       setCamera,
       resetCamera,

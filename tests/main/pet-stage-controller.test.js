@@ -3412,3 +3412,185 @@ test('Wave 30: PetStageController resyncs Cubism portrait viewport from getCanva
   assert.deepEqual(skinCalls[1], ['skin-base', 'hair/pink'])
   rigController.dispose()
 })
+
+test('Wave 31: OpenRigStage WebGL2 soft-alpha mask FBO (solid maskOnly + inverted + feedback-free TEXTURE1 unbind), mipmaps, and controller overlayExpressions', async () => {
+  const fboCalls = []
+  const uniform1fLog = []
+  const mipmapCalls = []
+  let fboComplete = true
+  let currentTexUnit = 0x84c0
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE1: 0x84c1,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    LINEAR_MIPMAP_LINEAR: 0x2703,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    STENCIL_TEST: 0x0b90,
+    CULL_FACE: 0x0b44,
+    ALWAYS: 0x0207,
+    EQUAL: 0x0202,
+    NOTEQUAL: 0x0205,
+    KEEP: 0x1e00,
+    REPLACE: 0x1e01,
+    FUNC_ADD: 0x8006,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    ONE_MINUS_SRC_COLOR: 0x0301,
+    DST_COLOR: 0x0306,
+    FRAMEBUFFER: 0x8d40,
+    COLOR_ATTACHMENT0: 0x8ce0,
+    FRAMEBUFFER_COMPLETE: 0x8cd5,
+    getError: () => 0,
+    isContextLost: () => false,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    createFramebuffer: () => { fboCalls.push(['createFramebuffer']); return {} },
+    deleteFramebuffer: () => fboCalls.push(['deleteFramebuffer']),
+    bindFramebuffer: (_t, fb) => fboCalls.push(['bindFramebuffer', Boolean(fb)]),
+    framebufferTexture2D: () => fboCalls.push(['framebufferTexture2D']),
+    checkFramebufferStatus: () => (fboComplete ? 0x8cd5 : 0),
+    bindTexture: (_t, tex) => fboCalls.push(['bindTexture', currentTexUnit, Boolean(tex)]),
+    activeTexture: (u) => { currentTexUnit = u; fboCalls.push(['activeTexture', u]) },
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    generateMipmap: (t) => mipmapCalls.push(t),
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: (cap) => fboCalls.push(['enable', cap]),
+    disable: () => {},
+    colorMask: () => {},
+    stencilFunc: () => {},
+    stencilOp: () => {},
+    blendEquation: () => {},
+    blendFuncSeparate: () => {},
+    useProgram: () => {},
+    uniform1f: (loc, v) => uniform1fLog.push([loc?.name, v]),
+    uniform1i: () => {},
+    uniform2f: () => {},
+    uniform3f: () => {},
+    uniform4f: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    drawElements: () => {}
+  }
+  const rig = {
+    schemaVersion: 1,
+    format: 'openpet-rig-v1',
+    rigType: 'live2d-open',
+    canvas: { width: 128, height: 128 },
+    parameters: [{ id: 'ParamCheek', min: 0, default: 0, max: 1 }, { id: 'ParamMouthForm', min: -1, default: 0, max: 1 }],
+    bones: [{ id: 'root', parentId: null, x: 64, y: 64, rotation: 0, scaleX: 1, scaleY: 1, length: 0 }],
+    ikConstraints: [],
+    physics: [],
+    parts: [
+      { id: 'mask_poly', image: 't.png', zIndex: 0, opacity: 1, visible: true, maskOnly: true, x: 64, y: 64, width: 64, height: 64 },
+      { id: 'clipped_a', image: 't.png', zIndex: 1, opacity: 1, visible: true, clippingMask: ['mask_poly'], x: 64, y: 64, width: 64, height: 64 },
+      { id: 'clipped_inv', image: 't.png', zIndex: 2, opacity: 1, visible: true, clippingMask: ['mask_poly'], invertedMask: true, x: 64, y: 64, width: 64, height: 64 }
+    ],
+    expressions: {
+      normal: { parameters: {} },
+      happy: { parameters: { ParamMouthForm: 0.7 } },
+      blush: { parameters: { ParamCheek: 0.85 } }
+    },
+    animations: { idle: { durationMs: 1000, loop: true } },
+    hitAreas: []
+  }
+  const stage = createOpenRigStage({
+    canvas: { width: 128, height: 128, style: {}, getContext: (t) => (t === 'webgl2' ? gl : null) },
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 64, height: 64 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { rigData: rig, baseUrl: 'file:///' } })
+  assert.ok(mipmapCalls.length >= 1)
+  assert.ok(fboCalls.some((c) => c[0] === 'createFramebuffer'))
+  assert.ok(uniform1fLog.some(([n, v]) => n === 'u_solidMask' && v === 1))
+  assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 1))
+  assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 2))
+  assert.ok(fboCalls.some((c) => c[0] === 'bindTexture' && c[1] === 0x84c1 && c[2] === false), 'expected TEXTURE1 unbound after masked draw')
+
+  assert.deepEqual(stage.setOverlayExpressions(['blush', '__proto__']), ['blush'])
+  assert.deepEqual(stage.getState().overlayExpressions, ['blush'])
+  stage.dispose()
+  assert.ok(fboCalls.some((c) => c[0] === 'deleteFramebuffer'))
+  assert.deepEqual(stage.getState().overlayExpressions, [])
+
+  // Stencil fallback when FBO incomplete
+  fboComplete = false
+  fboCalls.length = 0
+  const fallbackStage = createOpenRigStage({
+    canvas: { width: 128, height: 128, style: {}, getContext: (t) => (t === 'webgl2' ? gl : null) },
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 64, height: 64 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await fallbackStage.load({ defaultAction: 'idle', model: { rigData: rig, baseUrl: 'file:///' } })
+  assert.ok(fboCalls.some((c) => c[0] === 'enable' && c[1] === 0x0b90), 'expected stencil fallback when OpenRig FBO incomplete')
+  fallbackStage.dispose()
+
+  // PetStageController forwarding & stagePreset.overlayExpressions hydration
+  const ovCalls = []
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setOverlayExpressions: (list) => { ovCalls.push(list); return list },
+      getState: () => ({}),
+      dispose: () => {}
+    })
+  })
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' },
+    stagePreset: { overlayExpressions: ['blush', 'wink'] }
+  }, 0.5)
+  assert.deepEqual(ovCalls, [['blush', 'wink']])
+  assert.deepEqual(controller.setOverlayExpressions(['shy']), ['shy'])
+  controller.dispose()
+})

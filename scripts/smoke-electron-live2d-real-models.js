@@ -654,6 +654,7 @@ const run = async () => {
           poseGroups: insp.poseGroups || [],
           motionGroups: insp.motionGroups || {},
           currentExpression: insp.currentExpression || '',
+          overlayExpressions: Array.isArray(insp.overlayExpressions) ? insp.overlayExpressions.slice() : [],
           currentMotionIndex: insp.currentMotionIndex ?? 0,
           paused: Boolean(insp.paused),
           motionElapsedMs: insp.motionElapsedMs ?? 0,
@@ -703,9 +704,12 @@ const run = async () => {
     if (entry.id === 'mao') {
       hasCubismModel = true
       const expName = primary.inspector.expressions[0] || ''
+      const ovExprName = primary.inspector.expressions[1] || ''
       const res = await petWindow.webContents.executeJavaScript(\`(function(){
         const c = window.__smokeStageController;
         if (\${JSON.stringify(expName)}) c.setExpression(\${JSON.stringify(expName)}, { fadeMs: 0 });
+        const ovExpr = \${JSON.stringify(ovExprName)};
+        const ovRes = ovExpr ? c.setOverlayExpressions([ovExpr]) : [];
         c.setLookAt(0.6, -0.35);
         ['a','i','u','e','o'].forEach((v) => c.setLipSync(0.85, 600, v));
         c.setAction('TapBody', { motionGroup: 'TapBody', motionIndex: 0 });
@@ -714,12 +718,13 @@ const run = async () => {
         const hit = c.triggerHitArea('Head', { notify: false });
         c.resetCamera();
         c.resetStageTint();
-        return { hit: Boolean(hit && hit.hit), expr: c.getInspectorState().currentExpression };
+        return { hit: Boolean(hit && hit.hit), expr: c.getInspectorState().currentExpression, overlayExpressions: ovRes };
       })()\`)
       await sleep(150)
       const after = await probeAndShot('', true)
       assertCond(after.glError === 0 && after.nonEmptyPixels > entry.minPixels, 'mao interactive check glError/pixels failed')
       assertCond(!expName || (res.expr && res.expr !== 'normal'), 'mao expected real expression switch to ' + expName + ', got ' + res.expr)
+      await petWindow.webContents.executeJavaScript('window.__smokeStageController.setOverlayExpressions([]);')
       checks.mao = { ...res, afterGlError: after.glError }
     } else if (entry.id === 'haru') {
       hasCubismModel = true
@@ -757,8 +762,15 @@ const run = async () => {
       await petWindow.webContents.executeJavaScript('window.__smokeStageController.setPaused(false); window.__smokeStageController.setFacing(1, { immediate: true });')
       checks.hiyori = { ...res, leftPixels: after.nonEmptyPixels, afterGlError: after.glError }
     } else if (entry.id === 'spineboy-pro') {
+      const ir = inspected.pack && inspected.pack.rigSummary && inspected.pack.rigSummary.interopReport
+      assertCond(ir && ir.deformTimelinesCount >= 1, 'spineboy-pro expected Spine 4.2 attachments deformTimelinesCount >= 1, got ' + (ir && ir.deformTimelinesCount))
+      assertCond(ir && ir.importedTransformTimelines >= 1, 'spineboy-pro expected importedTransformTimelines >= 1, got ' + (ir && ir.importedTransformTimelines))
       const hRatio = primary.bitmap.bbox ? primary.bitmap.bbox.height / Math.max(1, primary.canvasH) : 0
       assertCond(hRatio > 0.35, 'spineboy-pro expected full-body height ratio > 0.35 in idle, got ' + hRatio.toFixed(3))
+      await petWindow.webContents.executeJavaScript("window.__smokeStageController.setAction('hoverboard');")
+      await sleep(180)
+      const hoverSample = await probeAndShot('', true)
+      assertCond(hoverSample.glError === 0 && hoverSample.nonEmptyPixels > entry.minPixels, 'spineboy-pro hoverboard failed')
       await petWindow.webContents.executeJavaScript("window.__smokeStageController.setAction('portal');")
       await sleep(180)
       const portalSample = await probeAndShot('', true)
@@ -772,7 +784,7 @@ const run = async () => {
         const r = canvas.getBoundingClientRect();
         return window.__smokeStageController.hitTest(r.left + r.width * 0.5, r.top + r.height * 0.55, { notify: false });
       })()\`)
-      checks.spineboy = { idleHeightRatio: Number(hRatio.toFixed(3)), portalGlError: portalSample.glError, walkPixels: walkSample.nonEmptyPixels, hitCenter }
+      checks.spineboy = { idleHeightRatio: Number(hRatio.toFixed(3)), hoverPixels: hoverSample.nonEmptyPixels, portalGlError: portalSample.glError, walkPixels: walkSample.nonEmptyPixels, deformTimelines: ir.deformTimelinesCount, transformTimelines: ir.importedTransformTimelines, hitCenter }
     } else if (entry.id === 'mix-and-match-pro') {
       assertCond(primary.inspector.activeSkin === 'full-skins/boy', 'mix-and-match-pro expected auto-selected full-skins/boy, got ' + primary.inspector.activeSkin)
       await petWindow.webContents.executeJavaScript("window.__smokeStageController.setSkin('full-skins/girl');")
@@ -798,20 +810,23 @@ const run = async () => {
         skinCount: primary.inspector.skins.length
       }
     } else if (entry.id === 'celestial-circus-pro') {
+      const ir = inspected.pack && inspected.pack.rigSummary && inspected.pack.rigSummary.interopReport
+      assertCond(ir && ir.importedPhysicsTimelines >= 10, 'celestial-circus-pro expected importedPhysicsTimelines >= 10, got ' + (ir && ir.importedPhysicsTimelines))
       const hRatio = primary.bitmap.bbox ? primary.bitmap.bbox.height / Math.max(1, primary.canvasH) : 0
       assertCond(hRatio > 0.40, 'celestial-circus-pro expected full framing height ratio > 0.40, got ' + hRatio.toFixed(3))
       await petWindow.webContents.executeJavaScript(\`(function(){
         const c = window.__smokeStageController;
         const mg = Object.keys(c.getInspectorState().motionGroups || {});
-        if (mg.includes('swing')) c.setAction('swing');
+        if (mg.includes('wind-idle')) c.setAction('wind-idle');
+        else if (mg.includes('swing')) c.setAction('swing');
         else if (mg[1]) c.setAction(mg[1]);
         c.setStageTint({ opacity: 0.9, multiplyColor: [0.92, 0.9, 1], screenColor: [0.02, 0.02, 0.05] });
       })()\`)
       await sleep(220)
       const swingSample = await probeAndShot('', true)
-      assertCond(swingSample.glError === 0 && swingSample.nonEmptyPixels > entry.minPixels, 'celestial-circus-pro swing failed')
+      assertCond(swingSample.glError === 0 && swingSample.nonEmptyPixels > entry.minPixels, 'celestial-circus-pro wind-idle/swing failed')
       await petWindow.webContents.executeJavaScript('window.__smokeStageController.resetStageTint();')
-      checks.celestialCircus = { heightRatio: Number(hRatio.toFixed(3)), swingPixels: swingSample.nonEmptyPixels, physicsCount: inspected.pack?.rigSummary?.interopReport?.importedPhysicsConstraints ?? null }
+      checks.celestialCircus = { heightRatio: Number(hRatio.toFixed(3)), swingPixels: swingSample.nonEmptyPixels, physicsCount: ir.importedPhysicsConstraints ?? null, physicsTimelines: ir.importedPhysicsTimelines ?? 0 }
     } else if (entry.id === 'live2d-open-complex-vtuber') {
       assertCond(primary.inspector.partCount >= 24, 'live2d-open-complex-vtuber expected >= 24 parts, got ' + primary.inspector.partCount)
       await petWindow.webContents.executeJavaScript(\`(function(){
@@ -820,13 +835,15 @@ const run = async () => {
         c.setPosePart('headgear_glasses', 'headgear');
         c.setSkin('midnight-idol');
         c.setExpression('happy', { fadeMs: 0 });
+        c.setOverlayExpressions(['shy']);
         c.setLookAt(0.75, -0.35);
         c.setOverlayAction('nod', { weight: 0.8 });
       })()\`)
       await sleep(180)
       const midnightSample = await probeAndShot('07b-open-complex-midnight.png', true)
       assertCond(midnightSample.glError === 0 && midnightSample.nonEmptyPixels > entry.minPixels, 'open-complex midnight skin check failed')
-      await petWindow.webContents.executeJavaScript("window.__smokeStageController.setSkin('sakura-spring'); window.__smokeStageController.clearOverlayAction('nod');")
+      assertCond(Array.isArray(midnightSample.inspector.overlayExpressions) && midnightSample.inspector.overlayExpressions.includes('shy'), 'open-complex expected overlayExpressions to include shy')
+      await petWindow.webContents.executeJavaScript("window.__smokeStageController.setOverlayExpressions([]); window.__smokeStageController.setSkin('sakura-spring'); window.__smokeStageController.clearOverlayAction('nod');")
       await sleep(150)
       const sakuraSample = await probeAndShot('', true)
       assertCond(sakuraSample.glError === 0 && sakuraSample.nonEmptyPixels > entry.minPixels, 'open-complex sakura skin check failed')
@@ -841,6 +858,10 @@ const run = async () => {
       assertCond(ir && ir.importedPhysicsConstraints >= 2, 'community-spine-42-complex expected physicsConstraints >= 2')
       assertCond(ir && ir.importedBoundingBoxes >= 2, 'community-spine-42-complex expected boundingBoxes >= 2')
       assertCond(ir && ir.importedClippingMasks >= 2, 'community-spine-42-complex expected clippingMasks >= 2')
+      assertCond(ir && ir.importedTransformTimelines >= 1, 'community-spine-42-complex expected importedTransformTimelines >= 1')
+      assertCond(ir && ir.importedPathTimelines >= 1, 'community-spine-42-complex expected importedPathTimelines >= 1')
+      assertCond(ir && ir.importedPhysicsTimelines >= 1, 'community-spine-42-complex expected importedPhysicsTimelines >= 1')
+      assertCond(ir && ir.deformTimelinesCount >= 1, 'community-spine-42-complex expected deformTimelinesCount >= 1')
       await petWindow.webContents.executeJavaScript("window.__smokeStageController.setSkin('crimson'); window.__smokeStageController.setAction('portal');")
       await sleep(180)
       const crimsonSample = await probeAndShot('', true)
@@ -861,6 +882,10 @@ const run = async () => {
         comboPixels: comboSample.nonEmptyPixels,
         comboSkins: comboSample.inspector.activeSkins,
         ikTimelines: ir.importedIkTimelines ?? 0,
+        transformTimelines: ir.importedTransformTimelines ?? 0,
+        pathTimelines: ir.importedPathTimelines ?? 0,
+        physicsTimelines: ir.importedPhysicsTimelines ?? 0,
+        deformTimelines: ir.deformTimelinesCount ?? 0,
         warnings: ir.warnings.length
       }
     }

@@ -169,6 +169,9 @@
         if (stagePreset.expression) {
           activeAdapter?.setExpression?.(stagePreset.expression, { fadeMs: 0 })
         }
+        if (Array.isArray(stagePreset.overlayExpressions) && stagePreset.overlayExpressions.length > 0) {
+          activeAdapter?.setOverlayExpressions?.(stagePreset.overlayExpressions)
+        }
         if (stagePreset.poseParts && typeof stagePreset.poseParts === 'object') {
           for (const [groupId, partId] of Object.entries(stagePreset.poseParts)) {
             if (typeof partId === 'string' && partId) activeAdapter?.setPosePart?.(partId, groupId)
@@ -237,6 +240,9 @@
       },
       setExpression(expr, opts) {
         if (activeMode !== 'sprite-atlas') activeAdapter?.setExpression?.(expr, opts)
+      },
+      setOverlayExpressions(...args) {
+        return forwardAdapterMethod('setOverlayExpressions', ...args)
       },
       setLookAt(nx, ny) {
         if (activeMode !== 'sprite-atlas') activeAdapter?.setLookAt?.(nx, ny)

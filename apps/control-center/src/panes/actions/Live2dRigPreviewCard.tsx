@@ -664,6 +664,12 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   const [selectedSkin, setSelectedSkin] = useState(skins[0] || '')
   const [selectedSkins, setSelectedSkins] = useState<string[]>(skins[0] ? [skins[0]] : [])
   const [skinMixMode, setSkinMixMode] = useState(false)
+  const [overlayExpressions, setOverlayExpressions] = useState<string[]>([])
+  const [expressionMixMode, setExpressionMixMode] = useState(false)
+  const [presetJsonOpen, setPresetJsonOpen] = useState(false)
+  const [presetJsonText, setPresetJsonText] = useState('')
+  const [presetJsonError, setPresetJsonError] = useState('')
+  const [presetJsonNotice, setPresetJsonNotice] = useState('')
   const [partOpacityOverrides, setPartOpacityOverrides] = useState<Record<string, number>>({})
   const [partOpacityExpanded, setPartOpacityExpanded] = useState(false)
   const [activeMotionGroup, setActiveMotionGroup] = useState(motionGroup)
@@ -692,6 +698,17 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     }
     if (typeof preset.expression === 'string' && preset.expression.trim()) {
       setSelectedExpression(preset.expression.trim())
+    }
+    if (Array.isArray(preset.overlayExpressions)) {
+      const validOv = preset.overlayExpressions
+        .filter((s) => typeof s === 'string' && s.trim().length > 0 && !['__proto__', 'constructor', 'prototype'].includes(s.trim()))
+        .map((s) => s.trim())
+        .slice(0, 8)
+      setOverlayExpressions(validOv)
+      setExpressionMixMode(validOv.length > 0)
+    } else {
+      setOverlayExpressions([])
+      setExpressionMixMode(false)
     }
     if (typeof preset.expressionIntensity === 'number' && Number.isFinite(preset.expressionIntensity)) {
       setExpressionIntensity(clamp(preset.expressionIntensity, 0, 1))
@@ -896,6 +913,12 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     setSelectedSkin(skins[0] || '')
     setSelectedSkins(skins[0] ? [skins[0]] : [])
     setSkinMixMode(false)
+    setOverlayExpressions([])
+    setExpressionMixMode(false)
+    setPresetJsonOpen(false)
+    setPresetJsonText('')
+    setPresetJsonError('')
+    setPresetJsonNotice('')
     setPartOpacityOverrides({})
     setPartOpacityExpanded(false)
     setActiveMotionGroup(motionGroup)
@@ -1187,8 +1210,36 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
 
   const handleSelectExpression = (exprName: string) => {
     presetDirtyRef.current = true
+    if (expressionMixMode) {
+      if (exprName === selectedExpression) return
+      setOverlayExpressions((prev) => {
+        const exists = prev.includes(exprName)
+        const next = exists
+          ? prev.filter((item) => item !== exprName)
+          : [...prev, exprName].slice(0, 8)
+        void onPlayLiveActionRef.current?.('', { overlayExpressions: next })
+        return next
+      })
+      return
+    }
     setSelectedExpression(exprName)
+    if (overlayExpressions.length > 0) {
+      setOverlayExpressions([])
+      void onPlayLiveAction?.('', { expression: exprName, overlayExpressions: [] })
+      return
+    }
     void onPlayLiveAction?.('', { expression: exprName })
+  }
+
+  const handleToggleExpressionMixMode = () => {
+    setExpressionMixMode((prev) => {
+      const nextMode = !prev
+      if (!nextMode && overlayExpressions.length > 0) {
+        setOverlayExpressions([])
+        void onPlayLiveActionRef.current?.('', { overlayExpressions: [] })
+      }
+      return nextMode
+    })
   }
 
   const handleSelectPosture = (nextPosture: RigPosture) => {
@@ -1280,8 +1331,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     void onPlayLiveActionRef.current?.('', { camera: { autoFrame: mode } })
   }
 
-  const handleSavePreset = () => {
-    if (!activePack?.id || !onSavePreset) return
+  const buildCurrentPreset = (): Live2dStagePreset => {
     const parameterOverrides: Record<string, number> = {}
     for (const spec of RIG_PARAM_SLIDERS) {
       const val = paramValues[spec.id]
@@ -1299,9 +1349,10 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
         nonDefaultPartOpacities[partId] = Number(clamp(opacity, 0, 1).toFixed(4))
       }
     }
-    const preset: Live2dStagePreset = {
+    return {
       camera: { zoom: cameraValues.zoom, offsetX: cameraValues.offsetX, offsetY: cameraValues.offsetY },
       ...(selectedExpression ? { expression: selectedExpression } : {}),
+      ...(overlayExpressions.length > 0 ? { overlayExpressions: overlayExpressions.slice(0, 8) } : {}),
       expressionIntensity,
       ...(selectedSkin ? { skin: selectedSkin } : {}),
       ...(selectedSkins.length > 1 ? { skins: selectedSkins } : {}),
@@ -1332,9 +1383,201 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
         soundEnabled
       }
     }
+  }
+
+  const sanitizeImportedPresetJson = (rawText: string): { ok: true; value: Live2dStagePreset } | { ok: false; error: string } => {
+    const forbidden = new Set(['__proto__', 'constructor', 'prototype'])
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(rawText)
+    } catch {
+      return { ok: false, error: 'JSON 格式无效，请检查语法后重试。' }
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: '预设 JSON 必须是对象。' }
+    }
+    const obj = parsed as Record<string, unknown>
+    const out: Live2dStagePreset = {}
+    const hasSafeKey = (k: string) => Boolean(k && !forbidden.has(k))
+    const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+    if (obj.camera && typeof obj.camera === 'object' && !Array.isArray(obj.camera)) {
+      const c = obj.camera as Record<string, unknown>
+      const cam: NonNullable<Live2dStagePreset['camera']> = {}
+      if (isFiniteNum(c.zoom)) cam.zoom = Number(clamp(c.zoom, 0.5, 2.5).toFixed(4))
+      if (isFiniteNum(c.offsetX)) cam.offsetX = Number(clamp(c.offsetX, -1, 1).toFixed(4))
+      if (isFiniteNum(c.offsetY)) cam.offsetY = Number(clamp(c.offsetY, -1, 1).toFixed(4))
+      if (Object.keys(cam).length > 0) out.camera = cam
+    }
+    if (typeof obj.expression === 'string' && obj.expression.trim()) {
+      const expr = obj.expression.trim().slice(0, 64)
+      if (hasSafeKey(expr)) out.expression = expr
+    }
+    if (Array.isArray(obj.overlayExpressions)) {
+      const seen = new Set<string>()
+      const list: string[] = []
+      for (const rawItem of obj.overlayExpressions) {
+        if (list.length >= 8) break
+        if (typeof rawItem !== 'string') continue
+        const item = rawItem.trim().slice(0, 64)
+        if (!hasSafeKey(item) || seen.has(item)) continue
+        seen.add(item)
+        list.push(item)
+      }
+      if (list.length > 0) out.overlayExpressions = list
+    }
+    if (isFiniteNum(obj.expressionIntensity)) out.expressionIntensity = Number(clamp(obj.expressionIntensity, 0, 1).toFixed(4))
+    if (typeof obj.skin === 'string') {
+      const s = obj.skin.trim().slice(0, 64)
+      if (hasSafeKey(s)) out.skin = s
+    }
+    if (Array.isArray(obj.skins)) {
+      const seen = new Set<string>()
+      const list: string[] = []
+      for (const rawItem of obj.skins) {
+        if (list.length >= 16) break
+        if (typeof rawItem !== 'string') continue
+        const item = rawItem.trim().slice(0, 64)
+        if (!hasSafeKey(item) || seen.has(item)) continue
+        seen.add(item)
+        list.push(item)
+      }
+      if (list.length > 0) out.skins = list
+    }
+    if (isFiniteNum(obj.soundVolume)) out.soundVolume = Number(clamp(obj.soundVolume, 0, 1).toFixed(4))
+    if (isFiniteNum(obj.timeScale)) out.timeScale = Number(clamp(obj.timeScale, 0.1, 4).toFixed(4))
+    if (obj.stageTint && typeof obj.stageTint === 'object' && !Array.isArray(obj.stageTint)) {
+      const t = obj.stageTint as Record<string, unknown>
+      const tint: NonNullable<Live2dStagePreset['stageTint']> = {}
+      if (isFiniteNum(t.opacity)) tint.opacity = Number(clamp(t.opacity, 0.1, 1).toFixed(4))
+      if (Array.isArray(t.multiplyColor) && t.multiplyColor.length === 3 && t.multiplyColor.every(isFiniteNum)) {
+        tint.multiplyColor = [clamp(t.multiplyColor[0], 0, 1), clamp(t.multiplyColor[1], 0, 1), clamp(t.multiplyColor[2], 0, 1)]
+      }
+      if (Array.isArray(t.screenColor) && t.screenColor.length === 3 && t.screenColor.every(isFiniteNum)) {
+        tint.screenColor = [clamp(t.screenColor[0], 0, 1), clamp(t.screenColor[1], 0, 1), clamp(t.screenColor[2], 0, 1)]
+      }
+      if (Object.keys(tint).length > 0) out.stageTint = tint
+    }
+    if (obj.facing === -1 || obj.facing === 1) out.facing = obj.facing
+    if (typeof obj.posture === 'string' && ['standing', 'sitting', 'peeking', 'sleeping'].includes(obj.posture)) {
+      out.posture = obj.posture as RigPosture
+    }
+    if (obj.poseParts && typeof obj.poseParts === 'object' && !Array.isArray(obj.poseParts)) {
+      const poseParts: Record<string, string> = {}
+      for (const [k, v] of Object.entries(obj.poseParts as Record<string, unknown>)) {
+        if (Object.keys(poseParts).length >= 16) break
+        const kk = k.trim().slice(0, 64)
+        const vv = typeof v === 'string' ? v.trim().slice(0, 64) : ''
+        if (hasSafeKey(kk) && hasSafeKey(vv)) poseParts[kk] = vv
+      }
+      if (Object.keys(poseParts).length > 0) out.poseParts = poseParts
+    }
+    if (obj.partOpacityOverrides && typeof obj.partOpacityOverrides === 'object' && !Array.isArray(obj.partOpacityOverrides)) {
+      const ops: Record<string, number> = {}
+      for (const [k, v] of Object.entries(obj.partOpacityOverrides as Record<string, unknown>)) {
+        if (Object.keys(ops).length >= 32) break
+        const kk = k.trim().slice(0, 64)
+        if (hasSafeKey(kk) && isFiniteNum(v)) ops[kk] = Number(clamp(v, 0, 1).toFixed(4))
+      }
+      if (Object.keys(ops).length > 0) out.partOpacityOverrides = ops
+    }
+    if (obj.physicsTuning && typeof obj.physicsTuning === 'object' && !Array.isArray(obj.physicsTuning)) {
+      const pt = obj.physicsTuning as Record<string, unknown>
+      const outPt: NonNullable<Live2dStagePreset['physicsTuning']> = {}
+      if (isFiniteNum(pt.stiffnessScale)) outPt.stiffnessScale = Number(clamp(pt.stiffnessScale, 0.25, 3).toFixed(4))
+      if (isFiniteNum(pt.dampingScale)) outPt.dampingScale = Number(clamp(pt.dampingScale, 0.25, 3).toFixed(4))
+      if (isFiniteNum(pt.gravityScale)) outPt.gravityScale = Number(clamp(pt.gravityScale, 0, 2.5).toFixed(4))
+      if (isFiniteNum(pt.windStrength)) outPt.windStrength = Number(clamp(pt.windStrength, -2, 2).toFixed(4))
+      if (Object.keys(outPt).length > 0) out.physicsTuning = outPt
+    }
+    if (obj.parameterOverrides && typeof obj.parameterOverrides === 'object' && !Array.isArray(obj.parameterOverrides)) {
+      const po: Record<string, number> = {}
+      for (const [k, v] of Object.entries(obj.parameterOverrides as Record<string, unknown>)) {
+        if (Object.keys(po).length >= 32) break
+        const kk = k.trim().slice(0, 64)
+        if (hasSafeKey(kk) && isFiniteNum(v)) po[kk] = Number(clamp(v, -1000, 1000).toFixed(4))
+      }
+      if (Object.keys(po).length > 0) out.parameterOverrides = po
+    }
+    if (obj.runtimeOptions && typeof obj.runtimeOptions === 'object' && !Array.isArray(obj.runtimeOptions)) {
+      const ro = obj.runtimeOptions as Record<string, unknown>
+      const outRo: NonNullable<Live2dStagePreset['runtimeOptions']> = {}
+      for (const key of ['autoBlink', 'physicsEnabled', 'lookAtEnabled', 'autonomousMicroLife', 'soundEnabled'] as const) {
+        if (typeof ro[key] === 'boolean') outRo[key] = ro[key]
+      }
+      if (Object.keys(outRo).length > 0) out.runtimeOptions = outRo
+    }
+    if (Object.keys(out).length === 0) {
+      return { ok: false, error: '预设 JSON 未包含任何有效字段。' }
+    }
+    return { ok: true, value: out }
+  }
+
+  const handleSavePreset = () => {
+    if (!activePack?.id || !onSavePreset) return
+    const preset = buildCurrentPreset()
     presetDirtyRef.current = false
     appliedPresetKeyRef.current = `${activePack.id}:${JSON.stringify(preset)}`
     void onSavePreset(activePack.id, preset)
+  }
+
+  const handleExportPresetJson = () => {
+    const preset = buildCurrentPreset()
+    const serialized = JSON.stringify(preset, null, 2)
+    setPresetJsonText(serialized)
+    setPresetJsonError('')
+    setPresetJsonNotice('已导出')
+    setPresetJsonOpen(true)
+    try {
+      const writePromise = navigator.clipboard?.writeText?.(serialized)
+      if (writePromise && typeof writePromise.catch === 'function') {
+        void writePromise.catch(() => {})
+      }
+    } catch {
+      // Clipboard write is optional in restricted webviews.
+    }
+  }
+
+  const handleTogglePresetImport = () => {
+    setPresetJsonError('')
+    setPresetJsonNotice('')
+    setPresetJsonOpen((prev) => !prev)
+  }
+
+  const handleApplyImportedPresetJson = () => {
+    const res = sanitizeImportedPresetJson(presetJsonText)
+    if (!res.ok) {
+      setPresetJsonError(res.error)
+      setPresetJsonNotice('')
+      return
+    }
+    const preset = res.value
+    setPresetJsonError('')
+    setPresetJsonNotice('已导入预设')
+    applySavedPresetToState(preset)
+    presetDirtyRef.current = false
+    const livePayload: PetActionPlaybackOptions = {
+      ...(preset.camera ? { camera: preset.camera } : {}),
+      ...(preset.expression ? { expression: preset.expression } : {}),
+      overlayExpressions: preset.overlayExpressions ?? [],
+      ...(typeof preset.expressionIntensity === 'number' ? { expressionIntensity: preset.expressionIntensity } : {}),
+      ...(Array.isArray(preset.skins) && preset.skins.length > 0
+        ? { skins: preset.skins }
+        : (preset.skin ? { skin: preset.skin } : {})),
+      ...(typeof preset.soundVolume === 'number' ? { soundVolume: preset.soundVolume } : {}),
+      ...(typeof preset.timeScale === 'number' ? { timeScale: preset.timeScale } : {}),
+      ...(preset.stageTint ? { stageTint: preset.stageTint } : {}),
+      ...(preset.facing === -1 || preset.facing === 1 ? { facing: preset.facing } : {}),
+      ...(preset.posture ? { motionState: { posture: preset.posture } } : {}),
+      ...(preset.partOpacityOverrides ? { partOpacityOverrides: preset.partOpacityOverrides } : {}),
+      ...(preset.physicsTuning ? { physicsTuning: preset.physicsTuning } : {}),
+      ...(preset.parameterOverrides ? { parameterOverrides: preset.parameterOverrides } : {})
+    }
+    void onPlayLiveActionRef.current?.('', livePayload)
+    if (activePack?.id && onSavePreset) {
+      appliedPresetKeyRef.current = `${activePack.id}:${JSON.stringify(preset)}`
+      void onSavePreset(activePack.id, preset)
+    }
   }
 
   const handleClearPreset = () => {
@@ -1930,18 +2173,34 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
         <div className="rig-workbench-section">
           <div className="rig-workbench-section-head">
             <span className="rig-workbench-label">表情预览</span>
-            <span className="badge badge-accent" data-testid="rig-selected-expression">
-              {selectedExpression}
-            </span>
+            <div className="rig-skin-head-actions">
+              {expressions.length >= 2 ? (
+                <button
+                  type="button"
+                  className={expressionMixMode ? 'rig-chip active' : 'rig-chip'}
+                  data-testid="rig-expression-mix-toggle"
+                  aria-pressed={expressionMixMode}
+                  onClick={handleToggleExpressionMixMode}
+                >
+                  {expressionMixMode ? '叠加' : '单选'}
+                </button>
+              ) : null}
+              <span className="badge badge-accent" data-testid="rig-selected-expression">
+                {expressionMixMode && overlayExpressions.length > 0
+                  ? `${selectedExpression} +${overlayExpressions.length}`
+                  : selectedExpression}
+              </span>
+            </div>
           </div>
           <div className="rig-chip-group" role="group" aria-label="表情切换" data-testid="rig-expression-chips">
             {expressions.map((exprName) => {
-              const isSelected = exprName === selectedExpression
+              const isSelected = exprName === selectedExpression || (expressionMixMode && overlayExpressions.includes(exprName))
               return (
                 <button
                   key={exprName}
                   type="button"
                   className={isSelected ? 'rig-chip active' : 'rig-chip'}
+                  data-testid={`rig-expression-btn-${exprName}`}
                   aria-pressed={isSelected}
                   onClick={() => handleSelectExpression(exprName)}
                 >
@@ -2278,6 +2537,23 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
               >
                 <span>保存为默认预设</span>
               </button>
+              <button
+                type="button"
+                className="ghost rig-workbench-btn"
+                data-testid="rig-preset-export-btn"
+                onClick={handleExportPresetJson}
+              >
+                <span>导出 JSON</span>
+              </button>
+              <button
+                type="button"
+                className={presetJsonOpen ? 'ghost rig-workbench-btn active' : 'ghost rig-workbench-btn'}
+                data-testid="rig-preset-import-toggle"
+                aria-expanded={presetJsonOpen}
+                onClick={handleTogglePresetImport}
+              >
+                <span>导入 JSON</span>
+              </button>
               {savedPreset ? (
                 <button
                   type="button"
@@ -2289,6 +2565,39 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
                 </button>
               ) : null}
             </div>
+            {presetJsonOpen ? (
+              <div className="rig-preset-json-panel" data-testid="rig-preset-json-panel">
+                <textarea
+                  className="rig-preset-json-input"
+                  data-testid="rig-preset-json-input"
+                  aria-label="模型预设 JSON"
+                  value={presetJsonText}
+                  placeholder='{"camera":{"zoom":1.2},"expression":"happy"}'
+                  onChange={(event) => {
+                    setPresetJsonText(event.target.value)
+                    if (presetJsonError) setPresetJsonError('')
+                  }}
+                />
+                {presetJsonError ? (
+                  <span className="rig-preset-json-error" data-testid="rig-preset-json-error" role="alert">
+                    {presetJsonError}
+                  </span>
+                ) : null}
+                <div className="rig-preset-json-actions">
+                  <span className="rig-workbench-sublabel" data-testid="rig-preset-json-notice">
+                    {presetJsonNotice || '粘贴预设 JSON 后点击应用'}
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost rig-workbench-btn"
+                    data-testid="rig-preset-import-apply-btn"
+                    onClick={handleApplyImportedPresetJson}
+                  >
+                    <span>应用预设</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

@@ -1650,3 +1650,37 @@ test('Wave 28: pet-service stageTint sanitization, renderer stageTint dispatch &
   assert.ok(calls.some((c) => c[0] === 'autoFrameCamera' && c[1] === 'full'))
   assert.ok(calls.some((c) => c[0] === 'resetCamera'))
 })
+
+test('Wave 31: pet-service overlayExpressions sanitization & renderer expr+ directive routing', async () => {
+  const { sanitizePetActionPreviewOptions } = require('../../apps/desktop/src/services/pet-service')
+  assert.deepEqual(
+    sanitizePetActionPreviewOptions({ overlayExpressions: ['blush', '__proto__', 'wink', 'blush', 'constructor'] }),
+    { overlayExpressions: ['blush', 'wink'] }
+  )
+  assert.deepEqual(sanitizePetActionPreviewOptions({ overlayExpressions: [] }), { overlayExpressions: [] })
+
+  const h = await createRendererMotionHarness({
+    actions: [{ id: 'idle', label: 'Idle', loop: true }]
+  })
+  const calls = []
+  h.context.__w31Calls = calls
+  vm.runInNewContext(`
+    petStage.setOverlayExpressions = (list) => { __w31Calls.push(list); return list; };
+  `, h.context)
+
+  h.apiCallbacks.animationsChanged({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    actions: [{ id: 'idle', label: 'Idle', loop: true }]
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  h.apiCallbacks.action({ actionId: '', overlayExpressions: ['blush', 'wink'] })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['blush', 'wink'])
+
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("expr+:blush+happy+__proto__")', h.context) }, { matched: true, kind: 'overlay-expr' })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['blush', 'happy'])
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("expr+:none")', h.context) }, { matched: true, kind: 'overlay-expr' })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), [])
+})
