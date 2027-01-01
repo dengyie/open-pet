@@ -1,0 +1,28 @@
+
+astral.png
+size: 512, 512
+format: RGBA8888
+filter: Linear, Linear
+torso
+  bounds: 4, 4, 120, 140
+torso_crimson
+  bounds: 132, 4, 120, 140
+head
+  bounds: 260, 4, 116, 112
+cape
+  bounds: 384, 4, 180, 96
+  rotate: 90
+scarf
+  bounds: 4, 156, 180, 44
+arm
+  bounds: 4, 212, 42, 96
+leg
+  bounds: 56, 212, 44, 108
+eye_white
+  bounds: 116, 212, 44, 34
+eye_iris
+  bounds: 172, 212, 30, 30
+hat
+  bounds: 216, 212, 136, 74
+star_orb
+  bounds: 368, 212, 68, 68

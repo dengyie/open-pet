@@ -656,15 +656,23 @@ const createActionService = ({ petPackService, settingsService, getCubismCorePat
           }
         }
       }
-      const skins = Array.isArray(converted?.interopReport?.availableSkins)
+      const rawSkins = Array.isArray(converted?.interopReport?.availableSkins)
         ? converted.interopReport.availableSkins
           .map((s) => (typeof s === 'string' ? s.trim() : ''))
           .filter((s) => s && !FORBIDDEN_PRESET_KEYS.has(s))
-          .slice(0, 16)
         : []
+      const activeSkin = typeof converted?.rig?.activeSkin === 'string' ? converted.rig.activeSkin.trim() : ''
+      const prioritizedSkins = activeSkin && rawSkins.includes(activeSkin)
+        ? [activeSkin, ...rawSkins.filter((s) => s.startsWith('full-skins/') && s !== activeSkin), ...rawSkins.filter((s) => s !== activeSkin && !s.startsWith('full-skins/'))]
+        : rawSkins
+      const skins = prioritizedSkins.slice(0, 32)
+      const rigWidth = Number(converted?.rig?.canvas?.width)
+      const rigHeight = Number(converted?.rig?.canvas?.height)
       return {
         rigData: converted.rig,
         interopReport: converted.interopReport,
+        ...(Number.isFinite(rigWidth) && rigWidth > 0 ? { canvasWidth: rigWidth } : {}),
+        ...(Number.isFinite(rigHeight) && rigHeight > 0 ? { canvasHeight: rigHeight } : {}),
         ...(skins.length >= 2 ? { skins } : {})
       }
     } catch {

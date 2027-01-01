@@ -1883,6 +1883,30 @@ const run = async () => {
     live2d: { ...(prevLive2dSettings.live2d || {}), packPresets: {} }
   })
 
+  // 6a2. live2d-open-complex-vtuber (26 parts, 18 bones, 2D XY deformers, clipping + inverted mask, 4 physics chains, poses, skins)
+  const s6ComplexIndex = recordedLogs.length
+  const complexOpenPack = await importAndActivateFixture('live2d-open-complex-vtuber')
+  await waitForLog((e) => e.event === 'rig.stage.loaded', { sinceIndex: s6ComplexIndex, label: 'live2d-open-complex-vtuber rig.stage.loaded' })
+  await waitForLog(
+    (e) => e.event === 'pet.action.changed' && e.details && e.details.renderMode === 'live2d-open',
+    { sinceIndex: s6ComplexIndex, label: 'live2d-open-complex-vtuber action' }
+  )
+  await petWindow.webContents.executeJavaScript(\`
+    (function () {
+      var ctrl = window.__smokeStageController;
+      if (!ctrl) return false;
+      ctrl.setPosePart('arm_r_wand', 'arm-pose');
+      ctrl.setSkin('midnight-idol');
+      ctrl.setOverlayAction('nod', { weight: 0.75 });
+      return true;
+    })()
+  \`)
+  await waitFrames(3)
+  const complexOpenSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(complexOpenSample.glType === 'webgl2', 'Step 6a2 expected glType webgl2')
+  assertCondition(complexOpenSample.glError === 0, 'Step 6a2 expected glError === 0, got ' + complexOpenSample.glError)
+  assertCondition(complexOpenSample.nonEmptyPixels > 200, 'Step 6a2 expected nonEmptyPixels > 200, got ' + complexOpenSample.nonEmptyPixels)
+
   // 6b. Round-trip back to built-in legacy-cat
   const s6LegacyIndex = recordedLogs.length
   await petPackService.setActivePack('legacy-cat')

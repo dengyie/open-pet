@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 2,
+  "renderMode": "live2d-open",
+  "id": "live2d-open-complex-vtuber",
+  "displayName": "Live2D Open Complex VTuber",
+  "version": "1.0.0",
+  "provenance": {
+    "originalFormat": "live2d-open:complex-showcase"
+  },
+  "model": {
+    "entry": "rig.json",
+    "preview": "preview.png",
+    "canvasWidth": 512,
+    "canvasHeight": 512
+  },
+  "defaultAction": "idle",
+  "clickAction": "waving",
+  "actions": [
+    {
+      "id": "idle",
+      "label": "Idle",
+      "kind": "idle",
+      "loop": true,
+      "clipId": "idle"
+    },
+    {
+      "id": "waving",
+      "label": "Waving",
+      "kind": "greeting",
+      "loop": false,
+      "clipId": "waving"
+    },
+    {
+      "id": "happy",
+      "label": "Happy",
+      "kind": "custom",
+      "loop": false,
+      "clipId": "happy",
+      "expression": "happy"
+    },
+    {
+      "id": "speaking",
+      "label": "Speaking",
+      "kind": "custom",
+      "loop": true,
+      "clipId": "speaking"
+    },
+    {
+      "id": "casting",
+      "label": "Casting",
+      "kind": "custom",
+      "loop": false,
+      "clipId": "casting"
+    },
+    {
+      "id": "nod",
+      "label": "Nod",
+      "kind": "custom",
+      "loop": true,
+      "clipId": "nod"
+    }
+  ]
+}

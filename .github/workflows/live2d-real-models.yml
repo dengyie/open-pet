@@ -1,0 +1,107 @@
+name: Live2D Real Models Online E2E
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: 'Optional comma-separated model IDs (leave empty for all 8)'
+        required: false
+        default: ''
+  pull_request:
+    paths:
+      - 'apps/desktop/src/stage/**'
+      - 'packages/shared/runtime/rig/**'
+      - 'apps/desktop/src/services/pet-pack/**'
+      - 'apps/desktop/src/services/action-service.js'
+      - 'scripts/smoke-electron-live2d*.js'
+      - 'tests/fixtures/rig-packs/**'
+      - '.github/workflows/live2d-real-models.yml'
+
+concurrency:
+  group: live2d-real-models-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-models-e2e:
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.3
+
+      - name: Setup Node
+        uses: actions/setup-node@v6.4.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build contracts
+        run: npm run build:contracts && npm run build:browser-contracts
+
+      - name: Install Xvfb and Electron runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libnss3 libatk1.0-0 libatk-bridge2.0-0 libgbm1 \
+            libgtk-3-0 libxshmfence1 libglu1-mesa \
+            || true
+          sudo apt-get install -y --no-install-recommends libasound2t64 || sudo apt-get install -y --no-install-recommends libasound2
+
+      - name: Run real Live2D Cubism 5 & Spine 4.2 Electron WebGL2 E2E
+        env:
+          MODEL_FILTER: ${{ github.event.inputs.models || '' }}
+          CACHE_DIR: ${{ runner.temp }}/openpet-real-models-cache
+          ARTIFACTS_DIR: ${{ runner.temp }}/live2d-real-model-artifacts
+        run: |
+          mkdir -p "$CACHE_DIR" "$ARTIFACTS_DIR"
+          EXTRA_ARGS=""
+          if [ -n "$MODEL_FILTER" ]; then
+            EXTRA_ARGS="--models $MODEL_FILTER"
+          fi
+          set -o pipefail
+          xvfb-run --auto-servernum --server-args="-screen 0 1280x960x24" \
+            node scripts/smoke-electron-live2d-real-models.js \
+              --no-sandbox \
+              --swiftshader \
+              --cache-dir "$CACHE_DIR" \
+              --artifacts-dir "$ARTIFACTS_DIR" \
+              $EXTRA_ARGS \
+              --json | tee "$ARTIFACTS_DIR/report.json"
+
+      - name: Publish Step Summary
+        if: always()
+        env:
+          REPORT_PATH: ${{ runner.temp }}/live2d-real-model-artifacts/report.json
+        run: |
+          node -e "
+            const fs = require('fs');
+            if (!fs.existsSync(process.env.REPORT_PATH)) {
+              console.log('No report generated.');
+              process.exit(0);
+            }
+            const r = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, 'utf8'));
+            const lines = [
+              '## Live2D & Spine Real Models Online E2E',
+              '',
+              '| Model | Kind | Drawables/Parts | Load (ms) | Pixels | glError | Status |',
+              '|---|---|---:|---:|---:|---:|---|'
+            ];
+            for (const m of r.models || []) {
+              lines.push('| ' + m.id + ' | ' + m.kind + ' | ' + (m.drawableCount ?? 0) + ' | ' + m.loadMs + ' | ' + m.nonEmptyPixels + ' | ' + m.glError + ' | ' + (m.ok ? 'PASS' : 'FAIL') + ' |');
+            }
+            const lc = r.cubismLifecycle || {};
+            lines.push('', 'Cubism Core lifecycle: mocReleased=' + (lc.mocReleased ?? 0) + '/' + (lc.mocCreated ?? 0) + ', modelReleased=' + (lc.modelReleased ?? 0) + '/' + (lc.modelCreated ?? 0));
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          "
+
+      - name: Upload real-model screenshot artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live2d-real-model-artifacts
+          path: ${{ runner.temp }}/live2d-real-model-artifacts
+          retention-days: 14

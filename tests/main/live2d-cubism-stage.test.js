@@ -3598,3 +3598,121 @@ test('Wave 28: Live2DCubismStage setStageTint/resetStageTint WebGL2 composition,
   assert.deepEqual(stage2d.resetStageTint(), { opacity: 1, multiplyColor: [1, 1, 1], screenColor: [0, 0, 0] })
   stage2d.dispose()
 })
+
+test('Wave 29: Cubism Core 5.1.0 moc._release fallback, CanvasOriginX/Y isotropic aspect framing, and native 5-vowel lip-sync (ParamA/I/U/E/O)', async () => {
+  const uniform4f = []
+  let mocFreed = 0
+  let modelFreed = 0
+  const paramIds = ['ParamAngleX', 'ParamA', 'ParamI', 'ParamU', 'ParamE', 'ParamO', 'ParamEyeLOpen', 'ParamEyeROpen']
+  const values = new Float32Array(paramIds.length)
+  const defaults = new Float32Array([0, 0, 0, 0, 0, 0, 1, 1])
+  const minVals = new Float32Array([-30, 0, 0, 0, 0, 0, 0, 0])
+  const maxVals = new Float32Array([30, 1, 1, 1, 1, 1, 1, 1])
+
+  const core5 = {
+    Version: { csmGetVersion: () => 5 },
+    Moc: {
+      fromArrayBuffer: () => ({
+        _release: () => { mocFreed += 1 }
+      })
+    },
+    Model: {
+      fromMoc: () => ({
+        canvasinfo: {
+          CanvasWidth: 5800,
+          CanvasHeight: 8400,
+          CanvasOriginX: 2900,
+          CanvasOriginY: 4200,
+          PixelsPerUnit: 5800
+        },
+        parameters: { count: paramIds.length, ids: paramIds, values, defaultValues: defaults, minimumValues: minVals, maximumValues: maxVals },
+        parts: { count: 1, ids: ['PartHead'], opacities: new Float32Array([1]) },
+        drawables: {
+          count: 1,
+          ids: ['HitHead'],
+          constantFlags: new Uint8Array([0x04]),
+          dynamicFlags: new Uint8Array([1]),
+          textureIndices: new Int32Array([0]),
+          renderOrders: new Int32Array([0]),
+          opacities: new Float32Array([1]),
+          maskCounts: new Int32Array([0]),
+          masks: [new Int32Array([])],
+          vertexPositions: [new Float32Array([-0.4, 0.5, 0.4, 0.5, 0.4, -0.5, -0.4, -0.5])],
+          vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+          indices: [new Uint16Array([0, 1, 2, 0, 2, 3])]
+        },
+        update: () => {},
+        release: () => { modelFreed += 1 }
+      })
+    }
+  }
+
+  const gl = {
+    VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1, TEXTURE0: 0x84c0, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800, CLAMP_TO_EDGE: 0x812f, LINEAR: 0x2601,
+    RGBA: 0x1908, UNSIGNED_BYTE: 0x1401, UNPACK_FLIP_Y_WEBGL: 0x9240,
+    ARRAY_BUFFER: 0x8892, ELEMENT_ARRAY_BUFFER: 0x8893, DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406, UNSIGNED_SHORT: 0x1403, TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000, STENCIL_BUFFER_BIT: 0x0400, BLEND: 0x0be2, STENCIL_TEST: 0x0b90,
+    SRC_ALPHA: 0x0302, ONE_MINUS_SRC_ALPHA: 0x0303, ONE: 1, DST_COLOR: 0x0306,
+    createShader: () => ({}), shaderSource: () => {}, compileShader: () => {}, getShaderParameter: () => true, deleteShader: () => {},
+    createProgram: () => ({}), attachShader: () => {}, linkProgram: () => {}, getProgramParameter: () => true, deleteProgram: () => {},
+    getAttribLocation: () => 0, getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}), deleteBuffer: () => {}, createTexture: () => ({}), deleteTexture: () => {},
+    bindTexture: () => {}, pixelStorei: () => {}, texParameteri: () => {}, texImage2D: () => {},
+    viewport: () => {}, clearColor: () => {}, clearStencil: () => {}, clear: () => {},
+    enable: () => {}, disable: () => {}, blendFuncSeparate: () => {}, useProgram: () => {},
+    uniform1f: () => {},
+    uniform4f: (loc, a, b, c, d) => uniform4f.push([loc?.name, a, b, c, d]),
+    activeTexture: () => {}, bindBuffer: () => {}, bufferData: () => {}, enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {}, drawElements: () => {}
+  }
+
+  const stage = createLive2DCubismStage({
+    canvas: {
+      width: 256,
+      height: 256,
+      style: {},
+      getContext: (t) => (t === 'webgl2' ? gl : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+    },
+    getCubismCore: () => core5,
+    fetchJson: async () => ({
+      Version: 3,
+      FileReferences: { Moc: 'Mao.moc3', Textures: ['t.png'] },
+      Groups: [
+        { Target: 'Parameter', Name: 'LipSync', Ids: ['ParamA'] },
+        { Target: 'Parameter', Name: 'EyeBlink', Ids: ['ParamEyeLOpen', 'ParamEyeROpen'] }
+      ],
+      HitAreas: [{ Id: 'HitHead', Name: 'Head' }]
+    }),
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 32, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+
+  await stage.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///p/Mao.model3.json', baseUrl: 'file:///p/' } })
+
+  // Portrait 5800x8400 on square 256x256 canvas expands cw to 8400 and shifts CanvasOriginX to 4200 (zero stretch!)
+  const ci = uniform4f.filter(([n]) => n === 'u_canvasInfo').at(-1)
+  assert.ok(ci, 'expected u_canvasInfo uniform')
+  assert.equal(Math.round(ci[1]), 8400)
+  assert.equal(Math.round(ci[2]), 8400)
+  assert.equal(Math.round(ci[3]), 4200)
+  assert.equal(Math.round(ci[4]), 4200)
+  assert.equal(stage.hitTest(128, 128, { notify: false }).hit, true)
+  assert.equal(stage.hitTest(5, 128, { notify: false }).hit, false)
+
+  // Native 5-vowel lip-sync drives ParamI WITHOUT simultaneously forcing ParamA!
+  stage.playVisemeTimeline([{ vowel: 'i', startMs: 0, endMs: 500, level: 1 }], { baseLevel: 1 })
+  stage.renderNow(Date.now() + 80)
+  assert.ok(values[2] > 0.2, `expected ParamI driven by native vowel lip-sync, got ${values[2]}`)
+  assert.equal(values[1], 0, `expected ParamA NOT forced while ParamI is active, got ${values[1]}`)
+
+  // Disposal frees both model.release() and Cubism Core 5.1.0 moc._release()
+  stage.dispose()
+  assert.equal(modelFreed, 1)
+  assert.equal(mocFreed, 1)
+})

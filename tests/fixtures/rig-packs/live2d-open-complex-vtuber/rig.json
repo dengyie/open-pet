@@ -1,0 +1,2185 @@
+{
+  "schemaVersion": 1,
+  "format": "openpet-rig-v1",
+  "rigType": "live2d-open",
+  "canvas": {
+    "width": 512,
+    "height": 512
+  },
+  "parameters": [
+    {
+      "id": "ParamAngleX",
+      "label": "Head Yaw",
+      "min": -30,
+      "default": 0,
+      "max": 30
+    },
+    {
+      "id": "ParamAngleY",
+      "label": "Head Pitch",
+      "min": -30,
+      "default": 0,
+      "max": 30
+    },
+    {
+      "id": "ParamAngleZ",
+      "label": "Head Roll",
+      "min": -30,
+      "default": 0,
+      "max": 30
+    },
+    {
+      "id": "ParamBodyAngleX",
+      "label": "Body Yaw",
+      "min": -10,
+      "default": 0,
+      "max": 10
+    },
+    {
+      "id": "ParamBodyAngleY",
+      "label": "Body Pitch",
+      "min": -10,
+      "default": 0,
+      "max": 10
+    },
+    {
+      "id": "ParamEyeLOpen",
+      "label": "Left Eye Open",
+      "min": 0,
+      "default": 1,
+      "max": 1
+    },
+    {
+      "id": "ParamEyeROpen",
+      "label": "Right Eye Open",
+      "min": 0,
+      "default": 1,
+      "max": 1
+    },
+    {
+      "id": "ParamEyeLSmile",
+      "label": "Left Eye Smile",
+      "min": 0,
+      "default": 0,
+      "max": 1
+    },
+    {
+      "id": "ParamEyeRSmile",
+      "label": "Right Eye Smile",
+      "min": 0,
+      "default": 0,
+      "max": 1
+    },
+    {
+      "id": "ParamEyeBallX",
+      "label": "Gaze X",
+      "min": -1,
+      "default": 0,
+      "max": 1
+    },
+    {
+      "id": "ParamEyeBallY",
+      "label": "Gaze Y",
+      "min": -1,
+      "default": 0,
+      "max": 1
+    },
+    {
+      "id": "ParamMouthOpenY",
+      "label": "Mouth Open",
+      "min": 0,
+      "default": 0,
+      "max": 1
+    },
+    {
+      "id": "ParamMouthForm",
+      "label": "Mouth Form",
+      "min": -1,
+      "default": 0,
+      "max": 1
+    },
+    {
+      "id": "ParamCheek",
+      "label": "Cheek Blush",
+      "min": 0,
+      "default": 0.25,
+      "max": 1
+    },
+    {
+      "id": "ParamBreath",
+      "label": "Breath",
+      "min": 0,
+      "default": 0.5,
+      "max": 1
+    },
+    {
+      "id": "ParamHairFront",
+      "label": "Hair Front",
+      "min": -30,
+      "default": 0,
+      "max": 30
+    }
+  ],
+  "bones": [
+    {
+      "id": "root",
+      "parentId": null,
+      "x": 256,
+      "y": 472,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 0
+    },
+    {
+      "id": "pelvis",
+      "parentId": "root",
+      "x": 0,
+      "y": -44,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 40
+    },
+    {
+      "id": "torso",
+      "parentId": "pelvis",
+      "x": 0,
+      "y": -74,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 70
+    },
+    {
+      "id": "chest",
+      "parentId": "torso",
+      "x": 0,
+      "y": -72,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 50
+    },
+    {
+      "id": "neck",
+      "parentId": "chest",
+      "x": 0,
+      "y": -28,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 28
+    },
+    {
+      "id": "head",
+      "parentId": "neck",
+      "x": 0,
+      "y": -74,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 84
+    },
+    {
+      "id": "eye_l_bone",
+      "parentId": "head",
+      "x": -38,
+      "y": 2,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 16
+    },
+    {
+      "id": "eye_r_bone",
+      "parentId": "head",
+      "x": 38,
+      "y": 2,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 16
+    },
+    {
+      "id": "twintail_l1",
+      "parentId": "head",
+      "x": -82,
+      "y": -32,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 90
+    },
+    {
+      "id": "twintail_l2",
+      "parentId": "twintail_l1",
+      "x": -20,
+      "y": 90,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 110
+    },
+    {
+      "id": "twintail_r1",
+      "parentId": "head",
+      "x": 82,
+      "y": -32,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 90
+    },
+    {
+      "id": "twintail_r2",
+      "parentId": "twintail_r1",
+      "x": 20,
+      "y": 90,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 110
+    },
+    {
+      "id": "ahoge_bone",
+      "parentId": "head",
+      "x": 0,
+      "y": -96,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 54
+    },
+    {
+      "id": "bangs_bone",
+      "parentId": "head",
+      "x": 0,
+      "y": -56,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 68
+    },
+    {
+      "id": "cape1",
+      "parentId": "chest",
+      "x": 0,
+      "y": -12,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 90
+    },
+    {
+      "id": "cape2",
+      "parentId": "cape1",
+      "x": 0,
+      "y": 90,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 110
+    },
+    {
+      "id": "arm_l",
+      "parentId": "chest",
+      "x": -66,
+      "y": 4,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 98
+    },
+    {
+      "id": "arm_r",
+      "parentId": "chest",
+      "x": 66,
+      "y": 4,
+      "rotation": 0,
+      "scaleX": 1,
+      "scaleY": 1,
+      "length": 98
+    }
+  ],
+  "ikConstraints": [],
+  "parts": [
+    {
+      "id": "halo_aura",
+      "slot": "halo_aura",
+      "image": "layers/halo_aura.png",
+      "zIndex": 0,
+      "opacity": 0.85,
+      "visible": true,
+      "blendMode": "add",
+      "parentBoneId": "head",
+      "x": 256,
+      "y": 68,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 220,
+      "height": 120,
+      "deformers": []
+    },
+    {
+      "id": "cape_back",
+      "slot": "cape_back",
+      "image": "layers/cape_back.png",
+      "zIndex": 1,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "cape1",
+      "x": 256,
+      "y": 374,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 320,
+      "height": 240,
+      "mesh": {
+        "vertices": [
+          96,
+          254,
+          416,
+          254,
+          416,
+          494,
+          96,
+          494
+        ],
+        "uvs": [
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1
+        ],
+        "triangles": [
+          0,
+          1,
+          2,
+          0,
+          2,
+          3
+        ],
+        "boneWeights": [
+          [
+            {
+              "boneId": "cape1",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "cape1",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "cape1",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "cape1",
+              "weight": 1
+            }
+          ]
+        ]
+      },
+      "deformers": []
+    },
+    {
+      "id": "twintail_l",
+      "slot": "twintail_l",
+      "image": "layers/twintail_l.png",
+      "zIndex": 2,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "twintail_l1",
+      "x": 132,
+      "y": 248,
+      "pivotX": 0.82,
+      "pivotY": 0.12,
+      "width": 110,
+      "height": 260,
+      "mesh": {
+        "vertices": [
+          82,
+          118,
+          192,
+          118,
+          192,
+          378,
+          82,
+          378
+        ],
+        "uvs": [
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1
+        ],
+        "triangles": [
+          0,
+          1,
+          2,
+          0,
+          2,
+          3
+        ],
+        "boneWeights": [
+          [
+            {
+              "boneId": "twintail_l1",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "twintail_l1",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "twintail_l1",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "twintail_l1",
+              "weight": 1
+            }
+          ]
+        ]
+      },
+      "deformers": []
+    },
+    {
+      "id": "twintail_r",
+      "slot": "twintail_r",
+      "image": "layers/twintail_r.png",
+      "zIndex": 3,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "twintail_r1",
+      "x": 380,
+      "y": 248,
+      "pivotX": 0.18,
+      "pivotY": 0.12,
+      "width": 110,
+      "height": 260,
+      "mesh": {
+        "vertices": [
+          320,
+          118,
+          430,
+          118,
+          430,
+          378,
+          320,
+          378
+        ],
+        "uvs": [
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1
+        ],
+        "triangles": [
+          0,
+          1,
+          2,
+          0,
+          2,
+          3
+        ],
+        "boneWeights": [
+          [
+            {
+              "boneId": "twintail_r1",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "twintail_r1",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "twintail_r1",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "twintail_r1",
+              "weight": 1
+            }
+          ]
+        ]
+      },
+      "deformers": []
+    },
+    {
+      "id": "back_hair",
+      "slot": "back_hair",
+      "image": "layers/back_hair.png",
+      "zIndex": 4,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "head",
+      "x": 256,
+      "y": 196,
+      "pivotX": 0.5,
+      "pivotY": 0.25,
+      "width": 256,
+      "height": 264,
+      "deformers": []
+    },
+    {
+      "id": "arm_l_idle",
+      "slot": "arm_l_idle",
+      "image": "layers/arm_l_idle.png",
+      "zIndex": 5,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "arm_l",
+      "x": 162,
+      "y": 326,
+      "pivotX": 0.65,
+      "pivotY": 0.14,
+      "width": 58,
+      "height": 132,
+      "deformers": []
+    },
+    {
+      "id": "arm_r_idle",
+      "slot": "arm_r_idle",
+      "image": "layers/arm_r_idle.png",
+      "zIndex": 6,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "arm_r",
+      "x": 350,
+      "y": 326,
+      "pivotX": 0.35,
+      "pivotY": 0.14,
+      "width": 58,
+      "height": 132,
+      "deformers": []
+    },
+    {
+      "id": "arm_r_wand",
+      "slot": "arm_r_wand",
+      "image": "layers/arm_r_wand.png",
+      "zIndex": 7,
+      "opacity": 0,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "arm_r",
+      "x": 374,
+      "y": 262,
+      "pivotX": 0.2,
+      "pivotY": 0.8,
+      "width": 120,
+      "height": 160,
+      "deformers": []
+    },
+    {
+      "id": "torso_jacket",
+      "slot": "torso_jacket",
+      "image": "layers/torso_jacket.png",
+      "zIndex": 8,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "torso",
+      "x": 256,
+      "y": 364,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 184,
+      "height": 214,
+      "deformers": []
+    },
+    {
+      "id": "neck_shadow",
+      "slot": "neck_shadow",
+      "image": "layers/neck_shadow.png",
+      "zIndex": 9,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "multiply",
+      "parentBoneId": "neck",
+      "x": 256,
+      "y": 258,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 80,
+      "height": 48,
+      "deformers": []
+    },
+    {
+      "id": "face_base",
+      "slot": "face_base",
+      "image": "layers/face_base.png",
+      "zIndex": 10,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "head",
+      "x": 256,
+      "y": 170,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 184,
+      "height": 174,
+      "mesh": {
+        "vertices": [
+          164,
+          83,
+          348,
+          83,
+          348,
+          257,
+          164,
+          257
+        ],
+        "uvs": [
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1
+        ],
+        "triangles": [
+          0,
+          1,
+          2,
+          0,
+          2,
+          3
+        ],
+        "boneWeights": [
+          [
+            {
+              "boneId": "head",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "head",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "head",
+              "weight": 1
+            }
+          ],
+          [
+            {
+              "boneId": "head",
+              "weight": 1
+            }
+          ]
+        ]
+      },
+      "deformers": [
+        {
+          "parameterIds": [
+            "ParamAngleX",
+            "ParamAngleY"
+          ],
+          "gridPoints": [
+            {
+              "x": -30,
+              "y": -30,
+              "offsetX": -7.800000000000001,
+              "offsetY": -5.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 30,
+              "y": -30,
+              "offsetX": 7.800000000000001,
+              "offsetY": -5.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 0,
+              "y": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": -30,
+              "y": 30,
+              "offsetX": -7.800000000000001,
+              "offsetY": 5.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 30,
+              "y": 30,
+              "offsetX": 7.800000000000001,
+              "offsetY": 5.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "face_rim",
+      "slot": "face_rim",
+      "image": "layers/face_rim.png",
+      "zIndex": 11,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "screen",
+      "clippingMask": [
+        "eye_l_sclera",
+        "eye_r_sclera"
+      ],
+      "invertedMask": true,
+      "parentBoneId": "head",
+      "x": 256,
+      "y": 170,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 184,
+      "height": 174,
+      "deformers": []
+    },
+    {
+      "id": "blush_cheeks",
+      "slot": "blush_cheeks",
+      "image": "layers/blush_cheeks.png",
+      "zIndex": 12,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "head",
+      "x": 256,
+      "y": 196,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 140,
+      "height": 32,
+      "deformers": [
+        {
+          "parameterId": "ParamCheek",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0,
+              "opacity": 0.1
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0,
+              "opacity": 0.95
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eye_l_sclera",
+      "slot": "eye_l_sclera",
+      "image": "layers/eye_l_sclera.png",
+      "zIndex": 13,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "eye_l_bone",
+      "x": 218,
+      "y": 172,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 46,
+      "height": 38,
+      "deformers": [
+        {
+          "parameterId": "ParamEyeLOpen",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 0.08,
+              "rotation": 0,
+              "opacity": 0.2
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0,
+              "opacity": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eye_l_iris",
+      "slot": "eye_l_iris",
+      "image": "layers/eye_l_iris.png",
+      "zIndex": 14,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "clippingMask": [
+        "eye_l_sclera"
+      ],
+      "parentBoneId": "eye_l_bone",
+      "x": 218,
+      "y": 172,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 38,
+      "height": 38,
+      "deformers": [
+        {
+          "parameterIds": [
+            "ParamAngleX",
+            "ParamAngleY"
+          ],
+          "gridPoints": [
+            {
+              "x": -30,
+              "y": -30,
+              "offsetX": -4.800000000000001,
+              "offsetY": -3.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 30,
+              "y": -30,
+              "offsetX": 4.800000000000001,
+              "offsetY": -3.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 0,
+              "y": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": -30,
+              "y": 30,
+              "offsetX": -4.800000000000001,
+              "offsetY": 3.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 30,
+              "y": 30,
+              "offsetX": 4.800000000000001,
+              "offsetY": 3.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        },
+        {
+          "parameterId": "ParamEyeBallX",
+          "points": [
+            {
+              "value": -1,
+              "offsetX": -8,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 8,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        },
+        {
+          "parameterId": "ParamEyeBallY",
+          "points": [
+            {
+              "value": -1,
+              "offsetX": 0,
+              "offsetY": 6,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": -6,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        },
+        {
+          "parameterId": "ParamEyeLOpen",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 0.05,
+              "rotation": 0,
+              "opacity": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0,
+              "opacity": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eye_r_sclera",
+      "slot": "eye_r_sclera",
+      "image": "layers/eye_r_sclera.png",
+      "zIndex": 15,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "eye_r_bone",
+      "x": 294,
+      "y": 172,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 46,
+      "height": 38,
+      "deformers": [
+        {
+          "parameterId": "ParamEyeROpen",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 0.08,
+              "rotation": 0,
+              "opacity": 0.2
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0,
+              "opacity": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eye_r_iris",
+      "slot": "eye_r_iris",
+      "image": "layers/eye_r_iris.png",
+      "zIndex": 16,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "clippingMask": [
+        "eye_r_sclera"
+      ],
+      "parentBoneId": "eye_r_bone",
+      "x": 294,
+      "y": 172,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 38,
+      "height": 38,
+      "deformers": [
+        {
+          "parameterIds": [
+            "ParamAngleX",
+            "ParamAngleY"
+          ],
+          "gridPoints": [
+            {
+              "x": -30,
+              "y": -30,
+              "offsetX": -4.800000000000001,
+              "offsetY": -3.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 30,
+              "y": -30,
+              "offsetX": 4.800000000000001,
+              "offsetY": -3.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 0,
+              "y": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": -30,
+              "y": 30,
+              "offsetX": -4.800000000000001,
+              "offsetY": 3.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 30,
+              "y": 30,
+              "offsetX": 4.800000000000001,
+              "offsetY": 3.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        },
+        {
+          "parameterId": "ParamEyeBallX",
+          "points": [
+            {
+              "value": -1,
+              "offsetX": -8,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 8,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        },
+        {
+          "parameterId": "ParamEyeBallY",
+          "points": [
+            {
+              "value": -1,
+              "offsetX": 0,
+              "offsetY": 6,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": -6,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        },
+        {
+          "parameterId": "ParamEyeROpen",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 0.05,
+              "rotation": 0,
+              "opacity": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0,
+              "opacity": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eye_l_lash",
+      "slot": "eye_l_lash",
+      "image": "layers/eye_l_lash.png",
+      "zIndex": 17,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "eye_l_bone",
+      "x": 218,
+      "y": 170,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 50,
+      "height": 42,
+      "deformers": [
+        {
+          "parameterId": "ParamEyeLOpen",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 8,
+              "scaleX": 1,
+              "scaleY": 0.2,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eye_r_lash",
+      "slot": "eye_r_lash",
+      "image": "layers/eye_r_lash.png",
+      "zIndex": 18,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "eye_r_bone",
+      "x": 294,
+      "y": 170,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 50,
+      "height": 42,
+      "deformers": [
+        {
+          "parameterId": "ParamEyeROpen",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 8,
+              "scaleX": 1,
+              "scaleY": 0.2,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "brow_l",
+      "slot": "brow_l",
+      "image": "layers/brow_l.png",
+      "zIndex": 19,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "head",
+      "x": 218,
+      "y": 138,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 42,
+      "height": 16,
+      "deformers": [
+        {
+          "parameterId": "ParamEyeLSmile",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": -5,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "brow_r",
+      "slot": "brow_r",
+      "image": "layers/brow_r.png",
+      "zIndex": 20,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "head",
+      "x": 294,
+      "y": 138,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 42,
+      "height": 16,
+      "deformers": [
+        {
+          "parameterId": "ParamEyeRSmile",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": -5,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mouth_base",
+      "slot": "mouth_base",
+      "image": "layers/mouth_base.png",
+      "zIndex": 21,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "head",
+      "x": 256,
+      "y": 222,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 48,
+      "height": 28,
+      "deformers": [
+        {
+          "parameterId": "ParamMouthOpenY",
+          "points": [
+            {
+              "value": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 0.35,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1.55,
+              "rotation": 0
+            }
+          ]
+        },
+        {
+          "parameterId": "ParamMouthForm",
+          "points": [
+            {
+              "value": -1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 0.72,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "value": 1,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1.28,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bangs_front",
+      "slot": "bangs_front",
+      "image": "layers/bangs_front.png",
+      "zIndex": 22,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "bangs_bone",
+      "x": 256,
+      "y": 120,
+      "pivotX": 0.5,
+      "pivotY": 0.16,
+      "width": 212,
+      "height": 118,
+      "deformers": [
+        {
+          "parameterIds": [
+            "ParamAngleX",
+            "ParamAngleY"
+          ],
+          "gridPoints": [
+            {
+              "x": -30,
+              "y": -30,
+              "offsetX": -10.8,
+              "offsetY": -7.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 30,
+              "y": -30,
+              "offsetX": 10.8,
+              "offsetY": -7.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 0,
+              "y": 0,
+              "offsetX": 0,
+              "offsetY": 0,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": -30,
+              "y": 30,
+              "offsetX": -10.8,
+              "offsetY": 7.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            },
+            {
+              "x": 30,
+              "y": 30,
+              "offsetX": 10.8,
+              "offsetY": 7.2,
+              "scaleX": 1,
+              "scaleY": 1,
+              "rotation": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ahoge_strand",
+      "slot": "ahoge_strand",
+      "image": "layers/ahoge_strand.png",
+      "zIndex": 23,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "ahoge_bone",
+      "x": 266,
+      "y": 66,
+      "pivotX": 0.45,
+      "pivotY": 0.9,
+      "width": 54,
+      "height": 66,
+      "deformers": []
+    },
+    {
+      "id": "headgear_beret",
+      "slot": "headgear_beret",
+      "image": "layers/headgear_beret.png",
+      "zIndex": 24,
+      "opacity": 1,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "head",
+      "x": 256,
+      "y": 74,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 184,
+      "height": 86,
+      "deformers": []
+    },
+    {
+      "id": "headgear_glasses",
+      "slot": "headgear_glasses",
+      "image": "layers/headgear_glasses.png",
+      "zIndex": 25,
+      "opacity": 0,
+      "visible": true,
+      "blendMode": "normal",
+      "parentBoneId": "head",
+      "x": 256,
+      "y": 172,
+      "pivotX": 0.5,
+      "pivotY": 0.5,
+      "width": 144,
+      "height": 52,
+      "deformers": []
+    }
+  ],
+  "physics": [
+    {
+      "id": "twintail_l_phys",
+      "boneId": "twintail_l1",
+      "boneIds": [
+        "twintail_l1",
+        "twintail_l2"
+      ],
+      "inputParams": [
+        {
+          "id": "ParamAngleX",
+          "weight": 0.8
+        },
+        {
+          "id": "ParamAngleZ",
+          "weight": 0.6
+        }
+      ],
+      "segments": 3,
+      "windScale": 0.9,
+      "stiffness": 22,
+      "damping": 0.35,
+      "maxAngleDeg": 28,
+      "gravity": 1
+    },
+    {
+      "id": "twintail_r_phys",
+      "boneId": "twintail_r1",
+      "boneIds": [
+        "twintail_r1",
+        "twintail_r2"
+      ],
+      "inputParams": [
+        {
+          "id": "ParamAngleX",
+          "weight": 0.8
+        },
+        {
+          "id": "ParamAngleZ",
+          "weight": 0.6
+        }
+      ],
+      "segments": 3,
+      "windScale": 0.9,
+      "stiffness": 22,
+      "damping": 0.35,
+      "maxAngleDeg": 28,
+      "gravity": 1
+    },
+    {
+      "id": "ahoge_phys",
+      "boneId": "ahoge_bone",
+      "inputParams": [
+        {
+          "id": "ParamAngleX",
+          "weight": 0.9
+        }
+      ],
+      "segments": 2,
+      "windScale": 1.1,
+      "stiffness": 32,
+      "damping": 0.25,
+      "maxAngleDeg": 32,
+      "gravity": 0.4
+    },
+    {
+      "id": "cape_phys",
+      "boneId": "cape1",
+      "boneIds": [
+        "cape1",
+        "cape2"
+      ],
+      "inputParams": [
+        {
+          "id": "ParamBodyAngleX",
+          "weight": 0.7
+        }
+      ],
+      "segments": 2,
+      "windScale": 1.2,
+      "stiffness": 18,
+      "damping": 0.42,
+      "maxAngleDeg": 22,
+      "gravity": 1.1
+    }
+  ],
+  "expressions": {
+    "normal": {
+      "parameters": {}
+    },
+    "happy": {
+      "parameters": {
+        "ParamEyeLSmile": 0.9,
+        "ParamEyeRSmile": 0.9,
+        "ParamCheek": 0.8,
+        "ParamMouthForm": 0.9
+      },
+      "screenColor": {
+        "halo_aura": [
+          0.18,
+          0.14,
+          0.04,
+          1
+        ]
+      }
+    },
+    "shy": {
+      "parameters": {
+        "ParamCheek": 1,
+        "ParamAngleZ": 8,
+        "ParamEyeBallX": -0.35,
+        "ParamMouthForm": -0.2
+      },
+      "multiplyColor": {
+        "face_base": [
+          1,
+          0.92,
+          0.92,
+          1
+        ]
+      }
+    },
+    "surprised": {
+      "parameters": {
+        "ParamEyeLOpen": 1,
+        "ParamEyeROpen": 1,
+        "ParamMouthOpenY": 0.75,
+        "ParamAngleY": 6
+      }
+    },
+    "angry": {
+      "parameters": {
+        "ParamMouthForm": -0.85,
+        "ParamCheek": 0.65,
+        "ParamAngleY": -5
+      },
+      "multiplyColor": {
+        "halo_aura": [
+          1,
+          0.55,
+          0.55,
+          1
+        ]
+      }
+    },
+    "sleepy": {
+      "parameters": {
+        "ParamEyeLOpen": 0.25,
+        "ParamEyeROpen": 0.25,
+        "ParamAngleY": -8,
+        "ParamBreath": 0.2
+      }
+    }
+  },
+  "animations": {
+    "idle": {
+      "durationMs": 2800,
+      "loop": true,
+      "parameters": {
+        "ParamBreath": [
+          {
+            "timeMs": 0,
+            "value": 0.2
+          },
+          {
+            "timeMs": 1400,
+            "value": 0.85
+          },
+          {
+            "timeMs": 2800,
+            "value": 0.2
+          }
+        ],
+        "ParamAngleZ": [
+          {
+            "timeMs": 0,
+            "value": -2.5
+          },
+          {
+            "timeMs": 1400,
+            "value": 2.5
+          },
+          {
+            "timeMs": 2800,
+            "value": -2.5
+          }
+        ]
+      },
+      "bones": {
+        "torso": {
+          "translate": [
+            {
+              "timeMs": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "timeMs": 1400,
+              "x": 0,
+              "y": -4
+            },
+            {
+              "timeMs": 2800,
+              "x": 0,
+              "y": 0
+            }
+          ]
+        },
+        "head": {
+          "rotate": [
+            {
+              "timeMs": 0,
+              "angle": -2
+            },
+            {
+              "timeMs": 1400,
+              "angle": 2
+            },
+            {
+              "timeMs": 2800,
+              "angle": -2
+            }
+          ]
+        }
+      }
+    },
+    "waving": {
+      "durationMs": 1400,
+      "loop": false,
+      "bones": {
+        "arm_r": {
+          "rotate": [
+            {
+              "timeMs": 0,
+              "angle": 0
+            },
+            {
+              "timeMs": 320,
+              "angle": -68
+            },
+            {
+              "timeMs": 640,
+              "angle": -42
+            },
+            {
+              "timeMs": 960,
+              "angle": -68
+            },
+            {
+              "timeMs": 1400,
+              "angle": 0
+            }
+          ]
+        },
+        "head": {
+          "rotate": [
+            {
+              "timeMs": 0,
+              "angle": 0
+            },
+            {
+              "timeMs": 450,
+              "angle": 9
+            },
+            {
+              "timeMs": 1400,
+              "angle": 0
+            }
+          ]
+        }
+      },
+      "parameters": {
+        "ParamMouthForm": [
+          {
+            "timeMs": 0,
+            "value": 0
+          },
+          {
+            "timeMs": 400,
+            "value": 0.8
+          },
+          {
+            "timeMs": 1400,
+            "value": 0
+          }
+        ]
+      }
+    },
+    "happy": {
+      "durationMs": 1200,
+      "loop": false,
+      "bones": {
+        "torso": {
+          "translate": [
+            {
+              "timeMs": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "timeMs": 300,
+              "x": 0,
+              "y": -18
+            },
+            {
+              "timeMs": 600,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "timeMs": 900,
+              "x": 0,
+              "y": -12
+            },
+            {
+              "timeMs": 1200,
+              "x": 0,
+              "y": 0
+            }
+          ]
+        }
+      },
+      "parameters": {
+        "ParamCheek": [
+          {
+            "timeMs": 0,
+            "value": 0.4
+          },
+          {
+            "timeMs": 500,
+            "value": 1
+          },
+          {
+            "timeMs": 1200,
+            "value": 0.3
+          }
+        ],
+        "ParamMouthForm": [
+          {
+            "timeMs": 0,
+            "value": 0.2
+          },
+          {
+            "timeMs": 600,
+            "value": 1
+          },
+          {
+            "timeMs": 1200,
+            "value": 0.2
+          }
+        ]
+      }
+    },
+    "speaking": {
+      "durationMs": 1200,
+      "loop": true,
+      "parameters": {
+        "ParamMouthOpenY": [
+          {
+            "timeMs": 0,
+            "value": 0.1
+          },
+          {
+            "timeMs": 300,
+            "value": 0.9
+          },
+          {
+            "timeMs": 600,
+            "value": 0.25
+          },
+          {
+            "timeMs": 900,
+            "value": 0.8
+          },
+          {
+            "timeMs": 1200,
+            "value": 0.1
+          }
+        ],
+        "ParamAngleY": [
+          {
+            "timeMs": 0,
+            "value": 0
+          },
+          {
+            "timeMs": 600,
+            "value": 4
+          },
+          {
+            "timeMs": 1200,
+            "value": 0
+          }
+        ]
+      }
+    },
+    "casting": {
+      "durationMs": 1800,
+      "loop": false,
+      "bones": {
+        "arm_r": {
+          "rotate": [
+            {
+              "timeMs": 0,
+              "angle": 0
+            },
+            {
+              "timeMs": 600,
+              "angle": -28
+            },
+            {
+              "timeMs": 1200,
+              "angle": 8
+            },
+            {
+              "timeMs": 1800,
+              "angle": 0
+            }
+          ]
+        }
+      },
+      "events": [
+        {
+          "timeMs": 250,
+          "name": "directive",
+          "string": "expression:surprised"
+        },
+        {
+          "timeMs": 900,
+          "name": "cast_spark",
+          "string": "starburst"
+        }
+      ]
+    },
+    "nod": {
+      "durationMs": 900,
+      "loop": true,
+      "layer": "overlay",
+      "boneMask": [
+        "head",
+        "neck"
+      ],
+      "paramMask": [
+        "ParamAngleY"
+      ],
+      "bones": {
+        "head": {
+          "rotate": [
+            {
+              "timeMs": 0,
+              "angle": 0
+            },
+            {
+              "timeMs": 450,
+              "angle": 8
+            },
+            {
+              "timeMs": 900,
+              "angle": 0
+            }
+          ]
+        }
+      },
+      "parameters": {
+        "ParamAngleY": [
+          {
+            "timeMs": 0,
+            "value": 0
+          },
+          {
+            "timeMs": 450,
+            "value": -10
+          },
+          {
+            "timeMs": 900,
+            "value": 0
+          }
+        ]
+      }
+    }
+  },
+  "hitAreas": [
+    {
+      "id": "head",
+      "x": 164,
+      "y": 74,
+      "width": 184,
+      "height": 174,
+      "boneId": "head",
+      "reaction": {
+        "actionId": "happy",
+        "expression": "happy"
+      }
+    },
+    {
+      "id": "face",
+      "x": 184,
+      "y": 124,
+      "width": 144,
+      "height": 112,
+      "boneId": "head",
+      "reaction": {
+        "expression": "shy"
+      }
+    },
+    {
+      "id": "body",
+      "x": 158,
+      "y": 256,
+      "width": 196,
+      "height": 220,
+      "boneId": "torso",
+      "reaction": {
+        "actionId": "waving"
+      }
+    },
+    {
+      "id": "twintail_l",
+      "x": 82,
+      "y": 118,
+      "width": 110,
+      "height": 260,
+      "boneId": "twintail_l1"
+    },
+    {
+      "id": "twintail_r",
+      "x": 320,
+      "y": 118,
+      "width": 110,
+      "height": 260,
+      "boneId": "twintail_r1"
+    }
+  ],
+  "poseGroups": [
+    {
+      "id": "arm-pose",
+      "label": "Right Arm",
+      "partIds": [
+        "arm_r_idle",
+        "arm_r_wand"
+      ],
+      "fadeInMs": 220
+    },
+    {
+      "id": "headgear",
+      "label": "Headgear",
+      "partIds": [
+        "headgear_beret",
+        "headgear_glasses"
+      ],
+      "fadeInMs": 220
+    }
+  ],
+  "skins": {
+    "default": {
+      "cape_back": {
+        "image": "layers/cape_back.png",
+        "width": 320,
+        "height": 240,
+        "visible": true
+      },
+      "torso_jacket": {
+        "image": "layers/torso_jacket.png",
+        "width": 184,
+        "height": 214,
+        "visible": true
+      },
+      "bangs_front": {
+        "image": "layers/bangs_front.png",
+        "width": 212,
+        "height": 118,
+        "visible": true
+      },
+      "twintail_l": {
+        "image": "layers/twintail_l.png",
+        "width": 110,
+        "height": 260,
+        "visible": true
+      },
+      "twintail_r": {
+        "image": "layers/twintail_r.png",
+        "width": 110,
+        "height": 260,
+        "visible": true
+      }
+    },
+    "midnight-idol": {
+      "cape_back": {
+        "image": "layers/skins/midnight_cape.png",
+        "width": 320,
+        "height": 240,
+        "visible": true
+      },
+      "torso_jacket": {
+        "image": "layers/skins/midnight_jacket.png",
+        "width": 184,
+        "height": 214,
+        "visible": true
+      },
+      "bangs_front": {
+        "image": "layers/skins/midnight_bangs.png",
+        "width": 212,
+        "height": 118,
+        "visible": true
+      },
+      "twintail_l": {
+        "image": "layers/skins/midnight_twintail_l.png",
+        "width": 110,
+        "height": 260,
+        "visible": true
+      },
+      "twintail_r": {
+        "image": "layers/skins/midnight_twintail_r.png",
+        "width": 110,
+        "height": 260,
+        "visible": true
+      }
+    },
+    "sakura-spring": {
+      "cape_back": {
+        "image": "layers/skins/sakura_cape.png",
+        "width": 320,
+        "height": 240,
+        "visible": true
+      },
+      "torso_jacket": {
+        "image": "layers/skins/sakura_jacket.png",
+        "width": 184,
+        "height": 214,
+        "visible": true
+      },
+      "bangs_front": {
+        "image": "layers/skins/sakura_bangs.png",
+        "width": 212,
+        "height": 118,
+        "visible": true
+      },
+      "twintail_l": {
+        "image": "layers/skins/sakura_twintail_l.png",
+        "width": 110,
+        "height": 260,
+        "visible": true
+      },
+      "twintail_r": {
+        "image": "layers/skins/sakura_twintail_r.png",
+        "width": 110,
+        "height": 260,
+        "visible": true
+      }
+    }
+  },
+  "activeSkin": "default"
+}

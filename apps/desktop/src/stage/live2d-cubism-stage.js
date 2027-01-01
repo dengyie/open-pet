@@ -28,6 +28,14 @@
 
   const coreScriptPromises = new Map()
 
+  const NATIVE_VOWEL_PARAM_MAP = {
+    a: 'ParamA',
+    i: 'ParamI',
+    u: 'ParamU',
+    e: 'ParamE',
+    o: 'ParamO'
+  }
+
   const VOWEL_MOUTH_PRESETS = {
     a: { openScale: 1.0, form: 0.15 },
     i: { openScale: 0.55, form: 0.85 },
@@ -776,18 +784,38 @@
     return Number.isFinite(minY) ? minY : null
   }
 
-  const resolveModelFrameTransform = (model, layout = null, motionTransform = null, camera = null) => {
+  const resolveModelFrameTransform = (model, layout = null, motionTransform = null, camera = null, targetAspect = null) => {
     const info = model?.canvasinfo || {}
-    const cw = Math.max(1e-6, toFinite(info.CanvasWidth, 2))
-    const ch = Math.max(1e-6, toFinite(info.CanvasHeight, 2))
-    let cx = info.CentralPosX != null ? toFinite(info.CentralPosX, cw * 0.5) : cw * 0.5
-    let cy = info.CentralPosY != null ? toFinite(info.CentralPosY, ch * 0.5) : ch * 0.5
+    const rawW = Math.max(1e-6, toFinite(info.CanvasWidth, 2))
+    const rawH = Math.max(1e-6, toFinite(info.CanvasHeight, 2))
+    const rawCx = info.CanvasOriginX != null
+      ? toFinite(info.CanvasOriginX, rawW * 0.5)
+      : (info.CentralPosX != null ? toFinite(info.CentralPosX, rawW * 0.5) : rawW * 0.5)
+    const rawCy = info.CanvasOriginY != null
+      ? toFinite(info.CanvasOriginY, rawH * 0.5)
+      : (info.CentralPosY != null ? toFinite(info.CentralPosY, rawH * 0.5) : rawH * 0.5)
+    let cw = rawW
+    let ch = rawH
+    let cx = rawCx
+    let cy = rawCy
+    if (targetAspect != null && Number.isFinite(targetAspect) && targetAspect > 1e-4) {
+      const modelAspect = rawW / rawH
+      if (Math.abs(modelAspect - targetAspect) > 1e-4) {
+        if (targetAspect > modelAspect) {
+          cw = rawH * targetAspect
+          cx = rawCx + (cw - rawW) * 0.5
+        } else {
+          ch = rawW / targetAspect
+          cy = rawCy + (ch - rawH) * 0.5
+        }
+      }
+    }
     const basePpu = Math.max(1e-6, toFinite(info.PixelsPerUnit, 1))
     let ppu = basePpu
 
     if (layout && typeof layout === 'object') {
-      const modelWidthUnits = cw / basePpu
-      const modelHeightUnits = ch / basePpu
+      const modelWidthUnits = rawW / basePpu
+      const modelHeightUnits = rawH / basePpu
       let scale = 1
       const hasWidth = layout.Width != null && Number.isFinite(Number(layout.Width)) && Number(layout.Width) > 0
       const hasHeight = layout.Height != null && Number.isFinite(Number(layout.Height)) && Number(layout.Height) > 0
@@ -1373,11 +1401,13 @@
         ? rawTint.screenColor
         : null
       const modelOpacity = (renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1) * tintOpacity
+      const canvasAspect = (canvas && canvas.width > 0 && canvas.height > 0) ? (canvas.width / canvas.height) : null
       const { cw, ch, cx, cy, ppu, scaleX, scaleY, anchorY, tiltRad } = resolveModelFrameTransform(
         model,
         renderOpts?.layout ?? null,
         renderOpts?.motionTransform ?? null,
-        renderOpts?.camera ?? null
+        renderOpts?.camera ?? null,
+        canvasAspect
       )
       const isMirrored = scaleX < 0
 
@@ -1451,7 +1481,7 @@
       if (renderOpts?.debugOverlay === true) {
         debugResourcesWanted = true
         if (initDebugResources() && debugProgram && debugBuf && debugPosLoc >= 0) {
-          const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null, renderOpts?.camera ?? null)
+          const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null, renderOpts?.camera ?? null, canvasAspect)
           const { boundsBoxLines, hitAreaBoxes, anchorCrosshair, physicsLines } = computeCubismDebugOverlay(
             model,
             renderOpts?.hitAreas || [],
@@ -1578,7 +1608,8 @@
         ? clamp(Number(rawTint.opacity), 0.1, 1)
         : 1
       const modelOpacity = (renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1) * tintOpacity
-      const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null, renderOpts?.camera ?? null)
+      const canvasAspect = (canvas && canvas.width > 0 && canvas.height > 0) ? (canvas.width / canvas.height) : null
+      const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null, renderOpts?.camera ?? null, canvasAspect)
       const { cw, ch, ppu } = stageFrame
       const sx = canvas.width / Math.max(1e-6, cw)
       const sy = canvas.height / Math.max(1e-6, ch)
@@ -2006,7 +2037,10 @@
     }
     const autoFrameCamera = (mode = 'full') => {
       if (!model) return snapshotCamera()
-      const baseFrame = resolveModelFrameTransform(model, modelLayout, getCurrentMotionTransform(), null)
+      const targetAspect = (canvas && canvas.width > 0 && canvas.height > 0)
+        ? (canvas.width / canvas.height)
+        : (cssWidth / Math.max(1, cssHeight))
+      const baseFrame = resolveModelFrameTransform(model, modelLayout, getCurrentMotionTransform(), null, targetAspect)
       const cw = Math.max(1e-6, baseFrame.cw)
       const ch = Math.max(1e-6, baseFrame.ch)
       const activeBounds = computeCubismActiveBounds(model, baseFrame, lastModelOpacity) || {
@@ -2254,8 +2288,14 @@
       }
       renderer?.dispose?.()
       renderer = null
-      try { model?.release?.() } catch (_) {}
-      try { moc?.release?.() } catch (_) {}
+      try {
+        if (typeof model?.release === 'function') model.release()
+        else if (typeof model?._release === 'function') model._release()
+      } catch (_) {}
+      try {
+        if (typeof moc?.release === 'function') moc.release()
+        else if (typeof moc?._release === 'function') moc._release()
+      } catch (_) {}
       model = null
       moc = null
       textures = []
@@ -2826,15 +2866,35 @@
         setParam('ParamEyeBallY', gazeY)
       }
 
-      // Lip-Sync parameter group + vowel shaping + Model/LipSync curve
+      // Lip-Sync parameter group + vowel shaping (including Cubism 4/5 native ParamA/I/U/E/O) + Model/LipSync curve
       const activeMouth = runtimeOptions.lipSyncEnabled && lipSync > 0
         ? (visemeTimeline ? lipSync : Math.abs(Math.sin(nowTs * 0.024)) * lipSync)
         : 0
-      const vowelPreset = VOWEL_MOUTH_PRESETS[String(lipVowel || '').toLowerCase()] || null
+      const normalizedVowel = String(lipVowel || '').toLowerCase()
+      const nativeVowelPid = NATIVE_VOWEL_PARAM_MAP[normalizedVowel] || ''
+      const hasNativeVowelParam = Boolean(nativeVowelPid && paramIndexById.has(nativeVowelPid))
+      const nativeVowelIds = new Set(Object.values(NATIVE_VOWEL_PARAM_MAP))
+      const vowelPreset = VOWEL_MOUTH_PRESETS[normalizedVowel] || null
       const targetMouthOpen = vowelPreset ? clamp(activeMouth * vowelPreset.openScale, 0, 1) : activeMouth
+      if (hasNativeVowelParam && activeMouth > 0) {
+        const nvIdx = paramIndexById.get(nativeVowelPid)
+        const baseVowel = nvIdx != null && params?.values ? toFinite(params.values[nvIdx], 0) : 0
+        setParam(nativeVowelPid, clamp(baseVowel + activeMouth, 0, 1))
+      }
       if (activeMouth > 0 || modelLipSync != null) {
         const motionLipOffset = modelLipSync != null ? modelLipSync : 0
         for (const pid of lipSyncParamIds) {
+          if (hasNativeVowelParam && activeMouth > 0 && nativeVowelIds.has(pid) && pid !== nativeVowelPid) {
+            continue
+          }
+          if (hasNativeVowelParam && activeMouth > 0 && pid === nativeVowelPid) {
+            if (motionLipOffset !== 0) {
+              const pIdx = paramIndexById.get(pid)
+              const curVal = pIdx != null && params?.values ? toFinite(params.values[pIdx], 0) : 0
+              setParam(pid, clamp(curVal + motionLipOffset, 0, 1))
+            }
+            continue
+          }
           if (activeMouth > 0 || modelLipSync != null || paramIndexById.has(pid)) {
             const pIdx = paramIndexById.get(pid)
             const baseMouth = pIdx != null && params?.values ? toFinite(params.values[pIdx], 0) : 0
@@ -2842,7 +2902,7 @@
           }
         }
       }
-      if (runtimeOptions.lipSyncEnabled && vowelPreset && activeMouth > 0) {
+      if (runtimeOptions.lipSyncEnabled && vowelPreset && activeMouth > 0 && !hasNativeVowelParam) {
         const mouthFormIdx = paramIndexById.get('ParamMouthForm')
         const baseForm = mouthFormIdx != null ? (params.values[mouthFormIdx] || 0) : 0
         setParam('ParamMouthForm', lerp(baseForm, vowelPreset.form, activeMouth))
@@ -3774,7 +3834,8 @@
 
       const nx = (clientX - rect.left) / Math.max(1, rect.width)
       const ny = (clientY - rect.top) / Math.max(1, rect.height)
-      const stageFrame = resolveModelFrameTransform(model, modelLayout, getCurrentMotionTransform(), cameraState)
+      const rectAspect = rect.width / Math.max(1, rect.height)
+      const stageFrame = resolveModelFrameTransform(model, modelLayout, getCurrentMotionTransform(), cameraState, rectAspect)
       const [mx, my] = inverseStagePoint(nx * stageFrame.cw, ny * stageFrame.ch, stageFrame)
 
       const drawables = model.drawables
