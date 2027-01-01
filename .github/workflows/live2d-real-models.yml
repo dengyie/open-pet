@@ -39,6 +39,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Electron binary
+        run: node node_modules/electron/install.js
+
       - name: Build contracts
         run: npm run build:contracts && npm run build:browser-contracts
 
@@ -83,7 +86,13 @@ jobs:
               console.log('No report generated.');
               process.exit(0);
             }
-            const r = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, 'utf8'));
+            let r;
+            try {
+              r = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, 'utf8'));
+            } catch (err) {
+              console.log('Report is not valid JSON; skipping summary.');
+              process.exit(0);
+            }
             const lines = [
               '## Live2D & Spine Real Models Online E2E',
               '',
