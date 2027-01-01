@@ -99,6 +99,19 @@ const sanitizeLive2dStagePreset = (raw) => {
     if (skin) preset.skin = skin
   }
 
+  if (hasOwn(raw, 'skins') && Array.isArray(raw.skins)) {
+    const seen = new Set()
+    const nextSkins = []
+    for (const rawItem of raw.skins) {
+      if (nextSkins.length >= 16) break
+      const item = sanitizeKey(rawItem)
+      if (!item || seen.has(item)) continue
+      seen.add(item)
+      nextSkins.push(item)
+    }
+    if (nextSkins.length > 0) preset.skins = nextSkins
+  }
+
   if (hasOwn(raw, 'soundVolume')) {
     const volume = toFiniteScalar(raw.soundVolume)
     if (volume !== null) preset.soundVolume = Number(clamp(volume, 0, 1).toFixed(4))

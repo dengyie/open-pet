@@ -3716,3 +3716,135 @@ test('Wave 29: Cubism Core 5.1.0 moc._release fallback, CanvasOriginX/Y isotropi
   assert.equal(modelFreed, 1)
   assert.equal(mocFreed, 1)
 })
+
+test('Wave 30: Soft-Alpha Mask FBO, hidden/zero-opacity mask skip, per-curve FadeInTime/FadeOutTime, and getCanvasMetrics()', async () => {
+  const fboCalls = []
+  const uniform1fLog = []
+  let drawCount = 0
+  let fboComplete = true
+  const uniformLocMap = {}
+  const gl = {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+    TEXTURE_2D: 5, TEXTURE0: 0x84c0, TEXTURE1: 0x84c1,
+    TEXTURE_WRAP_S: 7, TEXTURE_WRAP_T: 8, TEXTURE_MIN_FILTER: 9, TEXTURE_MAG_FILTER: 10,
+    CLAMP_TO_EDGE: 11, LINEAR: 12, RGBA: 13, UNSIGNED_BYTE: 14, UNPACK_FLIP_Y_WEBGL: 0x9240, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+    ARRAY_BUFFER: 15, ELEMENT_ARRAY_BUFFER: 16, DYNAMIC_DRAW: 17, FLOAT: 18, UNSIGNED_SHORT: 19, TRIANGLES: 4,
+    COLOR_BUFFER_BIT: 0x4000, STENCIL_BUFFER_BIT: 0x0400, BLEND: 0x0be2, STENCIL_TEST: 0x0b90,
+    SRC_ALPHA: 0x0302, ONE_MINUS_SRC_ALPHA: 0x0303, ONE: 1, DST_COLOR: 0x0306,
+    FRAMEBUFFER: 0x8d40, COLOR_ATTACHMENT0: 0x8ce0, FRAMEBUFFER_COMPLETE: 0x8cd5,
+    ALWAYS: 0x0207, EQUAL: 0x0202, NOTEQUAL: 0x0205, KEEP: 0x1e00, REPLACE: 0x1e01,
+    createShader: () => ({}), shaderSource: () => {}, compileShader: () => {}, getShaderParameter: () => true, deleteShader: () => {},
+    createProgram: () => ({}), attachShader: () => {}, linkProgram: () => {}, getProgramParameter: () => true, deleteProgram: () => {},
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => { uniformLocMap[name] = { name }; return uniformLocMap[name] },
+    createBuffer: () => ({}), deleteBuffer: () => {},
+    createTexture: () => ({ id: 'tex' }), deleteTexture: () => fboCalls.push(['deleteTexture']),
+    createFramebuffer: () => { fboCalls.push(['createFramebuffer']); return { id: 'fbo' } },
+    bindFramebuffer: (_t, fb) => fboCalls.push(['bindFramebuffer', Boolean(fb)]),
+    framebufferTexture2D: () => fboCalls.push(['framebufferTexture2D']),
+    checkFramebufferStatus: () => (fboComplete ? 0x8cd5 : 0),
+    deleteFramebuffer: () => fboCalls.push(['deleteFramebuffer']),
+    bindTexture: () => {}, pixelStorei: () => {}, texParameteri: () => {}, texImage2D: () => {},
+    viewport: () => {}, clearColor: () => {}, clearStencil: () => {}, clear: () => {},
+    enable: (c) => fboCalls.push(['enable', c]), disable: (c) => fboCalls.push(['disable', c]),
+    colorMask: () => {}, stencilFunc: () => {}, stencilOp: () => {},
+    blendFuncSeparate: () => {}, useProgram: () => {},
+    uniform1f: (loc, val) => { if (loc?.name) uniform1fLog.push([loc.name, val]) },
+    uniform1i: () => {}, uniform2f: () => {}, uniform4f: () => {},
+    activeTexture: (u) => fboCalls.push(['activeTexture', u]),
+    bindBuffer: () => {}, bufferData: () => {}, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
+    drawElements: () => { drawCount += 1 }
+  }
+  const canvas = { width: 256, height: 256, style: {}, getContext: (t) => (t === 'webgl2' ? gl : null), getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 }) }
+  const paramIds = ['ParamAngleX', 'ParamEyeLOpen', 'ParamEyeROpen']
+  const values = new Float32Array([0, 1, 1])
+  const defaults = new Float32Array([0, 1, 1])
+  const opacities = new Float32Array([1, 1, 1])
+  const dynamicFlags = new Uint8Array([1, 1, 1])
+  const constantFlags = new Uint8Array([0x04, 0x04, 0x04 | 0x08]) // drawable 2 is invertedMask
+  const fakeModel = {
+    canvasinfo: { CanvasWidth: 5800, CanvasHeight: 8400, CanvasOriginX: 2900, CanvasOriginY: 4200, PixelsPerUnit: 1000 },
+    parameters: { count: 3, ids: paramIds, values, defaultValues: defaults, minimumValues: new Float32Array([-30, 0, 0]), maximumValues: new Float32Array([30, 1, 1]) },
+    drawables: {
+      count: 3,
+      ids: ['Mask', 'ClippedNormal', 'ClippedInverted'],
+      textureIndices: new Int32Array([0, 0, 0]),
+      renderOrders: new Int32Array([0, 1, 2]),
+      dynamicFlags,
+      constantFlags,
+      opacities,
+      maskCounts: new Int32Array([0, 1, 1]),
+      masks: [new Int32Array([]), new Int32Array([0]), new Int32Array([0])],
+      vertexPositions: [
+        new Float32Array([-1, 1, 1, 1, 1, -1, -1, -1]),
+        new Float32Array([-0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5, -0.5]),
+        new Float32Array([-0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5, -0.5])
+      ],
+      vertexUvs: [
+        new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]),
+        new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]),
+        new Float32Array([0, 1, 1, 1, 1, 0, 0, 0])
+      ],
+      indices: [new Uint16Array([0, 1, 2, 0, 2, 3]), new Uint16Array([0, 1, 2, 0, 2, 3]), new Uint16Array([0, 1, 2, 0, 2, 3])]
+    },
+    update() {}
+  }
+  const core = {
+    Moc: { fromArrayBuffer: () => ({ _release: () => {} }) },
+    Model: { fromMoc: () => fakeModel }
+  }
+  const motion = {
+    Version: 3,
+    Meta: { Duration: 2.0, Loop: false },
+    Curves: [
+      { Target: 'Parameter', Id: 'ParamAngleX', FadeInTime: 0.5, FadeOutTime: 0.5, Segments: [0, 20, 0, 2.0, 20] }
+    ]
+  }
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => core,
+    fetchJson: async (u) => (u.endsWith('motion3.json') ? motion : { Version: 4, FileReferences: { Moc: 'M.moc3', Textures: ['t.png'], Motions: { Wave: [{ File: 'w.motion3.json' }] } } }),
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 32, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'Wave', model: { modelJsonUrl: 'file:///p/M.model3.json', baseUrl: 'file:///p/' } })
+
+  // 1. Soft-alpha FBO used for both normal (1.0) and inverted (2.0) masked drawables
+  assert.ok(fboCalls.some((c) => c[0] === 'createFramebuffer'))
+  assert.ok(fboCalls.some((c) => c[0] === 'activeTexture' && c[1] === 0x84c1))
+  assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 1))
+  assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 2))
+
+  // 2. getCanvasMetrics() returns portrait dimensions & aspect ratio
+  const metrics = stage.getCanvasMetrics()
+  assert.deepEqual(metrics, { canvasWidth: 5800, canvasHeight: 8400, aspect: 5800 / 8400 })
+
+  // 3. Invisible/zero-opacity mask drawable STILL renders into maskFbo with opacity 1.0 (matches official CubismClippingManager for Haru)
+  opacities[0] = 0
+  dynamicFlags[0] = 0
+  drawCount = 0
+  uniform1fLog.length = 0
+  stage.renderNow(Date.now() + 10)
+  assert.equal(drawCount, 4, 'mask pass + normal & inverted clipped drawables should all render when mask opacity is 0')
+  assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 1))
+  assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 2))
+  opacities[0] = 1
+  dynamicFlags[0] = 1
+
+  // 4. Per-curve FadeInTime=0.5 blends ParamAngleX smoothly from default (0) toward 20 at t=0.25s -> ~10
+  stage.seekMotion(250)
+  assert.ok(Math.abs(values[0] - 10) < 1.5, `expected per-curve fade midpoint ~10, got ${values[0]}`)
+
+  // 5. Dispose deletes FBO and texture
+  stage.dispose()
+  assert.ok(fboCalls.some((c) => c[0] === 'deleteFramebuffer'))
+
+  // 6. Incomplete FBO falls back cleanly to stencil clipping
+  fboComplete = false
+  fboCalls.length = 0
+  await stage.load({ defaultAction: 'Wave', model: { modelJsonUrl: 'file:///p/M.model3.json', baseUrl: 'file:///p/' } })
+  assert.ok(fboCalls.some((c) => c[0] === 'enable' && c[1] === 0x0b90), 'expected stencil fallback when FBO incomplete')
+  stage.dispose()
+})

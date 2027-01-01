@@ -376,8 +376,8 @@
         gl.uniform1f(premultiplyLoc, 0.0)
         gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
       } else if (blendMode === 'screen') {
-        gl.uniform1f(premultiplyLoc, 0.0)
-        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_COLOR, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+        gl.uniform1f(premultiplyLoc, 1.0)
+        gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_COLOR, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
       } else if (blendMode === 'multiply') {
         gl.uniform1f(premultiplyLoc, 1.0)
         gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -842,6 +842,7 @@
     const poseSelections = new Map()
     const partOpacityOverrides = new Map()
     let currentSkin = ''
+    let currentSkins = []
     let soundVolume = 0.85
     let expressionIntensity = 1
     const camera = { zoom: 1, offsetX: 0, offsetY: 0 }
@@ -1363,6 +1364,7 @@
         poseSelections,
         partOpacityOverrides,
         skin: currentSkin,
+        skins: currentSkins,
         expressionIntensity
       })
       impulseX *= 0.72
@@ -1471,6 +1473,21 @@
         rig.skins &&
         Object.prototype.hasOwnProperty.call(rig.skins, rig.activeSkin)
       ) ? rig.activeSkin : ''
+      if (Array.isArray(rig.activeSkins) && rig.activeSkins.length > 0 && rig.skins && typeof rig.skins === 'object') {
+        const seen = new Set()
+        const valid = []
+        for (const rawName of rig.activeSkins) {
+          if (valid.length >= 16) break
+          const trimmed = typeof rawName === 'string' ? rawName.trim() : ''
+          if (!trimmed || FORBIDDEN_KEYS.has(trimmed) || seen.has(trimmed) || !Object.prototype.hasOwnProperty.call(rig.skins, trimmed)) continue
+          seen.add(trimmed)
+          valid.push(trimmed)
+        }
+        currentSkins = valid
+        if (valid.length > 0 && !currentSkin) currentSkin = valid[0]
+      } else {
+        currentSkins = currentSkin ? [currentSkin] : []
+      }
       soundVolume = 0.85
       expressionIntensity = 1
       resetCamera()
@@ -1719,6 +1736,37 @@
       const name = skinName.trim()
       if (!name || FORBIDDEN_KEYS.has(name) || !Object.prototype.hasOwnProperty.call(rig.skins, name)) return false
       currentSkin = name
+      currentSkins = [name]
+      return true
+    }
+
+    const setSkins = (skinNames) => {
+      if (!rig || !rig.skins || typeof rig.skins !== 'object' || Array.isArray(rig.skins)) return false
+      if (!Array.isArray(skinNames)) return false
+      if (skinNames.length === 0) {
+        const fallback = (
+          typeof rig.activeSkin === 'string' &&
+          rig.activeSkin &&
+          !FORBIDDEN_KEYS.has(rig.activeSkin) &&
+          Object.prototype.hasOwnProperty.call(rig.skins, rig.activeSkin)
+        ) ? rig.activeSkin : (Object.keys(rig.skins)[0] || '')
+        currentSkin = fallback
+        currentSkins = fallback ? [fallback] : []
+        return true
+      }
+      const seen = new Set()
+      const valid = []
+      for (const rawName of skinNames) {
+        if (valid.length >= 16) break
+        if (typeof rawName !== 'string') continue
+        const name = rawName.trim()
+        if (!name || FORBIDDEN_KEYS.has(name) || seen.has(name) || !Object.prototype.hasOwnProperty.call(rig.skins, name)) continue
+        seen.add(name)
+        valid.push(name)
+      }
+      if (valid.length === 0) return false
+      currentSkins = valid
+      currentSkin = valid[0]
       return true
     }
 
@@ -1914,6 +1962,7 @@
       currentExpression,
       expressionIntensity,
       currentSkin,
+      currentSkins: currentSkins.slice(),
       availableSkins: rig?.skins && typeof rig.skins === 'object' && !Array.isArray(rig.skins) ? Object.keys(rig.skins) : [],
       soundVolume,
       timeScale,
@@ -1987,6 +2036,7 @@
       currentExpression,
       expressionIntensity,
       currentSkin,
+      currentSkins: currentSkins.slice(),
       availableSkins: rig?.skins && typeof rig.skins === 'object' && !Array.isArray(rig.skins) ? Object.keys(rig.skins) : [],
       soundVolume,
       timeScale,
@@ -2034,6 +2084,7 @@
       poseSelections.clear()
       partOpacityOverrides.clear()
       currentSkin = ''
+      currentSkins = []
       soundVolume = 0.85
       timeScale = 1
       paused = false
@@ -2065,6 +2116,7 @@
       setPartOpacity,
       clearPartOpacityOverrides,
       setSkin,
+      setSkins,
       setSoundVolume,
       setTimeScale,
       setPaused,

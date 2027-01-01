@@ -201,18 +201,66 @@
     return [fallbackX, fallbackY]
   }
 
-  const solveTwoBoneIk = ({ rootX, rootY, len1, len2, targetX, targetY, bendDirection = 1 }) => {
+  const solveTwoBoneIk = ({
+    rootX,
+    rootY,
+    len1,
+    len2,
+    targetX,
+    targetY,
+    bendDirection = 1,
+    compress = false,
+    stretch = false,
+    uniform = false,
+    softness = 0
+  }) => {
     const l1 = Math.max(1, Number(len1) || 1)
     const l2 = Math.max(1, Number(len2) || 1)
     const dx = targetX - rootX
     const dy = targetY - rootY
     const rawDist = Math.hypot(dx, dy)
     const minDist = Math.abs(l1 - l2) + 0.001
-    const maxDist = l1 + l2 - 0.001
-    const dist = clamp(rawDist < 1e-5 ? minDist : rawDist, minDist, maxDist)
+    const rawMax = l1 + l2
+    const maxDist = rawMax - 0.001
+    let effL1 = l1
+    let effL2 = l2
+    let scaleX1 = 1
+    let scaleY1 = 1
+    let scaleX2 = 1
+    let scaleY2 = 1
+    let dist = rawDist < 1e-5 ? minDist : rawDist
+
+    if (stretch && rawDist > rawMax && rawMax > 1e-4) {
+      const s = rawDist / rawMax
+      effL1 = l1 * s
+      effL2 = l2 * s
+      scaleX1 = s
+      scaleX2 = s
+      if (uniform) {
+        scaleY1 = s
+        scaleY2 = s
+      }
+      dist = effL1 + effL2 - 0.001
+    } else if (compress && rawDist < minDist && rawDist > 1e-4) {
+      const s = Math.max(0.05, rawDist / Math.max(1e-4, Math.abs(l1 - l2) || rawMax))
+      effL1 = Math.max(0.5, l1 * s)
+      scaleX1 = s
+      if (uniform) scaleY1 = s
+      dist = clamp(rawDist, Math.abs(effL1 - effL2) + 0.001, effL1 + effL2 - 0.001)
+    } else {
+      const soft = Math.max(0, Number(softness) || 0)
+      if (soft > 0 && rawDist > rawMax - soft && rawMax > soft) {
+        const minSoft = rawMax - soft
+        const dd = rawDist - minSoft
+        dist = clamp(minSoft + soft * (1 - Math.exp(-dd / soft)), minDist, maxDist)
+      } else {
+        dist = clamp(dist, minDist, maxDist)
+      }
+    }
+
     const baseAngle = Math.atan2(dy, dx)
-    const cosA1 = clamp((l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist), -1, 1)
-    const cosA2 = clamp((l1 * l1 + l2 * l2 - dist * dist) / (2 * l1 * l2), -1, 1)
+    const cosA1 = clamp((effL1 * effL1 + dist * dist - effL2 * effL2) / (2 * effL1 * dist), -1, 1)
+    const cosA2 = clamp((effL1 * effL1 + effL2 * effL2 - dist * dist) / (2 * effL1 * effL2), -1, 1)
     const bend = bendDirection === -1 ? -1 : 1
     const a1 = baseAngle + bend * Math.acos(cosA1)
     const jointWorldDeg = a1 * RAD_TO_DEG
@@ -220,9 +268,61 @@
     return {
       parentWorldDeg: jointWorldDeg,
       childLocalDeg: endWorldDeg - jointWorldDeg,
-      midX: rootX + Math.cos(a1) * l1,
-      midY: rootY + Math.sin(a1) * l1
+      midX: rootX + Math.cos(a1) * effL1,
+      midY: rootY + Math.sin(a1) * effL1,
+      scaleX1,
+      scaleY1,
+      scaleX2,
+      scaleY2
     }
+  }
+
+  const sampleAnimIkConstraint = (targetAnim, targetClipTimeMs, ik) => {
+    const kfs = targetAnim?.ik && Object.hasOwn(targetAnim.ik, ik.id) ? targetAnim.ik[ik.id] : null
+    if (!Array.isArray(kfs) || kfs.length === 0) return null
+    const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
+    const sorted = kfs.slice().sort((a, b) => kfTime(a) - kfTime(b))
+    const first = sorted[0]
+    const last = sorted[sorted.length - 1]
+    if (targetClipTimeMs <= kfTime(first)) {
+      return {
+        mix: Number.isFinite(Number(first.mix)) ? clamp(Number(first.mix), 0, 1) : ik.mix,
+        softness: Number.isFinite(Number(first.softness)) ? Math.max(0, Number(first.softness)) : (ik.softness || 0),
+        bendDirection: first.bendDirection === -1 || first.bendDirection === 1 ? first.bendDirection : ik.bendDirection,
+        compress: typeof first.compress === 'boolean' ? first.compress : Boolean(ik.compress),
+        stretch: typeof first.stretch === 'boolean' ? first.stretch : Boolean(ik.stretch)
+      }
+    }
+    if (targetClipTimeMs >= kfTime(last)) {
+      return {
+        mix: Number.isFinite(Number(last.mix)) ? clamp(Number(last.mix), 0, 1) : ik.mix,
+        softness: Number.isFinite(Number(last.softness)) ? Math.max(0, Number(last.softness)) : (ik.softness || 0),
+        bendDirection: last.bendDirection === -1 || last.bendDirection === 1 ? last.bendDirection : ik.bendDirection,
+        compress: typeof last.compress === 'boolean' ? last.compress : Boolean(ik.compress),
+        stretch: typeof last.stretch === 'boolean' ? last.stretch : Boolean(ik.stretch)
+      }
+    }
+    for (let i = 0; i < sorted.length - 1; i += 1) {
+      const a = sorted[i]
+      const b = sorted[i + 1]
+      const ta = kfTime(a)
+      const tb = kfTime(b)
+      if (targetClipTimeMs >= ta && targetClipTimeMs <= tb) {
+        const u = tb > ta ? clamp((targetClipTimeMs - ta) / (tb - ta), 0, 1) : 0
+        const mixA = Number.isFinite(Number(a.mix)) ? clamp(Number(a.mix), 0, 1) : ik.mix
+        const mixB = Number.isFinite(Number(b.mix)) ? clamp(Number(b.mix), 0, 1) : ik.mix
+        const softA = Number.isFinite(Number(a.softness)) ? Math.max(0, Number(a.softness)) : (ik.softness || 0)
+        const softB = Number.isFinite(Number(b.softness)) ? Math.max(0, Number(b.softness)) : (ik.softness || 0)
+        return {
+          mix: lerp(mixA, mixB, u),
+          softness: lerp(softA, softB, u),
+          bendDirection: a.bendDirection === -1 || a.bendDirection === 1 ? a.bendDirection : ik.bendDirection,
+          compress: typeof a.compress === 'boolean' ? a.compress : Boolean(ik.compress),
+          stretch: typeof a.stretch === 'boolean' ? a.stretch : Boolean(ik.stretch)
+        }
+      }
+    }
+    return null
   }
 
   const VOWEL_MOUTH_PRESETS = {
@@ -1027,7 +1127,52 @@
 
   const createRigEvaluator = (rig) => {
     const bones = Array.isArray(rig.bones) ? rig.bones : []
+    const FORBIDDEN_POSE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
     const partDeltaScratch = new Map()
+    const mergedSkinsCache = new Map()
+    const allSkinManagedSlots = new Set()
+    if (rig.skins && typeof rig.skins === 'object' && !Array.isArray(rig.skins)) {
+      for (const [sn, slotEntries] of Object.entries(rig.skins)) {
+        if (FORBIDDEN_POSE_KEYS.has(sn) || !slotEntries || typeof slotEntries !== 'object') continue
+        for (const [slotId, entry] of Object.entries(slotEntries)) {
+          if (FORBIDDEN_POSE_KEYS.has(slotId) || !entry || typeof entry !== 'object') continue
+          if (entry.own !== false) allSkinManagedSlots.add(slotId)
+        }
+      }
+    }
+    const resolveCombinedSkinSlotMap = (skinNames) => {
+      if (!rig.skins || typeof rig.skins !== 'object' || Array.isArray(rig.skins)) return null
+      const cacheKey = skinNames.join('\0')
+      if (mergedSkinsCache.has(cacheKey)) return mergedSkinsCache.get(cacheKey)
+      const merged = {}
+      const defMap = Object.hasOwn(rig.skins, 'default') ? rig.skins.default : null
+      if (defMap && typeof defMap === 'object') {
+        for (const [slotId, entry] of Object.entries(defMap)) {
+          if (FORBIDDEN_POSE_KEYS.has(slotId) || !entry || typeof entry !== 'object') continue
+          if (entry.own !== false) merged[slotId] = entry
+        }
+      }
+      for (const sn of skinNames) {
+        if (!sn || FORBIDDEN_POSE_KEYS.has(sn) || !Object.hasOwn(rig.skins, sn)) continue
+        const sMap = rig.skins[sn]
+        if (!sMap || typeof sMap !== 'object') continue
+        for (const [slotId, entry] of Object.entries(sMap)) {
+          if (FORBIDDEN_POSE_KEYS.has(slotId) || !entry || typeof entry !== 'object') continue
+          if (entry.own !== false) merged[slotId] = entry
+        }
+      }
+      for (const slotId of allSkinManagedSlots) {
+        if (!Object.hasOwn(merged, slotId)) {
+          merged[slotId] = { visible: false }
+        }
+      }
+      if (mergedSkinsCache.size >= 32) {
+        const oldestKey = mergedSkinsCache.keys().next().value
+        mergedSkinsCache.delete(oldestKey)
+      }
+      mergedSkinsCache.set(cacheKey, merged)
+      return merged
+    }
     const boneById = new Map(bones.map((b) => [b.id, b]))
     const boneOrder = []
     const visited = new Set()
@@ -1113,7 +1258,6 @@
       createPhysicsChainState(chain)
     ]))
 
-    const FORBIDDEN_POSE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
     const poseGroupsState = (Array.isArray(rig.poseGroups) ? rig.poseGroups : [])
       .filter((group) => group && typeof group.id === 'string' && Array.isArray(group.partIds) && group.partIds.length >= 2)
       .map((group) => {
@@ -1227,7 +1371,8 @@
       poseSelections = null,
       partOpacityOverrides = null,
       expressionIntensity = 1,
-      skin = ''
+      skin = '',
+      skins = null
     } = {}) => {
       const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0
       const safeDt = clamp((Number.isFinite(dtMs) ? dtMs : 16.67) / 1000, 0.001, 0.033)
@@ -2205,9 +2350,22 @@
         if (appliedTransform) rebuildFk()
       }
 
-      // 2-bone IK pass
+      // 2-bone IK pass (with Spine softness, compress, stretch, uniform & animated ik timelines)
       for (const ik of rig.ikConstraints || []) {
-        if (ik.mix <= 0) continue
+        const sampledIk = sampleAnimIkConstraint(anim, clipTime, ik)
+        let effMix = sampledIk ? sampledIk.mix : ik.mix
+        let effSoftness = sampledIk ? sampledIk.softness : (ik.softness || 0)
+        const effBend = sampledIk ? sampledIk.bendDirection : ik.bendDirection
+        const effCompress = sampledIk ? sampledIk.compress : Boolean(ik.compress)
+        const effStretch = sampledIk ? sampledIk.stretch : Boolean(ik.stretch)
+        if (prevAnim && fadeAlpha < 1) {
+          const prevIk = sampleAnimIkConstraint(prevAnim, prevClipTime, ik)
+          if (prevIk || sampledIk) {
+            effMix = lerp(prevIk ? prevIk.mix : ik.mix, effMix, fadeAlpha)
+            effSoftness = lerp(prevIk ? prevIk.softness : (ik.softness || 0), effSoftness, fadeAlpha)
+          }
+        }
+        if (effMix <= 0) continue
         const [b1Id, b2Id] = ik.bones
         const b1 = boneById.get(b1Id)
         const b2 = boneById.get(b2Id)
@@ -2227,13 +2385,25 @@
           len2: b2.length || 40,
           targetX: tx,
           targetY: ty,
-          bendDirection: ik.bendDirection
+          bendDirection: effBend,
+          compress: effCompress,
+          stretch: effStretch,
+          uniform: Boolean(ik.uniform),
+          softness: effSoftness
         })
         const parentWorldDeg = Math.atan2(mParent[1], mParent[0]) * RAD_TO_DEG
         const pose1 = boneLocalPose.get(b1Id)
         const pose2 = boneLocalPose.get(b2Id)
-        pose1.rotation = lerp(pose1.rotation, solved.parentWorldDeg - parentWorldDeg, ik.mix)
-        pose2.rotation = lerp(pose2.rotation, solved.childLocalDeg, ik.mix)
+        pose1.rotation = lerp(pose1.rotation, solved.parentWorldDeg - parentWorldDeg, effMix)
+        pose2.rotation = lerp(pose2.rotation, solved.childLocalDeg, effMix)
+        if (solved.scaleX1 !== 1 || solved.scaleY1 !== 1) {
+          pose1.scaleX = lerp(pose1.scaleX, pose1.scaleX * solved.scaleX1, effMix)
+          pose1.scaleY = lerp(pose1.scaleY, pose1.scaleY * solved.scaleY1, effMix)
+        }
+        if (solved.scaleX2 !== 1 || solved.scaleY2 !== 1) {
+          pose2.scaleX = lerp(pose2.scaleX, pose2.scaleX * solved.scaleX2, effMix)
+          pose2.scaleY = lerp(pose2.scaleY, pose2.scaleY * solved.scaleY2, effMix)
+        }
         rebuildFk()
       }
 
@@ -2312,16 +2482,23 @@
       const orderedPartMeshes = activeDrawOrderKf
         ? orderedSlotBuckets.flatMap((bucket) => bucket.items)
         : baseSortedPartMeshes
+      const validMultiSkins = Array.isArray(skins)
+        ? skins.filter((s) => typeof s === 'string' && s.trim() && !FORBIDDEN_POSE_KEYS.has(s.trim()) && rig.skins && Object.hasOwn(rig.skins, s.trim())).map((s) => s.trim())
+        : []
       const explicitSkin = typeof skin === 'string' ? skin.trim() : ''
-      const rawEffectiveSkin = (explicitSkin && !FORBIDDEN_POSE_KEYS.has(explicitSkin))
-        ? explicitSkin
-        : (typeof rig.activeSkin === 'string' && rig.activeSkin && !FORBIDDEN_POSE_KEYS.has(rig.activeSkin)
-            ? rig.activeSkin
-            : (typeof rig.skin === 'string' && rig.skin && !FORBIDDEN_POSE_KEYS.has(rig.skin) ? rig.skin : ''))
+      const rawEffectiveSkin = validMultiSkins.length > 0
+        ? validMultiSkins[0]
+        : ((explicitSkin && !FORBIDDEN_POSE_KEYS.has(explicitSkin))
+          ? explicitSkin
+          : (typeof rig.activeSkin === 'string' && rig.activeSkin && !FORBIDDEN_POSE_KEYS.has(rig.activeSkin)
+              ? rig.activeSkin
+              : (typeof rig.skin === 'string' && rig.skin && !FORBIDDEN_POSE_KEYS.has(rig.skin) ? rig.skin : '')))
       const activeSkinName = rawEffectiveSkin
-      const skinSlotMap = (activeSkinName && rig.skins && typeof rig.skins === 'object' && Object.hasOwn(rig.skins, activeSkinName))
-        ? rig.skins[activeSkinName]
-        : null
+      const skinSlotMap = validMultiSkins.length >= 2
+        ? resolveCombinedSkinSlotMap(validMultiSkins)
+        : ((activeSkinName && rig.skins && typeof rig.skins === 'object' && Object.hasOwn(rig.skins, activeSkinName))
+          ? rig.skins[activeSkinName]
+          : null)
 
       // Update mutual-exclusion pose groups before evaluating parts
       const partPoseWeight = poseGroupsState.length > 0 ? new Map() : null

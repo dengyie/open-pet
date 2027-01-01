@@ -662,6 +662,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   const [timelineMs, setTimelineMs] = useState(0)
   const [stageTint, setStageTint] = useState<RigStageTintValues>(createDefaultStageTint)
   const [selectedSkin, setSelectedSkin] = useState(skins[0] || '')
+  const [selectedSkins, setSelectedSkins] = useState<string[]>(skins[0] ? [skins[0]] : [])
+  const [skinMixMode, setSkinMixMode] = useState(false)
   const [partOpacityOverrides, setPartOpacityOverrides] = useState<Record<string, number>>({})
   const [partOpacityExpanded, setPartOpacityExpanded] = useState(false)
   const [activeMotionGroup, setActiveMotionGroup] = useState(motionGroup)
@@ -696,6 +698,17 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     }
     if (typeof preset.skin === 'string' && preset.skin.trim()) {
       setSelectedSkin(preset.skin.trim())
+    }
+    if (Array.isArray(preset.skins) && preset.skins.length > 0) {
+      const valid = preset.skins.filter((s) => typeof s === 'string' && s.trim().length > 0).map((s) => s.trim())
+      if (valid.length > 0) {
+        setSelectedSkins(valid)
+        setSelectedSkin(valid[0])
+        if (valid.length > 1) setSkinMixMode(true)
+      }
+    } else if (typeof preset.skin === 'string' && preset.skin.trim()) {
+      setSelectedSkins([preset.skin.trim()])
+      setSkinMixMode(false)
     }
     if (typeof preset.soundVolume === 'number' && Number.isFinite(preset.soundVolume)) {
       setSoundVolume(clamp(preset.soundVolume, 0, 1))
@@ -881,6 +894,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     setTimelineMs(0)
     setStageTint(createDefaultStageTint())
     setSelectedSkin(skins[0] || '')
+    setSelectedSkins(skins[0] ? [skins[0]] : [])
+    setSkinMixMode(false)
     setPartOpacityOverrides({})
     setPartOpacityExpanded(false)
     setActiveMotionGroup(motionGroup)
@@ -1289,6 +1304,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       ...(selectedExpression ? { expression: selectedExpression } : {}),
       expressionIntensity,
       ...(selectedSkin ? { skin: selectedSkin } : {}),
+      ...(selectedSkins.length > 1 ? { skins: selectedSkins } : {}),
       soundVolume,
       timeScale,
       ...(!isDefaultStageTint(stageTint) ? {
@@ -1420,8 +1436,40 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
 
   const handleSelectSkin = (skinName: string) => {
     presetDirtyRef.current = true
+    if (skinMixMode) {
+      setSelectedSkins((prev) => {
+        const exists = prev.includes(skinName)
+        let next: string[]
+        if (exists) {
+          if (prev.length <= 1) return prev
+          next = prev.filter((s) => s !== skinName)
+        } else {
+          next = [...prev, skinName].slice(0, 16)
+        }
+        setSelectedSkin(next[0] || skinName)
+        void onPlayLiveActionRef.current?.('', { skins: next })
+        return next
+      })
+      return
+    }
     setSelectedSkin(skinName)
+    setSelectedSkins([skinName])
     void onPlayLiveActionRef.current?.('', { skin: skinName })
+  }
+
+  const handleToggleSkinMixMode = () => {
+    setSkinMixMode((prev) => {
+      const nextMode = !prev
+      if (!nextMode && selectedSkins.length > 1) {
+        const primary = selectedSkins[0] || skins[0] || ''
+        if (primary) {
+          setSelectedSkin(primary)
+          setSelectedSkins([primary])
+          void onPlayLiveActionRef.current?.('', { skin: primary })
+        }
+      }
+      return nextMode
+    })
   }
 
   const handlePartOpacityChange = (partId: string, rawValue: number) => {
@@ -1989,11 +2037,26 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
         <div className="rig-workbench-section rig-skin-section" data-testid="rig-skin-selector">
           <div className="rig-workbench-section-head">
             <span className="rig-workbench-label">外观皮肤</span>
-            <span className="badge badge-accent">{selectedSkin || skins[0]}</span>
+            <div className="rig-skin-head-actions">
+              <button
+                type="button"
+                className={skinMixMode ? 'rig-chip active' : 'rig-chip'}
+                data-testid="rig-skin-mix-toggle"
+                aria-pressed={skinMixMode}
+                onClick={handleToggleSkinMixMode}
+              >
+                {skinMixMode ? '混搭' : '单选'}
+              </button>
+              <span className="badge badge-accent">
+                {skinMixMode && selectedSkins.length > 1 ? `${selectedSkins.length} 层` : (selectedSkin || skins[0])}
+              </span>
+            </div>
           </div>
           <div className="rig-chip-group" role="group" aria-label="外观皮肤切换">
             {skins.map((skinName) => {
-              const isSelected = (selectedSkin || skins[0]) === skinName
+              const isSelected = skinMixMode
+                ? selectedSkins.includes(skinName)
+                : (selectedSkin || skins[0]) === skinName
               return (
                 <button
                   key={skinName}

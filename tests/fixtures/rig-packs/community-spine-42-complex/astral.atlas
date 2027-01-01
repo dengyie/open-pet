@@ -26,3 +26,5 @@ hat
   bounds: 216, 212, 136, 74
 star_orb
   bounds: 368, 212, 68, 68
+brooch
+  bounds: 448, 212, 40, 40

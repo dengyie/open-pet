@@ -5,12 +5,37 @@ const fs = require('node:fs')
 const path = require('node:path')
 const sharp = require('sharp')
 
-const { buildLive2DOpenRig, buildSkeletonSpineRig } = require('../../../packages/shared/runtime/rig/auto-rigger.cjs')
 const { normalizeRigDocument } = require('../../../packages/shared/runtime/rig/rig-schema.cjs')
 
 const FIXTURE_ROOT = __dirname
 
 const ensureDir = (dirPath) => fs.mkdirSync(dirPath, { recursive: true })
+
+const buildMinimalWavBuffer = ({ sampleRate = 8000, durationMs = 120, frequencyHz = 440 } = {}) => {
+  const numSamples = Math.max(1, Math.round((sampleRate * durationMs) / 1000))
+  const dataSize = numSamples * 2
+  const buf = Buffer.alloc(44 + dataSize)
+  buf.write('RIFF', 0, 'ascii')
+  buf.writeUInt32LE(36 + dataSize, 4)
+  buf.write('WAVE', 8, 'ascii')
+  buf.write('fmt ', 12, 'ascii')
+  buf.writeUInt32LE(16, 16)
+  buf.writeUInt16LE(1, 20)
+  buf.writeUInt16LE(1, 22)
+  buf.writeUInt32LE(sampleRate, 24)
+  buf.writeUInt32LE(sampleRate * 2, 28)
+  buf.writeUInt16LE(2, 32)
+  buf.writeUInt16LE(16, 34)
+  buf.write('data', 36, 'ascii')
+  buf.writeUInt32LE(dataSize, 40)
+  for (let i = 0; i < numSamples; i += 1) {
+    const t = i / sampleRate
+    const env = Math.sin((Math.PI * i) / numSamples)
+    const sample = Math.round(Math.sin(2 * Math.PI * frequencyHz * t) * 0.25 * env * 32767)
+    buf.writeInt16LE(sample, 44 + i * 2)
+  }
+  return buf
+}
 
 const svgToPngBuffer = (svg, width, height) =>
   sharp(Buffer.from(svg), { density: 72 })
@@ -28,339 +53,6 @@ const writePng = async (filePath, svg, width, height) => {
 const writeJson = (filePath, value) => {
   ensureDir(path.dirname(filePath))
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-}
-
-async function generateLive2DOpenMascot() {
-  const dir = path.join(FIXTURE_ROOT, 'live2d-open-mascot')
-  const layersDir = path.join(dir, 'layers')
-
-  await Promise.all([
-    writePng(
-      path.join(layersDir, 'back_hair.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="168" viewBox="0 0 160 168"><rect x="10" y="6" width="140" height="156" rx="56" fill="#2d2a55"/><path d="M16 90 L4 160 L54 148 Z" fill="#232046"/><path d="M144 90 L156 160 L106 148 Z" fill="#232046"/></svg>',
-      160,
-      168
-    ),
-    writePng(
-      path.join(layersDir, 'body.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104" viewBox="0 0 104 104"><path d="M22 10 L82 10 L96 100 L8 100 Z" rx="18" fill="#3b82f6"/><path d="M36 10 L52 34 L68 10 Z" fill="#f8fafc"/><circle cx="52" cy="54" r="8" fill="#fbbf24"/></svg>',
-      104,
-      104
-    ),
-    writePng(
-      path.join(layersDir, 'face.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="116" height="116" viewBox="0 0 116 116"><rect x="8" y="8" width="100" height="100" rx="46" fill="#ffe0cc"/><ellipse cx="26" cy="70" rx="10" ry="6" fill="#fda4af" opacity="0.65"/><ellipse cx="90" cy="70" rx="10" ry="6" fill="#fda4af" opacity="0.65"/></svg>',
-      116,
-      116
-    ),
-    writePng(
-      path.join(layersDir, 'eye_l.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="20" viewBox="0 0 26 20"><ellipse cx="13" cy="10" rx="12" ry="9" fill="#ffffff" stroke="#1e293b" stroke-width="2"/></svg>',
-      26,
-      20
-    ),
-    writePng(
-      path.join(layersDir, 'eye_r.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="20" viewBox="0 0 26 20"><ellipse cx="13" cy="10" rx="12" ry="9" fill="#ffffff" stroke="#1e293b" stroke-width="2"/></svg>',
-      26,
-      20
-    ),
-    writePng(
-      path.join(layersDir, 'pupil_l.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#2563eb"/><circle cx="8" cy="8" r="3.5" fill="#0f172a"/><circle cx="5.5" cy="5.5" r="2" fill="#ffffff"/></svg>',
-      16,
-      16
-    ),
-    writePng(
-      path.join(layersDir, 'pupil_r.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#2563eb"/><circle cx="8" cy="8" r="3.5" fill="#0f172a"/><circle cx="5.5" cy="5.5" r="2" fill="#ffffff"/></svg>',
-      16,
-      16
-    ),
-    writePng(
-      path.join(layersDir, 'mouth.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="18" viewBox="0 0 30 18"><path d="M4 5 Q15 16 26 5 Q15 10 4 5 Z" fill="#e11d48"/><rect x="8" y="4" width="14" height="4" rx="2" fill="#be123c"/></svg>',
-      30,
-      18
-    ),
-    writePng(
-      path.join(layersDir, 'front_hair.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="136" height="68" viewBox="0 0 136 68"><path d="M8 58 Q18 6 68 6 Q118 6 128 58 L104 34 L86 52 L68 28 L50 52 L32 34 Z" fill="#4338ca"/><path d="M36 22 Q68 12 100 22" stroke="#818cf8" stroke-width="4" fill="none" stroke-linecap="round"/></svg>',
-      136,
-      68
-    ),
-    writePng(
-      path.join(dir, 'preview.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect x="24" y="14" width="80" height="90" rx="34" fill="#4338ca"/><rect x="34" y="28" width="60" height="58" rx="26" fill="#ffe0cc"/><circle cx="50" cy="54" r="6" fill="#2563eb"/><circle cx="78" cy="54" r="6" fill="#2563eb"/><path d="M54 70 Q64 78 74 70" stroke="#e11d48" stroke-width="4" fill="none" stroke-linecap="round"/><rect x="36" y="84" width="56" height="36" rx="12" fill="#3b82f6"/></svg>',
-      128,
-      128
-    )
-  ])
-
-  const rig = buildLive2DOpenRig({
-    layers: [
-      { id: 'back_hair', image: 'layers/back_hair.png', x: 48, y: 18, width: 160, height: 168, zIndex: 0 },
-      { id: 'body', image: 'layers/body.png', x: 76, y: 136, width: 104, height: 104, zIndex: 1 },
-      { id: 'face', image: 'layers/face.png', x: 70, y: 36, width: 116, height: 116, zIndex: 2 },
-      { id: 'eye_l', image: 'layers/eye_l.png', x: 88, y: 78, width: 26, height: 20, zIndex: 3 },
-      { id: 'pupil_l', image: 'layers/pupil_l.png', x: 93, y: 80, width: 16, height: 16, zIndex: 4 },
-      { id: 'eye_r', image: 'layers/eye_r.png', x: 142, y: 78, width: 26, height: 20, zIndex: 5 },
-      { id: 'pupil_r', image: 'layers/pupil_r.png', x: 147, y: 80, width: 16, height: 16, zIndex: 6 },
-      { id: 'mouth', image: 'layers/mouth.png', x: 113, y: 114, width: 30, height: 18, zIndex: 7 },
-      { id: 'front_hair', image: 'layers/front_hair.png', x: 60, y: 20, width: 136, height: 68, zIndex: 8 }
-    ],
-    landmarks: {
-      headCenter: { x: 128, y: 92 },
-      eyeL: { x: 101, y: 88 },
-      eyeR: { x: 155, y: 88 },
-      mouth: { x: 128, y: 122 },
-      neck: { x: 128, y: 140 },
-      torsoCenter: { x: 128, y: 182 },
-      pelvis: { x: 128, y: 224 }
-    },
-    canvas: { width: 256, height: 256 }
-  })
-
-  writeJson(path.join(dir, 'rig.json'), rig)
-  writeJson(path.join(dir, 'pet.json'), {
-    schemaVersion: 2,
-    renderMode: 'live2d-open',
-    id: 'live2d-open-mascot',
-    displayName: 'Live2D Open Mascot',
-    version: '1.0.0',
-    provenance: {
-      originalFormat: 'live2d-open:fixture'
-    },
-    model: {
-      entry: 'rig.json',
-      preview: 'preview.png',
-      canvasWidth: 256,
-      canvasHeight: 256
-    },
-    defaultAction: 'idle',
-    clickAction: 'waving',
-    actions: [
-      { id: 'idle', label: 'Idle', kind: 'idle', loop: true, clipId: 'idle' },
-      { id: 'waving', label: 'Waving', kind: 'greeting', loop: false, clipId: 'waving' },
-      { id: 'happy', label: 'Happy', kind: 'custom', loop: false, clipId: 'happy', expression: 'happy' },
-      { id: 'speaking', label: 'Speaking', kind: 'custom', loop: true, clipId: 'speaking' }
-    ]
-  })
-}
-
-async function generateSkeletonSpineRunner() {
-  const dir = path.join(FIXTURE_ROOT, 'skeleton-spine-runner')
-  const layersDir = path.join(dir, 'layers')
-
-  await Promise.all([
-    writePng(
-      path.join(layersDir, 'tail.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="48" viewBox="0 0 60 48"><path d="M56 32 Q28 42 8 18 Q18 6 34 22 Q46 28 56 26 Z" fill="#f97316"/></svg>',
-      60,
-      48
-    ),
-    writePng(
-      path.join(layersDir, 'leg_l.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="72" viewBox="0 0 32 72"><rect x="8" y="4" width="16" height="52" rx="8" fill="#1d4ed8"/><rect x="4" y="50" width="24" height="16" rx="6" fill="#0f172a"/></svg>',
-      32,
-      72
-    ),
-    writePng(
-      path.join(layersDir, 'leg_r.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="72" viewBox="0 0 32 72"><rect x="8" y="4" width="16" height="52" rx="8" fill="#2563eb"/><rect x="4" y="50" width="24" height="16" rx="6" fill="#0f172a"/></svg>',
-      32,
-      72
-    ),
-    writePng(
-      path.join(layersDir, 'body.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="88" height="92" viewBox="0 0 88 92"><rect x="12" y="6" width="64" height="80" rx="22" fill="#0ea5e9"/><rect x="24" y="20" width="40" height="28" rx="10" fill="#bae6fd"/></svg>',
-      88,
-      92
-    ),
-    writePng(
-      path.join(layersDir, 'arm_l.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="68" viewBox="0 0 30 68"><rect x="6" y="4" width="18" height="46" rx="9" fill="#38bdf8"/><circle cx="15" cy="54" r="9" fill="#fde68a"/></svg>',
-      30,
-      68
-    ),
-    writePng(
-      path.join(layersDir, 'arm_r.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="68" viewBox="0 0 30 68"><rect x="6" y="4" width="18" height="46" rx="9" fill="#38bdf8"/><circle cx="15" cy="54" r="9" fill="#fde68a"/></svg>',
-      30,
-      68
-    ),
-    writePng(
-      path.join(layersDir, 'head.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="92" height="92" viewBox="0 0 92 92"><circle cx="46" cy="46" r="40" fill="#fde68a"/><circle cx="32" cy="44" r="6" fill="#1e293b"/><circle cx="60" cy="44" r="6" fill="#1e293b"/><path d="M36 62 Q46 70 56 62" stroke="#b91c1c" stroke-width="4" fill="none" stroke-linecap="round"/></svg>',
-      92,
-      92
-    ),
-    writePng(
-      path.join(dir, 'preview.png'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><circle cx="64" cy="42" r="24" fill="#fde68a"/><rect x="44" y="64" width="40" height="44" rx="14" fill="#0ea5e9"/><circle cx="56" cy="40" r="4" fill="#1e293b"/><circle cx="72" cy="40" r="4" fill="#1e293b"/></svg>',
-      128,
-      128
-    )
-  ])
-
-  const rig = buildSkeletonSpineRig({
-    layers: [
-      { id: 'tail', image: 'layers/tail.png', x: 46, y: 158, width: 60, height: 48, zIndex: 0 },
-      { id: 'leg_l', image: 'layers/leg_l.png', x: 96, y: 170, width: 32, height: 72, zIndex: 1 },
-      { id: 'leg_r', image: 'layers/leg_r.png', x: 130, y: 170, width: 32, height: 72, zIndex: 2 },
-      { id: 'arm_l', image: 'layers/arm_l.png', x: 64, y: 108, width: 30, height: 68, zIndex: 3 },
-      { id: 'body', image: 'layers/body.png', x: 84, y: 102, width: 88, height: 92, zIndex: 4 },
-      { id: 'arm_r', image: 'layers/arm_r.png', x: 162, y: 108, width: 30, height: 68, zIndex: 5 },
-      { id: 'head', image: 'layers/head.png', x: 82, y: 24, width: 92, height: 92, zIndex: 6 }
-    ],
-    landmarks: {
-      headCenter: { x: 128, y: 70 },
-      eyeL: { x: 114, y: 68 },
-      eyeR: { x: 142, y: 68 },
-      mouth: { x: 128, y: 86 },
-      neck: { x: 128, y: 104 },
-      torsoCenter: { x: 128, y: 146 },
-      pelvis: { x: 128, y: 178 }
-    },
-    canvas: { width: 256, height: 256 }
-  })
-
-  // Enable IK legs slightly for runner fixture verification
-  if (Array.isArray(rig.ikConstraints) && rig.ikConstraints[0]) {
-    rig.ikConstraints[0].mix = 0.5
-  }
-
-  writeJson(path.join(dir, 'rig.json'), rig)
-  writeJson(path.join(dir, 'pet.json'), {
-    schemaVersion: 2,
-    renderMode: 'skeleton-spine',
-    id: 'skeleton-spine-runner',
-    displayName: 'Skeleton Spine Runner',
-    version: '1.0.0',
-    provenance: {
-      originalFormat: 'skeleton-spine:fixture'
-    },
-    model: {
-      format: 'openpet-rig-v1',
-      entry: 'rig.json',
-      preview: 'preview.png',
-      canvasWidth: 256,
-      canvasHeight: 256
-    },
-    defaultAction: 'idle',
-    clickAction: 'waving',
-    actions: [
-      { id: 'idle', label: 'Idle', kind: 'idle', loop: true, clipId: 'idle' },
-      { id: 'walking', label: 'Walking', kind: 'working', loop: true, clipId: 'walking' },
-      { id: 'jumping', label: 'Jumping', kind: 'custom', loop: false, clipId: 'jumping' },
-      { id: 'waving', label: 'Waving', kind: 'greeting', loop: false, clipId: 'waving' }
-    ]
-  })
-}
-
-async function generateCommunitySpine42() {
-  const dir = path.join(FIXTURE_ROOT, 'community-spine-42')
-  // Raw Spine 4.2 community pack WITHOUT pet.json so community auto-detection is tested
-  await writePng(
-    path.join(dir, 'chibi.png'),
-    [
-      '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">',
-      '<rect x="2" y="2" width="80" height="96" rx="16" fill="#10b981"/>',
-      '<rect x="86" y="2" width="80" height="80" rx="28" fill="#fef08a"/>',
-      '<circle cx="112" cy="38" r="6" fill="#0f172a"/><circle cx="140" cy="38" r="6" fill="#0f172a"/>',
-      '<rect x="170" y="2" width="80" height="48" rx="12" fill="#8b5cf6"/>',
-      '<rect x="2" y="104" width="32" height="64" rx="10" fill="#059669"/>',
-      '</svg>'
-    ].join(''),
-    256,
-    256
-  )
-
-  const atlasText = [
-    '',
-    'chibi.png',
-    'size: 256, 256',
-    'format: RGBA8888',
-    'filter: Linear, Linear',
-    'torso',
-    '  bounds: 2, 2, 80, 96',
-    'head',
-    '  bounds: 86, 2, 80, 80',
-    'cape',
-    '  bounds: 170, 2, 48, 80',
-    '  rotate: 90',
-    'limb',
-    '  bounds: 2, 104, 32, 64',
-    ''
-  ].join('\n')
-  fs.writeFileSync(path.join(dir, 'chibi.atlas'), atlasText, 'utf8')
-
-  const skeletonJson = {
-    skeleton: { spine: '4.2.10', width: 256, height: 256 },
-    bones: [
-      { name: 'root' },
-      { name: 'torso', parent: 'root', y: 70, length: 64 },
-      { name: 'head', parent: 'torso', y: 64, length: 52 },
-      { name: 'cape_tip', parent: 'torso', x: -30, y: 20, length: 48 },
-      { name: 'arm_u', parent: 'torso', x: 34, y: 42, length: 28 },
-      { name: 'arm_l', parent: 'arm_u', x: 28, length: 28 }
-    ],
-    ik: [
-      { name: 'arm_ik', bones: ['arm_u', 'arm_l'], bendPositive: false, mix: 0.75 }
-    ],
-    slots: [
-      { name: 'cape_slot', bone: 'torso', attachment: 'cape', blend: 'multiply' },
-      { name: 'torso_slot', bone: 'torso', attachment: 'torso' },
-      { name: 'limb_slot', bone: 'arm_u', attachment: 'limb' },
-      { name: 'head_slot', bone: 'head', attachment: 'head' }
-    ],
-    skins: [
-      {
-        name: 'default',
-        attachments: {
-          cape_slot: {
-            cape: {
-              type: 'mesh',
-              uvs: [0, 0, 1, 0, 1, 1, 0, 1],
-              triangles: [0, 1, 2, 0, 2, 3],
-              vertices: [
-                1, 1, -24, 36, 1,
-                1, 1, 24, 36, 1,
-                2, 1, 24, -36, 0.4, 3, -10, -36, 0.6,
-                2, 1, -24, -36, 0.5, 3, -24, 0, 0.5
-              ]
-            }
-          },
-          torso_slot: { torso: { type: 'region', width: 80, height: 96 } },
-          limb_slot: { limb: { type: 'region', width: 32, height: 64 } },
-          head_slot: { head: { type: 'region', width: 80, height: 80 } }
-        }
-      }
-    ],
-    animations: {
-      idle: {
-        bones: {
-          torso: { rotate: [{ time: 0, value: -3 }, { time: 0.8, value: 3 }, { time: 1.6, value: -3 }] },
-          head: { rotate: [{ time: 0, value: 2 }, { time: 0.8, value: -2 }, { time: 1.6, value: 2 }] }
-        }
-      },
-      walking: {
-        bones: {
-          torso: {
-            translate: [{ time: 0, x: 0, y: 0 }, { time: 0.3, x: 0, y: 12 }, { time: 0.6, x: 0, y: 0 }],
-            rotate: [{ time: 0, value: -8 }, { time: 0.3, value: 8 }, { time: 0.6, value: -8 }]
-          },
-          arm_u: { rotate: [{ time: 0, value: 25 }, { time: 0.3, value: -25 }, { time: 0.6, value: 25 }] }
-        }
-      },
-      jumping: {
-        bones: {
-          torso: { translate: [{ time: 0, x: 0, y: 0 }, { time: 0.4, x: 0, y: 36 }, { time: 0.8, x: 0, y: 0 }] }
-        }
-      }
-    }
-  }
-  writeJson(path.join(dir, 'chibi.json'), skeletonJson)
 }
 
 async function generateCommunityLive2DCubism() {
@@ -529,7 +221,7 @@ async function generateLive2DOpenComplexVtuber() {
     },
     {
       rel: 'layers/face_rim.png', w: 184, h: 174,
-      svg: '<svg xmlns="http://www.w3.org/2000/svg" width="184" height="174" viewBox="0 0 184 174"><ellipse cx="92" cy="144" rx="54" ry="16" fill="#fef3c7" opacity="0.28"/><ellipse cx="44" cy="70" rx="14" ry="26" fill="#ffffff" opacity="0.16"/><ellipse cx="140" cy="70" rx="14" ry="26" fill="#ffffff" opacity="0.16"/></svg>'
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" width="184" height="174" viewBox="0 0 184 174"><ellipse cx="92" cy="144" rx="54" ry="16" fill="#fde68a" opacity="0.2"/><ellipse cx="44" cy="70" rx="14" ry="26" fill="#fffbeb" opacity="0.14"/><ellipse cx="140" cy="70" rx="14" ry="26" fill="#fffbeb" opacity="0.14"/></svg>'
     },
     {
       rel: 'layers/blush_cheeks.png', w: 140, h: 32,
@@ -675,7 +367,7 @@ async function generateLive2DOpenComplexVtuber() {
       { id: 'torso_jacket', image: 'layers/torso_jacket.png', zIndex: 8, parentBoneId: 'torso', x: 256, y: 364, width: 184, height: 214 },
       { id: 'neck_shadow', image: 'layers/neck_shadow.png', zIndex: 9, blendMode: 'multiply', parentBoneId: 'neck', x: 256, y: 258, width: 80, height: 48 },
       { id: 'face_base', image: 'layers/face_base.png', zIndex: 10, parentBoneId: 'head', x: 256, y: 170, width: 184, height: 174, mesh: makeQuadMesh(164, 83, 184, 174, 'head'), deformers: [make2DHeadDeformer(0.65)] },
-      { id: 'face_rim', image: 'layers/face_rim.png', zIndex: 11, blendMode: 'screen', clippingMask: ['eye_l_sclera', 'eye_r_sclera'], invertedMask: true, parentBoneId: 'head', x: 256, y: 170, width: 184, height: 174 },
+      { id: 'face_rim', image: 'layers/face_rim.png', zIndex: 11, opacity: 0.28, blendMode: 'screen', clippingMask: ['eye_l_sclera', 'eye_r_sclera'], invertedMask: true, parentBoneId: 'head', x: 256, y: 170, width: 184, height: 174 },
       { id: 'blush_cheeks', image: 'layers/blush_cheeks.png', zIndex: 12, parentBoneId: 'head', x: 256, y: 196, width: 140, height: 32, deformers: [{ parameterId: 'ParamCheek', points: [{ value: 0, opacity: 0.1 }, { value: 1, opacity: 0.95 }] }] },
       { id: 'eye_l_sclera', image: 'layers/eye_l_sclera.png', zIndex: 13, parentBoneId: 'eye_l_bone', x: 218, y: 172, width: 46, height: 38, deformers: [{ parameterId: 'ParamEyeLOpen', points: [{ value: 0, scaleY: 0.08, opacity: 0.2 }, { value: 1, scaleY: 1, opacity: 1 }] }] },
       { id: 'eye_l_iris', image: 'layers/eye_l_iris.png', zIndex: 14, clippingMask: ['eye_l_sclera'], parentBoneId: 'eye_l_bone', x: 218, y: 172, width: 38, height: 38, deformers: [make2DHeadDeformer(0.4), { parameterId: 'ParamEyeBallX', points: [{ value: -1, offsetX: -8 }, { value: 1, offsetX: 8 }] }, { parameterId: 'ParamEyeBallY', points: [{ value: -1, offsetY: 6 }, { value: 1, offsetY: -6 }] }, { parameterId: 'ParamEyeLOpen', points: [{ value: 0, scaleY: 0.05, opacity: 0 }, { value: 1, scaleY: 1, opacity: 1 }] }] },
@@ -685,7 +377,7 @@ async function generateLive2DOpenComplexVtuber() {
       { id: 'eye_r_lash', image: 'layers/eye_r_lash.png', zIndex: 18, parentBoneId: 'eye_r_bone', x: 294, y: 170, width: 50, height: 42, deformers: [{ parameterId: 'ParamEyeROpen', points: [{ value: 0, scaleY: 0.2, offsetY: 8 }, { value: 1, scaleY: 1, offsetY: 0 }] }] },
       { id: 'brow_l', image: 'layers/brow_l.png', zIndex: 19, parentBoneId: 'head', x: 218, y: 138, width: 42, height: 16, deformers: [{ parameterId: 'ParamEyeLSmile', points: [{ value: 0, offsetY: 0 }, { value: 1, offsetY: -5 }] }] },
       { id: 'brow_r', image: 'layers/brow_r.png', zIndex: 20, parentBoneId: 'head', x: 294, y: 138, width: 42, height: 16, deformers: [{ parameterId: 'ParamEyeRSmile', points: [{ value: 0, offsetY: 0 }, { value: 1, offsetY: -5 }] }] },
-      { id: 'mouth_base', image: 'layers/mouth_base.png', zIndex: 21, parentBoneId: 'head', x: 256, y: 222, width: 48, height: 28, deformers: [{ parameterId: 'ParamMouthOpenY', points: [{ value: 0, scaleY: 0.35 }, { value: 1, scaleY: 1.55 }] }, { parameterId: 'ParamMouthForm', points: [{ value: -1, scaleX: 0.72 }, { value: 1, scaleX: 1.28 }] }] },
+      { id: 'mouth_base', image: 'layers/mouth_base.png', zIndex: 21, parentBoneId: 'head', x: 256, y: 222, width: 48, height: 28, deformers: [{ parameterId: 'ParamMouthOpenY', points: [{ value: 0, scaleY: 0.35, warpGrid: { cols: 2, rows: 1, bounds: { x: 232, y: 208, width: 48, height: 28 }, deltas: [0, 2, 0, 2, 0, 2, 0, -2, 0, -2, 0, -2] } }, { value: 1, scaleY: 1.55, warpGrid: { cols: 2, rows: 1, bounds: { x: 232, y: 208, width: 48, height: 28 }, deltas: [0, -4, 0, -5, 0, -4, 0, 5, 0, 7, 0, 5] } }] }, { parameterId: 'ParamMouthForm', points: [{ value: -1, scaleX: 0.72 }, { value: 1, scaleX: 1.28 }] }] },
       { id: 'bangs_front', image: 'layers/bangs_front.png', zIndex: 22, parentBoneId: 'bangs_bone', x: 256, y: 120, pivotX: 0.5, pivotY: 0.16, width: 212, height: 118, deformers: [make2DHeadDeformer(0.9)] },
       { id: 'ahoge_strand', image: 'layers/ahoge_strand.png', zIndex: 23, parentBoneId: 'ahoge_bone', x: 266, y: 66, pivotX: 0.45, pivotY: 0.9, width: 54, height: 66 },
       { id: 'headgear_beret', image: 'layers/headgear_beret.png', zIndex: 24, parentBoneId: 'head', x: 256, y: 74, width: 184, height: 86 },
@@ -753,7 +445,8 @@ async function generateLive2DOpenComplexVtuber() {
           arm_r: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 320, angle: -68 }, { timeMs: 640, angle: -42 }, { timeMs: 960, angle: -68 }, { timeMs: 1400, angle: 0 }] },
           head: { rotate: [{ timeMs: 0, angle: 0 }, { timeMs: 450, angle: 9 }, { timeMs: 1400, angle: 0 }] }
         },
-        parameters: { ParamMouthForm: [{ timeMs: 0, value: 0 }, { timeMs: 400, value: 0.8 }, { timeMs: 1400, value: 0 }] }
+        parameters: { ParamMouthForm: [{ timeMs: 0, value: 0 }, { timeMs: 400, value: 0.8 }, { timeMs: 1400, value: 0 }] },
+        events: [{ timeMs: 120, name: 'wave_sound', string: 'sounds/wave.wav' }]
       },
       happy: {
         durationMs: 1200,
@@ -794,6 +487,8 @@ async function generateLive2DOpenComplexVtuber() {
     ]
   }
 
+  ensureDir(path.join(dir, 'sounds'))
+  fs.writeFileSync(path.join(dir, 'sounds', 'wave.wav'), buildMinimalWavBuffer())
   writeJson(path.join(dir, 'rig.json'), normalizeRigDocument(rig))
   writeJson(path.join(dir, 'pet.json'), {
     schemaVersion: 2,
@@ -857,6 +552,8 @@ async function generateCommunitySpine42Complex() {
       '<polygon points="284,214 348,282 220,282" fill="#312e81" stroke="#fbbf24" stroke-width="4"/>',
       // star_orb (368,212,68,68)
       '<circle cx="402" cy="246" r="30" fill="#fde047" stroke="#f59e0b" stroke-width="4"/>',
+      // brooch (448,212,40,40)
+      '<polygon points="468,214 474,226 486,232 474,238 468,250 462,238 450,232 462,226" fill="#38bdf8" stroke="#fef08a" stroke-width="2.5"/>',
       '</svg>'
     ].join(''),
     512,
@@ -892,6 +589,8 @@ async function generateCommunitySpine42Complex() {
     '  bounds: 216, 212, 136, 74',
     'star_orb',
     '  bounds: 368, 212, 68, 68',
+    'brooch',
+    '  bounds: 448, 212, 40, 40',
     ''
   ].join('\n')
   fs.writeFileSync(path.join(dir, 'astral.atlas'), atlasText, 'utf8')
@@ -917,7 +616,7 @@ async function generateCommunitySpine42Complex() {
       { name: 'eye_bone', parent: 'head', x: 12, y: 16 }
     ],
     ik: [
-      { name: 'arm_ik', bones: ['arm_u', 'arm_l'], target: 'arm_target', bendPositive: false, mix: 0.7 }
+      { name: 'arm_ik', bones: ['arm_u', 'arm_l'], target: 'arm_target', bendPositive: false, mix: 0.7, softness: 8, compress: true, stretch: true }
     ],
     transform: [
       { name: 'orb_follow', bones: ['orb_bone'], target: 'head', x: 96, y: 16, mixRotate: 0.5, mixX: 0.5, mixY: 0.5, mixScaleX: 0, mixScaleY: 0 }
@@ -936,6 +635,7 @@ async function generateCommunitySpine42Complex() {
       { name: 'leg_l_slot', bone: 'leg_l', attachment: 'leg' },
       { name: 'leg_r_slot', bone: 'leg_r', attachment: 'leg' },
       { name: 'torso_slot', bone: 'torso', attachment: 'torso' },
+      { name: 'brooch_slot', bone: 'torso', attachment: null },
       { name: 'arm_slot', bone: 'arm_u', attachment: 'arm' },
       { name: 'head_slot', bone: 'head', attachment: 'head' },
       { name: 'eye_clip', bone: 'eye_bone', attachment: 'eye_clip_poly', end: 'eye_iris_slot' },
@@ -1005,6 +705,12 @@ async function generateCommunitySpine42Complex() {
         attachments: {
           torso_slot: { torso: { type: 'linkedmesh', parent: 'torso', skin: 'default', path: 'torso_crimson' } }
         }
+      },
+      {
+        name: 'acc/star-brooch',
+        attachments: {
+          brooch_slot: { brooch: { type: 'region', width: 40, height: 40, y: 78 } }
+        }
       }
     ],
     animations: {
@@ -1024,9 +730,29 @@ async function generateCommunitySpine42Complex() {
           leg_r: { rotate: [{ time: 0, value: 18 }, { time: 0.35, value: -18 }, { time: 0.7, value: 18 }] }
         }
       },
+      jumping: {
+        bones: {
+          hip: { translate: [{ time: 0, x: 0, y: 0 }, { time: 0.3, x: 0, y: 42 }, { time: 0.65, x: 0, y: 0 }] },
+          leg_l: { rotate: [{ time: 0, value: 0 }, { time: 0.3, value: 16 }, { time: 0.65, value: 0 }] },
+          leg_r: { rotate: [{ time: 0, value: 0 }, { time: 0.3, value: -16 }, { time: 0.65, value: 0 }] }
+        }
+      },
+      wave: {
+        bones: {
+          arm_u: { rotate: [{ time: 0, value: 0 }, { time: 0.25, value: 42 }, { time: 0.5, value: 24 }, { time: 0.75, value: 42 }, { time: 1.0, value: 0 }] },
+          head: { rotate: [{ time: 0, value: 0 }, { time: 0.5, value: 8 }, { time: 1.0, value: 0 }] }
+        }
+      },
       casting: {
         bones: {
           arm_target: { translate: [{ time: 0, x: 0, y: 0 }, { time: 0.4, x: 24, y: 62 }, { time: 0.9, x: 0, y: 0 }] }
+        },
+        ik: {
+          arm_ik: [
+            { time: 0, mix: 0.7, softness: 8, bendPositive: false, compress: true, stretch: true },
+            { time: 0.45, mix: 1, softness: 4, bendPositive: false, compress: true, stretch: true },
+            { time: 0.9, mix: 0.7, softness: 8, bendPositive: false, compress: true, stretch: true }
+          ]
         },
         deform: {
           default: {
@@ -1057,18 +783,12 @@ async function generateCommunitySpine42Complex() {
 }
 
 async function ensureAllRigFixtures() {
-  await generateLive2DOpenMascot()
-  await generateSkeletonSpineRunner()
-  await generateCommunitySpine42()
   await generateCommunityLive2DCubism()
   await generateLive2DOpenComplexVtuber()
   await generateCommunitySpine42Complex()
   return {
     root: FIXTURE_ROOT,
     packs: [
-      'live2d-open-mascot',
-      'skeleton-spine-runner',
-      'community-spine-42',
       'community-live2d-cubism',
       'live2d-open-complex-vtuber',
       'community-spine-42-complex'
