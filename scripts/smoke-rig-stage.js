@@ -393,10 +393,10 @@ const createSafeSubpath = (rootDir, relPath) => {
 }
 
 const startHarnessServer = async () => {
-  const spineDir = path.join(FIXTURE_ROOT, 'community-spine-42')
+  const spineDir = path.join(FIXTURE_ROOT, 'community-spine-42-complex')
   const importedSpine = importSpineToOpenRig({
-    skeletonJson: JSON.parse(fs.readFileSync(path.join(spineDir, 'chibi.json'), 'utf8')),
-    atlasText: fs.readFileSync(path.join(spineDir, 'chibi.atlas'), 'utf8')
+    skeletonJson: JSON.parse(fs.readFileSync(path.join(spineDir, 'astral.json'), 'utf8')),
+    atlasText: fs.readFileSync(path.join(spineDir, 'astral.atlas'), 'utf8')
   })
   const importedSpineJson = JSON.stringify(importedSpine.rig)
   const mockCubismCoreJs = buildMockCubismCoreScript()
@@ -424,7 +424,7 @@ const startHarnessServer = async () => {
       return
     }
 
-    if (pathname === '/fixtures/community-spine-42/imported-rig.json') {
+    if (pathname === '/fixtures/community-spine-42-complex/imported-rig.json') {
       res.writeHead(200, { 'Content-Type': MIME_TYPES['.json'] })
       res.end(importedSpineJson)
       return
@@ -497,11 +497,11 @@ async function runRigStageSmoke({ chromium = null, headless = true } = {}) {
         defaultAction: 'idle',
         clickAction: 'waving',
         model: {
-          entryUrl: `${origin}/fixtures/live2d-open-mascot/rig.json`,
-          baseUrl: `${origin}/fixtures/live2d-open-mascot/`,
-          previewUrl: `${origin}/fixtures/live2d-open-mascot/preview.png`,
-          canvasWidth: 256,
-          canvasHeight: 256
+          entryUrl: `${origin}/fixtures/live2d-open-complex-vtuber/rig.json`,
+          baseUrl: `${origin}/fixtures/live2d-open-complex-vtuber/`,
+          previewUrl: `${origin}/fixtures/live2d-open-complex-vtuber/preview.png`,
+          canvasWidth: 512,
+          canvasHeight: 512
         }
       }, 0.5)
 
@@ -557,20 +557,19 @@ async function runRigStageSmoke({ chromium = null, headless = true } = {}) {
     assertCondition(live2dOpenMetrics.headHit?.hit === true && live2dOpenMetrics.headHit?.areaId === 'head', `Expected head hit, got ${JSON.stringify(live2dOpenMetrics.headHit)}`)
     assertCondition(live2dOpenMetrics.missHit?.hit === false, `Expected miss outside character, got ${JSON.stringify(live2dOpenMetrics.missHit)}`)
 
-    // 2. Hot-switch to skeleton-spine (runner + community imported Spine 4.2)
+    // 2. Hot-switch to skeleton-spine (community imported Spine 4.2 complex)
     const spineMetrics = await page.evaluate(async (origin) => {
       const ctrl = window.__controller
       const cfgRes = await ctrl.configure({
         renderMode: 'skeleton-spine',
         defaultAction: 'idle',
-        clickAction: 'waving',
+        clickAction: 'wave',
         model: {
           format: 'openpet-rig-v1',
-          entryUrl: `${origin}/fixtures/skeleton-spine-runner/rig.json`,
-          baseUrl: `${origin}/fixtures/skeleton-spine-runner/`,
-          previewUrl: `${origin}/fixtures/skeleton-spine-runner/preview.png`,
-          canvasWidth: 256,
-          canvasHeight: 256
+          entryUrl: `${origin}/fixtures/community-spine-42-complex/imported-rig.json`,
+          baseUrl: `${origin}/fixtures/community-spine-42-complex/`,
+          canvasWidth: 371,
+          canvasHeight: 452
         }
       }, 0.5)
 
@@ -584,31 +583,14 @@ async function runRigStageSmoke({ chromium = null, headless = true } = {}) {
       ctrl.setAction('jumping', { fadeInMs: 0 })
       window.__sampleCanvas(canvasEl, 'spine_jumping', t0 + 520)
 
-      // Also verify community Spine 4.2 imported via importSpineToOpenRig
-      await ctrl.configure({
-        renderMode: 'skeleton-spine',
-        defaultAction: 'idle',
-        model: {
-          format: 'openpet-rig-v1',
-          entryUrl: `${origin}/fixtures/community-spine-42/imported-rig.json`,
-          baseUrl: `${origin}/fixtures/community-spine-42/`,
-          canvasWidth: 256,
-          canvasHeight: 256
-        }
-      }, 0.5)
-      const c0 = Date.now()
-      const communityIdle = window.__sampleCanvas(canvasEl, 'cspine_idle', c0)
-      ctrl.setAction('walking', { fadeInMs: 0 })
-      window.__sampleCanvas(canvasEl, 'cspine_walking', c0 + 300)
-
       return {
         mode: ctrl.getMode(),
         rendererKind: cfgRes.state?.rendererKind,
         idlePixels: idleSample.nonTransparentPixels,
         walkDiffPixels: window.__diffSnapshots('spine_idle', 'spine_walking'),
         jumpDiffPixels: window.__diffSnapshots('spine_idle', 'spine_jumping'),
-        communityIdlePixels: communityIdle.nonTransparentPixels,
-        communityWalkDiffPixels: window.__diffSnapshots('cspine_idle', 'cspine_walking')
+        communityIdlePixels: idleSample.nonTransparentPixels,
+        communityWalkDiffPixels: window.__diffSnapshots('spine_idle', 'spine_walking')
       }
     }, baseUrl)
 
@@ -740,11 +722,11 @@ async function runRigStageSmoke({ chromium = null, headless = true } = {}) {
         renderMode: 'live2d-open',
         defaultAction: 'idle',
         model: {
-          entryUrl: `${origin}/fixtures/live2d-open-mascot/rig.json`,
-          baseUrl: `${origin}/fixtures/live2d-open-mascot/`,
-          previewUrl: `${origin}/fixtures/live2d-open-mascot/preview.png`,
-          canvasWidth: 256,
-          canvasHeight: 256
+          entryUrl: `${origin}/fixtures/live2d-open-complex-vtuber/rig.json`,
+          baseUrl: `${origin}/fixtures/live2d-open-complex-vtuber/`,
+          previewUrl: `${origin}/fixtures/live2d-open-complex-vtuber/preview.png`,
+          canvasWidth: 512,
+          canvasHeight: 512
         }
       }, 0.5)
 

@@ -873,7 +873,11 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       targetX: originX,
       targetY: originY,
       bendDirection: ik.bendPositive === false ? 1 : -1,
-      mix: Number(ik.mix ?? 1)
+      mix: Number(ik.mix ?? 1),
+      ...(ik.compress === true ? { compress: true } : {}),
+      ...(ik.stretch === true ? { stretch: true } : {}),
+      ...(ik.uniform === true ? { uniform: true } : {}),
+      ...(hasFiniteScalar(ik.softness) && Number(ik.softness) > 0 ? { softness: Number(ik.softness) } : {})
     }))
 
   const {
@@ -1352,6 +1356,8 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   let eventsCount = 0
   let drawOrderTimelinesCount = 0
   let deformTimelinesCount = 0
+  let importedIkTimelines = 0
+  const ikIdSet = new Set(ikConstraints.map((ik) => ik.id))
   for (const [animName, animData] of Object.entries(skeletonJson.animations || {})) {
     let maxTimeSec = 0
     const boneTracks = {}
@@ -1637,12 +1643,40 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       if (Object.keys(parsedDeform).length > 0) deform = parsedDeform
     }
 
+    let ikTracks = null
+    if (animData?.ik && typeof animData.ik === 'object' && !Array.isArray(animData.ik)) {
+      const parsedIk = {}
+      for (const [ikName, keyframes] of Object.entries(animData.ik)) {
+        if (!ikName || FORBIDDEN_SKIN_KEYS.has(ikName) || !ikIdSet.has(ikName) || !Array.isArray(keyframes) || keyframes.length === 0) continue
+        importedIkTimelines += 1
+        parsedIk[ikName] = keyframes
+          .map((kf) => {
+            const t = Number(kf?.time || 0)
+            const safeT = Number.isFinite(t) ? t : 0
+            if (safeT > maxTimeSec) maxTimeSec = safeT
+            const entry = {
+              timeMs: Math.round(safeT * 1000),
+              ...parseSpineCurve(kf)
+            }
+            if (hasFiniteScalar(kf?.mix)) entry.mix = Math.min(1, Math.max(0, Number(kf.mix)))
+            if (hasFiniteScalar(kf?.softness)) entry.softness = Math.max(0, Number(kf.softness))
+            if (typeof kf?.bendPositive === 'boolean') entry.bendDirection = kf.bendPositive === false ? 1 : -1
+            if (typeof kf?.compress === 'boolean') entry.compress = kf.compress
+            if (typeof kf?.stretch === 'boolean') entry.stretch = kf.stretch
+            return entry
+          })
+          .sort((a, b) => a.timeMs - b.timeMs)
+      }
+      if (Object.keys(parsedIk).length > 0) ikTracks = parsedIk
+    }
+
     animations[animName] = {
       durationMs: Math.max(500, Math.round(maxTimeSec * 1000) || 1500),
       loop: true,
       bones: boneTracks,
       ...(Object.keys(partOpacity).length > 0 ? { partOpacity } : {}),
       ...(Object.keys(slotTracks).length > 0 ? { slots: slotTracks } : {}),
+      ...(ikTracks ? { ik: ikTracks } : {}),
       ...(events ? { events } : {}),
       ...(drawOrder ? { drawOrder } : {}),
       ...(deform ? { deform } : {})
@@ -1692,11 +1726,15 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
               width: basePart.width,
               height: basePart.height,
               visible: false,
+              own: false,
               mesh: basePart.mesh
             }
           }
           return
         }
+        const isOwnSlotEntry = sName === 'default'
+          ? Boolean(Object.hasOwn(defaultSkinAttachments, slotName) && Object.hasOwn(defaultSkinAttachments[slotName] || {}, attachmentName))
+          : Boolean(chosenOnly && Object.hasOwn(chosenOnly, attachmentName))
         let effectiveAttachment = attachment
         if (attachment.type === 'linkedmesh') {
           const resolvedLinked = resolveLinkedMeshAttachment(attachment, attachmentName, slotName, skeletonJson.skins, mergedBySlot, sName)
@@ -1724,6 +1762,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
           width: Math.max(1, Math.round(geom.width)),
           height: Math.max(1, Math.round(geom.height)),
           visible: Boolean(slot.attachment || (sName !== 'default' && chosenOnly && Object.hasOwn(chosenOnly, attachmentName))),
+          own: isOwnSlotEntry,
           ...(attachmentName ? { attachment: attachmentName } : {}),
           mesh: {
             vertices: geom.vertices,
@@ -1769,6 +1808,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       importedBones: bones.length,
       importedParts: parts.length,
       importedIk: ikConstraints.length,
+      importedIkTimelines,
       importedTransformConstraints: transformConstraints.length,
       importedPathConstraints: pathConstraints.length,
       importedPhysicsConstraints: importedPhysics.length,

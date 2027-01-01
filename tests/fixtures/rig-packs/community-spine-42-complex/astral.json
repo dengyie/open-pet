@@ -118,7 +118,10 @@
       ],
       "target": "arm_target",
       "bendPositive": false,
-      "mix": 0.7
+      "mix": 0.7,
+      "softness": 8,
+      "compress": true,
+      "stretch": true
     }
   ],
   "transform": [
@@ -206,6 +209,11 @@
       "name": "torso_slot",
       "bone": "torso",
       "attachment": "torso"
+    },
+    {
+      "name": "brooch_slot",
+      "bone": "torso",
+      "attachment": null
     },
     {
       "name": "arm_slot",
@@ -534,6 +542,19 @@
           }
         }
       }
+    },
+    {
+      "name": "acc/star-brooch",
+      "attachments": {
+        "brooch_slot": {
+          "brooch": {
+            "type": "region",
+            "width": 40,
+            "height": 40,
+            "y": 78
+          }
+        }
+      }
     }
   ],
   "animations": {
@@ -649,6 +670,105 @@
         }
       }
     },
+    "jumping": {
+      "bones": {
+        "hip": {
+          "translate": [
+            {
+              "time": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "time": 0.3,
+              "x": 0,
+              "y": 42
+            },
+            {
+              "time": 0.65,
+              "x": 0,
+              "y": 0
+            }
+          ]
+        },
+        "leg_l": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.3,
+              "value": 16
+            },
+            {
+              "time": 0.65,
+              "value": 0
+            }
+          ]
+        },
+        "leg_r": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.3,
+              "value": -16
+            },
+            {
+              "time": 0.65,
+              "value": 0
+            }
+          ]
+        }
+      }
+    },
+    "wave": {
+      "bones": {
+        "arm_u": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.25,
+              "value": 42
+            },
+            {
+              "time": 0.5,
+              "value": 24
+            },
+            {
+              "time": 0.75,
+              "value": 42
+            },
+            {
+              "time": 1,
+              "value": 0
+            }
+          ]
+        },
+        "head": {
+          "rotate": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.5,
+              "value": 8
+            },
+            {
+              "time": 1,
+              "value": 0
+            }
+          ]
+        }
+      }
+    },
     "casting": {
       "bones": {
         "arm_target": {
@@ -670,6 +790,34 @@
             }
           ]
         }
+      },
+      "ik": {
+        "arm_ik": [
+          {
+            "time": 0,
+            "mix": 0.7,
+            "softness": 8,
+            "bendPositive": false,
+            "compress": true,
+            "stretch": true
+          },
+          {
+            "time": 0.45,
+            "mix": 1,
+            "softness": 4,
+            "bendPositive": false,
+            "compress": true,
+            "stretch": true
+          },
+          {
+            "time": 0.9,
+            "mix": 0.7,
+            "softness": 8,
+            "bendPositive": false,
+            "compress": true,
+            "stretch": true
+          }
+        ]
       },
       "deform": {
         "default": {

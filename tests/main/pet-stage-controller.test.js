@@ -3366,3 +3366,49 @@ test('Wave 28: OpenRigStage maskOnly solid stencil/Canvas2D clip, setStageTint/r
   assert.deepEqual(controller.resetStageTint(), { opacity: 1 })
   controller.dispose()
 })
+
+test('Wave 30: PetStageController resyncs Cubism portrait viewport from getCanvasMetrics() and forwards setSkins / stagePreset.skins', async () => {
+  const resizeCalls = []
+  const cubismController = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    cubismStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: (w, h) => resizeCalls.push([w, h]),
+      getCanvasMetrics: () => ({ canvasWidth: 580, canvasHeight: 840, aspect: 580 / 840 }),
+      getState: () => ({}),
+      dispose: () => {}
+    })
+  })
+  await cubismController.configure({
+    renderMode: 'live2d-cubism',
+    defaultAction: 'idle',
+    model: { modelJsonUrl: 'file:///Mao.model3.json', baseUrl: 'file:///' }
+  }, 0.5)
+  assert.equal(resizeCalls.length, 2, 'expected initial square resize + post-load portrait resize')
+  assert.ok(resizeCalls[1][1] > resizeCalls[1][0], `expected portrait viewport height > width, got ${JSON.stringify(resizeCalls[1])}`)
+  cubismController.dispose()
+
+  const skinCalls = []
+  const rigController = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setSkins: (list) => { skinCalls.push(list); return true },
+      getState: () => ({}),
+      dispose: () => {}
+    })
+  })
+  await rigController.configure({
+    renderMode: 'skeleton-spine',
+    defaultAction: 'idle',
+    model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' },
+    stagePreset: { skins: ['skin-base', 'eyes/violet'] }
+  }, 0.5)
+  assert.deepEqual(skinCalls, [['skin-base', 'eyes/violet']])
+  assert.equal(rigController.setSkins(['skin-base', 'hair/pink']), true)
+  assert.deepEqual(skinCalls[1], ['skin-base', 'hair/pink'])
+  rigController.dispose()
+})

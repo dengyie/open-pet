@@ -644,6 +644,7 @@ const run = async () => {
           mode: insp.mode || null,
           rendererKind: insp.rendererKind || null,
           activeSkin: insp.currentSkin || insp.activeSkin || null,
+          activeSkins: Array.isArray(insp.currentSkins) ? insp.currentSkins.slice() : [],
           skins: insp.availableSkins || insp.skins || [],
           parameterCount: Array.isArray(insp.parameters) ? insp.parameters.length : 0,
           partCount: Array.isArray(insp.parts) ? insp.parts.length : (Array.isArray(insp.partIds) ? insp.partIds.length : 0),
@@ -718,6 +719,7 @@ const run = async () => {
       await sleep(150)
       const after = await probeAndShot('', true)
       assertCond(after.glError === 0 && after.nonEmptyPixels > entry.minPixels, 'mao interactive check glError/pixels failed')
+      assertCond(!expName || (res.expr && res.expr !== 'normal'), 'mao expected real expression switch to ' + expName + ', got ' + res.expr)
       checks.mao = { ...res, afterGlError: after.glError }
     } else if (entry.id === 'haru') {
       hasCubismModel = true
@@ -730,13 +732,15 @@ const run = async () => {
         if (insp.poseGroups && insp.poseGroups.length > 0 && insp.poseGroups[0].parts && insp.poseGroups[0].parts.length >= 2) {
           poseSwitched = c.setPosePart(insp.poseGroups[0].parts[1].id, insp.poseGroups[0].id);
         }
-        if (insp.expressions && insp.expressions[0]) c.setExpression(insp.expressions[0], { fadeMs: 0 });
+        const exps = insp.expressionNames || insp.availableExpressions || insp.expressions || [];
+        if (exps[0]) c.setExpression(exps[0], { fadeMs: 0 });
         c.setAction('TapBody', { motionGroup: 'TapBody', motionIndex: 0 });
-        return { poseSwitched, userdataCount: (insp.drawableUserData || []).length };
+        return { poseSwitched, expr: c.getInspectorState().currentExpression, userdataCount: (insp.drawableUserData || []).length };
       })()\`)
       await sleep(150)
       const after = await probeAndShot('', true)
       assertCond(after.glError === 0 && after.nonEmptyPixels > entry.minPixels, 'haru interactive check failed')
+      assertCond(res.userdataCount >= 3, 'haru expected userdataCount >= 3, got ' + res.userdataCount)
       checks.haru = { textureCount: texCount, ...res, afterGlError: after.glError }
     } else if (entry.id === 'hiyori') {
       hasCubismModel = true
@@ -780,10 +784,17 @@ const run = async () => {
       await sleep(180)
       const capeSample = await probeAndShot('', true)
       assertCond(capeSample.glError === 0 && capeSample.nonEmptyPixels > entry.minPixels, 'mix-and-match-pro girl-blue-cape failed')
+      await petWindow.webContents.executeJavaScript("window.__smokeStageController.setSkins(['skin-base', 'eyes/violet', 'hair/pink', 'clothes/dress-green', 'accessories/backpack']);")
+      await sleep(180)
+      const customSample = await probeAndShot('05c-mix-and-match-custom.png', true)
+      assertCond(customSample.glError === 0 && customSample.nonEmptyPixels > entry.minPixels, 'mix-and-match-pro custom 5-skin combo failed')
+      assertCond(customSample.inspector.activeSkins.length === 5, 'mix-and-match-pro expected 5 activeSkins, got ' + JSON.stringify(customSample.inspector.activeSkins))
       checks.mixAndMatch = {
         initialSkin: primary.inspector.activeSkin,
         girlPixels: girlSample.nonEmptyPixels,
         capePixels: capeSample.nonEmptyPixels,
+        customPixels: customSample.nonEmptyPixels,
+        customSkins: customSample.inspector.activeSkins,
         skinCount: primary.inspector.skins.length
       }
     } else if (entry.id === 'celestial-circus-pro') {
@@ -838,9 +849,18 @@ const run = async () => {
       await sleep(180)
       const starlightSample = await probeAndShot('', true)
       assertCond(starlightSample.glError === 0 && starlightSample.nonEmptyPixels > entry.minPixels, 'community-spine-42-complex starlight/casting failed')
+      await petWindow.webContents.executeJavaScript("window.__smokeStageController.setSkins(['default', 'starlight', 'acc/star-brooch']); window.__smokeStageController.setAction('casting');")
+      await sleep(180)
+      const comboSample = await probeAndShot('', true)
+      assertCond(comboSample.glError === 0 && comboSample.nonEmptyPixels > entry.minPixels, 'community-spine-42-complex combo skins/casting failed')
+      assertCond(comboSample.inspector.activeSkins.length === 3, 'community-spine-42-complex expected 3 activeSkins, got ' + JSON.stringify(comboSample.inspector.activeSkins))
+      assertCond(ir.warnings.length === 0, 'community-spine-42-complex expected 0 warnings, got ' + JSON.stringify(ir.warnings))
       checks.spineComplex = {
         crimsonPixels: crimsonSample.nonEmptyPixels,
         starlightPixels: starlightSample.nonEmptyPixels,
+        comboPixels: comboSample.nonEmptyPixels,
+        comboSkins: comboSample.inspector.activeSkins,
+        ikTimelines: ir.importedIkTimelines ?? 0,
         warnings: ir.warnings.length
       }
     }

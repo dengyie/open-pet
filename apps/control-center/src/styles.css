@@ -3395,6 +3395,12 @@ button.creator-asset-thumb-fallback {
   min-width: 0;
 }
 
+.rig-skin-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--op-space-2);
+}
+
 .rig-workbench-label {
   font-size: var(--op-font-size-md);
   font-weight: var(--op-font-weight-semibold);

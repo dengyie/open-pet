@@ -111,6 +111,24 @@
 
       applyStageLayout(loadConfig, scale)
       await activeAdapter.load(loadConfig)
+      if (nextMode === 'live2d-cubism' && !(Number(loadConfig?.model?.canvasWidth) > 0 && Number(loadConfig?.model?.canvasHeight) > 0)) {
+        const metrics = activeAdapter?.getCanvasMetrics?.()
+        if (metrics && Number(metrics.canvasWidth) > 0 && Number(metrics.canvasHeight) > 0) {
+          const aspect = Number(metrics.canvasWidth) / Number(metrics.canvasHeight)
+          if (Number.isFinite(aspect) && Math.abs(aspect - 1) > 0.05) {
+            loadConfig = {
+              ...loadConfig,
+              model: {
+                ...loadConfig.model,
+                canvasWidth: Math.round(metrics.canvasWidth),
+                canvasHeight: Math.round(metrics.canvasHeight)
+              }
+            }
+            currentConfig = loadConfig
+            applyStageLayout(loadConfig, scale)
+          }
+        }
+      }
       const stagePreset = loadConfig?.stagePreset && typeof loadConfig.stagePreset === 'object' && !Array.isArray(loadConfig.stagePreset)
         ? loadConfig.stagePreset
         : null
@@ -135,6 +153,9 @@
         }
         if (typeof stagePreset.skin === 'string' && stagePreset.skin) {
           activeAdapter?.setSkin?.(stagePreset.skin)
+        }
+        if (Array.isArray(stagePreset.skins) && stagePreset.skins.length > 0) {
+          activeAdapter?.setSkins?.(stagePreset.skins)
         }
         if (typeof stagePreset.soundVolume === 'number' && Number.isFinite(stagePreset.soundVolume)) {
           activeAdapter?.setSoundVolume?.(stagePreset.soundVolume)
@@ -291,6 +312,9 @@
       },
       setSkin(...args) {
         return forwardAdapterMethod('setSkin', ...args)
+      },
+      setSkins(...args) {
+        return forwardAdapterMethod('setSkins', ...args)
       },
       setSoundVolume(...args) {
         return forwardAdapterMethod('setSoundVolume', ...args)

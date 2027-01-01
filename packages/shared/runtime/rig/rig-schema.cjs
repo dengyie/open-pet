@@ -433,7 +433,13 @@ const normalizeRigDocument = (rawRig) => {
       targetY: Number(ik.targetY ?? 0) || 0,
       ...(ik.targetBoneId ? { targetBoneId: ik.targetBoneId } : {}),
       bendDirection: Number(ik.bendDirection) === -1 ? -1 : 1,
-      mix: Math.min(1, Math.max(0, isFiniteNumber(Number(ik.mix ?? 1)) ? Number(ik.mix ?? 1) : 1))
+      mix: Math.min(1, Math.max(0, isFiniteNumber(Number(ik.mix ?? 1)) ? Number(ik.mix ?? 1) : 1)),
+      ...(ik.compress === true ? { compress: true } : {}),
+      ...(ik.stretch === true ? { stretch: true } : {}),
+      ...(ik.uniform === true ? { uniform: true } : {}),
+      ...(ik.softness !== undefined && ik.softness !== null && ik.softness !== '' && typeof ik.softness !== 'boolean' && Number.isFinite(Number(ik.softness)) && Number(ik.softness) > 0
+        ? { softness: Number(ik.softness) }
+        : {})
     }
   })
 
@@ -558,6 +564,20 @@ const normalizeRigDocument = (rawRig) => {
         anim.paramMask = paramMask
       } else {
         delete anim.paramMask
+      }
+      if (rawAnim.ik !== undefined && rawAnim.ik !== null) {
+        if (isPlainObject(rawAnim.ik)) {
+          const safeIk = {}
+          for (const [ikKey, ikTrack] of Object.entries(rawAnim.ik)) {
+            const safeKey = typeof ikKey === 'string' ? ikKey.trim() : ''
+            if (!safeKey || FORBIDDEN_KEYS.has(safeKey) || !Array.isArray(ikTrack)) continue
+            safeIk[safeKey] = structuredClone(ikTrack)
+          }
+          if (Object.keys(safeIk).length > 0) anim.ik = safeIk
+          else delete anim.ik
+        } else {
+          delete anim.ik
+        }
       }
       animations[clipId] = anim
     }
@@ -795,6 +815,7 @@ const normalizeRigDocument = (rawRig) => {
           width,
           height,
           visible: entry.visible !== false,
+          ...(typeof entry.own === 'boolean' ? { own: entry.own } : {}),
           ...(attachment ? { attachment } : {}),
           ...(mesh ? { mesh } : {})
         }
@@ -814,6 +835,20 @@ const normalizeRigDocument = (rawRig) => {
     }
   }
 
+  let activeSkins
+  if (Array.isArray(rawRig.activeSkins) && rawRig.activeSkins.length > 0) {
+    const seen = new Set()
+    const list = []
+    for (const rawName of rawRig.activeSkins) {
+      if (list.length >= 32) break
+      const trimmed = typeof rawName === 'string' ? rawName.trim() : ''
+      if (!trimmed || FORBIDDEN_KEYS.has(trimmed) || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      list.push(trimmed)
+    }
+    if (list.length > 0) activeSkins = list
+  }
+
   return {
     schemaVersion: RIG_SCHEMA_VERSION,
     format: RIG_FORMAT,
@@ -831,7 +866,8 @@ const normalizeRigDocument = (rawRig) => {
     hitAreas,
     ...(poseGroups && poseGroups.length > 0 ? { poseGroups } : {}),
     ...(skins ? { skins } : {}),
-    ...(activeSkin ? { activeSkin } : {})
+    ...(activeSkin ? { activeSkin } : {}),
+    ...(activeSkins ? { activeSkins } : {})
   }
 }
 

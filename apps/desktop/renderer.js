@@ -239,6 +239,21 @@ const applyStageDirective = (rawValue, sourceLabel = 'motion-event') => {
     logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'skin', value: skinName }, { level: 'debug', message: 'Stage skin directive applied' })
     return { matched: true, kind: 'skin' }
   }
+  if (prefix === 'skins') {
+    const seen = new Set()
+    const list = []
+    for (const rawPart of arg.split('+')) {
+      if (list.length >= 16) break
+      const item = rawPart.trim().slice(0, 64)
+      if (!item || FORBIDDEN_DIRECTIVE_KEYS.has(item) || seen.has(item)) continue
+      seen.add(item)
+      list.push(item)
+    }
+    if (list.length === 0) return { matched: false }
+    petStage.setSkins?.(list)
+    logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'skins', count: list.length }, { level: 'debug', message: 'Stage skins directive applied' })
+    return { matched: true, kind: 'skins' }
+  }
   if (prefix === 'pose') {
     const segments = arg.split(':').map((p) => p.trim())
     if (segments.length === 1) {
@@ -1927,6 +1942,9 @@ window.petAPI.onPetAction((payload) => {
     }
     if (typeof payload.skin === 'string' && payload.skin.trim()) {
       petStage.setSkin?.(payload.skin.trim())
+    }
+    if (Array.isArray(payload.skins) && payload.skins.length > 0) {
+      petStage.setSkins?.(payload.skins)
     }
     if (isFiniteScalar(payload.timeScale)) {
       const nextScale = Math.max(0.1, Math.min(4, Number(payload.timeScale)))

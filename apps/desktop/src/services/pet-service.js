@@ -349,6 +349,19 @@ const sanitizePetActionPreviewOptions = (input = {}) => {
     const skin = normalizeText(input.skin).slice(0, 64)
     if (skin && !FORBIDDEN_OBJECT_KEYS.has(skin)) out.skin = skin
   }
+  if (hasOwn(input, 'skins') && Array.isArray(input.skins)) {
+    const seen = new Set()
+    const skins = []
+    for (const rawItem of input.skins) {
+      if (skins.length >= 16) break
+      if (typeof rawItem !== 'string') continue
+      const item = normalizeText(rawItem).slice(0, 64)
+      if (!item || FORBIDDEN_OBJECT_KEYS.has(item) || seen.has(item)) continue
+      seen.add(item)
+      skins.push(item)
+    }
+    if (skins.length > 0) out.skins = skins
+  }
   if (hasOwn(input, 'soundVolume')) {
     const volume = toFiniteScalar(input.soundVolume)
     if (volume !== null) out.soundVolume = clampNumber(volume, 0, 1)

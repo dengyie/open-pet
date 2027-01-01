@@ -19,6 +19,7 @@ export interface Live2dStagePreset {
   expression?: string
   expressionIntensity?: number
   skin?: string
+  skins?: string[]
   soundVolume?: number
   timeScale?: number
   stageTint?: Live2dStageTint
@@ -1092,6 +1093,7 @@ export interface PetPackRigInteropReport {
   importedBones?: number
   importedParts?: number
   importedIk?: number
+  importedIkTimelines?: number
   importedTransformConstraints?: number
   importedPathConstraints?: number
   importedPhysicsConstraints?: number
@@ -2645,6 +2647,7 @@ export interface PetActionPlaybackOptions {
   motionGroup?: string
   motionIndex?: number
   skin?: string
+  skins?: string[]
   soundVolume?: number
   timeScale?: number
   paused?: boolean

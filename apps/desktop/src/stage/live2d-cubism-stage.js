@@ -951,6 +951,9 @@
     uniform float u_premultipliedTex;
     uniform vec4 u_multiplyColor;
     uniform vec4 u_screenColor;
+    uniform sampler2D u_maskTex;
+    uniform vec2 u_viewportSize;
+    uniform float u_useMaskTex;
     out vec4 outColor;
     void main() {
       vec4 tex = texture(u_tex, v_uv);
@@ -965,6 +968,11 @@
       } else {
         rgb = rgb + u_screenColor.rgb - (rgb * u_screenColor.rgb);
         outColor = vec4(rgb * alpha, alpha);
+      }
+      if (u_useMaskTex > 0.5) {
+        vec4 maskSample = texture(u_maskTex, gl_FragCoord.xy / max(vec2(1.0), u_viewportSize));
+        float maskAlpha = u_useMaskTex > 1.5 ? (1.0 - maskSample.a) : maskSample.a;
+        outColor *= clamp(maskAlpha, 0.0, 1.0);
       }
     }
   `
@@ -1170,9 +1178,28 @@
     let premultipliedTexLoc = null
     let mulColorLoc = null
     let screenColorLoc = null
+    let maskTexLoc = null
+    let viewportSizeLoc = null
+    let useMaskTexLoc = null
     let posBuf = null
     let uvBuf = null
     let idxBuf = null
+    let maskFbo = null
+    let maskTex = null
+    let maskWidth = 0
+    let maskHeight = 0
+    let maskFboSupported = (
+      typeof gl.createFramebuffer === 'function' &&
+      typeof gl.bindFramebuffer === 'function' &&
+      typeof gl.framebufferTexture2D === 'function' &&
+      typeof gl.checkFramebufferStatus === 'function' &&
+      gl.FRAMEBUFFER !== undefined &&
+      gl.COLOR_ATTACHMENT0 !== undefined &&
+      gl.FRAMEBUFFER_COMPLETE !== undefined &&
+      gl.TEXTURE1 !== undefined &&
+      typeof gl.activeTexture === 'function'
+    )
+    let activeMasksScratch = []
     let debugProgram = null
     let debugPosLoc = -1
     let debugResLoc = null
@@ -1238,12 +1265,66 @@
       premultipliedTexLoc = gl.getUniformLocation(program, 'u_premultipliedTex')
       mulColorLoc = gl.getUniformLocation(program, 'u_multiplyColor')
       screenColorLoc = gl.getUniformLocation(program, 'u_screenColor')
+      maskTexLoc = gl.getUniformLocation(program, 'u_maskTex')
+      viewportSizeLoc = gl.getUniformLocation(program, 'u_viewportSize')
+      useMaskTexLoc = gl.getUniformLocation(program, 'u_useMaskTex')
       posBuf = gl.createBuffer()
       uvBuf = gl.createBuffer()
       idxBuf = gl.createBuffer()
       if (debugResourcesWanted) {
         initDebugResources()
       }
+      return true
+    }
+
+    const destroyMaskFbo = () => {
+      if (maskFbo && !gl.isContextLost?.()) {
+        gl.deleteFramebuffer?.(maskFbo)
+      }
+      if (maskTex && !gl.isContextLost?.()) {
+        gl.deleteTexture?.(maskTex)
+      }
+      maskFbo = null
+      maskTex = null
+      maskWidth = 0
+      maskHeight = 0
+    }
+
+    const ensureMaskFbo = (w, h) => {
+      if (!maskFboSupported) return false
+      const targetW = Math.max(1, Math.round(w))
+      const targetH = Math.max(1, Math.round(h))
+      if (maskFbo && maskTex && maskWidth === targetW && maskHeight === targetH) return true
+      destroyMaskFbo()
+      const nextTex = gl.createTexture()
+      const nextFbo = gl.createFramebuffer()
+      if (!nextTex || !nextFbo) {
+        if (nextTex) gl.deleteTexture?.(nextTex)
+        if (nextFbo) gl.deleteFramebuffer?.(nextFbo)
+        maskFboSupported = false
+        return false
+      }
+      gl.bindTexture(gl.TEXTURE_2D, nextTex)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, targetW, targetH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+      gl.bindTexture(gl.TEXTURE_2D, null)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, nextFbo)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, nextTex, 0)
+      const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      if (!complete) {
+        gl.deleteFramebuffer?.(nextFbo)
+        gl.deleteTexture?.(nextTex)
+        maskFboSupported = false
+        return false
+      }
+      maskFbo = nextFbo
+      maskTex = nextTex
+      maskWidth = targetW
+      maskHeight = targetH
       return true
     }
 
@@ -1258,6 +1339,10 @@
       posBuf = null
       uvBuf = null
       idxBuf = null
+      maskFbo = null
+      maskTex = null
+      maskWidth = 0
+      maskHeight = 0
       if (debugBuf) gl.deleteBuffer?.(debugBuf)
       if (debugProgram) gl.deleteProgram?.(debugProgram)
       debugProgram = null
@@ -1271,6 +1356,17 @@
       contextLost = false
       glTextures.length = 0
       glTextureSources = []
+      maskFboSupported = (
+        typeof gl.createFramebuffer === 'function' &&
+        typeof gl.bindFramebuffer === 'function' &&
+        typeof gl.framebufferTexture2D === 'function' &&
+        typeof gl.checkFramebufferStatus === 'function' &&
+        gl.FRAMEBUFFER !== undefined &&
+        gl.COLOR_ATTACHMENT0 !== undefined &&
+        gl.FRAMEBUFFER_COMPLETE !== undefined &&
+        gl.TEXTURE1 !== undefined &&
+        typeof gl.activeTexture === 'function'
+      )
       initGlResources()
     }
 
@@ -1422,6 +1518,11 @@
       if (stageTransformLoc != null) {
         gl.uniform4f(stageTransformLoc, scaleX, scaleY, anchorY, tiltRad)
       }
+      if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, 0.0)
+      if (maskTexLoc != null && typeof gl.uniform1i === 'function') gl.uniform1i(maskTexLoc, 1)
+      if (viewportSizeLoc != null && typeof gl.uniform2f === 'function') {
+        gl.uniform2f(viewportSizeLoc, Math.max(1, canvas.width), Math.max(1, canvas.height))
+      }
 
       renderOrderScratch.length = drawables.count
       for (let i = 0; i < drawables.count; i += 1) renderOrderScratch[i] = i
@@ -1438,21 +1539,59 @@
         const masks = maskCount > 0 ? drawables.masks?.[idx] : null
         const constFlag = drawables.constantFlags?.[idx] ?? 0
         const invertedMask = (constFlag & 0x08) !== 0
+        let usingMaskFbo = false
+        let usingStencil = false
 
         if (masks && maskCount > 0) {
-          gl.enable(gl.STENCIL_TEST)
-          gl.clear(gl.STENCIL_BUFFER_BIT)
-          gl.colorMask(false, false, false, false)
-          gl.stencilFunc(gl.ALWAYS, 1, 0xFF)
-          gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
+          activeMasksScratch.length = 0
           for (let m = 0; m < maskCount; m += 1) {
             const maskIdx = masks[m]
-            applyCulling(drawables.constantFlags?.[maskIdx] ?? 0, isMirrored)
-            drawDrawable(drawables, maskIdx, ppu, 1.0, 0.05)
+            if (maskIdx == null || maskIdx < 0 || maskIdx >= drawables.count) continue
+            activeMasksScratch.push(maskIdx)
           }
-          gl.colorMask(true, true, true, true)
-          gl.stencilFunc(invertedMask ? gl.NOTEQUAL : gl.EQUAL, 1, 0xFF)
-          gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+          if (activeMasksScratch.length === 0) {
+            if (!invertedMask) continue
+          } else if (ensureMaskFbo(canvas.width, canvas.height)) {
+            gl.disable(gl.STENCIL_TEST)
+            gl.activeTexture(gl.TEXTURE1)
+            gl.bindTexture(gl.TEXTURE_2D, null)
+            gl.activeTexture(gl.TEXTURE0)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, maskFbo)
+            gl.clearColor(0, 0, 0, 0)
+            gl.clear(gl.COLOR_BUFFER_BIT)
+            gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+            if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, 0.0)
+            for (let m = 0; m < activeMasksScratch.length; m += 1) {
+              const maskIdx = activeMasksScratch[m]
+              applyCulling(drawables.constantFlags?.[maskIdx] ?? 0, isMirrored)
+              drawDrawable(drawables, maskIdx, ppu, 1.0, 0.0)
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+            gl.activeTexture(gl.TEXTURE1)
+            gl.bindTexture(gl.TEXTURE_2D, maskTex)
+            if (maskTexLoc != null && typeof gl.uniform1i === 'function') gl.uniform1i(maskTexLoc, 1)
+            if (viewportSizeLoc != null && typeof gl.uniform2f === 'function') {
+              gl.uniform2f(viewportSizeLoc, Math.max(1, canvas.width), Math.max(1, canvas.height))
+            }
+            if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, invertedMask ? 2.0 : 1.0)
+            gl.activeTexture(gl.TEXTURE0)
+            usingMaskFbo = true
+          } else {
+            gl.enable(gl.STENCIL_TEST)
+            gl.clear(gl.STENCIL_BUFFER_BIT)
+            gl.colorMask(false, false, false, false)
+            gl.stencilFunc(gl.ALWAYS, 1, 0xFF)
+            gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
+            for (let m = 0; m < activeMasksScratch.length; m += 1) {
+              const maskIdx = activeMasksScratch[m]
+              applyCulling(drawables.constantFlags?.[maskIdx] ?? 0, isMirrored)
+              drawDrawable(drawables, maskIdx, ppu, 1.0, 0.05)
+            }
+            gl.colorMask(true, true, true, true)
+            gl.stencilFunc(invertedMask ? gl.NOTEQUAL : gl.EQUAL, 1, 0xFF)
+            gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+            usingStencil = true
+          }
         }
 
         applyCulling(constFlag, isMirrored)
@@ -1467,7 +1606,12 @@
 
         drawDrawable(drawables, idx, ppu, opacity, 0.0, tintMul, tintScr)
 
-        if (masks && maskCount > 0) {
+        if (usingMaskFbo) {
+          if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, 0.0)
+          gl.activeTexture(gl.TEXTURE1)
+          gl.bindTexture(gl.TEXTURE_2D, null)
+          gl.activeTexture(gl.TEXTURE0)
+        } else if (usingStencil) {
           gl.disable(gl.STENCIL_TEST)
         }
       }
@@ -1568,6 +1712,7 @@
         if (gl.CULL_FACE !== undefined && typeof gl.disable === 'function') {
           gl.disable(gl.CULL_FACE)
         }
+        destroyMaskFbo()
         for (const tex of glTextures) gl.deleteTexture(tex)
         if (posBuf) gl.deleteBuffer(posBuf)
         if (uvBuf) gl.deleteBuffer(uvBuf)
@@ -1582,6 +1727,13 @@
       uvBuf = null
       idxBuf = null
       program = null
+      maskTexLoc = null
+      viewportSizeLoc = null
+      useMaskTexLoc = null
+      maskFbo = null
+      maskTex = null
+      maskWidth = 0
+      maskHeight = 0
       debugProgram = null
       debugPosLoc = -1
       debugResLoc = null
@@ -2439,21 +2591,41 @@
       currentExpression = nextExpr
     }
 
+    const computeCurveFadeWeight = (curve, tSec, durSec) => {
+      if (!curve || typeof curve !== 'object') return 1
+      let weight = 1
+      const fadeIn = Number(curve.FadeInTime)
+      if (curve.FadeInTime != null && Number.isFinite(fadeIn) && fadeIn > 0) {
+        weight = Math.min(weight, clamp(tSec / fadeIn, 0, 1))
+      }
+      const fadeOut = Number(curve.FadeOutTime)
+      if (curve.FadeOutTime != null && Number.isFinite(fadeOut) && fadeOut > 0 && Number.isFinite(durSec) && durSec > 0) {
+        weight = Math.min(weight, clamp((durSec - tSec) / fadeOut, 0, 1))
+      }
+      return weight
+    }
+
     const sampleMotionCurvesAt = (motion, tSec) => {
       const paramTargets = new Map()
+      const paramWeights = new Map()
       const partTargets = new Map()
+      const partWeights = new Map()
       const modelTargets = new Map()
+      const durSec = Number(motion?.Meta?.Duration)
       for (const curve of motion?.Curves || []) {
         if (!curve || !curve.Id) continue
+        const curveWeight = computeCurveFadeWeight(curve, tSec, durSec)
         if (curve.Target === 'Parameter') {
           paramTargets.set(curve.Id, evaluateMotionSegments(curve.Segments, tSec))
+          paramWeights.set(curve.Id, curveWeight)
         } else if (curve.Target === 'PartOpacity') {
           partTargets.set(curve.Id, clamp(evaluateMotionSegments(curve.Segments, tSec), 0, 1))
+          partWeights.set(curve.Id, curveWeight)
         } else if (curve.Target === 'Model') {
           modelTargets.set(curve.Id, evaluateMotionSegments(curve.Segments, tSec))
         }
       }
-      return { paramTargets, partTargets, modelTargets }
+      return { paramTargets, paramWeights, partTargets, partWeights, modelTargets }
     }
 
     const dispatchMotionUserData = (motion, cycleIndex, activeTSec, durSec, motionIdx) => {
@@ -2742,18 +2914,20 @@
       if (motionAlpha < 1 && (prevMotion || activeMotion)) {
         const prevSample = prevMotion
           ? sampleMotionCurvesAt(prevMotion, prevTSec)
-          : { paramTargets: new Map(), partTargets: new Map(), modelTargets: new Map() }
+          : { paramTargets: new Map(), paramWeights: new Map(), partTargets: new Map(), partWeights: new Map(), modelTargets: new Map() }
         const nextSample = activeMotion
           ? sampleMotionCurvesAt(activeMotion, activeTSec)
-          : { paramTargets: new Map(), partTargets: new Map(), modelTargets: new Map() }
+          : { paramTargets: new Map(), paramWeights: new Map(), partTargets: new Map(), partWeights: new Map(), modelTargets: new Map() }
         const allParamIds = new Set([...prevSample.paramTargets.keys(), ...nextSample.paramTargets.keys()])
         for (const pid of allParamIds) {
           motionDrivenParams.add(pid)
           const idx = paramIndexById.get(pid)
           if (idx == null || !params?.values) continue
           const baseVal = params.values[idx]
-          const v0 = prevSample.paramTargets.has(pid) ? prevSample.paramTargets.get(pid) : baseVal
-          const v1 = nextSample.paramTargets.has(pid) ? nextSample.paramTargets.get(pid) : baseVal
+          const w0 = prevSample.paramWeights.has(pid) ? prevSample.paramWeights.get(pid) : 1
+          const w1 = nextSample.paramWeights.has(pid) ? nextSample.paramWeights.get(pid) : 1
+          const v0 = prevSample.paramTargets.has(pid) ? lerp(baseVal, prevSample.paramTargets.get(pid), w0) : baseVal
+          const v1 = nextSample.paramTargets.has(pid) ? lerp(baseVal, nextSample.paramTargets.get(pid), w1) : baseVal
           setParam(pid, lerp(v0, v1, motionAlpha))
         }
         if (model.parts?.ids && model.parts.opacities) {
@@ -2762,8 +2936,10 @@
             const pIdx = model.parts.ids.indexOf(partId)
             if (pIdx < 0) continue
             const baseOp = model.parts.opacities[pIdx]
-            const o0 = prevSample.partTargets.has(partId) ? prevSample.partTargets.get(partId) : baseOp
-            const o1 = nextSample.partTargets.has(partId) ? nextSample.partTargets.get(partId) : baseOp
+            const pw0 = prevSample.partWeights.has(partId) ? prevSample.partWeights.get(partId) : 1
+            const pw1 = nextSample.partWeights.has(partId) ? nextSample.partWeights.get(partId) : 1
+            const o0 = prevSample.partTargets.has(partId) ? lerp(baseOp, prevSample.partTargets.get(partId), pw0) : baseOp
+            const o1 = nextSample.partTargets.has(partId) ? lerp(baseOp, nextSample.partTargets.get(partId), pw1) : baseOp
             model.parts.opacities[pIdx] = clamp(lerp(o0, o1, motionAlpha), 0, 1)
           }
         }
@@ -2783,21 +2959,36 @@
           modelLipSync = lerp(l0, l1, motionAlpha)
         }
       } else if (activeMotion) {
-        for (const curve of activeMotion.Curves || []) {
-          if (curve.Target === 'Parameter' && curve.Id) {
-            motionDrivenParams.add(curve.Id)
-            setParam(curve.Id, evaluateMotionSegments(curve.Segments, activeTSec))
-          } else if (curve.Target === 'PartOpacity' && curve.Id && model.parts?.ids) {
-            const pIdx = model.parts.ids.indexOf(curve.Id)
-            if (pIdx >= 0 && model.parts.opacities) {
-              model.parts.opacities[pIdx] = clamp(evaluateMotionSegments(curve.Segments, activeTSec), 0, 1)
+        const activeSample = sampleMotionCurvesAt(activeMotion, activeTSec)
+        for (const [pid, targetVal] of activeSample.paramTargets.entries()) {
+          motionDrivenParams.add(pid)
+          const w = activeSample.paramWeights.has(pid) ? activeSample.paramWeights.get(pid) : 1
+          if (w >= 1) {
+            setParam(pid, targetVal)
+          } else {
+            const idx = paramIndexById.get(pid)
+            if (idx != null && params?.values) {
+              setParam(pid, lerp(params.values[idx], targetVal, w))
             }
-          } else if (curve.Target === 'Model' && curve.Id) {
-            const val = evaluateMotionSegments(curve.Segments, activeTSec)
-            if (curve.Id === 'Opacity') modelOpacity = clamp(val, 0, 1)
-            else if (curve.Id === 'EyeBlink') modelEyeBlink = Math.max(0, val)
-            else if (curve.Id === 'LipSync') modelLipSync = val
           }
+        }
+        if (model.parts?.ids && model.parts.opacities) {
+          for (const [partId, targetOp] of activeSample.partTargets.entries()) {
+            const pIdx = model.parts.ids.indexOf(partId)
+            if (pIdx >= 0) {
+              const w = activeSample.partWeights.has(partId) ? activeSample.partWeights.get(partId) : 1
+              model.parts.opacities[pIdx] = clamp(w >= 1 ? targetOp : lerp(model.parts.opacities[pIdx], targetOp, w), 0, 1)
+            }
+          }
+        }
+        if (activeSample.modelTargets.has('Opacity')) {
+          modelOpacity = clamp(activeSample.modelTargets.get('Opacity'), 0, 1)
+        }
+        if (activeSample.modelTargets.has('EyeBlink')) {
+          modelEyeBlink = Math.max(0, activeSample.modelTargets.get('EyeBlink'))
+        }
+        if (activeSample.modelTargets.has('LipSync')) {
+          modelLipSync = activeSample.modelTargets.get('LipSync')
         }
       }
 
@@ -4345,6 +4536,19 @@
       },
       hitTest,
       resize,
+      getCanvasMetrics() {
+        const info = model?.canvasinfo
+        if (!info) return null
+        const rawW = Number(info.CanvasWidth)
+        const rawH = Number(info.CanvasHeight)
+        if (!Number.isFinite(rawW) || rawW <= 0 || !Number.isFinite(rawH) || rawH <= 0) return null
+        const aspect = rawW / rawH
+        const scaleBase = Math.max(rawW, rawH)
+        const targetLongSide = 512
+        const canvasWidth = scaleBase > 64 ? Math.round(rawW) : Math.max(64, Math.round((rawW / scaleBase) * targetLongSide))
+        const canvasHeight = scaleBase > 64 ? Math.round(rawH) : Math.max(64, Math.round((rawH / scaleBase) * targetLongSide))
+        return { canvasWidth, canvasHeight, aspect }
+      },
       getState,
       getInspectorState,
       dispose() {

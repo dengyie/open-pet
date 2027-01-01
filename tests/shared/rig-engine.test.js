@@ -2902,4 +2902,45 @@ test('Wave 29: Spine explicit bounds auto-framing, clipping bind visibility, emp
   assert.ok(spSummary.interopReport.importedPhysicsConstraints >= 2)
   assert.ok(spSummary.interopReport.importedBoundingBoxes >= 2)
   assert.ok(spSummary.interopReport.importedClippingMasks >= 2)
+  assert.ok(spSummary.interopReport.importedIkTimelines >= 1)
+  assert.ok(spSummary.interopReport.availableSkins.includes('acc/star-brooch'))
+})
+
+test('Wave 30: combinatorial multi-skin own-slot merging, IK softness/compress/stretch/uniform + timelines, and preset skins sanitization', () => {
+  const { sanitizeLive2dStagePreset } = require('../../packages/shared/runtime/rig/live2d-presets.cjs')
+  const spDir = path.resolve(__dirname, '../fixtures/rig-packs/community-spine-42-complex')
+  const imported = importSpineToOpenRig({
+    skeletonJson: JSON.parse(fs.readFileSync(path.join(spDir, 'astral.json'), 'utf8')),
+    atlasText: fs.readFileSync(path.join(spDir, 'astral.atlas'), 'utf8')
+  })
+  assert.equal(imported.rig.skins['acc/star-brooch'].brooch_slot.own, true)
+  assert.equal(imported.rig.skins['acc/star-brooch'].torso_slot.own, false)
+  assert.equal(imported.rig.ikConstraints[0].softness, 8)
+  assert.equal(imported.rig.ikConstraints[0].compress, true)
+  assert.equal(imported.rig.ikConstraints[0].stretch, true)
+  assert.ok(Array.isArray(imported.rig.animations.casting.ik.arm_ik))
+
+  // Combinatorial multi-skin keeps torso (from starlight) AND shows brooch (from acc/star-brooch) without clobbering!
+  const ev = createRigEvaluator(imported.rig)
+  const singleStar = ev.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle', skin: 'starlight' })
+  assert.equal(singleStar.drawList.some((d) => d.id === 'brooch_slot' && d.visible !== false), false)
+  const combined = ev.step({ timeMs: 450, dtMs: 16.67, actionId: 'casting', skins: ['default', 'starlight', 'acc/star-brooch'] })
+  assert.equal(combined.drawList.some((d) => d.id === 'torso_slot' && d.visible !== false), true)
+  assert.equal(combined.drawList.some((d) => d.id === 'brooch_slot' && d.visible !== false), true)
+  assert.ok(Number.isFinite(combined.bonesWorld.arm_u.x) && Number.isFinite(combined.bonesWorld.arm_l.y))
+
+  // Direct solveTwoBoneIk stretch/compress/uniform/softness checks
+  const { solveTwoBoneIk } = require('../../apps/desktop/src/stage/rig-evaluator.js')
+  const stretched = solveTwoBoneIk({ rootX: 0, rootY: 0, len1: 50, len2: 50, targetX: 150, targetY: 0, stretch: true, uniform: true })
+  assert.ok(stretched.scaleX1 > 1.4 && stretched.scaleY1 > 1.4 && stretched.scaleX2 > 1.4)
+  const compressed = solveTwoBoneIk({ rootX: 0, rootY: 0, len1: 80, len2: 40, targetX: 10, targetY: 0, compress: true })
+  assert.ok(compressed.scaleX1 < 1)
+  const soft = solveTwoBoneIk({ rootX: 0, rootY: 0, len1: 50, len2: 50, targetX: 99, targetY: 0, softness: 12 })
+  assert.ok(Math.hypot(soft.midX, soft.midY) <= 50.01)
+
+  // live2d-presets skins sanitization (dedupe, max 16, prototype guards)
+  const sanitized = sanitizeLive2dStagePreset({
+    skins: ['skin-base', '__proto__', 'eyes/violet', 'skin-base', 'constructor', 'hair/pink']
+  })
+  assert.deepEqual(sanitized.skins, ['skin-base', 'eyes/violet', 'hair/pink'])
 })

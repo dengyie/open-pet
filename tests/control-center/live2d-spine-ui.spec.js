@@ -2037,4 +2037,77 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
 
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 30: mix-and-match multi-skin toggle combines skins, dispatches { skins }, and persists via preset save/reload', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'wave30-multiskin',
+          packs: [
+            {
+              id: 'wave30-multiskin',
+              displayName: 'Wave30 MixSkin',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave30-multiskin',
+              active: true,
+              renderMode: 'skeleton-spine',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 6,
+                boneCount: 4,
+                ikCount: 1,
+                animationCount: 2,
+                requiresCubismCore: false,
+                skins: ['default', 'starlight', 'acc/star-brooch']
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-skin-selector')).toBeVisible()
+    const mixToggle = page.getByTestId('rig-skin-mix-toggle')
+    await expect(mixToggle).toHaveText('单选')
+    await mixToggle.click()
+    await expect(mixToggle).toHaveText('混搭')
+
+    await page.evaluate(() => { window.__openpetDemoActionPlaybacks = [] })
+    await page.getByTestId('rig-skin-btn-starlight').click()
+    await page.getByTestId('rig-skin-btn-acc/star-brooch').click()
+
+    const playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ skins: ['default', 'starlight', 'acc/star-brooch'] })
+
+    await page.getByTestId('rig-save-preset-btn').click()
+    await expect(page.getByTestId('rig-preset-saved-badge')).toBeVisible()
+
+    await page.reload()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-skin-mix-toggle')).toHaveText('混搭')
+    await expect(page.getByTestId('rig-skin-btn-starlight')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('rig-skin-btn-acc/star-brooch')).toHaveAttribute('aria-pressed', 'true')
+    expect(pageErrors).toEqual([])
+  })
 })

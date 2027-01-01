@@ -774,7 +774,7 @@
       "slot": "face_rim",
       "image": "layers/face_rim.png",
       "zIndex": 11,
-      "opacity": 1,
+      "opacity": 0.28,
       "visible": true,
       "blendMode": "screen",
       "clippingMask": [
@@ -1373,7 +1373,31 @@
               "offsetY": 0,
               "scaleX": 1,
               "scaleY": 0.35,
-              "rotation": 0
+              "rotation": 0,
+              "warpGrid": {
+                "cols": 2,
+                "rows": 1,
+                "bounds": {
+                  "x": 232,
+                  "y": 208,
+                  "width": 48,
+                  "height": 28
+                },
+                "deltas": [
+                  0,
+                  2,
+                  0,
+                  2,
+                  0,
+                  2,
+                  0,
+                  -2,
+                  0,
+                  -2,
+                  0,
+                  -2
+                ]
+              }
             },
             {
               "value": 1,
@@ -1381,7 +1405,31 @@
               "offsetY": 0,
               "scaleX": 1,
               "scaleY": 1.55,
-              "rotation": 0
+              "rotation": 0,
+              "warpGrid": {
+                "cols": 2,
+                "rows": 1,
+                "bounds": {
+                  "x": 232,
+                  "y": 208,
+                  "width": 48,
+                  "height": 28
+                },
+                "deltas": [
+                  0,
+                  -4,
+                  0,
+                  -5,
+                  0,
+                  -4,
+                  0,
+                  5,
+                  0,
+                  7,
+                  0,
+                  5
+                ]
+              }
             }
           ]
         },
@@ -1817,7 +1865,14 @@
             "value": 0
           }
         ]
-      }
+      },
+      "events": [
+        {
+          "timeMs": 120,
+          "name": "wave_sound",
+          "string": "sounds/wave.wav"
+        }
+      ]
     },
     "happy": {
       "durationMs": 1200,

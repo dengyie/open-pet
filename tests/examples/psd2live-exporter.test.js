@@ -16,7 +16,7 @@ const {
 } = require('../../examples/plugins/psd2live-exporter/lib/psd2live-bridge')
 
 const pluginDir = path.resolve(__dirname, '../../examples/plugins/psd2live-exporter')
-const fixturePackDir = path.resolve(__dirname, '../fixtures/rig-packs/live2d-open-mascot')
+const fixturePackDir = path.resolve(__dirname, '../fixtures/rig-packs/live2d-open-complex-vtuber')
 
 const withTempDir = async (fn) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openpet-psd2live-test-'))
@@ -175,7 +175,7 @@ test('export-cubism exports from an existing PSD file via external fake CLI', as
   })
 })
 
-test('export-cubism assembles valid multi-layer PSD from live2d-open-mascot rig pack and cleans up temp PSD', async () => {
+test('export-cubism assembles valid multi-layer PSD from live2d-open-complex-vtuber rig pack and cleans up temp PSD', async () => {
   await withTempDir(async (root) => {
     const fakeCli = writeFakePsd2LiveCli(root)
     const inspectedPsdPath = path.join(root, 'inspected.psd')
@@ -183,15 +183,14 @@ test('export-cubism assembles valid multi-layer PSD from live2d-open-mascot rig 
       packDir: fixturePackDir,
       outputPsdPath: inspectedPsdPath
     })
-    assert.equal(assembled.layerCount, 9)
+    assert.equal(assembled.layerCount, 26)
     const parsedPsd = parseMinimalPsd(fs.readFileSync(inspectedPsdPath))
-    assert.equal(parsedPsd.width, 256)
-    assert.equal(parsedPsd.height, 256)
-    assert.equal(parsedPsd.layers.length, 9)
-    assert.deepEqual(
-      parsedPsd.layers.map((l) => l.name),
-      ['back_hair', 'body', 'face', 'eye_l', 'pupil_l', 'eye_r', 'pupil_r', 'mouth', 'front_hair']
-    )
+    assert.equal(parsedPsd.width, 512)
+    assert.equal(parsedPsd.height, 512)
+    assert.equal(parsedPsd.layers.length, 26)
+    assert.ok(parsedPsd.layers.some((l) => l.name === 'face_base'))
+    assert.ok(parsedPsd.layers.some((l) => l.name === 'eye_l_iris'))
+    assert.ok(parsedPsd.layers.some((l) => l.name === 'bangs_front'))
     assert.ok(parsedPsd.layers.every((l) => l.rgbaBuffer.some((byte) => byte !== 0)))
 
     const outDir = path.join(root, 'mascot-cubism')

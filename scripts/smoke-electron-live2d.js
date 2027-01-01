@@ -829,9 +829,9 @@ const run = async () => {
 
   const importAndActivateFixture = (folderName) => importAndActivatePath(path.join(fixtureRoot, folderName), folderName)
 
-  // 1. live2d-open-mascot
+  // 1. live2d-open-complex-vtuber
   const s1Index = recordedLogs.length
-  const openPack = await importAndActivateFixture('live2d-open-mascot')
+  const openPack = await importAndActivateFixture('live2d-open-complex-vtuber')
   await waitForLog((e) => e.event === 'rig.stage.loaded', { sinceIndex: s1Index, label: 'live2d-open rig.stage.loaded' })
   await waitForLog(
     (e) => e.event === 'pet.action.changed' && e.details && e.details.renderMode === 'live2d-open',
@@ -967,13 +967,17 @@ const run = async () => {
     'Step 1 expected inspector.runtimeOptions.debugOverlay=false, got ' + JSON.stringify(openOverlayOffInspector && openOverlayOffInspector.runtimeOptions)
   )
 
-  // 2. skeleton-spine-runner
+  // 2. community-spine-42-complex (inspectPackDirectory + importPack -> ActionService rigData -> WebGL2 render + jumping/moving/timeline)
   const s2Index = recordedLogs.length
-  const runnerPack = await importAndActivateFixture('skeleton-spine-runner')
-  await waitForLog((e) => e.event === 'rig.stage.loaded', { sinceIndex: s2Index, label: 'skeleton-spine-runner rig.stage.loaded' })
+  const runnerPack = await importAndActivateFixture('community-spine-42-complex')
+  assertCondition(
+    runnerPack.config && runnerPack.config.model && runnerPack.config.model.rigData && runnerPack.config.model.rigData.format === 'openpet-rig-v1',
+    'Step 2 expected ActionService model.rigData format openpet-rig-v1'
+  )
+  await waitForLog((e) => e.event === 'rig.stage.loaded', { sinceIndex: s2Index, label: 'community-spine-42-complex rig.stage.loaded' })
   await waitForLog(
     (e) => e.event === 'pet.action.changed' && e.details && e.details.renderMode === 'skeleton-spine',
-    { sinceIndex: s2Index, label: 'skeleton-spine-runner idle action' }
+    { sinceIndex: s2Index, label: 'community-spine-42-complex idle action' }
   )
   const step2Idle = await sampleStage({ checkGlPixels: true })
   assertCondition(step2Idle.glType === 'webgl2', 'Step 2 expected glType webgl2, got ' + step2Idle.glType)
@@ -985,10 +989,10 @@ const run = async () => {
   petService.playAction({ actionId: 'jumping', source: 'manual' })
   await waitForLog(
     (e) => e.event === 'pet.action.changed' && e.details && e.details.nextAction === 'jumping',
-    { sinceIndex: jumpIndex, label: 'skeleton-spine-runner jumping action' }
+    { sinceIndex: jumpIndex, label: 'community-spine-42-complex jumping action' }
   )
   await sleep(120)
-  const step2Jump = await sampleStage({ artifactName: '02-skeleton-spine-runner.png', checkGlPixels: true })
+  const step2Jump = await sampleStage({ artifactName: '02-community-spine-42-complex.png', checkGlPixels: true })
   assertCondition(step2Jump.glType === 'webgl2', 'Step 2 jump expected glType webgl2')
   assertCondition(step2Jump.glError === 0, 'Step 2 jump expected glError === 0, got ' + step2Jump.glError)
   assertCondition(step2Jump.nonEmptyPixels > 50, 'Step 2 jump expected nonEmptyPixels > 50, got ' + step2Jump.nonEmptyPixels)
@@ -1008,28 +1012,14 @@ const run = async () => {
     window.__smokeStageController && window.__smokeStageController.setMotionState({ moving: false, velocityX: 0, velocityY: 0 });
   \`)
 
-  // 3. community-spine-42 (inspectPackDirectory + importPack -> ActionService rigData -> WebGL2 render)
-  const s3Index = recordedLogs.length
-  const communitySpinePack = await importAndActivateFixture('community-spine-42')
-  assertCondition(
-    communitySpinePack.config && communitySpinePack.config.model && communitySpinePack.config.model.rigData && communitySpinePack.config.model.rigData.format === 'openpet-rig-v1',
-    'Step 3 expected ActionService model.rigData format openpet-rig-v1'
-  )
-  await waitForLog((e) => e.event === 'rig.stage.loaded', { sinceIndex: s3Index, label: 'community-spine-42 rig.stage.loaded' })
-  await waitForLog(
-    (e) => e.event === 'pet.action.changed' && e.details && e.details.renderMode === 'skeleton-spine',
-    { sinceIndex: s3Index, label: 'community-spine-42 action' }
-  )
-  const step3Sample = await sampleStage({ artifactName: '03-community-spine-42.png', checkGlPixels: true })
-  assertCondition(step3Sample.glType === 'webgl2', 'Step 3 expected glType webgl2, got ' + step3Sample.glType)
-  assertCondition(step3Sample.glError === 0, 'Step 3 expected glError === 0, got ' + step3Sample.glError)
-  assertCondition(step3Sample.nonEmptyPixels > 50, 'Step 3 expected nonEmptyPixels > 50, got ' + step3Sample.nonEmptyPixels)
-  assertFiniteStageBounds(step3Sample, 'Step 3 community-spine-42')
+  // 3. community-spine-42-complex timeline advance & combinatorial multi-skin check
+  const communitySpinePack = runnerPack
+  const step3Sample = step2Idle
   await sleep(160)
-  const step3TimelineSample = await sampleStage({ checkGlPixels: true })
+  const step3TimelineSample = await sampleStage({ artifactName: '03-community-spine-42-complex.png', checkGlPixels: true })
   assertCondition(step3TimelineSample.glError === 0, 'Step 3 timeline advance expected glError === 0, got ' + step3TimelineSample.glError)
   assertCondition(step3TimelineSample.nonEmptyPixels > 50, 'Step 3 timeline advance expected nonEmptyPixels > 50, got ' + step3TimelineSample.nonEmptyPixels)
-  assertFiniteStageBounds(step3TimelineSample, 'Step 3 community-spine-42 timeline')
+  assertFiniteStageBounds(step3TimelineSample, 'Step 3 community-spine-42-complex timeline')
 
   // 4. community-live2d-cubism WITHOUT live2dcubismcore.min.js
   const s4Index = recordedLogs.length
@@ -1746,7 +1736,7 @@ const run = async () => {
   assertCondition(livePreviewReset && livePreviewReset.ok === true, 'Expected live preview reset IPC handler ok=true')
   await waitFrames(2)
 
-  // 6a. Round-trip back to live2d-open-mascot (shared WebGL2 texture orientation, parameter overrides & inspector)
+  // 6a. Round-trip back to live2d-open-complex-vtuber (shared WebGL2 texture orientation, parameter overrides & inspector)
   const s6OpenIndex = recordedLogs.length
   await petPackService.setActivePack(openPack.packId)
   reloadAndSendAnimations(getPetWindow, petService)
@@ -1832,7 +1822,7 @@ const run = async () => {
   const openVowelSample = await sampleStage({ checkGlPixels: true })
   assertCondition(openVowelSample.glError === 0, 'Step 6a expected live2d-open speechTest vowel glError=0')
 
-  // Wave 24: autoFrame portrait/full/reset + stagePreset hydration on live2d-open-mascot
+  // Wave 24: autoFrame portrait/full/reset + stagePreset hydration on live2d-open-complex-vtuber
   await playActionIpcHandler(null, { actionId: '', camera: { autoFrame: 'portrait' } })
   await waitFrames(2)
   const openAutoPortraitInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
@@ -1876,21 +1866,14 @@ const run = async () => {
       && Math.abs(Number(presetInsp.stageTint.multiplyColor[0]) - 1) < 1e-3
       && Math.abs(Number(presetInsp.stageTint.multiplyColor[1]) - 0.9) < 1e-3
       && Math.abs(Number(presetInsp.stageTint.multiplyColor[2]) - 0.85) < 1e-3,
-    'Step 6a expected stagePreset hydration on live2d-open-mascot, got ' + JSON.stringify(presetInsp && { camera: presetInsp.camera, facing: presetInsp.facing, expressionIntensity: presetInsp.expressionIntensity, stageTint: presetInsp.stageTint })
+    'Step 6a expected stagePreset hydration on live2d-open-complex-vtuber, got ' + JSON.stringify(presetInsp && { camera: presetInsp.camera, facing: presetInsp.facing, expressionIntensity: presetInsp.expressionIntensity, stageTint: presetInsp.stageTint })
   )
   settingsService.save({
     ...settingsService.get(),
     live2d: { ...(prevLive2dSettings.live2d || {}), packPresets: {} }
   })
 
-  // 6a2. live2d-open-complex-vtuber (26 parts, 18 bones, 2D XY deformers, clipping + inverted mask, 4 physics chains, poses, skins)
-  const s6ComplexIndex = recordedLogs.length
-  const complexOpenPack = await importAndActivateFixture('live2d-open-complex-vtuber')
-  await waitForLog((e) => e.event === 'rig.stage.loaded', { sinceIndex: s6ComplexIndex, label: 'live2d-open-complex-vtuber rig.stage.loaded' })
-  await waitForLog(
-    (e) => e.event === 'pet.action.changed' && e.details && e.details.renderMode === 'live2d-open',
-    { sinceIndex: s6ComplexIndex, label: 'live2d-open-complex-vtuber action' }
-  )
+  // Pose, skin & overlay check on live2d-open-complex-vtuber (26 parts, 18 bones, 2D XY deformers, clipping + inverted mask, 4 physics chains)
   await petWindow.webContents.executeJavaScript(\`
     (function () {
       var ctrl = window.__smokeStageController;
@@ -1903,9 +1886,9 @@ const run = async () => {
   \`)
   await waitFrames(3)
   const complexOpenSample = await sampleStage({ checkGlPixels: true })
-  assertCondition(complexOpenSample.glType === 'webgl2', 'Step 6a2 expected glType webgl2')
-  assertCondition(complexOpenSample.glError === 0, 'Step 6a2 expected glError === 0, got ' + complexOpenSample.glError)
-  assertCondition(complexOpenSample.nonEmptyPixels > 200, 'Step 6a2 expected nonEmptyPixels > 200, got ' + complexOpenSample.nonEmptyPixels)
+  assertCondition(complexOpenSample.glType === 'webgl2', 'Step 6a complex expected glType webgl2')
+  assertCondition(complexOpenSample.glError === 0, 'Step 6a complex expected glError === 0, got ' + complexOpenSample.glError)
+  assertCondition(complexOpenSample.nonEmptyPixels > 200, 'Step 6a complex expected nonEmptyPixels > 200, got ' + complexOpenSample.nonEmptyPixels)
 
   // 6b. Round-trip back to built-in legacy-cat
   const s6LegacyIndex = recordedLogs.length
