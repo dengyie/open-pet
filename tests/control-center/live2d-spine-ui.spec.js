@@ -1929,4 +1929,112 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
 
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 28: timeline scrubber, stage tint lighting presets/sliders/reset & preset reload hydration', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'wave',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [
+            { id: 'idle', label: 'Idle', kind: 'idle', loop: true, motionGroup: 'Idle', motionIndex: 0 },
+            { id: 'wave', label: 'Wave', kind: 'greeting', loop: false, motionGroup: 'Wave', motionIndex: 0, durationMs: 1000 }
+          ]
+        },
+        petPacks: {
+          activePackId: 'wave28-tint-pack',
+          packs: [
+            {
+              id: 'wave28-tint-pack',
+              displayName: 'Wave28 Tint',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave28-tint-pack',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 2,
+              defaultAction: 'idle',
+              clickAction: 'wave',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 1,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 2,
+                requiresCubismCore: true,
+                coreAvailable: true
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-timeline-scrubber')).toBeVisible()
+    await expect(page.getByTestId('rig-tint-studio')).toBeVisible()
+    await expect(page.getByTestId('rig-timeline-value')).toHaveText('0ms / 1000ms')
+
+    await page.evaluate(() => {
+      window.__openpetDemoActionPlaybacks = []
+    })
+
+    // Timeline scrub -> 600ms, replay resets to 0ms
+    await page.getByTestId('rig-timeline-slider').fill('600')
+    await page.getByTestId('rig-timeline-slider').dispatchEvent('input')
+    await expect(page.getByTestId('rig-timeline-value')).toHaveText('600ms / 1000ms')
+    await page.waitForTimeout(120)
+    let playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.some((p) => p?.options?.seekMotionMs === 600)).toBe(true)
+
+    await page.getByTestId('rig-playback-replay-btn').click()
+    await expect(page.getByTestId('rig-timeline-value')).toHaveText('0ms / 1000ms')
+
+    // Lighting preset warm
+    await page.getByTestId('rig-tint-preset-warm').click()
+    await expect(page.getByTestId('rig-tint-preset-warm')).toHaveAttribute('aria-pressed', 'true')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({
+      stageTint: { opacity: 1, multiplyColor: [1, 0.92, 0.82], screenColor: [0.04, 0.02, 0] }
+    })
+
+    // Global opacity & screen lift sliders
+    await page.getByTestId('rig-tint-opacity-slider').fill('0.65')
+    await page.getByTestId('rig-tint-opacity-slider').dispatchEvent('input')
+    await expect(page.getByTestId('rig-tint-opacity-value')).toHaveText('65%')
+    await page.waitForTimeout(120)
+    await page.getByTestId('rig-tint-screen-slider').fill('0.2')
+    await page.getByTestId('rig-tint-screen-slider').dispatchEvent('input')
+    await expect(page.getByTestId('rig-tint-screen-value')).toHaveText('20%')
+    await page.waitForTimeout(120)
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.some((p) => p?.options?.stageTint?.opacity === 0.65)).toBe(true)
+    expect(playbacks.some((p) => Array.isArray(p?.options?.stageTint?.screenColor) && p.options.stageTint.screenColor[0] === 0.2)).toBe(true)
+
+    // Save preset, reset tint, reload & confirm hydrated
+    await page.getByTestId('rig-save-preset-btn').click()
+    await expect(page.getByTestId('rig-preset-saved-badge')).toBeVisible()
+
+    await page.getByTestId('rig-tint-reset').click()
+    await expect(page.getByTestId('rig-tint-opacity-value')).toHaveText('100%')
+    await expect(page.getByTestId('rig-tint-screen-value')).toHaveText('0%')
+    playbacks = await page.evaluate(() => window.__openpetDemoActionPlaybacks.slice())
+    expect(playbacks.at(-1)?.options).toEqual({ stageTint: { reset: true } })
+
+    await page.reload()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByTestId('rig-tint-opacity-value')).toHaveText('65%')
+    await expect(page.getByTestId('rig-tint-screen-value')).toHaveText('20%')
+
+    expect(pageErrors).toEqual([])
+  })
 })

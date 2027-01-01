@@ -31,6 +31,40 @@ const sanitizeKey = (raw, maxLen = MAX_TEXT_LENGTH) => {
   return trimmed
 }
 
+const sanitizeRgb3 = (raw) => {
+  if (typeof raw === 'string') {
+    const cleaned = raw.trim().replace(/^#/, '')
+    if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+      return [
+        Number((parseInt(cleaned.slice(0, 2), 16) / 255).toFixed(4)),
+        Number((parseInt(cleaned.slice(2, 4), 16) / 255).toFixed(4)),
+        Number((parseInt(cleaned.slice(4, 6), 16) / 255).toFixed(4))
+      ]
+    }
+    return null
+  }
+  if (!Array.isArray(raw) || raw.length !== 3) return null
+  const out = new Array(3)
+  for (let i = 0; i < 3; i += 1) {
+    const num = toFiniteScalar(raw[i])
+    if (num === null) return null
+    out[i] = Number(clamp(num, 0, 1).toFixed(4))
+  }
+  return out
+}
+
+const sanitizeStageTint = (raw) => {
+  if (!isPlainObject(raw)) return null
+  const tint = {}
+  const opacity = hasOwn(raw, 'opacity') ? toFiniteScalar(raw.opacity) : null
+  if (opacity !== null) tint.opacity = Number(clamp(opacity, 0.1, 1).toFixed(4))
+  const mul = hasOwn(raw, 'multiplyColor') ? sanitizeRgb3(raw.multiplyColor) : null
+  if (mul) tint.multiplyColor = mul
+  const scr = hasOwn(raw, 'screenColor') ? sanitizeRgb3(raw.screenColor) : null
+  if (scr) tint.screenColor = scr
+  return Object.keys(tint).length > 0 ? tint : null
+}
+
 const isValidLive2dPackId = (packId) => (
   typeof packId === 'string' && VALID_PACK_ID_RE.test(packId) && !FORBIDDEN_KEYS.has(packId)
 )
@@ -73,6 +107,11 @@ const sanitizeLive2dStagePreset = (raw) => {
   if (hasOwn(raw, 'timeScale')) {
     const scale = toFiniteScalar(raw.timeScale)
     if (scale !== null) preset.timeScale = Number(clamp(scale, 0.1, 4).toFixed(4))
+  }
+
+  if (hasOwn(raw, 'stageTint')) {
+    const stageTint = sanitizeStageTint(raw.stageTint)
+    if (stageTint) preset.stageTint = stageTint
   }
 
   if (hasOwn(raw, 'facing')) {

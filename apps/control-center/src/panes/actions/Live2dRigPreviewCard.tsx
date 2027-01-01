@@ -11,7 +11,9 @@
  * collapsible Rig QA diagnostics & part opacity studio follow Accordion (llms.txt #56), skin chips
  * follow PromptChips (llms.txt #9), sound volume & part opacity sliders follow StepSlider
  * (llms.txt #74), playback speed/pause controls follow SegmentedControl / StepSlider / UiIcon
- * (llms.txt #265 / #74 / #0), and BYO Cubism Core notice follows AlertBanner (llms.txt #62),
+ * (llms.txt #265 / #74 / #0), timeline scrubber follows RadarTimelineScrubber (llms.txt #279),
+ * stage lighting tint presets & sliders follow PromptChips / StepSlider (llms.txt #9 / #74),
+ * and BYO Cubism Core notice follows AlertBanner (llms.txt #62),
  * styled solely via OpenPet CSS design tokens.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
@@ -104,6 +106,40 @@ const RIG_GAZE_CORNERS: readonly { id: string; label: string; nx: number; ny: nu
 
 const RIG_SAMPLE_SPEECH_TEXT = '你好呀！今天也要元气满满哦～'
 const RIG_SPEED_PRESETS: readonly number[] = [0.5, 1, 1.5, 2] as const
+
+type RigTintPresetId = 'default' | 'warm' | 'night' | 'ghost'
+
+interface RigStageTintValues {
+  opacity: number
+  multiplyColor: [number, number, number]
+  screenColor: [number, number, number]
+}
+
+const RIG_TINT_PRESETS: readonly { id: RigTintPresetId; label: string; value: RigStageTintValues }[] = [
+  { id: 'default', label: '原色', value: { opacity: 1, multiplyColor: [1, 1, 1], screenColor: [0, 0, 0] } },
+  { id: 'warm', label: '暖阳', value: { opacity: 1, multiplyColor: [1, 0.92, 0.82], screenColor: [0.04, 0.02, 0] } },
+  { id: 'night', label: '月夜', value: { opacity: 1, multiplyColor: [0.78, 0.86, 1], screenColor: [0, 0.02, 0.06] } },
+  { id: 'ghost', label: '半透明', value: { opacity: 0.65, multiplyColor: [1, 1, 1], screenColor: [0, 0, 0] } }
+] as const
+
+const createDefaultStageTint = (): RigStageTintValues => ({
+  opacity: 1,
+  multiplyColor: [1, 1, 1],
+  screenColor: [0, 0, 0]
+})
+
+const rgb3Equals = (a: readonly number[], b: readonly number[], eps = 1e-3): boolean => (
+  a.length === 3 && b.length === 3
+  && Math.abs(a[0] - b[0]) <= eps
+  && Math.abs(a[1] - b[1]) <= eps
+  && Math.abs(a[2] - b[2]) <= eps
+)
+
+const isDefaultStageTint = (tint: RigStageTintValues): boolean => (
+  Math.abs(tint.opacity - 1) <= 1e-4
+  && rgb3Equals(tint.multiplyColor, [1, 1, 1], 1e-4)
+  && rgb3Equals(tint.screenColor, [0, 0, 0], 1e-4)
+)
 
 type RigOverlayId = 'waving' | 'nod'
 
@@ -554,6 +590,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   const durationMs = typeof action.durationMs === 'number' && Number.isFinite(action.durationMs) && action.durationMs > 0
     ? Math.round(action.durationMs)
     : 0
+  const clipDurationMs = durationMs > 0 ? durationMs : 1000
   const timingLabel = frameCount > 0
     ? `${frameCount} ${frameCount === 1 ? 'frame' : 'frames'}${frameMs > 0 ? ` · ${frameMs}ms` : ''}`
     : (durationMs > 0 ? `Rig clip · ${durationMs}ms` : 'Rig clip')
@@ -622,6 +659,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   const [soundVolume, setSoundVolume] = useState(0.85)
   const [timeScale, setTimeScale] = useState(1)
   const [paused, setPaused] = useState(false)
+  const [timelineMs, setTimelineMs] = useState(0)
+  const [stageTint, setStageTint] = useState<RigStageTintValues>(createDefaultStageTint)
   const [selectedSkin, setSelectedSkin] = useState(skins[0] || '')
   const [partOpacityOverrides, setPartOpacityOverrides] = useState<Record<string, number>>({})
   const [partOpacityExpanded, setPartOpacityExpanded] = useState(false)
@@ -663,6 +702,25 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     }
     if (typeof preset.timeScale === 'number' && Number.isFinite(preset.timeScale)) {
       setTimeScale(clamp(preset.timeScale, 0.1, 4))
+    }
+    if (preset.stageTint && typeof preset.stageTint === 'object') {
+      const nextTint = createDefaultStageTint()
+      if (typeof preset.stageTint.opacity === 'number' && Number.isFinite(preset.stageTint.opacity)) {
+        nextTint.opacity = clamp(preset.stageTint.opacity, 0.1, 1)
+      }
+      if (Array.isArray(preset.stageTint.multiplyColor) && preset.stageTint.multiplyColor.length === 3) {
+        const m = preset.stageTint.multiplyColor
+        if (m.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+          nextTint.multiplyColor = [clamp(m[0], 0, 1), clamp(m[1], 0, 1), clamp(m[2], 0, 1)]
+        }
+      }
+      if (Array.isArray(preset.stageTint.screenColor) && preset.stageTint.screenColor.length === 3) {
+        const s = preset.stageTint.screenColor
+        if (s.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+          nextTint.screenColor = [clamp(s[0], 0, 1), clamp(s[1], 0, 1), clamp(s[2], 0, 1)]
+        }
+      }
+      setStageTint(nextTint)
     }
     if (preset.partOpacityOverrides && typeof preset.partOpacityOverrides === 'object') {
       const nextOpacities: Record<string, number> = {}
@@ -746,6 +804,19 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       void onPlayLiveActionRef.current?.('', { timeScale: patch.timeScale })
     }
   })
+  const timelineDispatcher = useThrottledPatchDispatch<'seekMotionMs'>(80, (patch) => {
+    if (typeof patch.seekMotionMs === 'number') {
+      void onPlayLiveActionRef.current?.('', { seekMotionMs: Math.round(patch.seekMotionMs) })
+    }
+  })
+  const tintDispatcher = useThrottledPatchDispatch<'opacity' | 'screenLift'>(80, (patch) => {
+    const nextTint: NonNullable<PetActionPlaybackOptions['stageTint']> = {}
+    if (typeof patch.opacity === 'number') nextTint.opacity = patch.opacity
+    if (typeof patch.screenLift === 'number') nextTint.screenColor = [patch.screenLift, patch.screenLift, patch.screenLift]
+    if (Object.keys(nextTint).length > 0) {
+      void onPlayLiveActionRef.current?.('', { stageTint: nextTint })
+    }
+  })
   const partOpacityDispatcher = useThrottledPatchDispatch<string>(80, (patch) => {
     void onPlayLiveActionRef.current?.('', { partOpacityOverrides: patch as Record<string, number> })
   })
@@ -767,6 +838,12 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   }, [motionGroup, activePack?.id])
 
   useEffect(() => {
+    timelineDispatcher.clearPending()
+    timelineDispatcher.resetDispatchClock()
+    setTimelineMs(0)
+  }, [action.id, activePack?.id])
+
+  useEffect(() => {
     clearPendingGazeTimer()
     paramDispatcher.clearPending()
     physicsDispatcher.clearPending()
@@ -775,6 +852,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     customParamDispatcher.clearPending()
     soundVolumeDispatcher.clearPending()
     timeScaleDispatcher.clearPending()
+    timelineDispatcher.clearPending()
+    tintDispatcher.clearPending()
     partOpacityDispatcher.clearPending()
     lastDispatchedGazeRef.current = null
     paramDispatcher.resetDispatchClock()
@@ -784,6 +863,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     customParamDispatcher.resetDispatchClock()
     soundVolumeDispatcher.resetDispatchClock()
     timeScaleDispatcher.resetDispatchClock()
+    timelineDispatcher.resetDispatchClock()
+    tintDispatcher.resetDispatchClock()
     partOpacityDispatcher.resetDispatchClock()
     setGaze({ nx: 0, ny: 0 })
     setIsDraggingGaze(false)
@@ -797,6 +878,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     setSoundVolume(0.85)
     setTimeScale(1)
     setPaused(false)
+    setTimelineMs(0)
+    setStageTint(createDefaultStageTint())
     setSelectedSkin(skins[0] || '')
     setPartOpacityOverrides({})
     setPartOpacityExpanded(false)
@@ -826,6 +909,8 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       customParamDispatcher.clearPending()
       soundVolumeDispatcher.clearPending()
       timeScaleDispatcher.clearPending()
+      timelineDispatcher.clearPending()
+      tintDispatcher.clearPending()
       partOpacityDispatcher.clearPending()
     }
   }, [activePack?.id])
@@ -1206,6 +1291,13 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
       ...(selectedSkin ? { skin: selectedSkin } : {}),
       soundVolume,
       timeScale,
+      ...(!isDefaultStageTint(stageTint) ? {
+        stageTint: {
+          opacity: stageTint.opacity,
+          multiplyColor: [...stageTint.multiplyColor] as [number, number, number],
+          screenColor: [...stageTint.screenColor] as [number, number, number]
+        }
+      } : {}),
       facing,
       posture,
       ...(Object.keys(activePoseParts).length > 0 ? { poseParts: { ...activePoseParts } } : {}),
@@ -1259,8 +1351,55 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   }
 
   const handleReplayMotion = () => {
+    timelineDispatcher.clearPending()
+    timelineDispatcher.resetDispatchClock()
+    setTimelineMs(0)
     setPaused(false)
     void onPlayLiveActionRef.current?.('', { seekMotionMs: 0, paused: false })
+  }
+
+  const handleTimelineScrub = (rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    const nextMs = Math.round(clamp(rawValue, 0, clipDurationMs))
+    setTimelineMs(nextMs)
+    timelineDispatcher.dispatch('seekMotionMs', nextMs)
+  }
+
+  const handleSelectTintPreset = (presetValue: RigStageTintValues) => {
+    presetDirtyRef.current = true
+    tintDispatcher.clearPending()
+    tintDispatcher.resetDispatchClock()
+    const nextTint: RigStageTintValues = {
+      opacity: presetValue.opacity,
+      multiplyColor: [...presetValue.multiplyColor] as [number, number, number],
+      screenColor: [...presetValue.screenColor] as [number, number, number]
+    }
+    setStageTint(nextTint)
+    void onPlayLiveActionRef.current?.('', { stageTint: nextTint })
+  }
+
+  const handleTintOpacityChange = (rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
+    const normalized = Math.round(clamp(rawValue, 0.1, 1) * 100) / 100
+    setStageTint((prev) => ({ ...prev, opacity: normalized }))
+    tintDispatcher.dispatch('opacity', normalized)
+  }
+
+  const handleTintScreenChange = (rawValue: number) => {
+    if (!Number.isFinite(rawValue)) return
+    presetDirtyRef.current = true
+    const normalized = Math.round(clamp(rawValue, 0, 0.4) * 100) / 100
+    setStageTint((prev) => ({ ...prev, screenColor: [normalized, normalized, normalized] }))
+    tintDispatcher.dispatch('screenLift', normalized)
+  }
+
+  const handleTintReset = () => {
+    presetDirtyRef.current = true
+    tintDispatcher.clearPending()
+    tintDispatcher.resetDispatchClock()
+    setStageTint(createDefaultStageTint())
+    void onPlayLiveActionRef.current?.('', { stageTint: { reset: true } })
   }
 
   const handleSelectSpeedPreset = (presetSpeed: number) => {
@@ -1653,6 +1792,29 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
               value={timeScale}
               aria-label="播放倍速 timeScale"
               onChange={(event) => handleTimeScaleChange(Number(event.target.value))}
+            />
+          </div>
+          <div className="rig-param-row rig-timeline-scrubber" data-testid="rig-timeline-scrubber">
+            <div className="rig-param-row-head">
+              <label className="rig-param-label" htmlFor="rig-timeline-input">
+                <span>动作进度</span>
+                <code className="rig-param-code">seekMotionMs</code>
+              </label>
+              <span className="rig-param-value" data-testid="rig-timeline-value">
+                {`${timelineMs}ms / ${clipDurationMs}ms`}
+              </span>
+            </div>
+            <input
+              id="rig-timeline-input"
+              type="range"
+              className="rig-param-slider"
+              data-testid="rig-timeline-slider"
+              min={0}
+              max={clipDurationMs}
+              step={10}
+              value={Math.min(timelineMs, clipDurationMs)}
+              aria-label="动作进度 seekMotionMs"
+              onChange={(event) => handleTimelineScrub(Number(event.target.value))}
             />
           </div>
         </div>
@@ -2066,6 +2228,93 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
             </div>
           </div>
         ) : null}
+      </div>
+
+      <div className="rig-workbench-section rig-param-studio rig-tint-studio" data-testid="rig-tint-studio">
+        <div className="rig-workbench-section-head">
+          <span className="rig-workbench-label">舞台光影与透明度</span>
+          <button
+            type="button"
+            className="ghost rig-gaze-reset-btn rig-param-reset-btn"
+            data-testid="rig-tint-reset"
+            onClick={handleTintReset}
+          >
+            <ResetGazeIcon size={12} />
+            <span>重置光影</span>
+          </button>
+        </div>
+
+        <div className="rig-facing-segmented rig-tint-presets" role="group" aria-label="光影预设">
+          {RIG_TINT_PRESETS.map((preset) => {
+            const isActive = (
+              Math.abs(stageTint.opacity - preset.value.opacity) <= 1e-3
+              && rgb3Equals(stageTint.multiplyColor, preset.value.multiplyColor)
+              && rgb3Equals(stageTint.screenColor, preset.value.screenColor)
+            )
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={isActive ? 'rig-facing-btn active' : 'rig-facing-btn'}
+                data-testid={`rig-tint-preset-${preset.id}`}
+                aria-pressed={isActive}
+                onClick={() => handleSelectTintPreset(preset.value)}
+              >
+                {preset.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="rig-param-list">
+          <div className="rig-param-row">
+            <div className="rig-param-row-head">
+              <label className="rig-param-label" htmlFor="rig-tint-opacity-input">
+                <span>全局透明度</span>
+                <code className="rig-param-code">opacity</code>
+              </label>
+              <span className="rig-param-value" data-testid="rig-tint-opacity-value">
+                {`${Math.round(stageTint.opacity * 100)}%`}
+              </span>
+            </div>
+            <input
+              id="rig-tint-opacity-input"
+              type="range"
+              className="rig-param-slider"
+              data-testid="rig-tint-opacity-slider"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={stageTint.opacity}
+              aria-label="全局透明度 opacity"
+              onChange={(event) => handleTintOpacityChange(Number(event.target.value))}
+            />
+          </div>
+
+          <div className="rig-param-row">
+            <div className="rig-param-row-head">
+              <label className="rig-param-label" htmlFor="rig-tint-screen-input">
+                <span>轮廓提亮</span>
+                <code className="rig-param-code">screenColor</code>
+              </label>
+              <span className="rig-param-value" data-testid="rig-tint-screen-value">
+                {`${Math.round(Math.max(...stageTint.screenColor) * 100)}%`}
+              </span>
+            </div>
+            <input
+              id="rig-tint-screen-input"
+              type="range"
+              className="rig-param-slider"
+              data-testid="rig-tint-screen-slider"
+              min={0}
+              max={0.4}
+              step={0.02}
+              value={Math.max(...stageTint.screenColor)}
+              aria-label="轮廓提亮 screenColor"
+              onChange={(event) => handleTintScreenChange(Number(event.target.value))}
+            />
+          </div>
+        </div>
       </div>
 
       <div className="rig-workbench-section rig-param-studio" data-testid="rig-physics-studio">

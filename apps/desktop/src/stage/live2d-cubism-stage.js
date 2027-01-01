@@ -1154,6 +1154,8 @@
     const glTextures = []
     let glTextureSources = []
     let scratchVerts = new Float32Array(0)
+    const scratchMul = [1, 1, 1, 1]
+    const scratchScr = [0, 0, 0, 0]
     let renderOrderScratch = []
     const uvCache = new WeakMap()
     const idxCache = new WeakMap()
@@ -1286,7 +1288,7 @@
       if (typeof gl.cullFace === 'function' && gl.BACK !== undefined) gl.cullFace(gl.BACK)
     }
 
-    const drawDrawable = (drawables, idx, ppu, opacity, alphaCutoff) => {
+    const drawDrawable = (drawables, idx, ppu, opacity, alphaCutoff, tintMul = null, tintScr = null) => {
       if (!program || !posBuf || !uvBuf || !idxBuf) return
       const texIdx = drawables.textureIndices?.[idx] ?? 0
       const tex = glTextures[texIdx]
@@ -1303,15 +1305,31 @@
 
       const mc = drawables.multiplyColors
       const sc = drawables.screenColors
-      if (mc && mc.length >= (idx + 1) * 4) {
-        gl.uniform4f(mulColorLoc, mc[idx * 4], mc[idx * 4 + 1], mc[idx * 4 + 2], mc[idx * 4 + 3])
+      const m0 = mc && mc.length >= (idx + 1) * 4 ? mc[idx * 4] : 1
+      const m1 = mc && mc.length >= (idx + 1) * 4 ? mc[idx * 4 + 1] : 1
+      const m2 = mc && mc.length >= (idx + 1) * 4 ? mc[idx * 4 + 2] : 1
+      const m3 = mc && mc.length >= (idx + 1) * 4 ? mc[idx * 4 + 3] : 1
+      if (tintMul) {
+        scratchMul[0] = m0 * tintMul[0]
+        scratchMul[1] = m1 * tintMul[1]
+        scratchMul[2] = m2 * tintMul[2]
+        scratchMul[3] = m3
+        gl.uniform4f(mulColorLoc, scratchMul[0], scratchMul[1], scratchMul[2], scratchMul[3])
       } else {
-        gl.uniform4f(mulColorLoc, 1, 1, 1, 1)
+        gl.uniform4f(mulColorLoc, m0, m1, m2, m3)
       }
-      if (sc && sc.length >= (idx + 1) * 4) {
-        gl.uniform4f(screenColorLoc, sc[idx * 4], sc[idx * 4 + 1], sc[idx * 4 + 2], sc[idx * 4 + 3])
+      const s0 = sc && sc.length >= (idx + 1) * 4 ? sc[idx * 4] : 0
+      const s1 = sc && sc.length >= (idx + 1) * 4 ? sc[idx * 4 + 1] : 0
+      const s2 = sc && sc.length >= (idx + 1) * 4 ? sc[idx * 4 + 2] : 0
+      const s3 = sc && sc.length >= (idx + 1) * 4 ? sc[idx * 4 + 3] : 0
+      if (tintScr) {
+        scratchScr[0] = s0 + tintScr[0] - s0 * tintScr[0]
+        scratchScr[1] = s1 + tintScr[1] - s1 * tintScr[1]
+        scratchScr[2] = s2 + tintScr[2] - s2 * tintScr[2]
+        scratchScr[3] = s3
+        gl.uniform4f(screenColorLoc, scratchScr[0], scratchScr[1], scratchScr[2], scratchScr[3])
       } else {
-        gl.uniform4f(screenColorLoc, 0, 0, 0, 0)
+        gl.uniform4f(screenColorLoc, s0, s1, s2, s3)
       }
 
       gl.activeTexture(gl.TEXTURE0)
@@ -1344,7 +1362,17 @@
       if (!drawables || !drawables.count) return
       ensureTextures(images)
 
-      const modelOpacity = renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1
+      const rawTint = renderOpts?.stageTint
+      const tintOpacity = rawTint && Number.isFinite(Number(rawTint.opacity))
+        ? clamp(Number(rawTint.opacity), 0.1, 1)
+        : 1
+      const tintMul = rawTint && Array.isArray(rawTint.multiplyColor) && rawTint.multiplyColor.length === 3
+        ? rawTint.multiplyColor
+        : null
+      const tintScr = rawTint && Array.isArray(rawTint.screenColor) && rawTint.screenColor.length === 3
+        ? rawTint.screenColor
+        : null
+      const modelOpacity = (renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1) * tintOpacity
       const { cw, ch, cx, cy, ppu, scaleX, scaleY, anchorY, tiltRad } = resolveModelFrameTransform(
         model,
         renderOpts?.layout ?? null,
@@ -1407,7 +1435,7 @@
           gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         }
 
-        drawDrawable(drawables, idx, ppu, opacity, 0.0)
+        drawDrawable(drawables, idx, ppu, opacity, 0.0, tintMul, tintScr)
 
         if (masks && maskCount > 0) {
           gl.disable(gl.STENCIL_TEST)
@@ -1545,7 +1573,11 @@
       if (!drawables || !drawables.count) return
       ctx.clearRect(0, 0, canvas.width, canvas.height)
 
-      const modelOpacity = renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1
+      const rawTint = renderOpts?.stageTint
+      const tintOpacity = rawTint && Number.isFinite(Number(rawTint.opacity))
+        ? clamp(Number(rawTint.opacity), 0.1, 1)
+        : 1
+      const modelOpacity = (renderOpts?.modelOpacity != null ? clamp(toFinite(renderOpts.modelOpacity, 1), 0, 1) : 1) * tintOpacity
       const stageFrame = resolveModelFrameTransform(model, renderOpts?.layout ?? null, renderOpts?.motionTransform ?? null, renderOpts?.camera ?? null)
       const { cw, ch, ppu } = stageFrame
       const sx = canvas.width / Math.max(1e-6, cw)
@@ -1906,6 +1938,65 @@
     let modelPartIndexById = new Map()
     let expressionIntensity = 1
     const cameraState = { zoom: 1, offsetX: 0, offsetY: 0 }
+    const parseRgb3 = (raw) => {
+      if (typeof raw === 'string') {
+        const cleaned = raw.trim().replace(/^#/, '')
+        if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+          return [
+            parseInt(cleaned.slice(0, 2), 16) / 255,
+            parseInt(cleaned.slice(2, 4), 16) / 255,
+            parseInt(cleaned.slice(4, 6), 16) / 255
+          ]
+        }
+        return null
+      }
+      if (!Array.isArray(raw) || raw.length !== 3) return null
+      const out = new Array(3)
+      for (let i = 0; i < 3; i += 1) {
+        if (!isValidFinite(raw[i])) return null
+        out[i] = clamp(Number(raw[i]), 0, 1)
+      }
+      return out
+    }
+    const stageTint = {
+      opacity: 1,
+      multiplyColor: [1, 1, 1],
+      screenColor: [0, 0, 0]
+    }
+    const snapshotStageTint = () => ({
+      opacity: stageTint.opacity,
+      multiplyColor: stageTint.multiplyColor.slice(),
+      screenColor: stageTint.screenColor.slice()
+    })
+    const resetStageTint = () => {
+      stageTint.opacity = 1
+      stageTint.multiplyColor[0] = 1
+      stageTint.multiplyColor[1] = 1
+      stageTint.multiplyColor[2] = 1
+      stageTint.screenColor[0] = 0
+      stageTint.screenColor[1] = 0
+      stageTint.screenColor[2] = 0
+      return snapshotStageTint()
+    }
+    const setStageTint = (partial = {}) => {
+      if (partial && typeof partial === 'object') {
+        if (partial.reset === true) return resetStageTint()
+        if (isValidFinite(partial.opacity)) stageTint.opacity = clamp(Number(partial.opacity), 0.1, 1)
+        const mul = parseRgb3(partial.multiplyColor)
+        if (mul) {
+          stageTint.multiplyColor[0] = mul[0]
+          stageTint.multiplyColor[1] = mul[1]
+          stageTint.multiplyColor[2] = mul[2]
+        }
+        const scr = parseRgb3(partial.screenColor)
+        if (scr) {
+          stageTint.screenColor[0] = scr[0]
+          stageTint.screenColor[1] = scr[1]
+          stageTint.screenColor[2] = scr[2]
+        }
+      }
+      return snapshotStageTint()
+    }
     const snapshotCamera = () => ({ zoom: cameraState.zoom, offsetX: cameraState.offsetX, offsetY: cameraState.offsetY })
     const resetCamera = () => {
       cameraState.zoom = 1
@@ -2198,6 +2289,7 @@
       motionClockLastTs = 0
       expressionIntensity = 1
       resetCamera()
+      resetStageTint()
       overlayActions.clear()
       resetPhysicsTuning()
       baseModelBottomY = null
@@ -3244,6 +3336,7 @@
         layout: modelLayout,
         motionTransform: getCurrentMotionTransform(),
         camera: snapshotCamera(),
+        stageTint: snapshotStageTint(),
         debugOverlay: runtimeOptions.debugOverlay,
         hitAreas,
         physicsVectors: runtimeOptions.physicsEnabled ? (physicsRuntime?.getDebugVectors?.() || []) : []
@@ -3896,6 +3989,7 @@
       motionElapsedMs,
       motionDurationMs: getActiveMotionDurationMs(),
       camera: snapshotCamera(),
+      stageTint: snapshotStageTint(),
       motionState: snapshotMotionState(),
       overlayActions: snapshotOverlayActions(),
       physicsTuning: snapshotPhysicsTuning(),
@@ -4000,6 +4094,8 @@
       setCamera,
       resetCamera,
       autoFrameCamera,
+      setStageTint,
+      resetStageTint,
       setPosePart(partIdOrOpts, maybeGroupId = null) {
         if (!poseRuntime?.setActivePart) return false
         const isObj = Boolean(partIdOrOpts && typeof partIdOrOpts === 'object')

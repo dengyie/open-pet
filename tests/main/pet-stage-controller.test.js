@@ -3129,3 +3129,240 @@ test('Wave 27: OpenRigStage setTimeScale/setPaused/seekMotion (zero jump on resu
   assert.equal(controller.seekMotion(300), 300)
   controller.dispose()
 })
+
+test('Wave 28: OpenRigStage maskOnly solid stencil/Canvas2D clip, setStageTint/resetStageTint & PetStageController forwarding/hydration', async () => {
+  const uniform4f = []
+  const uniform1f = []
+  const drawnCounts = []
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    STENCIL_TEST: 0x0b90,
+    FUNC_ADD: 0x8006,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    ALWAYS: 0x0207,
+    EQUAL: 0x0202,
+    NOTEQUAL: 0x0205,
+    KEEP: 0x1e00,
+    REPLACE: 0x1e01,
+    isContextLost: () => false,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    useProgram: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: () => {},
+    disable: () => {},
+    colorMask: () => {},
+    stencilFunc: () => {},
+    stencilOp: () => {},
+    blendEquation: () => {},
+    blendFuncSeparate: () => {},
+    uniform1f: (loc, v) => uniform1f.push([loc?.name, v]),
+    uniform2f: () => {},
+    uniform3f: () => {},
+    uniform4f: (loc, a, b, c, d) => uniform4f.push([loc?.name, a, b, c, d]),
+    drawElements: (_m, count) => drawnCounts.push(count)
+  }
+  const canvasGl = {
+    width: 256,
+    height: 256,
+    style: {},
+    getContext: (type) => (type === 'webgl2' ? gl : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 }),
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  }
+
+  const rig = {
+    schemaVersion: 1,
+    format: 'openpet-rig-v1',
+    rigType: 'skeleton-spine',
+    canvas: { width: 256, height: 256 },
+    parameters: [{ id: 'ParamBreath', min: 0, default: 0, max: 1 }],
+    bones: [{ id: 'root', parentId: null, x: 128, y: 128, rotation: 0, scaleX: 1, scaleY: 1 }],
+    ikConstraints: [],
+    parts: [
+      {
+        id: '__clip_mask',
+        slot: 'mask',
+        image: 'missing-mask-fallback.png',
+        zIndex: 0,
+        opacity: 1,
+        visible: true,
+        blendMode: 'normal',
+        maskOnly: true,
+        parentBoneId: 'root',
+        x: 128,
+        y: 128,
+        width: 80,
+        height: 80
+      },
+      {
+        id: 'body',
+        slot: 'body',
+        image: 'layers/body.png',
+        zIndex: 1,
+        opacity: 0.8,
+        visible: true,
+        blendMode: 'normal',
+        clippingMask: ['__clip_mask'],
+        multiplyColor: [0.5, 1, 1, 1],
+        screenColor: [0.2, 0, 0, 1],
+        parentBoneId: 'root',
+        x: 128,
+        y: 128,
+        width: 60,
+        height: 60
+      }
+    ],
+    physics: [],
+    expressions: { normal: { parameters: {} } },
+    animations: { idle: { durationMs: 1000, loop: true } },
+    hitAreas: [{ id: 'body', x: 98, y: 98, width: 60, height: 60 }]
+  }
+
+  const stage = createOpenRigStage({
+    canvas: canvasGl,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 64, height: 64 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' } })
+  const applied = stage.setStageTint({ opacity: 0.5, multiplyColor: [0.8, 0.5, 1], screenColor: [0.5, 0.25, 0] })
+  assert.deepEqual(applied, { opacity: 0.5, multiplyColor: [0.8, 0.5, 1], screenColor: [0.5, 0.25, 0] })
+  uniform1f.length = 0
+  uniform4f.length = 0
+  drawnCounts.length = 0
+  stage.renderNow(Date.now() + 16)
+  // Stencil mask draw (alphaCutoff=0) + 1 colored draw (maskOnly is NOT drawn as color pass)
+  assert.equal(drawnCounts.length, 2)
+  assert.ok(uniform1f.some(([n, v]) => n === 'u_alphaCutoff' && v === 0))
+  assert.ok(uniform1f.some(([n, v]) => n === 'u_opacity' && Math.abs(v - 0.4) < 1e-4))
+  const mulCall = uniform4f.filter(([n]) => n === 'u_multiplyColor').at(-1)
+  const scrCall = uniform4f.filter(([n]) => n === 'u_screenColor').at(-1)
+  assert.ok(Math.abs(mulCall[1] - 0.4) < 1e-4 && Math.abs(mulCall[2] - 0.5) < 1e-4)
+  assert.ok(Math.abs(scrCall[1] - 0.6) < 1e-4 && Math.abs(scrCall[2] - 0.25) < 1e-4)
+
+  // Reset stageTint
+  assert.deepEqual(stage.resetStageTint(), { opacity: 1, multiplyColor: [1, 1, 1], screenColor: [0, 0, 0] })
+  assert.equal(stage.setStageTint({ opacity: 0.01 }).opacity, 0.1)
+  assert.equal(stage.setStageTint({ multiplyColor: '#ff8000' }).multiplyColor[0], 1)
+  assert.equal(stage.getInspectorState().stageTint.opacity, 0.1)
+  stage.dispose()
+  assert.equal(stage.getState().stageTint.opacity, 1)
+
+  // Canvas2D maskOnly skip + globalAlpha scaling
+  let clips = 0
+  let draws = 0
+  let lastAlpha = 0
+  const ctx2d = {
+    clearRect: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    scale: () => {},
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    closePath: () => {},
+    clip: () => { clips += 1 },
+    transform: () => {},
+    drawImage: () => { draws += 1; lastAlpha = ctx2d.globalAlpha },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over'
+  }
+  const stage2d = createOpenRigStage({
+    canvas: {
+      width: 256,
+      height: 256,
+      style: {},
+      getContext: (t) => (t === '2d' ? ctx2d : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 256, height: 256 })
+    },
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 64, height: 64 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage2d.load({ defaultAction: 'idle', model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' } })
+  stage2d.setStageTint({ opacity: 0.5 })
+  clips = 0
+  draws = 0
+  stage2d.renderNow(Date.now() + 16)
+  assert.ok(clips >= 1 && draws > 0)
+  assert.ok(Math.abs(lastAlpha - 0.4) < 1e-4)
+  stage2d.dispose()
+
+  // PetStageController forwarding & stagePreset.stageTint hydration
+  const forwarded = []
+  const controller = createPetStageController({
+    canvas: createMockCanvas(),
+    catEl: { style: {} },
+    openRigStageFactory: () => ({
+      load: async () => ({ ok: true }),
+      resize: () => {},
+      setStageTint: (v) => { forwarded.push(['set', v]); return v },
+      resetStageTint: () => { forwarded.push(['reset']); return { opacity: 1 } },
+      getState: () => ({}),
+      dispose: () => {}
+    })
+  })
+  await controller.configure({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    model: { entryUrl: 'file:///rig.json', baseUrl: 'file:///' },
+    stagePreset: { stageTint: { opacity: 0.8, multiplyColor: [1, 0.9, 0.85] } }
+  }, 0.5)
+  assert.deepEqual(forwarded, [['set', { opacity: 0.8, multiplyColor: [1, 0.9, 0.85] }]])
+  assert.deepEqual(controller.resetStageTint(), { opacity: 1 })
+  controller.dispose()
+})

@@ -142,6 +142,9 @@
         if (typeof stagePreset.timeScale === 'number' && Number.isFinite(stagePreset.timeScale)) {
           activeAdapter?.setTimeScale?.(stagePreset.timeScale)
         }
+        if (stagePreset.stageTint && typeof stagePreset.stageTint === 'object') {
+          activeAdapter?.setStageTint?.(stagePreset.stageTint)
+        }
         if (stagePreset.expression) {
           activeAdapter?.setExpression?.(stagePreset.expression, { fadeMs: 0 })
         }
@@ -267,6 +270,12 @@
       },
       autoFrameCamera(...args) {
         return forwardAdapterMethod('autoFrameCamera', ...args)
+      },
+      setStageTint(...args) {
+        return forwardAdapterMethod('setStageTint', ...args)
+      },
+      resetStageTint(...args) {
+        return forwardAdapterMethod('resetStageTint', ...args)
       },
       setPosePart(...args) {
         return forwardAdapterMethod('setPosePart', ...args)

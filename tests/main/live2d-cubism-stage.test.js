@@ -3421,3 +3421,180 @@ test('Wave 27: Live2DCubismStage setTimeScale, setPaused, and seekMotion freeze 
   assert.equal(stage.setPaused(false), false)
   stage.dispose()
 })
+
+test('Wave 28: Live2DCubismStage setStageTint/resetStageTint WebGL2 composition, Canvas2D alpha & reload reset', async () => {
+  const uniform1f = []
+  const uniform4f = []
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    UNSIGNED_SHORT: 0x1403,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    BLEND: 0x0be2,
+    STENCIL_TEST: 0x0b90,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    ONE: 1,
+    DST_COLOR: 0x0306,
+    isContextLost: () => false,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    getAttribLocation: () => 0,
+    getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    bindTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    activeTexture: () => {},
+    bindBuffer: () => {},
+    bufferData: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+    useProgram: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clearStencil: () => {},
+    clear: () => {},
+    enable: () => {},
+    disable: () => {},
+    blendFuncSeparate: () => {},
+    uniform1f: (loc, v) => uniform1f.push([loc?.name, v]),
+    uniform4f: (loc, a, b, c, d) => uniform4f.push([loc?.name, a, b, c, d]),
+    drawElements: () => {}
+  }
+  const makeModel = () => ({
+    canvasinfo: { CanvasWidth: 200, CanvasHeight: 200, CentralPosX: 100, CentralPosY: 100, PixelsPerUnit: 100 },
+    parameters: {
+      count: 1,
+      ids: ['ParamAngleX'],
+      values: new Float32Array([0]),
+      defaultValues: new Float32Array([0]),
+      minimumValues: new Float32Array([-30]),
+      maximumValues: new Float32Array([30])
+    },
+    parts: { count: 1, ids: ['PartHead'], opacities: new Float32Array([1]) },
+    drawables: {
+      count: 1,
+      ids: ['Head'],
+      textureIndices: [0],
+      dynamicFlags: new Uint8Array([1]),
+      constantFlags: new Uint8Array([0]),
+      opacities: new Float32Array([0.8]),
+      renderOrders: new Int32Array([0]),
+      maskCounts: new Int32Array([0]),
+      masks: [[]],
+      vertexPositions: [new Float32Array([-0.3, -0.3, 0.3, -0.3, 0.3, 0.3, -0.3, 0.3])],
+      vertexUvs: [new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])],
+      indices: [new Uint16Array([0, 1, 2, 0, 2, 3])],
+      multiplyColors: new Float32Array([0.5, 1, 1, 1]),
+      screenColors: new Float32Array([0.2, 0, 0, 1])
+    },
+    update: () => {},
+    release: () => {}
+  })
+  const core = {
+    Moc: { fromArrayBuffer: () => ({ release: () => {} }) },
+    Model: { fromMoc: makeModel }
+  }
+  const stage = createLive2DCubismStage({
+    canvas: {
+      width: 200,
+      height: 200,
+      style: {},
+      getContext: (t) => (t === 'webgl2' ? gl : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    },
+    getCubismCore: () => core,
+    fetchJson: async () => ({ Version: 4, FileReferences: { Moc: 'm.moc3', Textures: ['t.png'] } }),
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 32, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///p/m.model3.json', baseUrl: 'file:///p/' } })
+  assert.deepEqual(stage.getState().stageTint, { opacity: 1, multiplyColor: [1, 1, 1], screenColor: [0, 0, 0] })
+  stage.setStageTint({ opacity: 0.5, multiplyColor: [0.8, 0.5, 1], screenColor: [0.5, 0.25, 0] })
+  uniform1f.length = 0
+  uniform4f.length = 0
+  stage.renderNow(Date.now() + 16)
+  assert.ok(uniform1f.some(([n, v]) => n === 'u_opacity' && Math.abs(v - 0.4) < 1e-4))
+  const mulCall = uniform4f.filter(([n]) => n === 'u_multiplyColor').at(-1)
+  const scrCall = uniform4f.filter(([n]) => n === 'u_screenColor').at(-1)
+  assert.ok(Math.abs(mulCall[1] - 0.4) < 1e-4 && Math.abs(mulCall[2] - 0.5) < 1e-4)
+  assert.ok(Math.abs(scrCall[1] - 0.6) < 1e-4 && Math.abs(scrCall[2] - 0.25) < 1e-4)
+
+  // Reset on reload
+  await stage.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///p/m.model3.json', baseUrl: 'file:///p/' } })
+  assert.deepEqual(stage.getState().stageTint, { opacity: 1, multiplyColor: [1, 1, 1], screenColor: [0, 0, 0] })
+  stage.dispose()
+
+  // Canvas2D opacity scaling
+  let lastAlpha = 0
+  const ctx2d = {
+    clearRect: () => {},
+    save: () => {},
+    restore: () => {},
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    closePath: () => {},
+    clip: () => {},
+    transform: () => {},
+    drawImage: () => { lastAlpha = ctx2d.globalAlpha },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over'
+  }
+  const stage2d = createLive2DCubismStage({
+    canvas: {
+      width: 200,
+      height: 200,
+      style: {},
+      getContext: (t) => (t === '2d' ? ctx2d : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 })
+    },
+    getCubismCore: () => core,
+    fetchJson: async () => ({ Version: 4, FileReferences: { Moc: 'm.moc3', Textures: ['t.png'] } }),
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 32, height: 32 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage2d.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///p/m.model3.json', baseUrl: 'file:///p/' } })
+  stage2d.setStageTint({ opacity: 0.5 })
+  stage2d.renderNow(Date.now() + 16)
+  assert.ok(Math.abs(lastAlpha - 0.4) < 1e-4)
+  assert.deepEqual(stage2d.resetStageTint(), { opacity: 1, multiplyColor: [1, 1, 1], screenColor: [0, 0, 0] })
+  stage2d.dispose()
+})
