@@ -1592,3 +1592,61 @@ test('Wave 27: pet-service transport sanitization, renderer timeScale/paused/see
   assert.ok(calls.some((c) => c[0] === 'expr' && c[1] === 'happy'))
   assert.ok(calls.some((c) => c[0] === 'impulse' && c[1] === 12 && c[2] === -5))
 })
+
+test('Wave 28: pet-service stageTint sanitization, renderer stageTint dispatch & extended directives (skin/pose/tint/camera)', async () => {
+  const { sanitizePetActionPreviewOptions } = require('../../apps/desktop/src/services/pet-service')
+  assert.deepEqual(
+    sanitizePetActionPreviewOptions({ stageTint: { opacity: 0.01, multiplyColor: '#ff8040', screenColor: [0.1, 2, -0.5] } }),
+    { stageTint: { opacity: 0.1, multiplyColor: [1, 0.502, 0.251], screenColor: [0.1, 1, 0] } }
+  )
+  assert.deepEqual(sanitizePetActionPreviewOptions({ stageTint: { reset: true } }), { stageTint: { reset: true } })
+  assert.deepEqual(sanitizePetActionPreviewOptions({ stageTint: { multiplyColor: 'invalid' } }), {})
+
+  const h = await createRendererMotionHarness({
+    actions: [{ id: 'idle', label: 'Idle', loop: true }]
+  })
+  const calls = []
+  h.context.__w28Calls = calls
+  vm.runInNewContext(`
+    petStage.setStageTint = (v) => { __w28Calls.push(['setStageTint', v]); return v; };
+    petStage.resetStageTint = () => { __w28Calls.push(['resetStageTint']); };
+    petStage.setSkin = (s) => { __w28Calls.push(['setSkin', s]); };
+    petStage.setPosePart = (p) => { __w28Calls.push(['setPosePart', p]); };
+    petStage.autoFrameCamera = (m) => { __w28Calls.push(['autoFrameCamera', m]); };
+    petStage.resetCamera = () => { __w28Calls.push(['resetCamera']); };
+  `, h.context)
+
+  h.apiCallbacks.animationsChanged({
+    renderMode: 'live2d-open',
+    defaultAction: 'idle',
+    clickAction: 'idle',
+    actions: [{ id: 'idle', label: 'Idle', loop: true }]
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  h.apiCallbacks.action({ actionId: '', stageTint: { opacity: 0.72, multiplyColor: [0.8, 0.9, 1] } })
+  h.apiCallbacks.action({ actionId: '', stageTint: { reset: true } })
+  assert.ok(calls.some((c) => c[0] === 'setStageTint' && c[1]?.opacity === 0.72))
+  assert.ok(calls.some((c) => c[0] === 'resetStageTint'))
+
+  // Extended directives & prototype guards
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("skin:winter")', h.context) }, { matched: true, kind: 'skin' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("skin:__proto__")', h.context) }, { matched: false })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("pose:hat")', h.context) }, { matched: true, kind: 'pose' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("pose:outfit:b")', h.context) }, { matched: true, kind: 'pose' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("pose:__proto__:b")', h.context) }, { matched: false })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("tint:#ff8844")', h.context) }, { matched: true, kind: 'tint' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("tint:reset")', h.context) }, { matched: true, kind: 'tint' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("tint:not-hex")', h.context) }, { matched: false })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("camera:portrait")', h.context) }, { matched: true, kind: 'camera' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("camera:full")', h.context) }, { matched: true, kind: 'camera' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("camera:reset")', h.context) }, { matched: true, kind: 'camera' })
+  assert.deepEqual({ ...vm.runInNewContext('applyStageDirective("camera:bad")', h.context) }, { matched: false })
+  assert.ok(calls.some((c) => c[0] === 'setSkin' && c[1] === 'winter'))
+  assert.ok(calls.some((c) => c[0] === 'setPosePart' && c[1] === 'hat'))
+  assert.ok(calls.some((c) => c[0] === 'setPosePart' && c[1]?.groupId === 'outfit' && c[1]?.partId === 'b'))
+  assert.ok(calls.some((c) => c[0] === 'setStageTint' && c[1]?.multiplyColor === '#ff8844'))
+  assert.ok(calls.some((c) => c[0] === 'autoFrameCamera' && c[1] === 'portrait'))
+  assert.ok(calls.some((c) => c[0] === 'autoFrameCamera' && c[1] === 'full'))
+  assert.ok(calls.some((c) => c[0] === 'resetCamera'))
+})

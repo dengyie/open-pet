@@ -592,6 +592,30 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     unsupportedFeatures.push('transform-constraints')
   }
   const rawPaths = Array.isArray(skeletonJson.path) ? skeletonJson.path : []
+  const rawPhysics = Array.isArray(skeletonJson.physics) ? skeletonJson.physics : []
+  const hasFiniteScalar = (raw) => (
+    raw !== undefined && raw !== null && raw !== '' && typeof raw !== 'boolean' && Number.isFinite(Number(raw))
+  )
+  const FORBIDDEN_SKIN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  const importedPhysics = []
+  for (let i = 0; i < rawPhysics.length; i += 1) {
+    const p = rawPhysics[i]
+    if (!p || typeof p !== 'object') continue
+    const rawName = typeof p.name === 'string' && p.name.trim() ? p.name.trim() : `physics_${i}`
+    if (FORBIDDEN_SKIN_KEYS.has(rawName)) continue
+    const boneId = typeof p.bone === 'string' && boneSet.has(p.bone) ? p.bone : ''
+    if (!boneId) continue
+    importedPhysics.push({
+      id: rawName,
+      boneId,
+      stiffness: hasFiniteScalar(p.strength) ? Math.max(1, Math.min(120, Math.round(Number(p.strength) * 0.55))) : 28,
+      damping: hasFiniteScalar(p.damping) ? Math.min(1, Math.max(0.05, Number(p.damping))) : 0.5,
+      gravity: hasFiniteScalar(p.gravity) ? Number(p.gravity) : 1,
+      windScale: hasFiniteScalar(p.wind) ? Math.max(0, Math.abs(Number(p.wind))) : 0,
+      maxAngleDeg: Math.max(5, Math.min(85, Math.round(Math.max(Math.abs(finiteOrZero(p.rotate)) * 25, Math.abs(finiteOrZero(p.x)) * 0.5, 20)))),
+      inputParams: [{ id: 'ParamAngleX', weight: hasFiniteScalar(p.inertia) ? Number(p.inertia) * 0.5 : 0.5 }]
+    })
+  }
 
   const ikConstraints = (Array.isArray(skeletonJson.ik) ? skeletonJson.ik : [])
     .filter((ik) => Array.isArray(ik.bones) && ik.bones.length === 2 && boneSet.has(ik.bones[0]) && boneSet.has(ik.bones[1]))
@@ -619,7 +643,119 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   let importedWeightedMeshes = 0
   let importedTintedSlots = 0
   let importedTwoColorSlots = 0
+  let importedLinkedMeshes = 0
+  let importedBoundingBoxes = 0
+  let importedClippingMasks = 0
+  const importedHitAreas = []
+  let activeClip = null
   const pathAttachmentBySlot = new Map()
+  const defaultPageRel = atlasDirRelative
+    ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), defaultPage.name)
+    : defaultPage.name
+
+  const buildPolygonAttachmentVertices = ({ attachment, parentBoneId }) => {
+    const rawVerts = Array.isArray(attachment?.vertices) ? attachment.vertices : []
+    const vertexCount = Math.floor(Number(attachment?.vertexCount) || 0)
+    const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
+    const vertices = []
+    const boneWeights = []
+    if (vertexCount > 0 && rawVerts.length === vertexCount * 2) {
+      for (let i = 0; i < vertexCount; i += 1) {
+        const lx = Number(rawVerts[i * 2] || 0)
+        const ly = -Number(rawVerts[i * 2 + 1] || 0)
+        const [wx, wy] = transformPoint(parentMatrix, lx, ly)
+        vertices.push(Number.isFinite(wx) ? wx : 0, Number.isFinite(wy) ? wy : 0)
+        boneWeights.push([{ boneId: parentBoneId, weight: 1 }])
+      }
+      return { vertices, boneWeights }
+    }
+    if (rawVerts.length >= 6 && vertexCount > 0 && rawVerts.length > vertexCount * 2) {
+      let ptr = 0
+      while (ptr < rawVerts.length) {
+        const count = Math.floor(Number(rawVerts[ptr]) || 0)
+        ptr += 1
+        if (count <= 0) break
+        let wx = 0
+        let wy = 0
+        let wSum = 0
+        const influences = []
+        for (let b = 0; b < count && ptr + 3 < rawVerts.length; b += 1) {
+          const boneIdx = Math.floor(Number(rawVerts[ptr]) || 0)
+          const lx = Number(rawVerts[ptr + 1] || 0)
+          const ly = -Number(rawVerts[ptr + 2] || 0)
+          const w = Math.max(0, Number(rawVerts[ptr + 3] || 0))
+          ptr += 4
+          const bone = bones[boneIdx]
+          if (bone && w > 0) {
+            const m = bindWorld.get(bone.id) || parentMatrix
+            const [twx, twy] = transformPoint(m, lx, ly)
+            wx += twx * w
+            wy += twy * w
+            wSum += w
+            influences.push({ boneId: bone.id, weight: w })
+          }
+        }
+        if (wSum > 1e-6) {
+          wx /= wSum
+          wy /= wSum
+          for (const inf of influences) inf.weight /= wSum
+        } else {
+          const [fx, fy] = transformPoint(parentMatrix, 0, 0)
+          wx = fx
+          wy = fy
+          influences.push({ boneId: parentBoneId, weight: 1 })
+        }
+        vertices.push(Number.isFinite(wx) ? wx : 0, Number.isFinite(wy) ? wy : 0)
+        boneWeights.push(influences)
+      }
+      return { vertices, boneWeights }
+    }
+    for (let i = 0; i + 1 < rawVerts.length; i += 2) {
+      const lx = Number(rawVerts[i] || 0)
+      const ly = -Number(rawVerts[i + 1] || 0)
+      const [wx, wy] = transformPoint(parentMatrix, lx, ly)
+      vertices.push(Number.isFinite(wx) ? wx : 0, Number.isFinite(wy) ? wy : 0)
+      boneWeights.push([{ boneId: parentBoneId, weight: 1 }])
+    }
+    return { vertices, boneWeights }
+  }
+
+  const resolveLinkedMeshAttachment = (attachment, attachmentName, slotName, skins, fallbackSlotMap) => {
+    const parentName = typeof attachment?.parent === 'string' ? attachment.parent.trim() : ''
+    if (!parentName || parentName === attachmentName || FORBIDDEN_SKIN_KEYS.has(parentName)) return null
+    const requestedSkin = typeof attachment?.skin === 'string' && attachment.skin.trim()
+      ? attachment.skin.trim()
+      : 'default'
+    const candidateMaps = []
+    const reqSkinAtts = getSkinAttachmentsByName(skins, requestedSkin)
+    if (reqSkinAtts && Object.hasOwn(reqSkinAtts, slotName)) candidateMaps.push(reqSkinAtts[slotName])
+    if (requestedSkin !== 'default') {
+      const defSkinAtts = getSkinAttachmentsByName(skins, 'default')
+      if (defSkinAtts && Object.hasOwn(defSkinAtts, slotName)) candidateMaps.push(defSkinAtts[slotName])
+    }
+    const fallbackEntries = fallbackSlotMap?.get(slotName)
+    if (fallbackEntries) candidateMaps.push(fallbackEntries)
+    for (const entries of candidateMaps) {
+      if (!entries || typeof entries !== 'object' || !Object.hasOwn(entries, parentName)) continue
+      const parentAtt = entries[parentName]
+      if (
+        parentAtt &&
+        typeof parentAtt === 'object' &&
+        parentAtt.type !== 'linkedmesh' &&
+        Array.isArray(parentAtt.uvs) &&
+        Array.isArray(parentAtt.triangles) &&
+        Array.isArray(parentAtt.vertices)
+      ) {
+        return {
+          ...parentAtt,
+          type: parentAtt.type || 'mesh',
+          name: attachment.name || attachmentName || parentAtt.name,
+          path: attachment.path || attachment.name || attachmentName || parentAtt.path
+        }
+      }
+    }
+    return null
+  }
 
   const buildPathVertices = ({ attachment, parentBoneId }) => {
     const rawVerts = Array.isArray(attachment?.vertices) ? attachment.vertices : []
@@ -689,6 +825,15 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     }
     const attachment = (attachmentName && attachments[attachmentName]) || {}
     const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
+    const closeClipIfEnded = () => {
+      if (activeClip && activeClip.endSlot && activeClip.endSlot === slotName) {
+        activeClip = null
+      }
+    }
+    if (attachment.type === 'point') {
+      closeClipIfEnded()
+      return
+    }
     if (attachment.type === 'path') {
       const vertices = buildPathVertices({ attachment, parentBoneId })
       if (vertices.length >= 6) {
@@ -699,12 +844,105 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
           boneId: parentBoneId
         })
       }
+      closeClipIfEnded()
       return
     }
-    if (attachment.type && !['region', 'mesh', 'weightedmesh'].includes(attachment.type)) {
+    if (attachment.type === 'boundingbox') {
+      const { vertices } = buildPolygonAttachmentVertices({ attachment, parentBoneId })
+      if (vertices.length >= 6) {
+        let minX = Infinity
+        let minY = Infinity
+        let maxX = -Infinity
+        let maxY = -Infinity
+        for (let i = 0; i < vertices.length; i += 2) {
+          minX = Math.min(minX, vertices[i])
+          maxX = Math.max(maxX, vertices[i])
+          minY = Math.min(minY, vertices[i + 1])
+          maxY = Math.max(maxY, vertices[i + 1])
+        }
+        const rawAreaId = String(attachmentName || slotName)
+        const areaId = FORBIDDEN_SKIN_KEYS.has(rawAreaId) ? `area_${idx}` : rawAreaId
+        importedHitAreas.push({
+          id: areaId,
+          x: minX,
+          y: minY,
+          width: Math.max(1, maxX - minX),
+          height: Math.max(1, maxY - minY),
+          boneId: parentBoneId,
+          polygon: vertices
+        })
+        importedBoundingBoxes += 1
+      }
+      closeClipIfEnded()
+      return
+    }
+    if (attachment.type === 'clipping') {
+      const { vertices, boneWeights } = buildPolygonAttachmentVertices({ attachment, parentBoneId })
+      const vCount = Math.floor(vertices.length / 2)
+      if (vCount >= 3) {
+        let minX = Infinity
+        let minY = Infinity
+        let maxX = -Infinity
+        let maxY = -Infinity
+        for (let i = 0; i < vertices.length; i += 2) {
+          minX = Math.min(minX, vertices[i])
+          maxX = Math.max(maxX, vertices[i])
+          minY = Math.min(minY, vertices[i + 1])
+          maxY = Math.max(maxY, vertices[i + 1])
+        }
+        const triangles = []
+        for (let i = 1; i + 1 < vCount; i += 1) {
+          triangles.push(0, i, i + 1)
+        }
+        const uvs = []
+        for (let i = 0; i < vCount; i += 1) uvs.push(0.5, 0.5)
+        const maskPartId = `__clip_${slotName}`
+        parts.push({
+          id: maskPartId,
+          slot: slotName,
+          image: defaultPageRel,
+          zIndex: idx,
+          opacity: 1,
+          visible: true,
+          blendMode: 'normal',
+          maskOnly: true,
+          parentBoneId,
+          x: 0,
+          y: 0,
+          pivotX: 0.5,
+          pivotY: 0.5,
+          width: Math.max(1, Math.round(maxX - minX)),
+          height: Math.max(1, Math.round(maxY - minY)),
+          mesh: {
+            vertices,
+            uvs,
+            triangles,
+            boneWeights
+          }
+        })
+        activeClip = {
+          maskPartId,
+          endSlot: typeof attachment.end === 'string' ? attachment.end.trim() : ''
+        }
+        importedClippingMasks += 1
+      }
+      return
+    }
+    let effectiveAttachment = attachment
+    let isLinkedMeshResolved = false
+    if (attachment.type === 'linkedmesh') {
+      const resolvedLinked = resolveLinkedMeshAttachment(attachment, attachmentName, slotName, skeletonJson.skins, slotAttachments)
+      if (resolvedLinked) {
+        effectiveAttachment = resolvedLinked
+        isLinkedMeshResolved = true
+        importedLinkedMeshes += 1
+      } else {
+        warnings.push(`Slot "${slotName}" linkedmesh attachment "${attachmentName}" parent could not be resolved; approximated as region`)
+      }
+    } else if (attachment.type && !['region', 'mesh', 'weightedmesh'].includes(attachment.type)) {
       warnings.push(`Slot "${slotName}" uses unsupported attachment type "${attachment.type}"; approximated as region`)
     }
-    const regionKey = attachment.path || attachment.name || attachmentName || slotName
+    const regionKey = effectiveAttachment.path || effectiveAttachment.name || attachmentName || slotName
     const lookup = pageByRegion.get(regionKey)
     const page = lookup?.page || defaultPage
     const imageRel = (atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), page.name) : page.name)
@@ -724,9 +962,9 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     if (hasDarkTint) importedTwoColorSlots += 1
 
     let geom = null
-    if (attachment.type === 'mesh' || attachment.type === 'weightedmesh') {
+    if (effectiveAttachment.type === 'mesh' || effectiveAttachment.type === 'weightedmesh') {
       geom = buildMeshAttachment({
-        attachment,
+        attachment: effectiveAttachment,
         region: lookup?.region,
         page,
         bones,
@@ -735,12 +973,12 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       })
       if (geom?.isWeighted) {
         importedWeightedMeshes += 1
-      } else if (!geom) {
+      } else if (!geom && !isLinkedMeshResolved) {
         warnings.push(`Slot "${slotName}" mesh attachment "${attachmentName}" was incomplete; approximated as region`)
       }
     }
     if (!geom) {
-      geom = buildRegionMesh({ attachment, region: lookup?.region, page, boneMatrix: parentMatrix })
+      geom = buildRegionMesh({ attachment: effectiveAttachment, region: lookup?.region, page, boneMatrix: parentMatrix })
     }
     const boneWeights = geom.boneWeights || Array.from(
       { length: geom.vertices.length / 2 },
@@ -754,6 +992,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       opacity: initialOpacity,
       ...(hasRgbTint ? { multiplyColor: [parsedSlotColor.rgba[0], parsedSlotColor.rgba[1], parsedSlotColor.rgba[2], 1] } : {}),
       ...(hasDarkTint ? { screenColor: [parsedSlotDark.rgba[0], parsedSlotDark.rgba[1], parsedSlotDark.rgba[2], 1] } : {}),
+      ...(activeClip ? { clippingMask: [activeClip.maskPartId] } : {}),
       visible: Boolean(slot.attachment),
       blendMode: mapSpineBlendMode(slot.blend),
       parentBoneId,
@@ -770,6 +1009,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
         boneWeights
       }
     })
+    closeClipIfEnded()
   })
 
   if (!parts.length) {
@@ -1092,7 +1332,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     }
   }
 
-  const FORBIDDEN_SKIN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  const partBySlot = new Map(parts.filter((p) => !p.maskOnly).map((p) => [p.slot, p]))
   let rigSkins
   if (availableSkins.length > 1) {
     const defaultSkinAttachments = getSkinAttachmentsByName(skeletonJson.skins, 'default') || {}
@@ -1125,24 +1365,30 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
             : Object.keys(chosenOnly)[0]
         }
         const attachment = (attachmentName && attachments[attachmentName]) || {}
-        const regionKey = attachment.path || attachment.name || attachmentName || slotName
+        if (['path', 'boundingbox', 'point', 'clipping'].includes(attachment.type)) return
+        let effectiveAttachment = attachment
+        if (attachment.type === 'linkedmesh') {
+          const resolvedLinked = resolveLinkedMeshAttachment(attachment, attachmentName, slotName, skeletonJson.skins, mergedBySlot)
+          if (resolvedLinked) effectiveAttachment = resolvedLinked
+        }
+        const regionKey = effectiveAttachment.path || effectiveAttachment.name || attachmentName || slotName
         const lookup = pageByRegion.get(regionKey)
         const page = lookup?.page || defaultPage
         const imageRel = (atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), page.name) : page.name)
         const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
         const parentMatrix = bindWorld.get(parentBoneId) || [1, 0, 0, 1, 0, 0]
         let geom = null
-        if (attachment.type === 'mesh' || attachment.type === 'weightedmesh') {
-          geom = buildMeshAttachment({ attachment, region: lookup?.region, page, bones, bindWorld, parentBoneId })
+        if (effectiveAttachment.type === 'mesh' || effectiveAttachment.type === 'weightedmesh') {
+          geom = buildMeshAttachment({ attachment: effectiveAttachment, region: lookup?.region, page, bones, bindWorld, parentBoneId })
         }
         if (!geom) {
-          geom = buildRegionMesh({ attachment, region: lookup?.region, page, boneMatrix: parentMatrix })
+          geom = buildRegionMesh({ attachment: effectiveAttachment, region: lookup?.region, page, boneMatrix: parentMatrix })
         }
         const boneWeights = geom.boneWeights || Array.from(
           { length: geom.vertices.length / 2 },
           () => [{ boneId: parentBoneId, weight: 1 }]
         )
-        const basePart = parts[idx]
+        const basePart = partBySlot.get(slotName)
         const hasAttachment = Boolean(attachmentName && Object.hasOwn(attachments, attachmentName))
         slotEntries[slotName] = {
           image: imageRel,
@@ -1214,10 +1460,12 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     ...(transformConstraints.length > 0 ? { transformConstraints } : {}),
     ...(pathConstraints.length > 0 ? { pathConstraints } : {}),
     parts,
-    physics: [],
+    physics: importedPhysics,
     expressions: { normal: { parameters: {} } },
     animations,
-    hitAreas: [{ id: 'body', x: 0, y: 0, width: canvasWidth, height: canvasHeight }],
+    hitAreas: importedHitAreas.length > 0
+      ? importedHitAreas
+      : [{ id: 'body', x: 0, y: 0, width: canvasWidth, height: canvasHeight }],
     ...(rigSkins && Object.keys(rigSkins).length > 1 ? { skins: rigSkins } : {}),
     ...(selectedSkin ? { activeSkin: selectedSkin } : {})
   })
@@ -1231,7 +1479,11 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       importedIk: ikConstraints.length,
       importedTransformConstraints: transformConstraints.length,
       importedPathConstraints: pathConstraints.length,
+      importedPhysicsConstraints: importedPhysics.length,
       importedWeightedMeshes,
+      importedLinkedMeshes,
+      importedBoundingBoxes,
+      importedClippingMasks,
       importedTintedSlots,
       importedTwoColorSlots,
       rotatedRegions,

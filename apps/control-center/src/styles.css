@@ -3993,3 +3993,17 @@ button.creator-asset-thumb-fallback {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+
+.rig-timeline-scrubber {
+  padding-top: var(--op-space-1);
+}
+
+.rig-tint-studio {
+  gap: var(--op-space-2);
+}
+
+.rig-tint-presets {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}

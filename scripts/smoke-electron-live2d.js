@@ -1704,6 +1704,36 @@ const run = async () => {
   assertCondition(w27ResumeRes && w27ResumeRes.ok === true, 'Step 5b Wave 27 resume ok=true')
   await waitFrames(2)
 
+  // Wave 28: global stageTint (opacity, multiplyColor, screenColor) & reset
+  const w28TintRes = await playActionIpcHandler(null, {
+    actionId: '',
+    stageTint: { opacity: 0.72, multiplyColor: [0.82, 0.88, 1], screenColor: [0.04, 0.04, 0.08] }
+  })
+  assertCondition(w28TintRes && w28TintRes.ok === true, 'Step 5b Wave 28 stageTint apply ok=true')
+  await waitFrames(2)
+  const w28TintInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(
+      w28TintInsp
+      && w28TintInsp.stageTint
+      && Math.abs(Number(w28TintInsp.stageTint.opacity) - 0.72) < 1e-3
+      && Math.abs(Number(w28TintInsp.stageTint.multiplyColor[0]) - 0.82) < 1e-3
+      && Math.abs(Number(w28TintInsp.stageTint.multiplyColor[1]) - 0.88) < 1e-3
+      && Math.abs(Number(w28TintInsp.stageTint.multiplyColor[2]) - 1) < 1e-3
+    ),
+    'Step 5b Wave 28 expected inspector.stageTint applied, got ' + JSON.stringify(w28TintInsp && w28TintInsp.stageTint)
+  )
+  const w28TintSample = await sampleStage({ checkGlPixels: true })
+  assertCondition(w28TintSample.glError === 0 && w28TintSample.nonEmptyPixels > 50, 'Step 5b Wave 28 expected glError=0 & nonEmptyPixels > 50')
+  const w28TintResetRes = await playActionIpcHandler(null, { actionId: '', stageTint: { reset: true } })
+  assertCondition(w28TintResetRes && w28TintResetRes.ok === true, 'Step 5b Wave 28 stageTint reset ok=true')
+  await waitFrames(2)
+  const w28TintResetInsp = await petWindow.webContents.executeJavaScript('window.__smokeStageController && window.__smokeStageController.getInspectorState()')
+  assertCondition(
+    Boolean(w28TintResetInsp && w28TintResetInsp.stageTint && Math.abs(Number(w28TintResetInsp.stageTint.opacity) - 1) < 1e-3),
+    'Step 5b Wave 28 expected inspector.stageTint.opacity === 1 after reset'
+  )
+
   const livePreviewReset = await playActionIpcHandler(null, {
     actionId: '',
     facing: 1,
@@ -1825,7 +1855,8 @@ const run = async () => {
         [openPack.packId]: {
           camera: { zoom: 1.35, offsetX: 0.1, offsetY: -0.05 },
           facing: -1,
-          expressionIntensity: 0.65
+          expressionIntensity: 0.65,
+          stageTint: { opacity: 0.8, multiplyColor: [1, 0.9, 0.85] }
         }
       }
     }
@@ -1839,8 +1870,13 @@ const run = async () => {
       && presetInsp.camera
       && Math.abs(Number(presetInsp.camera.zoom) - 1.35) < 1e-3
       && presetInsp.facing === -1
-      && Math.abs(Number(presetInsp.expressionIntensity) - 0.65) < 1e-3,
-    'Step 6a expected stagePreset hydration on live2d-open-mascot, got ' + JSON.stringify(presetInsp && { camera: presetInsp.camera, facing: presetInsp.facing, expressionIntensity: presetInsp.expressionIntensity })
+      && Math.abs(Number(presetInsp.expressionIntensity) - 0.65) < 1e-3
+      && presetInsp.stageTint
+      && Math.abs(Number(presetInsp.stageTint.opacity) - 0.8) < 1e-3
+      && Math.abs(Number(presetInsp.stageTint.multiplyColor[0]) - 1) < 1e-3
+      && Math.abs(Number(presetInsp.stageTint.multiplyColor[1]) - 0.9) < 1e-3
+      && Math.abs(Number(presetInsp.stageTint.multiplyColor[2]) - 0.85) < 1e-3,
+    'Step 6a expected stagePreset hydration on live2d-open-mascot, got ' + JSON.stringify(presetInsp && { camera: presetInsp.camera, facing: presetInsp.facing, expressionIntensity: presetInsp.expressionIntensity, stageTint: presetInsp.stageTint })
   )
   settingsService.save({
     ...settingsService.get(),

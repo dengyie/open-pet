@@ -392,7 +392,7 @@ const extractOpenRigInspectorSummary = (rig) => {
     .filter(Boolean)
   const rawParts = Array.isArray(rig.parts) ? rig.parts : []
   const parts = rawParts
-    .filter((p) => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim() && !FORBIDDEN_SUMMARY_KEYS.has(p.id.trim()))
+    .filter((p) => p && typeof p === 'object' && p.maskOnly !== true && typeof p.id === 'string' && p.id.trim() && !FORBIDDEN_SUMMARY_KEYS.has(p.id.trim()))
     .slice(0, 24)
     .map((p) => {
       const id = sanitizeQaText(p.id, 64)

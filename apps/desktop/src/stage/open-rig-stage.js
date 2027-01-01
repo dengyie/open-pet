@@ -150,6 +150,21 @@
       const y = Number(area.y) || 0
       const w = Math.max(0, Number(area.width) || 0)
       const h = Math.max(0, Number(area.height) || 0)
+      if (Array.isArray(area.polygon) && area.polygon.length >= 6) {
+        const lines = []
+        const count = Math.floor(area.polygon.length / 2)
+        for (let i = 0; i < count; i += 1) {
+          const j = (i + 1) % count
+          lines.push(
+            Number(area.polygon[i * 2]) || 0,
+            Number(area.polygon[i * 2 + 1]) || 0,
+            Number(area.polygon[j * 2]) || 0,
+            Number(area.polygon[j * 2 + 1]) || 0
+          )
+        }
+        hitAreaBoxes.push({ x, y, width: w, height: h, lines })
+        continue
+      }
       if (w <= 0 || h <= 0) continue
       hitAreaBoxes.push({
         x,
@@ -374,16 +389,34 @@
 
     const IDENTITY_MUL_COLOR = [1, 1, 1, 1]
     const IDENTITY_SCR_COLOR = [0, 0, 0, 0]
+    const scratchMul = [1, 1, 1, 1]
+    const scratchScr = [0, 0, 0, 0]
 
-    const drawGeometry = (item, tex, opacity, alphaCutoff, useColors = true) => {
+    const drawGeometry = (item, tex, opacity, alphaCutoff, useColors = true, tintMul = null, tintScr = null) => {
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, tex)
       gl.uniform1f(opacityLoc, opacity)
       gl.uniform1f(alphaCutoffLoc, alphaCutoff)
       const mc = useColors && Array.isArray(item.multiplyColor) && item.multiplyColor.length === 4 ? item.multiplyColor : IDENTITY_MUL_COLOR
       const sc = useColors && Array.isArray(item.screenColor) && item.screenColor.length === 4 ? item.screenColor : IDENTITY_SCR_COLOR
-      if (multiplyColorLoc != null) gl.uniform4f?.(multiplyColorLoc, mc[0], mc[1], mc[2], mc[3])
-      if (screenColorLoc != null) gl.uniform4f?.(screenColorLoc, sc[0], sc[1], sc[2], sc[3])
+      if (useColors && tintMul) {
+        scratchMul[0] = mc[0] * tintMul[0]
+        scratchMul[1] = mc[1] * tintMul[1]
+        scratchMul[2] = mc[2] * tintMul[2]
+        scratchMul[3] = mc[3]
+        if (multiplyColorLoc != null) gl.uniform4f?.(multiplyColorLoc, scratchMul[0], scratchMul[1], scratchMul[2], scratchMul[3])
+      } else if (multiplyColorLoc != null) {
+        gl.uniform4f?.(multiplyColorLoc, mc[0], mc[1], mc[2], mc[3])
+      }
+      if (useColors && tintScr) {
+        scratchScr[0] = sc[0] + tintScr[0] - sc[0] * tintScr[0]
+        scratchScr[1] = sc[1] + tintScr[1] - sc[1] * tintScr[1]
+        scratchScr[2] = sc[2] + tintScr[2] - sc[2] * tintScr[2]
+        scratchScr[3] = sc[3]
+        if (screenColorLoc != null) gl.uniform4f?.(screenColorLoc, scratchScr[0], scratchScr[1], scratchScr[2], scratchScr[3])
+      } else if (screenColorLoc != null) {
+        gl.uniform4f?.(screenColorLoc, sc[0], sc[1], sc[2], sc[3])
+      }
 
       gl.bindBuffer(gl.ARRAY_BUFFER, posBuf)
       gl.bufferData(gl.ARRAY_BUFFER, item.vertices, gl.DYNAMIC_DRAW)
@@ -413,6 +446,16 @@
       const camZoom = Number.isFinite(Number(renderOpts?.camera?.zoom)) ? Math.max(0.5, Math.min(2.5, Number(renderOpts.camera.zoom))) : 1
       const camOffX = Number.isFinite(Number(renderOpts?.camera?.offsetX)) ? Math.max(-1, Math.min(1, Number(renderOpts.camera.offsetX))) : 0
       const camOffY = Number.isFinite(Number(renderOpts?.camera?.offsetY)) ? Math.max(-1, Math.min(1, Number(renderOpts.camera.offsetY))) : 0
+      const rawTint = renderOpts?.stageTint
+      const tintOpacity = rawTint && Number.isFinite(Number(rawTint.opacity))
+        ? Math.max(0.1, Math.min(1, Number(rawTint.opacity)))
+        : 1
+      const tintMul = rawTint && Array.isArray(rawTint.multiplyColor) && rawTint.multiplyColor.length === 3
+        ? rawTint.multiplyColor
+        : null
+      const tintScr = rawTint && Array.isArray(rawTint.screenColor) && rawTint.screenColor.length === 3
+        ? rawTint.screenColor
+        : null
       gl.useProgram(program)
       gl.uniform2f(resLoc, evaluated.canvas.width, evaluated.canvas.height)
       if (cameraLoc != null) gl.uniform3f?.(cameraLoc, camZoom, camOffX, camOffY)
@@ -420,12 +463,14 @@
       const drawablesById = new Map(evaluated.drawList.map((d) => [d.id, d]))
 
       for (const item of evaluated.drawList) {
+        if (item.maskOnly === true) continue
         const img = imagesByRelPath[item.image]
         if (!img) continue
         const tex = getTexture(item.image, img)
         const maskItems = Array.isArray(item.clippingMask) && item.clippingMask.length > 0
-          ? item.clippingMask.map((id) => drawablesById.get(id)).filter((m) => m && imagesByRelPath[m.image])
+          ? item.clippingMask.map((id) => drawablesById.get(id)).filter((m) => m && (m.maskOnly === true || imagesByRelPath[m.image]))
           : []
+        const effectiveOpacity = (item.opacity ?? 1) * tintOpacity
 
         if (maskItems.length > 0) {
           gl.enable(gl.STENCIL_TEST)
@@ -435,18 +480,21 @@
           gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
           gl.uniform1f(premultiplyLoc, 0.0)
           for (const maskItem of maskItems) {
-            const maskTex = getTexture(maskItem.image, imagesByRelPath[maskItem.image])
-            drawGeometry(maskItem, maskTex, 1.0, 0.05, false)
+            const isSolidMask = maskItem.maskOnly === true
+            const maskTex = imagesByRelPath[maskItem.image]
+              ? getTexture(maskItem.image, imagesByRelPath[maskItem.image])
+              : tex
+            drawGeometry(maskItem, maskTex, 1.0, isSolidMask ? 0.0 : 0.05, false)
           }
           gl.colorMask(true, true, true, true)
           gl.stencilFunc(item.invertedMask ? (gl.NOTEQUAL ?? 0x0205) : gl.EQUAL, 1, 0xFF)
           gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
           applyBlendMode(item.blendMode)
-          drawGeometry(item, tex, item.opacity ?? 1, 0.0, true)
+          drawGeometry(item, tex, effectiveOpacity, 0.0, true, tintMul, tintScr)
           gl.disable(gl.STENCIL_TEST)
         } else {
           applyBlendMode(item.blendMode)
-          drawGeometry(item, tex, item.opacity ?? 1, 0.0, true)
+          drawGeometry(item, tex, effectiveOpacity, 0.0, true, tintMul, tintScr)
         }
       }
 
@@ -527,6 +575,10 @@
       const camZoom = Number.isFinite(Number(renderOpts?.camera?.zoom)) ? Math.max(0.5, Math.min(2.5, Number(renderOpts.camera.zoom))) : 1
       const camOffX = Number.isFinite(Number(renderOpts?.camera?.offsetX)) ? Math.max(-1, Math.min(1, Number(renderOpts.camera.offsetX))) : 0
       const camOffY = Number.isFinite(Number(renderOpts?.camera?.offsetY)) ? Math.max(-1, Math.min(1, Number(renderOpts.camera.offsetY))) : 0
+      const rawTint = renderOpts?.stageTint
+      const tintOpacity = rawTint && Number.isFinite(Number(rawTint.opacity))
+        ? Math.max(0.1, Math.min(1, Number(rawTint.opacity)))
+        : 1
       const drawablesById = new Map(evaluated.drawList.map((d) => [d.id, d]))
       ctx.save()
       ctx.translate?.(canvas.width * (0.5 + camOffX * 0.5), canvas.height * (0.5 - camOffY * 0.5))
@@ -534,6 +586,7 @@
       ctx.translate?.(-canvas.width * 0.5, -canvas.height * 0.5)
 
       for (const item of evaluated.drawList) {
+        if (item.maskOnly === true) continue
         const img = imagesByRelPath[item.image]
         if (!img || !(img.width > 0 && img.height > 0)) continue
         const verts = item.vertices
@@ -544,7 +597,7 @@
         const mulAlpha = Array.isArray(item.multiplyColor) && item.multiplyColor.length === 4
           ? Math.max(0, Math.min(1, Number(item.multiplyColor[3] ?? 1)))
           : 1
-        ctx.globalAlpha = Math.max(0, Math.min(1, (item.opacity ?? 1) * mulAlpha))
+        ctx.globalAlpha = Math.max(0, Math.min(1, (item.opacity ?? 1) * mulAlpha * tintOpacity))
 
         const maskItems = Array.isArray(item.clippingMask) && item.clippingMask.length > 0
           ? item.clippingMask.map((id) => drawablesById.get(id)).filter(Boolean)
@@ -792,6 +845,65 @@
     let soundVolume = 0.85
     let expressionIntensity = 1
     const camera = { zoom: 1, offsetX: 0, offsetY: 0 }
+    const parseRgb3 = (raw) => {
+      if (typeof raw === 'string') {
+        const cleaned = raw.trim().replace(/^#/, '')
+        if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+          return [
+            parseInt(cleaned.slice(0, 2), 16) / 255,
+            parseInt(cleaned.slice(2, 4), 16) / 255,
+            parseInt(cleaned.slice(4, 6), 16) / 255
+          ]
+        }
+        return null
+      }
+      if (!Array.isArray(raw) || raw.length !== 3) return null
+      const out = new Array(3)
+      for (let i = 0; i < 3; i += 1) {
+        if (!isValidFinite(raw[i])) return null
+        out[i] = clampVal(Number(raw[i]), 0, 1)
+      }
+      return out
+    }
+    const stageTint = {
+      opacity: 1,
+      multiplyColor: [1, 1, 1],
+      screenColor: [0, 0, 0]
+    }
+    const snapshotStageTint = () => ({
+      opacity: stageTint.opacity,
+      multiplyColor: stageTint.multiplyColor.slice(),
+      screenColor: stageTint.screenColor.slice()
+    })
+    const resetStageTint = () => {
+      stageTint.opacity = 1
+      stageTint.multiplyColor[0] = 1
+      stageTint.multiplyColor[1] = 1
+      stageTint.multiplyColor[2] = 1
+      stageTint.screenColor[0] = 0
+      stageTint.screenColor[1] = 0
+      stageTint.screenColor[2] = 0
+      return snapshotStageTint()
+    }
+    const setStageTint = (partial = {}) => {
+      if (partial && typeof partial === 'object') {
+        if (partial.reset === true) return resetStageTint()
+        if (isValidFinite(partial.opacity)) stageTint.opacity = clampVal(Number(partial.opacity), 0.1, 1)
+        const mul = parseRgb3(partial.multiplyColor)
+        if (mul) {
+          stageTint.multiplyColor[0] = mul[0]
+          stageTint.multiplyColor[1] = mul[1]
+          stageTint.multiplyColor[2] = mul[2]
+        }
+        const scr = parseRgb3(partial.screenColor)
+        if (scr) {
+          stageTint.screenColor[0] = scr[0]
+          stageTint.screenColor[1] = scr[1]
+          stageTint.screenColor[2] = scr[2]
+        }
+      }
+      return snapshotStageTint()
+    }
     const snapshotCamera = () => ({ zoom: camera.zoom, offsetX: camera.offsetX, offsetY: camera.offsetY })
     const resetCamera = () => {
       camera.zoom = 1
@@ -1265,7 +1377,11 @@
         }
       }
 
-      ensureRenderer()?.render(evaluated, images, { debugOverlay: runtimeOptions.debugOverlay, camera: snapshotCamera() })
+      ensureRenderer()?.render(evaluated, images, {
+        debugOverlay: runtimeOptions.debugOverlay,
+        camera: snapshotCamera(),
+        stageTint: snapshotStageTint()
+      })
       return evaluated
     }
 
@@ -1358,6 +1474,7 @@
       soundVolume = 0.85
       expressionIntensity = 1
       resetCamera()
+      resetStageTint()
       timeScale = 1
       paused = false
       actionStartedTs = Date.now()
@@ -1804,6 +1921,7 @@
       motionElapsedMs,
       motionDurationMs: Number(rig?.animations?.[currentAction]?.durationMs) || 0,
       camera: snapshotCamera(),
+      stageTint: snapshotStageTint(),
       facing: targetFacing,
       facingScale,
       motionState: snapshotMotionState(),
@@ -1876,6 +1994,7 @@
       motionElapsedMs,
       motionDurationMs: Number(rig?.animations?.[currentAction]?.durationMs) || 0,
       camera: snapshotCamera(),
+      stageTint: snapshotStageTint(),
       lookAtX,
       lookAtY,
       lipSync,
@@ -1922,6 +2041,7 @@
       motionClockLastTs = 0
       expressionIntensity = 1
       resetCamera()
+      resetStageTint()
       currentMotionPriority = MOTION_PRIORITY.NONE
       currentMotionFinished = false
       pendingMotion = null
@@ -1939,6 +2059,8 @@
       setCamera,
       resetCamera,
       autoFrameCamera,
+      setStageTint,
+      resetStageTint,
       setPosePart,
       setPartOpacity,
       clearPartOpacityOverrides,

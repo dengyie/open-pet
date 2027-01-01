@@ -370,6 +370,7 @@ const normalizePart = (part, index, boneIds, paramIds) => {
     blendMode,
     ...(clippingMask && clippingMask.length > 0 ? { clippingMask } : {}),
     ...(invertedMask ? { invertedMask: true } : {}),
+    ...(part.maskOnly === true ? { maskOnly: true } : {}),
     ...(multiplyColor ? { multiplyColor } : {}),
     ...(screenColor ? { screenColor } : {}),
     parentBoneId,
@@ -587,6 +588,19 @@ const normalizeRigDocument = (rawRig) => {
       }
     }
 
+    let areaPolygon
+    if (area?.polygon !== undefined && area?.polygon !== null) {
+      if (!Array.isArray(area.polygon) || area.polygon.length < 6 || area.polygon.length % 2 !== 0) {
+        throw new Error(`hitAreas[${i}].polygon must be an even-length number array with >= 6 items`)
+      }
+      areaPolygon = area.polygon.map((rawVal, pi) => {
+        if (rawVal === null || rawVal === '' || typeof rawVal === 'boolean' || !Number.isFinite(Number(rawVal))) {
+          throw new Error(`hitAreas[${i}].polygon[${pi}] must be a finite number`)
+        }
+        return Number(rawVal)
+      })
+    }
+
     return {
       id: String(area?.id || `area-${i}`),
       x: Number(area?.x ?? 0) || 0,
@@ -595,6 +609,7 @@ const normalizeRigDocument = (rawRig) => {
       height: Math.max(1, Number(area?.height ?? canvasHeight) || canvasHeight),
       ...(area?.boneId && boneIds.has(area.boneId) ? { boneId: area.boneId } : {}),
       ...(areaPartIds.length > 0 ? { partIds: areaPartIds } : {}),
+      ...(areaPolygon ? { polygon: areaPolygon } : {}),
       ...(areaReaction ? { reaction: areaReaction } : {})
     }
   })

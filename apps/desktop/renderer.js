@@ -232,6 +232,60 @@ const applyStageDirective = (rawValue, sourceLabel = 'motion-event') => {
     logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'say', chars: message.length }, { level: 'debug', message: 'Stage say directive applied' })
     return { matched: true, kind: 'say' }
   }
+  if (prefix === 'skin') {
+    const skinName = arg.slice(0, 64)
+    if (!skinName || FORBIDDEN_DIRECTIVE_KEYS.has(skinName)) return { matched: false }
+    petStage.setSkin?.(skinName)
+    logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'skin', value: skinName }, { level: 'debug', message: 'Stage skin directive applied' })
+    return { matched: true, kind: 'skin' }
+  }
+  if (prefix === 'pose') {
+    const segments = arg.split(':').map((p) => p.trim())
+    if (segments.length === 1) {
+      const partId = segments[0].slice(0, 64)
+      if (!partId || FORBIDDEN_DIRECTIVE_KEYS.has(partId)) return { matched: false }
+      petStage.setPosePart?.(partId)
+      logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'pose', partId }, { level: 'debug', message: 'Stage pose directive applied' })
+      return { matched: true, kind: 'pose' }
+    }
+    if (segments.length === 2) {
+      const groupId = segments[0].slice(0, 64)
+      const partId = segments[1].slice(0, 64)
+      if (!groupId || !partId || FORBIDDEN_DIRECTIVE_KEYS.has(groupId) || FORBIDDEN_DIRECTIVE_KEYS.has(partId)) return { matched: false }
+      petStage.setPosePart?.({ groupId, partId })
+      logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'pose', groupId, partId }, { level: 'debug', message: 'Stage pose directive applied' })
+      return { matched: true, kind: 'pose' }
+    }
+    return { matched: false }
+  }
+  if (prefix === 'tint') {
+    const tintArg = arg.trim()
+    if (tintArg.toLowerCase() === 'reset') {
+      petStage.resetStageTint?.()
+      logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'tint', value: 'reset' }, { level: 'debug', message: 'Stage tint reset directive applied' })
+      return { matched: true, kind: 'tint' }
+    }
+    if (/^#[0-9a-fA-F]{6}$/.test(tintArg)) {
+      petStage.setStageTint?.({ multiplyColor: tintArg })
+      logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'tint', value: tintArg }, { level: 'debug', message: 'Stage tint directive applied' })
+      return { matched: true, kind: 'tint' }
+    }
+    return { matched: false }
+  }
+  if (prefix === 'camera') {
+    const camMode = arg.trim().toLowerCase()
+    if (camMode === 'reset') {
+      petStage.resetCamera?.()
+      logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'camera', value: 'reset' }, { level: 'debug', message: 'Stage camera reset directive applied' })
+      return { matched: true, kind: 'camera' }
+    }
+    if (camMode === 'full' || camMode === 'portrait') {
+      petStage.autoFrameCamera?.(camMode)
+      logPetEvent('pet.motion.directive', { source: sourceLabel, kind: 'camera', value: camMode }, { level: 'debug', message: 'Stage camera autoFrame directive applied' })
+      return { matched: true, kind: 'camera' }
+    }
+    return { matched: false }
+  }
   return { matched: false }
 }
 
@@ -1886,6 +1940,13 @@ window.petAPI.onPetAction((payload) => {
     if (isFiniteScalar(payload.seekMotionMs)) {
       const nextMs = Math.max(0, Math.min(600000, Number(payload.seekMotionMs)))
       petStage.seekMotion?.(nextMs)
+    }
+    if (payload.stageTint && typeof payload.stageTint === 'object' && !Array.isArray(payload.stageTint)) {
+      if (payload.stageTint.reset === true) {
+        petStage.resetStageTint?.()
+      } else {
+        petStage.setStageTint?.(payload.stageTint)
+      }
     }
     if (typeof payload.hitAreaTest === 'string' && payload.hitAreaTest.trim()) {
       const hitResult = petStage.triggerHitArea?.(payload.hitAreaTest.trim(), { notify: true })

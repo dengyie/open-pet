@@ -4,6 +4,12 @@ export interface JsonObject {
   [key: string]: JsonValue
 }
 
+export interface Live2dStageTint {
+  opacity?: number
+  multiplyColor?: [number, number, number]
+  screenColor?: [number, number, number]
+}
+
 export interface Live2dStagePreset {
   camera?: {
     zoom?: number
@@ -15,6 +21,7 @@ export interface Live2dStagePreset {
   skin?: string
   soundVolume?: number
   timeScale?: number
+  stageTint?: Live2dStageTint
   facing?: -1 | 1
   posture?: 'standing' | 'sitting' | 'sleeping' | 'peeking'
   poseParts?: Record<string, string>
@@ -1087,6 +1094,10 @@ export interface PetPackRigInteropReport {
   importedIk?: number
   importedTransformConstraints?: number
   importedPathConstraints?: number
+  importedPhysicsConstraints?: number
+  importedLinkedMeshes?: number
+  importedBoundingBoxes?: number
+  importedClippingMasks?: number
   importedTwoColorSlots?: number
   importedAnimations?: string[]
   warnings?: string[]
@@ -2638,6 +2649,7 @@ export interface PetActionPlaybackOptions {
   timeScale?: number
   paused?: boolean
   seekMotionMs?: number
+  stageTint?: Live2dStageTint & { reset?: boolean }
 }
 
 export interface PetActionPlaybackResult extends OkResponse {

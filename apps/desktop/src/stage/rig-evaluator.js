@@ -511,6 +511,21 @@
     return u >= 0 && v >= 0 && u + v <= 1
   }
 
+  const pointInPolygon = (px, py, poly) => {
+    if (!Array.isArray(poly) || poly.length < 6) return false
+    let inside = false
+    const count = Math.floor(poly.length / 2)
+    for (let i = 0, j = count - 1; i < count; j = i++) {
+      const xi = poly[i * 2]
+      const yi = poly[i * 2 + 1]
+      const xj = poly[j * 2]
+      const yj = poly[j * 2 + 1]
+      const intersect = ((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-12) + xi)
+      if (intersect) inside = !inside
+    }
+    return inside
+  }
+
   const createQuadMeshForPart = (part) => {
     const x = part.x - part.pivotX * part.width
     const y = part.y - part.pivotY * part.height
@@ -2611,6 +2626,7 @@
             blendMode: part.blendMode || 'normal',
             clippingMask: Array.isArray(part.clippingMask) ? [...part.clippingMask] : [],
             invertedMask: part.invertedMask === true,
+            ...(part.maskOnly === true ? { maskOnly: true } : {}),
             multiplyColor: partMul,
             screenColor: partScr,
             vertices: outVertices,
@@ -2630,6 +2646,31 @@
         const hasBone = Boolean(area.boneId && bonesWorld[area.boneId])
         const boneXform = hasBone ? mulMat2D(bonesWorld[area.boneId].matrix, bindInvWorld.get(area.boneId)) : null
         const needsStageTransform = stageScaleX !== 1 || stageScaleY !== 1 || fallbackTiltRad !== 0
+        if (Array.isArray(area.polygon) && area.polygon.length >= 6) {
+          const transformedPoly = new Array(area.polygon.length)
+          let pMinX = Infinity
+          let pMinY = Infinity
+          let pMaxX = -Infinity
+          let pMaxY = -Infinity
+          for (let i = 0; i + 1 < area.polygon.length; i += 2) {
+            const [bx, by] = boneXform ? transformPoint(boneXform, area.polygon[i], area.polygon[i + 1]) : [area.polygon[i], area.polygon[i + 1]]
+            const [sx, sy] = needsStageTransform ? applyStagePostTransform(bx, by) : [bx, by]
+            transformedPoly[i] = sx
+            transformedPoly[i + 1] = sy
+            if (sx < pMinX) pMinX = sx
+            if (sy < pMinY) pMinY = sy
+            if (sx > pMaxX) pMaxX = sx
+            if (sy > pMaxY) pMaxY = sy
+          }
+          return {
+            ...area,
+            x: pMinX,
+            y: pMinY,
+            width: Math.max(1, pMaxX - pMinX),
+            height: Math.max(1, pMaxY - pMinY),
+            polygon: transformedPoly
+          }
+        }
         if (!hasBone && !needsStageTransform) {
           return { ...area }
         }
@@ -2771,8 +2812,14 @@
 
     const hitTest = (x, y) => {
       if (!lastEval) return { hit: false, areaId: '', partId: '' }
+      const pointInsideArea = (a) => (
+        Array.isArray(a.polygon) && a.polygon.length >= 6
+          ? pointInPolygon(x, y, a.polygon)
+          : (x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height)
+      )
       for (let i = lastEval.drawList.length - 1; i >= 0; i -= 1) {
         const item = lastEval.drawList[i]
+        if (item.maskOnly === true) continue
         const verts = item.vertices
         const tris = item.triangles
         for (let t = 0; t < tris.length; t += 3) {
@@ -2782,8 +2829,8 @@
           if (pointInTriangle(x, y, verts[i0], verts[i0 + 1], verts[i1], verts[i1 + 1], verts[i2], verts[i2 + 1])) {
             const matchedArea = lastEval.hitAreasWorld.find((a) => (
               (!Array.isArray(a.partIds) || a.partIds.length === 0 || a.partIds.includes(item.id)) &&
-              x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height
-            )) || lastEval.hitAreasWorld.find((a) => x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height)
+              pointInsideArea(a)
+            )) || lastEval.hitAreasWorld.find(pointInsideArea)
             return {
               hit: true,
               areaId: matchedArea?.id || '',

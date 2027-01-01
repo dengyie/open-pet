@@ -2630,3 +2630,166 @@ test('Wave 27: Spine pathConstraints (open/closed cubic Bezier), slot.dark + ani
   assert.equal(sanitizeLive2dStagePreset({ timeScale: 99 }).timeScale, 4)
   assert.equal(sanitizeLive2dStagePreset({ timeScale: 0.01 }).timeScale, 0.1)
 })
+
+test('Wave 28: Spine 4.2 physics, linkedmesh, boundingbox polygon hitTest, point skip, clipping maskOnly, multi-skin alignment & stageTint preset sanitization', () => {
+  const { sanitizeLive2dStagePreset } = require('../../packages/shared/runtime/rig/live2d-presets.cjs')
+  const { validateRigDocument } = require('../../packages/shared/runtime/rig/rig-schema.cjs')
+  const { importSpineToOpenRig } = require('../../packages/shared/runtime/rig/spine-importer.cjs')
+  const { createRigEvaluator } = require('../../apps/desktop/src/stage/rig-evaluator.js')
+
+  const atlasText = [
+    'sheet.png',
+    'size: 256, 256',
+    'format: RGBA8888',
+    'filter: Linear, Linear',
+    'repeat: none',
+    'body',
+    '  xy: 0, 0',
+    '  size: 64, 64',
+    '  orig: 64, 64',
+    '  offset: 0, 0',
+    'body_alt',
+    '  xy: 64, 0',
+    '  size: 64, 64',
+    '  orig: 64, 64',
+    '  offset: 0, 0'
+  ].join('\n')
+
+  const skel = {
+    skeleton: { spine: '4.2.0', width: 512, height: 512 },
+    bones: [
+      { name: 'root' },
+      { name: 'tail', parent: 'root', x: 0, y: 20, length: 30 }
+    ],
+    physics: [
+      { name: 'tail_phys', bone: 'tail', strength: 80, damping: 0.4, gravity: 0.8, wind: 0.5, inertia: 0.6, rotate: 1.2 }
+    ],
+    slots: [
+      { name: 'point_slot', bone: 'root', attachment: 'muzzle_pt' },
+      { name: 'bbox_slot', bone: 'root', attachment: 'diamond_box' },
+      { name: 'clip_slot', bone: 'root', attachment: 'mask_poly' },
+      { name: 'clipped_slot', bone: 'root', attachment: 'body_mesh' },
+      { name: 'after_slot', bone: 'root', attachment: 'body_after' }
+    ],
+    skins: [
+      {
+        name: 'default',
+        attachments: {
+          point_slot: { muzzle_pt: { type: 'point', x: 10, y: 20 } },
+          bbox_slot: {
+            diamond_box: {
+              type: 'boundingbox',
+              vertexCount: 4,
+              // Diamond centered at (0, 0), radius 40
+              vertices: [0, 40, 40, 0, 0, -40, -40, 0]
+            }
+          },
+          clip_slot: {
+            mask_poly: {
+              type: 'clipping',
+              end: 'clipped_slot',
+              vertexCount: 4,
+              vertices: [-60, -60, 60, -60, 60, 60, -60, 60]
+            }
+          },
+          clipped_slot: {
+            body_mesh: {
+              type: 'mesh',
+              path: 'body',
+              uvs: [0, 0, 1, 0, 1, 1, 0, 1],
+              triangles: [0, 1, 2, 0, 2, 3],
+              vertices: [-50, 50, 50, 50, 50, -50, -50, -50]
+            }
+          },
+          after_slot: {
+            body_after: { type: 'region', path: 'body', width: 40, height: 40 }
+          }
+        }
+      },
+      {
+        name: 'alt',
+        attachments: {
+          clipped_slot: {
+            body_mesh_alt: {
+              type: 'linkedmesh',
+              parent: 'body_mesh',
+              skin: 'default',
+              path: 'body_alt'
+            }
+          }
+        }
+      }
+    ],
+    animations: { idle: {} }
+  }
+
+  const res = importSpineToOpenRig({ skeletonJson: skel, atlasText })
+  assert.equal(validateRigDocument(res.rig).ok, true)
+  assert.equal(res.interopReport.importedPhysicsConstraints, 1)
+  assert.equal(res.interopReport.importedBoundingBoxes, 1)
+  assert.equal(res.interopReport.importedClippingMasks, 1)
+  assert.equal(res.interopReport.warnings.length, 0)
+  assert.equal(res.rig.physics.length, 1)
+  assert.equal(res.rig.physics[0].id, 'tail_phys')
+  assert.equal(res.rig.physics[0].boneId, 'tail')
+  assert.equal(res.rig.parts.some((p) => p.id === 'point_slot'), false)
+  assert.equal(res.rig.parts.some((p) => p.id === 'bbox_slot'), false)
+
+  const clipPart = res.rig.parts.find((p) => p.id === '__clip_clip_slot')
+  assert.ok(clipPart && clipPart.maskOnly === true)
+  const clippedPart = res.rig.parts.find((p) => p.id === 'clipped_slot')
+  const afterPart = res.rig.parts.find((p) => p.id === 'after_slot')
+  assert.deepEqual(clippedPart.clippingMask, ['__clip_clip_slot'])
+  assert.equal(afterPart.clippingMask, undefined)
+
+  // Multi-skin alignment: alt skin aligns by slotName and resolves linkedmesh
+  assert.ok(res.rig.skins && res.rig.skins.alt)
+  assert.equal(res.rig.skins.alt.point_slot, undefined)
+  assert.equal(res.rig.skins.alt.bbox_slot, undefined)
+  assert.equal(res.rig.skins.alt.clip_slot, undefined)
+  assert.ok(res.rig.skins.alt.clipped_slot)
+  assert.ok(res.rig.skins.alt.clipped_slot.mesh.vertices.length === 8)
+
+  // Default-skin linkedmesh import counter check
+  const skelLinked = JSON.parse(JSON.stringify(skel))
+  skelLinked.slots[3].attachment = 'body_link'
+  skelLinked.skins[0].attachments.clipped_slot.body_link = {
+    type: 'linkedmesh',
+    parent: 'body_mesh',
+    skin: 'default',
+    path: 'body_alt'
+  }
+  const linkedRes = importSpineToOpenRig({ skeletonJson: skelLinked, atlasText })
+  assert.equal(linkedRes.interopReport.importedLinkedMeshes, 1)
+  assert.equal(linkedRes.interopReport.warnings.length, 0)
+
+  // Polygon hitArea evaluation & maskOnly exclusion in hitTest
+  const ev = createRigEvaluator(res.rig)
+  const st = ev.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  const area = st.hitAreasWorld.find((a) => a.id === 'diamond_box')
+  assert.ok(area && Array.isArray(area.polygon) && area.polygon.length === 8)
+  const cx = area.x + area.width * 0.5
+  const cy = area.y + area.height * 0.5
+  const hitInside = ev.hitTest(cx, cy)
+  assert.equal(hitInside.hit, true)
+  assert.equal(hitInside.areaId, 'diamond_box')
+  // Top-left corner of diamond's AABB is inside clipped_slot quad (50x50), NOT inside diamond polygon!
+  const hitCorner = ev.hitTest(area.x + 2, area.y + 2)
+  assert.equal(hitCorner.areaId, '')
+
+  // rig-schema rejects odd/short/invalid polygon
+  assert.equal(validateRigDocument({
+    ...res.rig,
+    hitAreas: [{ id: 'bad', x: 0, y: 0, width: 10, height: 10, polygon: [0, 0, 10] }]
+  }).ok, false)
+
+  // live2d-presets stageTint sanitization
+  const tintPreset = sanitizeLive2dStagePreset({
+    stageTint: { opacity: 0.72, multiplyColor: '#ff8040', screenColor: [0.1, 2, -0.5] }
+  })
+  assert.equal(tintPreset.stageTint.opacity, 0.72)
+  assert.deepEqual(tintPreset.stageTint.multiplyColor, [1, 0.502, 0.251])
+  assert.deepEqual(tintPreset.stageTint.screenColor, [0.1, 1, 0])
+  assert.equal(sanitizeLive2dStagePreset({ stageTint: { opacity: 0.01 } }).stageTint.opacity, 0.1)
+  assert.equal(sanitizeLive2dStagePreset({ stageTint: { multiplyColor: 'nope' } }), null)
+})
