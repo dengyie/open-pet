@@ -414,7 +414,7 @@ test('importSpineToOpenRig parses Spine 3.8-4.2 curve interpolation, skinName se
   assert.equal(emoteAnim.partOpacity.aura_slot[0].interpolation, 'step')
   assert.equal(emoteAnim.partOpacity.aura_slot[1].value, 0)
   assert.equal(emoteAnim.slots.aura_slot.attachment[1].name, null)
-  assert.ok(royalRes.interopReport.warnings.some((w) => /attachment/i.test(w)))
+  assert.equal(royalRes.interopReport.warnings.length, 0)
 
   // Verify evaluator honors stepped interpolation (rotate/scale/partOpacity) and cubic Bezier curveHandles (translate)
   const evaluator = createRigEvaluator(royalRes.rig)
@@ -2792,4 +2792,114 @@ test('Wave 28: Spine 4.2 physics, linkedmesh, boundingbox polygon hitTest, point
   assert.deepEqual(tintPreset.stageTint.screenColor, [0.1, 1, 0])
   assert.equal(sanitizeLive2dStagePreset({ stageTint: { opacity: 0.01 } }).stageTint.opacity, 0.1)
   assert.equal(sanitizeLive2dStagePreset({ stageTint: { multiplyColor: 'nope' } }), null)
+})
+
+test('Wave 29: Spine explicit bounds auto-framing, clipping bind visibility, empty-default skin auto-select, cross-skin linkedmesh, chained pathConstraints, and complex MIT fixtures QA', async () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const { loadPetPackFromDirectory } = require('../../packages/shared/runtime/pet-pack-loader.cjs')
+  const { evaluateRigQa } = require('../../packages/shared/runtime/rig/rig-qa.cjs')
+  const { validatePackModelAssets, buildRigSummary } = require('../../apps/desktop/src/services/pet-pack/pack-validation.js')
+
+  const atlasText = [
+    'sheet.png',
+    'size: 128,128',
+    'limb',
+    '  bounds: 0, 0, 32, 64'
+  ].join('\n')
+
+  // 1) Explicit skeleton.x/y/width/height framing + inactive clipping slot + empty-default multi-skin auto-select + cross-skin linkedmesh + out-of-order path chainScale
+  const skel = {
+    skeleton: { spine: '4.2.22', x: -100, y: -20, width: 200, height: 300 },
+    bones: [
+      { name: 'root' },
+      { name: 'c1', parent: 'root', y: 100, rotation: -90, length: 40 },
+      { name: 'c2', parent: 'c1', x: 40, length: 40 },
+      { name: 'c3', parent: 'c2', x: 40, length: 40 }
+    ],
+    path: [
+      { name: 'chain_p', bones: ['c1', 'c3', 'c2'], target: 'p_slot', spacingMode: 'percent', rotateMode: 'chainScale', position: 0, spacing: 0.333 }
+    ],
+    slots: [
+      { name: 'p_slot', bone: 'root', attachment: 'p_att' },
+      { name: 'clip_idle_off', bone: 'root', attachment: null },
+      { name: 'body', bone: 'c1', attachment: 'body' },
+      { name: 'extra', bone: 'root', attachment: 'extra' }
+    ],
+    skins: [
+      {
+        name: 'default',
+        attachments: {
+          p_slot: { p_att: { type: 'path', vertexCount: 6, vertices: [0, 200, 0, 150, 0, 100, 0, 50, 0, 0, 0, -50] } },
+          clip_idle_off: { portal: { type: 'clipping', vertexCount: 4, vertices: [-10, -10, 10, -10, 10, 10, -10, 10] } }
+        }
+      },
+      {
+        name: 'base-meshes',
+        attachments: {
+          body: {
+            body: { type: 'mesh', uvs: [0, 0, 1, 0, 1, 1, 0, 1], triangles: [0, 1, 2, 0, 2, 3], vertices: [-20, 40, 20, 40, 20, -40, -20, -40] }
+          }
+        }
+      },
+      {
+        name: 'full-skins/hero',
+        attachments: {
+          body: {
+            body: { type: 'linkedmesh', parent: 'body', skin: 'base-meshes', path: 'limb' }
+          }
+        }
+      }
+    ],
+    animations: { idle: {} }
+  }
+  const imported = importSpineToOpenRig({ skeletonJson: skel, atlasText })
+  assert.equal(validateRigDocument(imported.rig).ok, true)
+  // Auto-padded 8% bounds: 200+32=232, 300+48=348 (min 256)
+  assert.equal(imported.rig.canvas.width, 256)
+  assert.equal(imported.rig.canvas.height, 348)
+  // Empty default skin auto-selects full-skins/hero
+  assert.equal(imported.rig.activeSkin, 'full-skins/hero')
+  // Inactive clipping mask stays hidden at bind pose
+  assert.equal(imported.rig.parts.find((p) => p.id === '__clip_clip_idle_off')?.visible, false)
+  // Unused accessory slot 'extra' stays hidden with zero bogus full-atlas quad in skins
+  assert.equal(imported.rig.parts.find((p) => p.id === 'extra')?.visible, false)
+  assert.equal(imported.rig.skins.default.extra?.visible, false)
+  // Cross-skin linkedmesh with same name resolves cleanly
+  assert.equal(imported.interopReport.importedLinkedMeshes, 1)
+  assert.equal(imported.interopReport.warnings.length, 0)
+  // Path constraint places c1, c3, c2 smoothly without NaN or parent-child explosion
+  const ev = createRigEvaluator(imported.rig)
+  const st = ev.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  for (const id of ['c1', 'c2', 'c3']) {
+    assert.ok(Number.isFinite(st.bonesWorld[id].x) && Number.isFinite(st.bonesWorld[id].y))
+    assert.ok(st.bonesWorld[id].y > 0 && st.bonesWorld[id].y < imported.rig.canvas.height)
+  }
+
+  // 2) Both new complex MIT-original showcase fixtures pass validation, interop, and all 16 Rig QA gates
+  const fixRoot = path.resolve(__dirname, '../fixtures/rig-packs')
+  const openDir = path.join(fixRoot, 'live2d-open-complex-vtuber')
+  const openPack = loadPetPackFromDirectory(openDir)
+  validatePackModelAssets(openPack)
+  const openRig = JSON.parse(fs.readFileSync(path.join(openDir, 'rig.json'), 'utf8'))
+  const partBuffers = {}
+  for (const part of openRig.parts) {
+    if (!partBuffers[part.image]) partBuffers[part.image] = fs.readFileSync(path.join(openDir, part.image))
+  }
+  const qa = await evaluateRigQa({ rig: openRig, partBuffers, sampleSize: 160 })
+  assert.equal(qa.ok, true, `Expected 16/16 QA pass on live2d-open-complex-vtuber, failed: ${JSON.stringify(qa.gates.filter((g) => !g.ok))}`)
+  assert.equal(qa.gates.length, 16)
+  assert.ok(openRig.parts.length >= 24)
+  assert.ok(openRig.bones.length >= 18)
+
+  const spDir = path.join(fixRoot, 'community-spine-42-complex')
+  const spPack = loadPetPackFromDirectory(spDir, { allowCommunityAutoDetect: true })
+  assert.equal(spPack.synthesizedManifest, true)
+  validatePackModelAssets(spPack)
+  const spSummary = buildRigSummary(spPack)
+  assert.equal(spSummary.interopReport.warnings.length, 0)
+  assert.ok(spSummary.interopReport.importedPathConstraints >= 1)
+  assert.ok(spSummary.interopReport.importedPhysicsConstraints >= 2)
+  assert.ok(spSummary.interopReport.importedBoundingBoxes >= 2)
+  assert.ok(spSummary.interopReport.importedClippingMasks >= 2)
 })

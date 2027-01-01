@@ -527,8 +527,10 @@
   }
 
   const createQuadMeshForPart = (part) => {
-    const x = part.x - part.pivotX * part.width
-    const y = part.y - part.pivotY * part.height
+    const px = Number.isFinite(Number(part.pivotX)) ? Number(part.pivotX) : 0.5
+    const py = Number.isFinite(Number(part.pivotY)) ? Number(part.pivotY) : 0.5
+    const x = part.x - px * part.width
+    const y = part.y - py * part.height
     const w = part.width
     const h = part.height
     return {
@@ -891,6 +893,115 @@
     }
   }
 
+  const shortestAngleLerp = (fromDeg, toDeg, t) => {
+    const delta = ((((toDeg - fromDeg) % 360) + 540) % 360) - 180
+    return fromDeg + delta * t
+  }
+
+  const applyPathConstraintsToWorldMatrices = (worldMatrices, pathConstraints, {
+    boneById,
+    boneOrder,
+    boneLocalPose = null,
+    bindInvWorld = null
+  }) => {
+    if (!Array.isArray(pathConstraints) || pathConstraints.length === 0) return
+    const constrainedBones = new Set()
+    const dirtyBones = new Set()
+
+    for (const pc of pathConstraints) {
+      if (!pc || !Array.isArray(pc.vertices) || pc.vertices.length < 6 || !Array.isArray(pc.bones) || pc.bones.length === 0) continue
+      const targetWorld = bindInvWorld && pc.targetBoneId ? worldMatrices.get(pc.targetBoneId) : null
+      const targetBindInv = bindInvWorld && pc.targetBoneId ? bindInvWorld.get(pc.targetBoneId) : null
+      const pathDelta = (targetWorld && targetBindInv) ? mulMat2D(targetWorld, targetBindInv) : null
+      const verts = pathDelta
+        ? pc.vertices.reduce((acc, _v, i) => {
+            if (i % 2 === 0 && i + 1 < pc.vertices.length) {
+              const [wx, wy] = transformPoint(pathDelta, pc.vertices[i], pc.vertices[i + 1])
+              acc.push(wx, wy)
+            }
+            return acc
+          }, [])
+        : pc.vertices
+      const table = buildPathArcTable(verts, Boolean(pc.closed), 16)
+      if (!table) continue
+      const rMix = clamp(Number(pc.rotateMix ?? 1), 0, 1)
+      const tMix = clamp(Number(pc.translateMix ?? 1), 0, 1)
+      const offRot = Number(pc.offsetRotation) || 0
+      const isChain = pc.rotateMode === 'chain' || pc.rotateMode === 'chainScale'
+      let cursorDist = pc.positionMode === 'fixed' ? (Number(pc.position) || 0) : (Number(pc.position) || 0) * table.totalLen
+
+      const stepLen = (bone) => {
+        if (pc.spacingMode === 'percent') return (Number(pc.spacing) || 0) * table.totalLen
+        if (pc.spacingMode === 'proportional') return table.totalLen / Math.max(1, pc.bones.length)
+        if (pc.spacingMode === 'fixed') return Number(pc.spacing) || 0
+        return (Number(bone?.length) || 20) + (Number(pc.spacing) || 0)
+      }
+
+      const sampleCount = isChain ? pc.bones.length + 1 : pc.bones.length
+      const pts = new Array(sampleCount)
+      for (let i = 0; i < sampleCount; i += 1) {
+        pts[i] = samplePathAtDistance(table, cursorDist, Boolean(pc.closed))
+        if (i < pc.bones.length) {
+          cursorDist += stepLen(boneById.get(pc.bones[i]))
+        }
+      }
+
+      for (let bi = 0; bi < pc.bones.length; bi += 1) {
+        const bId = pc.bones[bi]
+        const bone = boneById.get(bId)
+        const m = worldMatrices.get(bId)
+        if (!bone || !m) continue
+        const sx = Math.hypot(m[0], m[1]) || 1
+        const syMag = Math.hypot(m[2], m[3]) || 1
+        const det = m[0] * m[3] - m[1] * m[2]
+        const sy = det < 0 ? -syMag : syMag
+        const oldDeg = Math.atan2(m[1], m[0]) * RAD_TO_DEG
+        const p0 = pts[bi]
+        let targetDeg = p0.tangentDeg + offRot
+        let nextSx = sx
+        if (isChain) {
+          const p1 = pts[bi + 1]
+          const dx = p1.x - p0.x
+          const dy = p1.y - p0.y
+          const segDist = Math.hypot(dx, dy)
+          if (segDist > 1e-5) {
+            targetDeg = Math.atan2(dy, dx) * RAD_TO_DEG + offRot
+            if (pc.rotateMode === 'chainScale' && bone.length > 1e-4) {
+              nextSx = sx + ((segDist / bone.length) - sx) * rMix
+            }
+          }
+        }
+        const finalDeg = shortestAngleLerp(oldDeg, targetDeg, rMix)
+        const rad = finalDeg * DEG_TO_RAD
+        const wx = m[4] + (p0.x - m[4]) * tMix
+        const wy = m[5] + (p0.y - m[5]) * tMix
+        worldMatrices.set(bId, [Math.cos(rad) * nextSx, Math.sin(rad) * nextSx, -Math.sin(rad) * sy, Math.cos(rad) * sy, wx, wy])
+        constrainedBones.add(bId)
+        dirtyBones.add(bId)
+      }
+    }
+
+    for (const bone of boneOrder) {
+      if (constrainedBones.has(bone.id) || !bone.parentId || !dirtyBones.has(bone.parentId)) continue
+      const parentM = worldMatrices.get(bone.parentId)
+      if (!parentM) continue
+      const pose = boneLocalPose
+        ? boneLocalPose.get(bone.id)
+        : {
+            x: bone.x || 0,
+            y: bone.y || 0,
+            rotation: bone.rotation || 0,
+            scaleX: bone.scaleX ?? 1,
+            scaleY: bone.scaleY ?? 1,
+            shearX: bone.shearX || 0,
+            shearY: bone.shearY || 0
+          }
+      if (!pose) continue
+      worldMatrices.set(bone.id, composeBoneWorldMatrix(parentM, pose, bone.inherit))
+      dirtyBones.add(bone.id)
+    }
+  }
+
   const sampleAnimSlotAttachment = (targetAnim, targetClipTimeMs, part) => {
     const slotEntry = resolveSlotTimelineEntry(targetAnim, part)
     const kfs = slotEntry && Array.isArray(slotEntry.attachment) ? slotEntry.attachment : null
@@ -944,7 +1055,17 @@
       const parentM = bone.parentId ? bindWorld.get(bone.parentId) : createMat2D()
       const world = composeBoneWorldMatrix(parentM, pose, bone.inherit)
       bindWorld.set(bone.id, world)
-      bindInvWorld.set(bone.id, invertMat2D(world))
+    }
+    if (Array.isArray(rig.pathConstraints) && rig.pathConstraints.length > 0) {
+      applyPathConstraintsToWorldMatrices(bindWorld, rig.pathConstraints, {
+        boneById,
+        boneOrder,
+        boneLocalPose: null,
+        bindInvWorld: null
+      })
+    }
+    for (const bone of boneOrder) {
+      bindInvWorld.set(bone.id, invertMat2D(bindWorld.get(bone.id)))
     }
 
     const partById = new Map((rig.parts || []).map((part) => [part.id, part]))
@@ -2084,65 +2205,6 @@
         if (appliedTransform) rebuildFk()
       }
 
-      // Spine path constraints pass (after transform constraints, before 2-bone IK)
-      if (Array.isArray(rig.pathConstraints) && rig.pathConstraints.length > 0) {
-        let appliedPath = false
-        for (const pc of rig.pathConstraints) {
-          if (!pc || !Array.isArray(pc.vertices) || pc.vertices.length < 6 || !Array.isArray(pc.bones) || pc.bones.length === 0) continue
-          const targetWorld = pc.targetBoneId ? worldMatrices.get(pc.targetBoneId) : null
-          const targetBindInv = pc.targetBoneId ? bindInvWorld.get(pc.targetBoneId) : null
-          const pathDelta = (targetWorld && targetBindInv) ? mulMat2D(targetWorld, targetBindInv) : null
-          const verts = pathDelta
-            ? pc.vertices.reduce((acc, _v, i) => {
-                if (i % 2 === 0 && i + 1 < pc.vertices.length) {
-                  const [wx, wy] = transformPoint(pathDelta, pc.vertices[i], pc.vertices[i + 1])
-                  acc.push(wx, wy)
-                }
-                return acc
-              }, [])
-            : pc.vertices
-          const table = buildPathArcTable(verts, Boolean(pc.closed), 16)
-          if (!table) continue
-          const rMix = clamp(Number(pc.rotateMix ?? 1), 0, 1)
-          const tMix = clamp(Number(pc.translateMix ?? 1), 0, 1)
-          const offRot = Number(pc.offsetRotation) || 0
-          let cursorDist = pc.positionMode === 'fixed' ? (Number(pc.position) || 0) : (Number(pc.position) || 0) * table.totalLen
-          for (let bi = 0; bi < pc.bones.length; bi += 1) {
-            const bId = pc.bones[bi]
-            const bone = boneById.get(bId)
-            const pose = boneLocalPose.get(bId)
-            if (!bone || !pose) continue
-            const sample = samplePathAtDistance(table, cursorDist, Boolean(pc.closed))
-            const parentM = bone.parentId ? (worldMatrices.get(bone.parentId) || createMat2D()) : createMat2D()
-            if (tMix > 0) {
-              const invParent = invertMat2D(parentM)
-              const [lx, ly] = transformPoint(invParent, sample.x, sample.y)
-              if (Number.isFinite(lx) && Number.isFinite(ly)) {
-                pose.x = lerp(pose.x, lx, tMix)
-                pose.y = lerp(pose.y, ly, tMix)
-              }
-            }
-            if (rMix > 0) {
-              const pDeg = Math.atan2(parentM[1], parentM[0]) * RAD_TO_DEG
-              const desiredLocalRot = (sample.tangentDeg - pDeg) + offRot
-              if (Number.isFinite(desiredLocalRot)) {
-                pose.rotation = lerp(pose.rotation, desiredLocalRot, rMix)
-              }
-            }
-            const stepLen = pc.spacingMode === 'percent'
-              ? (Number(pc.spacing) || 0) * table.totalLen
-              : (pc.spacingMode === 'proportional'
-                  ? table.totalLen / Math.max(1, pc.bones.length)
-                  : (pc.spacingMode === 'fixed'
-                      ? (Number(pc.spacing) || 0)
-                      : (Number(bone.length) || 20) + (Number(pc.spacing) || 0)))
-            cursorDist += stepLen
-            appliedPath = true
-          }
-        }
-        if (appliedPath) rebuildFk()
-      }
-
       // 2-bone IK pass
       for (const ik of rig.ikConstraints || []) {
         if (ik.mix <= 0) continue
@@ -2173,6 +2235,16 @@
         pose1.rotation = lerp(pose1.rotation, solved.parentWorldDeg - parentWorldDeg, ik.mix)
         pose2.rotation = lerp(pose2.rotation, solved.childLocalDeg, ik.mix)
         rebuildFk()
+      }
+
+      // Spine path constraints pass (after 2-bone IK so direct world-matrix updates are preserved)
+      if (Array.isArray(rig.pathConstraints) && rig.pathConstraints.length > 0) {
+        applyPathConstraintsToWorldMatrices(worldMatrices, rig.pathConstraints, {
+          boneById,
+          boneOrder,
+          boneLocalPose,
+          bindInvWorld
+        })
       }
 
       // Evaluate parts & build sorted drawList (supporting anim.drawOrder, anim.partOpacity, anim.deform)
