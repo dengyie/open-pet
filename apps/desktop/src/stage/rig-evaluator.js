@@ -292,16 +292,51 @@
     }
   }
 
+  const solveOneBoneIk = ({ boneMatrix, parentMatrix, boneLength = 0, targetX, targetY, compress = false, stretch = false, uniform = false }) => {
+    const bx = boneMatrix[4]
+    const by = boneMatrix[5]
+    const dx = targetX - bx
+    const dy = targetY - by
+    const dist = Math.hypot(dx, dy)
+    if (dist < 1e-3) return { deltaLocalDeg: 0, scaleXMul: 1, scaleYMul: 1 }
+    const targetDeg = Math.atan2(dy, dx) * RAD_TO_DEG
+    const curDeg = Math.atan2(boneMatrix[1], boneMatrix[0]) * RAD_TO_DEG
+    const dWorldDeg = ((((targetDeg - curDeg) % 360) + 540) % 360) - 180
+    const detParent = parentMatrix ? (parentMatrix[0] * parentMatrix[3] - parentMatrix[1] * parentMatrix[2]) : 1
+    const deltaLocalDeg = detParent < 0 ? -dWorldDeg : dWorldDeg
+    let scaleXMul = 1
+    let scaleYMul = 1
+    const len = Math.max(0, Number(boneLength) || 0)
+    if (len > 1e-4) {
+      const curSx = Math.max(1e-4, Math.hypot(boneMatrix[0], boneMatrix[1]))
+      const effLen = len * curSx
+      if (stretch && dist > effLen) {
+        scaleXMul = clamp(dist / effLen, 1, 8)
+        if (uniform) scaleYMul = scaleXMul
+      } else if (compress && dist < effLen) {
+        scaleXMul = clamp(dist / effLen, 0.05, 1)
+        if (uniform) scaleYMul = scaleXMul
+      }
+    }
+    return { deltaLocalDeg, scaleXMul, scaleYMul }
+  }
+
   const sampleAnimTransformConstraint = (targetAnim, targetClipTimeMs, tc) => {
     const kfs = targetAnim?.transform && Object.hasOwn(targetAnim.transform, tc.id) ? targetAnim.transform[tc.id] : null
     if (!Array.isArray(kfs) || kfs.length === 0) return null
     const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
-    const pick = (kf) => ({
-      rotateMix: Number.isFinite(Number(kf.rotateMix)) ? clamp(Number(kf.rotateMix), 0, 1) : tc.rotateMix,
-      translateMix: Number.isFinite(Number(kf.translateMix)) ? clamp(Number(kf.translateMix), 0, 1) : tc.translateMix,
-      scaleMix: Number.isFinite(Number(kf.scaleMix)) ? clamp(Number(kf.scaleMix), 0, 1) : tc.scaleMix,
-      shearMix: Number.isFinite(Number(kf.shearMix)) ? clamp(Number(kf.shearMix), 0, 1) : tc.shearMix
-    })
+    const pick = (kf) => {
+      const tMix = Number.isFinite(Number(kf.translateMix)) ? clamp(Number(kf.translateMix), -2, 2) : (tc.translateMix ?? 1)
+      const sMix = Number.isFinite(Number(kf.scaleMix)) ? clamp(Number(kf.scaleMix), -2, 2) : (tc.scaleMix ?? 1)
+      return {
+        rotateMix: Number.isFinite(Number(kf.rotateMix)) ? clamp(Number(kf.rotateMix), -2, 2) : (tc.rotateMix ?? 1),
+        translateMix: tMix,
+        translateMixY: Number.isFinite(Number(kf.translateMixY)) ? clamp(Number(kf.translateMixY), -2, 2) : (tc.translateMixY ?? tMix),
+        scaleMix: sMix,
+        scaleMixY: Number.isFinite(Number(kf.scaleMixY)) ? clamp(Number(kf.scaleMixY), -2, 2) : (tc.scaleMixY ?? sMix),
+        shearMix: Number.isFinite(Number(kf.shearMix)) ? clamp(Number(kf.shearMix), -2, 2) : (tc.shearMix ?? 0)
+      }
+    }
     const sorted = kfs.slice().sort((a, b) => kfTime(a) - kfTime(b))
     if (targetClipTimeMs <= kfTime(sorted[0])) return pick(sorted[0])
     if (targetClipTimeMs >= kfTime(sorted[sorted.length - 1])) return pick(sorted[sorted.length - 1])
@@ -317,10 +352,12 @@
         const handles = a.curveHandles || null
         const isAbs = Boolean(a.curveAbsolute)
         return {
-          rotateMix: clamp(evalKeyframeSegment(ta, tb, pa.rotateMix, pb.rotateMix, targetClipTimeMs, mode, handles, isAbs), 0, 1),
-          translateMix: clamp(evalKeyframeSegment(ta, tb, pa.translateMix, pb.translateMix, targetClipTimeMs, mode, handles, isAbs), 0, 1),
-          scaleMix: clamp(evalKeyframeSegment(ta, tb, pa.scaleMix, pb.scaleMix, targetClipTimeMs, mode, handles, isAbs), 0, 1),
-          shearMix: clamp(evalKeyframeSegment(ta, tb, pa.shearMix, pb.shearMix, targetClipTimeMs, mode, handles, isAbs), 0, 1)
+          rotateMix: clamp(evalKeyframeSegment(ta, tb, pa.rotateMix, pb.rotateMix, targetClipTimeMs, mode, handles, isAbs), -2, 2),
+          translateMix: clamp(evalKeyframeSegment(ta, tb, pa.translateMix, pb.translateMix, targetClipTimeMs, mode, handles, isAbs), -2, 2),
+          translateMixY: clamp(evalKeyframeSegment(ta, tb, pa.translateMixY, pb.translateMixY, targetClipTimeMs, mode, handles, isAbs), -2, 2),
+          scaleMix: clamp(evalKeyframeSegment(ta, tb, pa.scaleMix, pb.scaleMix, targetClipTimeMs, mode, handles, isAbs), -2, 2),
+          scaleMixY: clamp(evalKeyframeSegment(ta, tb, pa.scaleMixY, pb.scaleMixY, targetClipTimeMs, mode, handles, isAbs), -2, 2),
+          shearMix: clamp(evalKeyframeSegment(ta, tb, pa.shearMix, pb.shearMix, targetClipTimeMs, mode, handles, isAbs), -2, 2)
         }
       }
     }
@@ -1159,6 +1196,7 @@
     boneOrder,
     boneLocalPose = null,
     bindInvWorld = null,
+    rawBindInvWorld = null,
     overridesById = null,
     activeSkinSet = null
   }) => {
@@ -1170,18 +1208,50 @@
       if (!pc || !Array.isArray(pc.vertices) || pc.vertices.length < 6 || !Array.isArray(pc.bones) || pc.bones.length === 0) continue
       if (activeSkinSet && !isConstraintActiveForSkins(pc, activeSkinSet)) continue
       const ov = overridesById ? overridesById.get(pc.id) : null
-      const targetWorld = bindInvWorld && pc.targetBoneId ? worldMatrices.get(pc.targetBoneId) : null
-      const targetBindInv = bindInvWorld && pc.targetBoneId ? bindInvWorld.get(pc.targetBoneId) : null
-      const pathDelta = (targetWorld && targetBindInv) ? mulMat2D(targetWorld, targetBindInv) : null
-      const verts = pathDelta
-        ? pc.vertices.reduce((acc, _v, i) => {
+      const vCount = Math.floor(pc.vertices.length / 2)
+      let verts = pc.vertices
+      if (Array.isArray(pc.vertexWeights) && pc.vertexWeights.length === vCount && rawBindInvWorld) {
+        verts = new Array(vCount * 2)
+        for (let vi = 0; vi < vCount; vi += 1) {
+          const bx = pc.vertices[vi * 2]
+          const by = pc.vertices[vi * 2 + 1]
+          const infs = pc.vertexWeights[vi]
+          let wx = 0
+          let wy = 0
+          let wSum = 0
+          for (let ii = 0; ii < infs.length; ii += 1) {
+            const inf = infs[ii]
+            const bm = worldMatrices.get(inf.boneId)
+            const inv = rawBindInvWorld.get(inf.boneId)
+            if (!bm || !inv) continue
+            const dm = mulMat2D(bm, inv)
+            const [tx, ty] = transformPoint(dm, bx, by)
+            wx += tx * inf.weight
+            wy += ty * inf.weight
+            wSum += inf.weight
+          }
+          if (wSum > 1e-6) {
+            verts[vi * 2] = wx / wSum
+            verts[vi * 2 + 1] = wy / wSum
+          } else {
+            verts[vi * 2] = bx
+            verts[vi * 2 + 1] = by
+          }
+        }
+      } else {
+        const targetWorld = bindInvWorld && pc.targetBoneId ? worldMatrices.get(pc.targetBoneId) : null
+        const targetBindInv = bindInvWorld && pc.targetBoneId ? bindInvWorld.get(pc.targetBoneId) : null
+        const pathDelta = (targetWorld && targetBindInv) ? mulMat2D(targetWorld, targetBindInv) : null
+        if (pathDelta) {
+          verts = pc.vertices.reduce((acc, _v, i) => {
             if (i % 2 === 0 && i + 1 < pc.vertices.length) {
               const [wx, wy] = transformPoint(pathDelta, pc.vertices[i], pc.vertices[i + 1])
               acc.push(wx, wy)
             }
             return acc
           }, [])
-        : pc.vertices
+        }
+      }
       const table = buildPathArcTable(verts, Boolean(pc.closed), 16)
       if (!table) continue
       const rMix = clamp(Number(ov ? ov.rotateMix : (pc.rotateMix ?? 1)), 0, 1)
@@ -1363,12 +1433,17 @@
       const world = composeBoneWorldMatrix(parentM, pose, bone.inherit)
       bindWorld.set(bone.id, world)
     }
+    const rawBindInvWorld = new Map()
+    for (const bone of boneOrder) {
+      rawBindInvWorld.set(bone.id, invertMat2D(bindWorld.get(bone.id)))
+    }
     if (Array.isArray(rig.pathConstraints) && rig.pathConstraints.length > 0) {
       applyPathConstraintsToWorldMatrices(bindWorld, rig.pathConstraints, {
         boneById,
         boneOrder,
         boneLocalPose: null,
-        bindInvWorld: null
+        bindInvWorld: null,
+        rawBindInvWorld: null
       })
     }
     for (const bone of boneOrder) {
@@ -1419,6 +1494,55 @@
       chain.id,
       createPhysicsChainState(chain)
     ]))
+    const spinePhysicsState = new Map(
+      (rig.physics || [])
+        .filter((chain) => chain && chain.mode === 'spine42' && chain.boneId)
+        .map((chain) => [chain.id, {
+          prevParentX: null,
+          prevParentY: null,
+          x: 0,
+          vx: 0,
+          y: 0,
+          vy: 0,
+          rot: 0,
+          vrot: 0,
+          sx: 0,
+          vsx: 0,
+          shx: 0,
+          vshx: 0
+        }])
+    )
+    const orderedConstraints = (() => {
+      const list = []
+      const hasAnyOrder = (
+        (rig.transformConstraints || []).some((c) => c && Number.isFinite(Number(c.order))) ||
+        (rig.ikConstraints || []).some((c) => c && Number.isFinite(Number(c.order))) ||
+        (rig.pathConstraints || []).some((c) => c && Number.isFinite(Number(c.order))) ||
+        (rig.physics || []).some((c) => c && c.mode === 'spine42' && Number.isFinite(Number(c.order)))
+      )
+      if (!hasAnyOrder) return null
+      const pushList = (arr, kind, rank) => {
+        if (!Array.isArray(arr)) return
+        for (let i = 0; i < arr.length; i += 1) {
+          const item = arr[i]
+          if (!item) continue
+          if (kind === 'physics' && item.mode !== 'spine42') continue
+          list.push({
+            kind,
+            rank,
+            order: Number.isFinite(Number(item.order)) ? Math.trunc(Number(item.order)) : 0,
+            index: i,
+            item
+          })
+        }
+      }
+      pushList(rig.transformConstraints, 'transform', 0)
+      pushList(rig.ikConstraints, 'ik', 1)
+      pushList(rig.pathConstraints, 'path', 2)
+      pushList(rig.physics, 'physics', 3)
+      list.sort((a, b) => (a.order - b.order) || (a.rank - b.rank) || (a.index - b.index))
+      return list
+    })()
 
     const poseGroupsState = (Array.isArray(rig.poseGroups) ? rig.poseGroups : [])
       .filter((group) => group && typeof group.id === 'string' && Array.isArray(group.partIds) && group.partIds.length >= 2)
@@ -1456,6 +1580,20 @@
           seg.velocity = 0
           seg.swayX = 0
         }
+      }
+      for (const st of spinePhysicsState.values()) {
+        st.prevParentX = null
+        st.prevParentY = null
+        st.x = 0
+        st.vx = 0
+        st.y = 0
+        st.vy = 0
+        st.rot = 0
+        st.vrot = 0
+        st.sx = 0
+        st.vsx = 0
+        st.shx = 0
+        st.vshx = 0
       }
     }
 
@@ -2216,17 +2354,22 @@
         resetPhysicsState()
         for (const chain of rig.physics || []) {
           const st = physicsState.get(chain.id)
-          resolvedPhysics[chain.id] = {
-            angle: 0,
-            swayX: 0,
-            ...(st.segments.length > 1
-              ? { segments: st.segments.map(() => ({ angle: 0, swayX: 0 })) }
-              : {})
+          if (chain.mode === 'spine42') {
+            resolvedPhysics[chain.id] = { angle: 0, swayX: 0, swayY: 0 }
+          } else {
+            resolvedPhysics[chain.id] = {
+              angle: 0,
+              swayX: 0,
+              ...(st.segments.length > 1
+                ? { segments: st.segments.map(() => ({ angle: 0, swayX: 0 })) }
+                : {})
+            }
           }
         }
       } else {
         const moodMotionGain = 1 - negMood * 0.45
         for (const chain of rig.physics || []) {
+          if (chain.mode === 'spine42') continue
           if (!isConstraintActiveForSkins(chain, activeSkinSet)) continue
           const st = physicsState.get(chain.id)
           const animPhys = sampleAnimPhysicsConstraint(anim, clipTime, chain)
@@ -2498,105 +2641,146 @@
           worldMatrices.set(bone.id, composeBoneWorldMatrix(parentM, pose, bone.inherit))
         }
       }
+      const recomputeBonesAndDescendants = (rootIds) => {
+        if (!rootIds || rootIds.length === 0) return
+        const dirty = new Set(rootIds)
+        for (const bone of boneOrder) {
+          if (!dirty.has(bone.id) && !(bone.parentId && dirty.has(bone.parentId))) continue
+          const pose = boneLocalPose.get(bone.id)
+          if (!pose) continue
+          const parentM = bone.parentId ? worldMatrices.get(bone.parentId) : createMat2D()
+          worldMatrices.set(bone.id, composeBoneWorldMatrix(parentM, pose, bone.inherit))
+          dirty.add(bone.id)
+        }
+      }
+      const propagateChildrenOf = (rootIds) => {
+        if (!rootIds || rootIds.length === 0) return
+        const seed = new Set(rootIds)
+        const dirty = new Set(rootIds)
+        for (const bone of boneOrder) {
+          if (seed.has(bone.id) || !bone.parentId || !dirty.has(bone.parentId)) continue
+          const pose = boneLocalPose.get(bone.id)
+          if (!pose) continue
+          worldMatrices.set(bone.id, composeBoneWorldMatrix(worldMatrices.get(bone.parentId), pose, bone.inherit))
+          dirty.add(bone.id)
+        }
+      }
       rebuildFk()
 
-      // Spine transform constraints pass (before IK, skin-scoped + animated mix timelines)
-      if (Array.isArray(rig.transformConstraints) && rig.transformConstraints.length > 0) {
-        let appliedTransform = false
-        for (const tc of rig.transformConstraints) {
-          if (!tc || !tc.targetBoneId) continue
-          if (!isConstraintActiveForSkins(tc, activeSkinSet)) continue
-          const targetWorld = worldMatrices.get(tc.targetBoneId)
-          const targetPose = boneLocalPose.get(tc.targetBoneId)
-          if (!targetWorld || !targetPose) continue
-          const sampledTc = sampleAnimTransformConstraint(anim, clipTime, tc)
-          const prevTc = prevAnim && fadeAlpha < 1 ? sampleAnimTransformConstraint(prevAnim, prevClipTime, tc) : null
-          const rMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.rotateMix, sampledTc.rotateMix, fadeAlpha) : sampledTc.rotateMix) : (prevTc ? lerp(prevTc.rotateMix, tc.rotateMix ?? 1, fadeAlpha) : (tc.rotateMix ?? 1))), 0, 1)
-          const tMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.translateMix, sampledTc.translateMix, fadeAlpha) : sampledTc.translateMix) : (prevTc ? lerp(prevTc.translateMix, tc.translateMix ?? 1, fadeAlpha) : (tc.translateMix ?? 1))), 0, 1)
-          const sMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.scaleMix, sampledTc.scaleMix, fadeAlpha) : sampledTc.scaleMix) : (prevTc ? lerp(prevTc.scaleMix, tc.scaleMix ?? 1, fadeAlpha) : (tc.scaleMix ?? 1))), 0, 1)
-          const shMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.shearMix, sampledTc.shearMix, fadeAlpha) : sampledTc.shearMix) : (prevTc ? lerp(prevTc.shearMix, tc.shearMix ?? 0, fadeAlpha) : (tc.shearMix ?? 0))), 0, 1)
-          const offRot = Number(tc.offsetRotation) || 0
-          const offX = Number(tc.offsetX) || 0
-          const offY = Number(tc.offsetY) || 0
-          const offSx = Number(tc.offsetScaleX) || 0
-          const offSy = Number(tc.offsetScaleY) || 0
-          const offShY = Number(tc.offsetShearY) || 0
-          const tDegWorld = Math.atan2(targetWorld[1], targetWorld[0]) * RAD_TO_DEG
-          const tSxWorld = Math.hypot(targetWorld[0], targetWorld[1])
-          const tSyWorld = Math.hypot(targetWorld[2], targetWorld[3])
-          for (const bId of tc.bones || []) {
-            const bone = boneById.get(bId)
-            const pose = boneLocalPose.get(bId)
-            const bWorld = worldMatrices.get(bId)
-            if (!bone || !pose || !bWorld) continue
-            if (tc.local) {
-              if (tMix > 0) {
-                const tx = tc.relative ? pose.x + targetPose.x + offX : targetPose.x + offX
-                const ty = tc.relative ? pose.y + targetPose.y + offY : targetPose.y + offY
-                if (Number.isFinite(tx) && Number.isFinite(ty)) {
-                  pose.x = lerp(pose.x, tx, tMix)
-                  pose.y = lerp(pose.y, ty, tMix)
-                }
-              }
-              if (rMix > 0) {
-                const tr = tc.relative ? pose.rotation + targetPose.rotation + offRot : targetPose.rotation + offRot
-                if (Number.isFinite(tr)) pose.rotation = lerp(pose.rotation, tr, rMix)
-              }
-              if (sMix > 0) {
-                const tsx = tc.relative ? pose.scaleX * (targetPose.scaleX + offSx) : targetPose.scaleX + offSx
-                const tsy = tc.relative ? pose.scaleY * (targetPose.scaleY + offSy) : targetPose.scaleY + offSy
-                if (Number.isFinite(tsx) && Number.isFinite(tsy)) {
-                  pose.scaleX = lerp(pose.scaleX, tsx, sMix)
-                  pose.scaleY = lerp(pose.scaleY, tsy, sMix)
-                }
-              }
-              if (shMix > 0) {
-                const tsh = tc.relative ? (pose.shearY || 0) + (targetPose.shearY || 0) + offShY : (targetPose.shearY || 0) + offShY
-                if (Number.isFinite(tsh)) pose.shearY = lerp(pose.shearY || 0, tsh, shMix)
-              }
-            } else {
-              const parentM = bone.parentId ? (worldMatrices.get(bone.parentId) || createMat2D()) : createMat2D()
-              if (tMix > 0) {
-                const invParent = invertMat2D(parentM)
-                const desiredWx = tc.relative ? bWorld[4] + targetWorld[4] + offX : targetWorld[4] + offX
-                const desiredWy = tc.relative ? bWorld[5] + targetWorld[5] + offY : targetWorld[5] + offY
-                const [lx, ly] = transformPoint(invParent, desiredWx, desiredWy)
-                if (Number.isFinite(lx) && Number.isFinite(ly)) {
-                  pose.x = lerp(pose.x, lx, tMix)
-                  pose.y = lerp(pose.y, ly, tMix)
-                }
-              }
-              if (rMix > 0) {
-                const pDeg = Math.atan2(parentM[1], parentM[0]) * RAD_TO_DEG
-                const desiredLocalRot = tc.relative
-                  ? pose.rotation + tDegWorld + offRot
-                  : (tDegWorld - pDeg) + offRot
-                if (Number.isFinite(desiredLocalRot)) pose.rotation = lerp(pose.rotation, desiredLocalRot, rMix)
-              }
-              if (sMix > 0) {
-                const pSx = Math.max(1e-6, Math.hypot(parentM[0], parentM[1]))
-                const pSy = Math.max(1e-6, Math.hypot(parentM[2], parentM[3]))
-                const desiredSx = tc.relative ? pose.scaleX * (tSxWorld + offSx) : (tSxWorld + offSx) / pSx
-                const desiredSy = tc.relative ? pose.scaleY * (tSyWorld + offSy) : (tSyWorld + offSy) / pSy
-                if (Number.isFinite(desiredSx) && Number.isFinite(desiredSy)) {
-                  pose.scaleX = lerp(pose.scaleX, desiredSx, sMix)
-                  pose.scaleY = lerp(pose.scaleY, desiredSy, sMix)
-                }
-              }
-              if (shMix > 0) {
-                const desiredShY = tc.relative ? (pose.shearY || 0) + (targetPose.shearY || 0) + offShY : (targetPose.shearY || 0) + offShY
-                if (Number.isFinite(desiredShY)) pose.shearY = lerp(pose.shearY || 0, desiredShY, shMix)
+      const applySingleTransformConstraint = (tc, useScopedUpdate) => {
+        if (!tc || !tc.targetBoneId) return
+        if (!isConstraintActiveForSkins(tc, activeSkinSet)) return
+        const targetWorld = worldMatrices.get(tc.targetBoneId)
+        const targetPose = boneLocalPose.get(tc.targetBoneId)
+        if (!targetWorld || !targetPose) return
+        const sampledTc = sampleAnimTransformConstraint(anim, clipTime, tc)
+        const prevTc = prevAnim && fadeAlpha < 1 ? sampleAnimTransformConstraint(prevAnim, prevClipTime, tc) : null
+        const baseTX = tc.translateMix ?? 1
+        const baseTY = tc.translateMixY ?? baseTX
+        const baseSX = tc.scaleMix ?? 1
+        const baseSY = tc.scaleMixY ?? baseSX
+        const baseR = tc.rotateMix ?? 1
+        const baseSh = tc.shearMix ?? 0
+        const rMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.rotateMix, sampledTc.rotateMix, fadeAlpha) : sampledTc.rotateMix) : (prevTc ? lerp(prevTc.rotateMix, baseR, fadeAlpha) : baseR)), -2, 2)
+        const tMixX = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.translateMix, sampledTc.translateMix, fadeAlpha) : sampledTc.translateMix) : (prevTc ? lerp(prevTc.translateMix, baseTX, fadeAlpha) : baseTX)), -2, 2)
+        const tMixY = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.translateMixY, sampledTc.translateMixY, fadeAlpha) : sampledTc.translateMixY) : (prevTc ? lerp(prevTc.translateMixY, baseTY, fadeAlpha) : baseTY)), -2, 2)
+        const sMixX = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.scaleMix, sampledTc.scaleMix, fadeAlpha) : sampledTc.scaleMix) : (prevTc ? lerp(prevTc.scaleMix, baseSX, fadeAlpha) : baseSX)), -2, 2)
+        const sMixY = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.scaleMixY, sampledTc.scaleMixY, fadeAlpha) : sampledTc.scaleMixY) : (prevTc ? lerp(prevTc.scaleMixY, baseSY, fadeAlpha) : baseSY)), -2, 2)
+        const shMix = clamp(Number(sampledTc ? (prevTc ? lerp(prevTc.shearMix, sampledTc.shearMix, fadeAlpha) : sampledTc.shearMix) : (prevTc ? lerp(prevTc.shearMix, baseSh, fadeAlpha) : baseSh)), -2, 2)
+        const offRot = Number(tc.offsetRotation) || 0
+        const offX = Number(tc.offsetX) || 0
+        const offY = Number(tc.offsetY) || 0
+        const offSx = Number(tc.offsetScaleX) || 0
+        const offSy = Number(tc.offsetScaleY) || 0
+        const offShY = Number(tc.offsetShearY) || 0
+        const tDegWorld = Math.atan2(targetWorld[1], targetWorld[0]) * RAD_TO_DEG
+        const tSxWorld = Math.hypot(targetWorld[0], targetWorld[1])
+        const tSyWorld = Math.hypot(targetWorld[2], targetWorld[3])
+        const touched = []
+        for (const bId of tc.bones || []) {
+          const bone = boneById.get(bId)
+          const pose = boneLocalPose.get(bId)
+          const bWorld = worldMatrices.get(bId)
+          if (!bone || !pose || !bWorld) continue
+          if (tc.local) {
+            if (Math.abs(tMixX) > 1e-6) {
+              const tx = tc.relative ? pose.x + targetPose.x + offX : targetPose.x + offX
+              if (Number.isFinite(tx)) pose.x = pose.x + (tx - pose.x) * tMixX
+            }
+            if (Math.abs(tMixY) > 1e-6) {
+              const ty = tc.relative ? pose.y + targetPose.y + offY : targetPose.y + offY
+              if (Number.isFinite(ty)) pose.y = pose.y + (ty - pose.y) * tMixY
+            }
+            if (Math.abs(rMix) > 1e-6) {
+              const tr = tc.relative ? pose.rotation + targetPose.rotation + offRot : targetPose.rotation + offRot
+              if (Number.isFinite(tr)) {
+                const dRot = ((((tr - pose.rotation) % 360) + 540) % 360) - 180
+                pose.rotation += dRot * rMix
               }
             }
-            appliedTransform = true
+            if (Math.abs(sMixX) > 1e-6) {
+              const tsx = tc.relative ? pose.scaleX * (targetPose.scaleX + offSx) : targetPose.scaleX + offSx
+              if (Number.isFinite(tsx)) pose.scaleX = clamp(pose.scaleX + (tsx - pose.scaleX) * sMixX, -10, 10)
+            }
+            if (Math.abs(sMixY) > 1e-6) {
+              const tsy = tc.relative ? pose.scaleY * (targetPose.scaleY + offSy) : targetPose.scaleY + offSy
+              if (Number.isFinite(tsy)) pose.scaleY = clamp(pose.scaleY + (tsy - pose.scaleY) * sMixY, -10, 10)
+            }
+            if (Math.abs(shMix) > 1e-6) {
+              const tsh = tc.relative ? (pose.shearY || 0) + (targetPose.shearY || 0) + offShY : (targetPose.shearY || 0) + offShY
+              if (Number.isFinite(tsh)) pose.shearY = (pose.shearY || 0) + (tsh - (pose.shearY || 0)) * shMix
+            }
+          } else {
+            const parentM = bone.parentId ? (worldMatrices.get(bone.parentId) || createMat2D()) : createMat2D()
+            if (Math.abs(tMixX) > 1e-6 || Math.abs(tMixY) > 1e-6) {
+              const invParent = invertMat2D(parentM)
+              const [twx, twy] = transformPoint(targetWorld, offX, offY)
+              const desiredWx = tc.relative ? bWorld[4] + twx : twx
+              const desiredWy = tc.relative ? bWorld[5] + twy : twy
+              const nextWx = Math.abs(tMixX) > 1e-6 ? bWorld[4] + (desiredWx - bWorld[4]) * tMixX : bWorld[4]
+              const nextWy = Math.abs(tMixY) > 1e-6 ? bWorld[5] + (desiredWy - bWorld[5]) * tMixY : bWorld[5]
+              const [lx, ly] = transformPoint(invParent, nextWx, nextWy)
+              if (Number.isFinite(lx) && Number.isFinite(ly)) {
+                pose.x = lx
+                pose.y = ly
+              }
+            }
+            if (Math.abs(rMix) > 1e-6) {
+              const pDeg = Math.atan2(parentM[1], parentM[0]) * RAD_TO_DEG
+              const desiredLocalRot = tc.relative
+                ? pose.rotation + tDegWorld + offRot
+                : (tDegWorld - pDeg) + offRot
+              if (Number.isFinite(desiredLocalRot)) {
+                const dRot = ((((desiredLocalRot - pose.rotation) % 360) + 540) % 360) - 180
+                pose.rotation += dRot * rMix
+              }
+            }
+            if (Math.abs(sMixX) > 1e-6) {
+              const pSx = Math.max(1e-6, Math.hypot(parentM[0], parentM[1]))
+              const desiredSx = tc.relative ? pose.scaleX * (tSxWorld + offSx) : (tSxWorld + offSx) / pSx
+              if (Number.isFinite(desiredSx)) pose.scaleX = clamp(pose.scaleX + (desiredSx - pose.scaleX) * sMixX, -10, 10)
+            }
+            if (Math.abs(sMixY) > 1e-6) {
+              const pSy = Math.max(1e-6, Math.hypot(parentM[2], parentM[3]))
+              const desiredSy = tc.relative ? pose.scaleY * (tSyWorld + offSy) : (tSyWorld + offSy) / pSy
+              if (Number.isFinite(desiredSy)) pose.scaleY = clamp(pose.scaleY + (desiredSy - pose.scaleY) * sMixY, -10, 10)
+            }
+            if (Math.abs(shMix) > 1e-6) {
+              const desiredShY = tc.relative ? (pose.shearY || 0) + (targetPose.shearY || 0) + offShY : (targetPose.shearY || 0) + offShY
+              if (Number.isFinite(desiredShY)) pose.shearY = (pose.shearY || 0) + (desiredShY - (pose.shearY || 0)) * shMix
+            }
           }
+          touched.push(bId)
         }
-        if (appliedTransform) rebuildFk()
+        if (touched.length > 0) {
+          if (useScopedUpdate) recomputeBonesAndDescendants(touched)
+          else return true
+        }
+        return false
       }
 
-      // 2-bone IK pass (with Spine softness, compress, stretch, uniform, skin-scope & animated ik timelines)
-      for (const ik of rig.ikConstraints || []) {
-        if (!isConstraintActiveForSkins(ik, activeSkinSet)) continue
+      const applySingleIkConstraint = (ik, useScopedUpdate) => {
+        if (!ik || !isConstraintActiveForSkins(ik, activeSkinSet)) return
         const sampledIk = sampleAnimIkConstraint(anim, clipTime, ik)
         let effMix = sampledIk ? sampledIk.mix : ik.mix
         let effSoftness = sampledIk ? sampledIk.softness : (ik.softness || 0)
@@ -2610,12 +2794,7 @@
             effSoftness = lerp(prevIk ? prevIk.softness : (ik.softness || 0), effSoftness, fadeAlpha)
           }
         }
-        if (effMix <= 0) continue
-        const [b1Id, b2Id] = ik.bones
-        const b1 = boneById.get(b1Id)
-        const b2 = boneById.get(b2Id)
-        const m1 = worldMatrices.get(b1Id)
-        const mParent = b1.parentId ? worldMatrices.get(b1.parentId) : createMat2D()
+        if (effMix <= 0) return
         let tx = ik.targetX
         let ty = ik.targetY
         if (ik.targetBoneId && worldMatrices.has(ik.targetBoneId)) {
@@ -2623,6 +2802,36 @@
           tx = tm[4]
           ty = tm[5]
         }
+        if (ik.bones.length === 1) {
+          const b1Id = ik.bones[0]
+          const b1 = boneById.get(b1Id)
+          const m1 = worldMatrices.get(b1Id)
+          if (!b1 || !m1) return
+          const mParent = b1.parentId ? worldMatrices.get(b1.parentId) : createMat2D()
+          const solved = solveOneBoneIk({
+            boneMatrix: m1,
+            parentMatrix: mParent,
+            boneLength: b1.length || 0,
+            targetX: tx,
+            targetY: ty,
+            compress: effCompress,
+            stretch: effStretch,
+            uniform: Boolean(ik.uniform)
+          })
+          const pose1 = boneLocalPose.get(b1Id)
+          pose1.rotation += solved.deltaLocalDeg * effMix
+          if (solved.scaleXMul !== 1) pose1.scaleX = clamp(pose1.scaleX * lerp(1, solved.scaleXMul, effMix), -10, 10)
+          if (solved.scaleYMul !== 1) pose1.scaleY = clamp(pose1.scaleY * lerp(1, solved.scaleYMul, effMix), -10, 10)
+          if (useScopedUpdate) recomputeBonesAndDescendants([b1Id])
+          else rebuildFk()
+          return
+        }
+        const [b1Id, b2Id] = ik.bones
+        const b1 = boneById.get(b1Id)
+        const b2 = boneById.get(b2Id)
+        const m1 = worldMatrices.get(b1Id)
+        if (!b1 || !b2 || !m1) return
+        const mParent = b1.parentId ? worldMatrices.get(b1.parentId) : createMat2D()
         const solved = solveTwoBoneIk({
           rootX: m1[4],
           rootY: m1[5],
@@ -2649,18 +2858,17 @@
           pose2.scaleX = lerp(pose2.scaleX, pose2.scaleX * solved.scaleX2, effMix)
           pose2.scaleY = lerp(pose2.scaleY, pose2.scaleY * solved.scaleY2, effMix)
         }
-        rebuildFk()
+        if (useScopedUpdate) recomputeBonesAndDescendants([b1Id, b2Id])
+        else rebuildFk()
       }
 
-      // Spine path constraints pass (after 2-bone IK so direct world-matrix updates are preserved, skin-scoped + animated timelines)
-      if (Array.isArray(rig.pathConstraints) && rig.pathConstraints.length > 0) {
+      const applySinglePathConstraint = (pc) => {
+        if (!pc || !isConstraintActiveForSkins(pc, activeSkinSet)) return
+        const sampledPath = sampleAnimPathConstraint(anim, clipTime, pc)
+        const prevPath = prevAnim && fadeAlpha < 1 ? sampleAnimPathConstraint(prevAnim, prevClipTime, pc) : null
         let pathOverrides = null
-        for (const pc of rig.pathConstraints) {
-          if (!pc || !isConstraintActiveForSkins(pc, activeSkinSet)) continue
-          const sampledPath = sampleAnimPathConstraint(anim, clipTime, pc)
-          const prevPath = prevAnim && fadeAlpha < 1 ? sampleAnimPathConstraint(prevAnim, prevClipTime, pc) : null
-          if (!sampledPath && !prevPath) continue
-          if (!pathOverrides) pathOverrides = new Map()
+        if (sampledPath || prevPath) {
+          pathOverrides = new Map()
           const base = {
             position: Number(pc.position) || 0,
             spacing: Number(pc.spacing) || 0,
@@ -2676,14 +2884,145 @@
             translateMix: lerp(prev.translateMix, next.translateMix, fadeAlpha)
           } : next)
         }
-        applyPathConstraintsToWorldMatrices(worldMatrices, rig.pathConstraints, {
+        applyPathConstraintsToWorldMatrices(worldMatrices, [pc], {
           boneById,
           boneOrder,
           boneLocalPose,
           bindInvWorld,
+          rawBindInvWorld,
           overridesById: pathOverrides,
           activeSkinSet
         })
+      }
+
+      const applySingleSpinePhysicsConstraint = (chain) => {
+        if (!chain || chain.mode !== 'spine42' || !chain.boneId || physicsEnabled === false) return
+        if (!isConstraintActiveForSkins(chain, activeSkinSet)) return
+        const st = spinePhysicsState.get(chain.id)
+        const bone = boneById.get(chain.boneId)
+        const m = worldMatrices.get(chain.boneId)
+        if (!st || !bone || !m) return
+        const pm = bone.parentId ? worldMatrices.get(bone.parentId) : null
+        const px = pm ? pm[4] : m[4]
+        const py = pm ? pm[5] : m[5]
+        const parentDx = st.prevParentX == null ? 0 : clamp(px - st.prevParentX, -60, 60)
+        const parentDy = st.prevParentY == null ? 0 : clamp(py - st.prevParentY, -60, 60)
+        st.prevParentX = px
+        st.prevParentY = py
+
+        const animPhys = sampleAnimPhysicsConstraint(anim, clipTime, chain)
+        const prevPhys = prevAnim && fadeAlpha < 1 ? sampleAnimPhysicsConstraint(prevAnim, prevClipTime, chain) : null
+        const physWind = animPhys?.wind != null
+          ? (prevPhys?.wind != null ? lerp(prevPhys.wind, animPhys.wind, fadeAlpha) : animPhys.wind)
+          : (prevPhys?.wind ?? null)
+        const physGravity = animPhys?.gravity != null
+          ? (prevPhys?.gravity != null ? lerp(prevPhys.gravity, animPhys.gravity, fadeAlpha) : animPhys.gravity)
+          : (prevPhys?.gravity ?? null)
+        const physStrength = animPhys?.strength != null
+          ? (prevPhys?.strength != null ? lerp(prevPhys.strength, animPhys.strength, fadeAlpha) : animPhys.strength)
+          : (prevPhys?.strength ?? null)
+        const physDamping = animPhys?.damping != null
+          ? (prevPhys?.damping != null ? lerp(prevPhys.damping, animPhys.damping, fadeAlpha) : animPhys.damping)
+          : (prevPhys?.damping ?? null)
+        const physMix = animPhys?.mix != null
+          ? clamp(prevPhys?.mix != null ? lerp(prevPhys.mix, animPhys.mix, fadeAlpha) : animPhys.mix, 0, 1)
+          : (prevPhys?.mix != null ? clamp(prevPhys.mix, 0, 1) : clamp(Number(chain.mix ?? 1), 0, 1))
+
+        const inertia = Number.isFinite(Number(chain.inertia)) ? clamp(Number(chain.inertia), 0, 4) : 0.5
+        const strength = Math.max(1, Math.min(400, (physStrength != null ? physStrength : (Number(chain.strength) || 100)) * tuningStiffnessScale))
+        const damping = clamp((physDamping != null ? physDamping : (Number(chain.damping) || 0.85)) * tuningDampingScale, 0.05, 1.5)
+        const massInv = Number.isFinite(Number(chain.massInverse)) ? clamp(Number(chain.massInverse), 0.1, 10) : 1
+        const wind = (physWind != null ? physWind : (Number(chain.wind) || 0)) + tuningWindStrength * 10 + clamp(Number(impulseX) || 0, -40, 40) * 0.5
+        const gravity = (physGravity != null ? physGravity : (Number(chain.gravity) || 0)) * tuningGravityScale
+        const dofX = Number.isFinite(Number(chain.x)) ? Number(chain.x) : 0
+        const dofY = Number.isFinite(Number(chain.y)) ? Number(chain.y) : 0
+        const dofRot = Number.isFinite(Number(chain.rotate)) ? Number(chain.rotate) : 0
+        const dofSx = Number.isFinite(Number(chain.scaleX)) ? Number(chain.scaleX) : 0
+        const dofShx = Number.isFinite(Number(chain.shearX)) ? Number(chain.shearX) : 0
+
+        const steps = Math.max(1, Math.min(4, Math.ceil(safeDt * 60)))
+        const subDt = safeDt / steps
+        const k = strength * 0.6 * massInv
+        const c = damping * 10
+        const fx = (-parentDx * inertia * 4.5 + wind * 0.6) * massInv
+        const fy = (-parentDy * inertia * 4.5 + gravity * 3.0 + clamp(Number(impulseY) || 0, -40, 40) * 0.25) * massInv
+        const fRot = (-parentDx * 0.4 + wind * 0.15) * inertia * 35
+        const fSx = (-parentDx * 0.01 + wind * 0.005) * inertia * 6
+        const fShx = (-parentDx * 0.3 + wind * 0.1) * inertia * 25
+        for (let s = 0; s < steps; s += 1) {
+          st.vx = clamp(st.vx + (-k * st.x - c * st.vx + fx * 12) * subDt, -600, 600)
+          st.x = clamp(st.x + st.vx * subDt, -120, 120)
+          st.vy = clamp(st.vy + (-k * st.y - c * st.vy + fy * 12) * subDt, -600, 600)
+          st.y = clamp(st.y + st.vy * subDt, -120, 120)
+          st.vrot = clamp(st.vrot + (-k * st.rot - c * st.vrot + fRot) * subDt, -720, 720)
+          st.rot = clamp(st.rot + st.vrot * subDt, -45, 45)
+          st.vsx = clamp(st.vsx + (-k * st.sx - c * st.vsx + fSx) * subDt, -10, 10)
+          st.sx = clamp(st.sx + st.vsx * subDt, -0.35, 0.35)
+          st.vshx = clamp(st.vshx + (-k * st.shx - c * st.vshx + fShx) * subDt, -360, 360)
+          st.shx = clamp(st.shx + st.vshx * subDt, -30, 30)
+        }
+        const offX = st.x * dofX * physMix
+        const offY = st.y * dofY * physMix
+        const offRotDeg = st.rot * dofRot * physMix
+        const offSx = st.sx * dofSx * physMix
+        const offShxDeg = st.shx * dofShx * physMix
+        if ([offX, offY, offRotDeg, offSx, offShxDeg].every(Number.isFinite)) {
+          const rotRad = (offRotDeg + offShxDeg) * DEG_TO_RAD
+          const yRad = offRotDeg * DEG_TO_RAD
+          const sxMul = Math.max(0.2, 1 + offSx)
+          const cosR = Math.cos(rotRad)
+          const sinR = Math.sin(rotRad)
+          const cosY = Math.cos(yRad)
+          const sinY = Math.sin(yRad)
+          const nextM = [
+            (m[0] * cosR - m[1] * sinR) * sxMul,
+            (m[0] * sinR + m[1] * cosR) * sxMul,
+            m[2] * cosY - m[3] * sinY,
+            m[2] * sinY + m[3] * cosY,
+            m[4] + offX,
+            m[5] + offY
+          ]
+          worldMatrices.set(chain.boneId, nextM)
+          propagateChildrenOf([chain.boneId])
+          resolvedPhysics[chain.id] = { angle: offRotDeg, swayX: offX, swayY: offY }
+        }
+      }
+
+      if (orderedConstraints) {
+        for (const entry of orderedConstraints) {
+          if (entry.kind === 'transform') applySingleTransformConstraint(entry.item, true)
+          else if (entry.kind === 'ik') applySingleIkConstraint(entry.item, true)
+          else if (entry.kind === 'path') applySinglePathConstraint(entry.item)
+          else if (entry.kind === 'physics') applySingleSpinePhysicsConstraint(entry.item)
+        }
+      } else {
+        // Spine transform constraints pass (before IK, skin-scoped + animated mix timelines)
+        if (Array.isArray(rig.transformConstraints) && rig.transformConstraints.length > 0) {
+          let appliedTransform = false
+          for (const tc of rig.transformConstraints) {
+            if (applySingleTransformConstraint(tc, false)) appliedTransform = true
+          }
+          if (appliedTransform) rebuildFk()
+        }
+
+        // 1-bone & 2-bone IK pass (with Spine softness, compress, stretch, uniform, skin-scope & animated ik timelines)
+        for (const ik of rig.ikConstraints || []) {
+          applySingleIkConstraint(ik, false)
+        }
+
+        // Spine path constraints pass (after IK so direct world-matrix updates are preserved, skin-scoped + animated timelines)
+        if (Array.isArray(rig.pathConstraints) && rig.pathConstraints.length > 0) {
+          for (const pc of rig.pathConstraints) {
+            applySinglePathConstraint(pc)
+          }
+        }
+
+        // Spine 4.2 multi-DOF world-space physics pass (when unordered)
+        if (spinePhysicsState.size > 0 && physicsEnabled !== false) {
+          for (const chain of rig.physics || []) {
+            if (chain.mode === 'spine42') applySingleSpinePhysicsConstraint(chain)
+          }
+        }
       }
 
       // Evaluate parts & build sorted drawList (supporting anim.drawOrder, anim.partOpacity, anim.deform)

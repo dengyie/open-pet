@@ -3827,7 +3827,8 @@ test('Wave 30: Soft-Alpha Mask FBO, hidden/zero-opacity mask skip, per-curve Fad
   drawCount = 0
   uniform1fLog.length = 0
   stage.renderNow(Date.now() + 10)
-  assert.equal(drawCount, 4, 'mask pass + normal & inverted clipped drawables should all render when mask opacity is 0')
+  assert.equal(drawCount, 3, 'cached mask pass + normal & inverted clipped drawables should render when mask opacity is 0')
+  assert.deepEqual(stage.getInspectorState().renderStats, { maskFboDraws: 1, maskFboSkips: 1 })
   assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 1))
   assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 2))
   opacities[0] = 1
@@ -4029,4 +4030,83 @@ test('Wave 31: Cubism 5 parameters.repeats wrapping, multi-clip Idle playlist au
   // 5. Dispose clears overlayExpressions
   stage.dispose()
   assert.deepEqual(stage.getState().overlayExpressions, [])
+})
+
+test('Wave 32: Live2DCubismStage deduplicates consecutive mask FBO draws, enables anisotropic filtering, and caps DPR at 2', async () => {
+  const fboBinds = []
+  const anisoCalls = []
+  const anisoExt = { TEXTURE_MAX_ANISOTROPY_EXT: 0x84fe, MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84ff }
+  const gl = {
+    ARRAY_BUFFER: 0x8892, ELEMENT_ARRAY_BUFFER: 0x8893, STATIC_DRAW: 0x88e4, DYNAMIC_DRAW: 0x88e8,
+    VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1, TEXTURE0: 0x84c0, TEXTURE1: 0x84c1, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800, CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601, LINEAR_MIPMAP_LINEAR: 0x2703, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
+    COLOR_BUFFER_BIT: 0x4000, STENCIL_BUFFER_BIT: 0x0400, BLEND: 0x0be2, STENCIL_TEST: 0x0b90,
+    FRAMEBUFFER: 0x8d40, COLOR_ATTACHMENT0: 0x8ce0, FRAMEBUFFER_COMPLETE: 0x8cd5,
+    ONE: 1, ONE_MINUS_SRC_ALPHA: 0x0303, ONE_MINUS_SRC_COLOR: 0x0301, DST_COLOR: 0x0306,
+    FLOAT: 0x1406, TRIANGLES: 0x0004, UNSIGNED_SHORT: 0x1403,
+    UNPACK_FLIP_Y_WEBGL: 0x9240, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+    getExtension: (n) => (n === 'EXT_texture_filter_anisotropic' ? anisoExt : null),
+    getParameter: (p) => (p === anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT ? 16 : 0),
+    createShader: () => ({}), shaderSource: () => {}, compileShader: () => {},
+    getShaderParameter: () => true, deleteShader: () => {},
+    createProgram: () => ({}), attachShader: () => {}, linkProgram: () => {},
+    getProgramParameter: () => true, deleteProgram: () => {},
+    getAttribLocation: () => 0, getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}), deleteBuffer: () => {},
+    createTexture: () => ({}), deleteTexture: () => {},
+    createFramebuffer: () => ({}), deleteFramebuffer: () => {},
+    bindFramebuffer: (_t, fb) => fboBinds.push(Boolean(fb)),
+    framebufferTexture2D: () => {},
+    checkFramebufferStatus: () => 0x8cd5,
+    bindTexture: () => {}, pixelStorei: () => {},
+    texParameteri: () => {},
+    texParameterf: (_t, p, v) => anisoCalls.push([p, v]),
+    texImage2D: () => {}, generateMipmap: () => {},
+    viewport: () => {}, clearColor: () => {}, clearStencil: () => {}, clear: () => {},
+    enable: () => {}, disable: () => {}, colorMask: () => {},
+    stencilFunc: () => {}, stencilOp: () => {}, blendFuncSeparate: () => {},
+    useProgram: () => {}, uniform1f: () => {}, uniform1i: () => {}, uniform2f: () => {}, uniform4f: () => {},
+    activeTexture: () => {}, bindBuffer: () => {}, bufferData: () => {},
+    enableVertexAttribArray: () => {}, vertexAttribPointer: () => {}, drawElements: () => {}
+  }
+  const canvas = { width: 128, height: 128, style: {}, getContext: (t) => (t === 'webgl2' ? gl : null) }
+  const model = {
+    canvasinfo: { CanvasWidth: 128, CanvasHeight: 128, CentralPosX: 64, CentralPosY: 64, PixelsPerUnit: 64 },
+    parameters: { count: 0, ids: [], values: new Float32Array([]), defaultValues: new Float32Array([]), minimumValues: new Float32Array([]), maximumValues: new Float32Array([]) },
+    drawables: {
+      count: 3,
+      ids: ['Mask', 'ClipA', 'ClipB'],
+      constantFlags: new Uint8Array([0, 0, 0x08]),
+      dynamicFlags: new Uint8Array([1, 1, 1]),
+      textureIndices: new Int32Array([0, 0, 0]),
+      renderOrders: new Int32Array([0, 1, 2]),
+      opacities: new Float32Array([1, 1, 1]),
+      maskCounts: new Int32Array([0, 1, 1]),
+      masks: [new Int32Array([]), new Int32Array([0]), new Int32Array([0])],
+      vertexPositions: Array.from({ length: 3 }, () => new Float32Array([-0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5, -0.5])),
+      vertexUvs: Array.from({ length: 3 }, () => new Float32Array([0, 1, 1, 1, 1, 0, 0, 0])),
+      indices: Array.from({ length: 3 }, () => new Uint16Array([0, 1, 2, 0, 2, 3]))
+    },
+    update() {}
+  }
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => ({ Moc: { fromArrayBuffer: () => ({ _release: () => {} }) }, Model: { fromMoc: () => model } }),
+    fetchJson: async () => ({ Version: 4, FileReferences: { Moc: 'M.moc3', Textures: ['t.png'] } }),
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 128, height: 128 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { modelJsonUrl: 'file:///w32/M.model3.json', baseUrl: 'file:///w32/' } })
+  assert.ok(anisoCalls.some(([p, v]) => p === anisoExt.TEXTURE_MAX_ANISOTROPY_EXT && v === 4), 'expected anisotropic filtering capped at 4x')
+  const stats = stage.getInspectorState().renderStats
+  assert.equal(stats.maskFboDraws, 1, 'two consecutive drawables sharing mask 0 should draw mask FBO once')
+  assert.equal(stats.maskFboSkips, 1, 'second drawable should reuse cached mask FBO texture')
+  stage.resize(100, 120, 4)
+  assert.equal(canvas.width, 200, 'DPR should be capped at 2')
+  assert.equal(canvas.height, 240, 'DPR should be capped at 2')
+  stage.dispose()
 })

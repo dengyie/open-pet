@@ -28,22 +28,47 @@ const transformPoint = (m, x, y) => [
   m[1] * x + m[3] * y + m[5]
 ]
 
+const composeBoneWorldMatrix = (parentM, pose, inheritMode = '') => {
+  if (!inheritMode || inheritMode === 'normal') {
+    const local = composeLocalMatrix(pose.x, pose.y, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
+    return mulMat2D(parentM, local)
+  }
+  if (inheritMode === 'onlyTranslation') {
+    const [wx, wy] = transformPoint(parentM, pose.x, pose.y)
+    return composeLocalMatrix(wx, wy, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
+  }
+  if (inheritMode === 'noRotationOrReflection') {
+    const [wx, wy] = transformPoint(parentM, pose.x, pose.y)
+    const pSx = Math.hypot(parentM[0], parentM[1])
+    const pSy = Math.hypot(parentM[2], parentM[3])
+    return composeLocalMatrix(wx, wy, pose.rotation, pose.scaleX * pSx, pose.scaleY * pSy, pose.shearX || 0, pose.shearY || 0)
+  }
+  if (inheritMode === 'noScale' || inheritMode === 'noScaleOrReflection') {
+    const pSx = Math.max(1e-6, Math.hypot(parentM[0], parentM[1]))
+    const pSy = Math.max(1e-6, Math.hypot(parentM[2], parentM[3]))
+    let m2 = parentM[2] / pSy
+    let m3 = parentM[3] / pSy
+    const m0 = parentM[0] / pSx
+    const m1 = parentM[1] / pSx
+    if (inheritMode === 'noScaleOrReflection' && (m0 * m3 - m1 * m2) < 0) {
+      m2 = -m2
+      m3 = -m3
+    }
+    const normParent = [m0, m1, m2, m3, parentM[4], parentM[5]]
+    const local = composeLocalMatrix(pose.x, pose.y, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
+    return mulMat2D(normParent, local)
+  }
+  const local = composeLocalMatrix(pose.x, pose.y, pose.rotation, pose.scaleX, pose.scaleY, pose.shearX || 0, pose.shearY || 0)
+  return mulMat2D(parentM, local)
+}
+
 const computeBindWorldMatrices = (bones) => {
   const byId = new Map(bones.map((b) => [b.id, b]))
   const worldMap = new Map()
   const visit = (bone) => {
     if (worldMap.has(bone.id)) return worldMap.get(bone.id)
     const parentM = bone.parentId && byId.has(bone.parentId) ? visit(byId.get(bone.parentId)) : [1, 0, 0, 1, 0, 0]
-    const local = composeLocalMatrix(
-      bone.x,
-      bone.y,
-      bone.rotation,
-      bone.scaleX,
-      bone.scaleY,
-      bone.shearX || 0,
-      bone.shearY || 0
-    )
-    const world = mulMat2D(parentM, local)
+    const world = composeBoneWorldMatrix(parentM, bone, bone.inherit)
     worldMap.set(bone.id, world)
     return world
   }
@@ -208,15 +233,7 @@ const applyPathConstraintsToWorldMatrices = (worldMatrices, pathConstraints, bon
     if (constrainedBones.has(b.id) || !b.parentId || !dirtyBones.has(b.parentId)) continue
     const parentM = worldMatrices.get(b.parentId)
     if (!parentM) continue
-    worldMatrices.set(b.id, mulMat2D(parentM, composeLocalMatrix(
-      b.x,
-      b.y,
-      b.rotation,
-      b.scaleX,
-      b.scaleY,
-      b.shearX || 0,
-      b.shearY || 0
-    )))
+    worldMatrices.set(b.id, composeBoneWorldMatrix(parentM, b, b.inherit))
     dirtyBones.add(b.id)
   }
 }
@@ -860,11 +877,19 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     const n = Number(raw)
     return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback
   }
+  const clampSignedMix = (raw, fallback) => {
+    if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return fallback
+    const n = Number(raw)
+    return Number.isFinite(n) ? Math.min(2, Math.max(-2, n)) : fallback
+  }
   const finiteOrZero = (raw) => {
     if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return 0
     const n = Number(raw)
     return Number.isFinite(n) ? n : 0
   }
+  const hasFiniteScalar = (raw) => (
+    raw !== undefined && raw !== null && raw !== '' && typeof raw !== 'boolean' && Number.isFinite(Number(raw))
+  )
   const FORBIDDEN_SKIN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
   const addOwner = (map, rawName, skinName) => {
     if (typeof rawName !== 'string' || !rawName.trim() || FORBIDDEN_SKIN_KEYS.has(rawName.trim())) return
@@ -890,6 +915,13 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       if (Array.isArray(skinObj.physics)) skinObj.physics.forEach((n) => addOwner(skinPhysicsOwners, n, sName))
     }
   }
+  const rawIk = Array.isArray(skeletonJson.ik) ? skeletonJson.ik : []
+  const rawPaths = Array.isArray(skeletonJson.path) ? skeletonJson.path : []
+  const rawPhysics = Array.isArray(skeletonJson.physics) ? skeletonJson.physics : []
+  const hasAnySpineOrder = [rawTransforms, rawIk, rawPaths, rawPhysics].some(
+    (arr) => arr.some((c) => c && typeof c === 'object' && hasFiniteScalar(c.order))
+  )
+  const resolveSpineOrder = (c) => (hasFiniteScalar(c?.order) ? Math.trunc(Number(c.order)) : (hasAnySpineOrder ? 0 : undefined))
   const transformConstraints = []
   for (let i = 0; i < rawTransforms.length; i += 1) {
     const tc = rawTransforms[i]
@@ -902,14 +934,22 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     const targetBoneId = typeof tc.target === 'string' && boneSet.has(tc.target) ? tc.target : ''
     if (validBones.length === 0 || !targetBoneId) continue
     const tcOwners = skinTransformOwners.get(rawName) || []
+    const mixRotate = clampSignedMix(tc.mixRotate ?? tc.rotateMix, 1)
+    const mixX = clampSignedMix(tc.mixX ?? tc.translateMix, 1)
+    const mixY = hasFiniteScalar(tc.mixY) ? clampSignedMix(tc.mixY, mixX) : mixX
+    const mixScaleX = clampSignedMix(tc.mixScaleX ?? tc.scaleMix, 1)
+    const mixScaleY = hasFiniteScalar(tc.mixScaleY) ? clampSignedMix(tc.mixScaleY, mixScaleX) : mixScaleX
+    const mixShearY = clampSignedMix(tc.mixShearY ?? tc.shearMix, 0)
     transformConstraints.push({
       id: rawName,
       bones: validBones,
       targetBoneId,
-      rotateMix: clampMix(tc.mixRotate ?? tc.rotateMix, 1),
-      translateMix: clampMix(tc.mixX ?? tc.mixY ?? tc.translateMix, 1),
-      scaleMix: clampMix(tc.mixScaleX ?? tc.mixScaleY ?? tc.scaleMix, 1),
-      shearMix: clampMix(tc.mixShearY ?? tc.shearMix, 0),
+      rotateMix: mixRotate,
+      translateMix: mixX,
+      ...(mixY !== mixX ? { translateMixY: mixY } : {}),
+      scaleMix: mixScaleX,
+      ...(mixScaleY !== mixScaleX ? { scaleMixY: mixScaleY } : {}),
+      shearMix: mixShearY,
       offsetRotation: -finiteOrZero(tc.rotation),
       offsetX: finiteOrZero(tc.x),
       offsetY: -finiteOrZero(tc.y),
@@ -918,17 +958,13 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       offsetShearY: finiteOrZero(tc.shearY),
       local: Boolean(tc.local),
       relative: Boolean(tc.relative),
+      ...(resolveSpineOrder(tc) !== undefined ? { order: resolveSpineOrder(tc) } : {}),
       ...(tcOwners.length > 0 ? { skins: tcOwners.slice(0, 32) } : {})
     })
   }
   if (rawTransforms.length > 0 && transformConstraints.length === 0) {
     unsupportedFeatures.push('transform-constraints')
   }
-  const rawPaths = Array.isArray(skeletonJson.path) ? skeletonJson.path : []
-  const rawPhysics = Array.isArray(skeletonJson.physics) ? skeletonJson.physics : []
-  const hasFiniteScalar = (raw) => (
-    raw !== undefined && raw !== null && raw !== '' && typeof raw !== 'boolean' && Number.isFinite(Number(raw))
-  )
   const importedPhysics = []
   for (let i = 0; i < rawPhysics.length; i += 1) {
     const p = rawPhysics[i]
@@ -940,6 +976,8 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     const pOwners = skinPhysicsOwners.get(rawName) || []
     importedPhysics.push({
       id: rawName,
+      mode: 'spine42',
+      ...(resolveSpineOrder(p) !== undefined ? { order: resolveSpineOrder(p) } : {}),
       boneId,
       stiffness: hasFiniteScalar(p.strength) ? Math.max(1, Math.min(120, Math.round(Number(p.strength) * 0.55))) : 28,
       damping: hasFiniteScalar(p.damping) ? Math.min(1, Math.max(0.05, Number(p.damping))) : 0.5,
@@ -947,18 +985,28 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       windScale: hasFiniteScalar(p.wind) ? Math.max(0, Math.abs(Number(p.wind))) : 0,
       maxAngleDeg: Math.max(5, Math.min(85, Math.round(Math.max(Math.abs(finiteOrZero(p.rotate)) * 25, Math.abs(finiteOrZero(p.x)) * 0.5, 20)))),
       inputParams: [{ id: 'ParamAngleX', weight: hasFiniteScalar(p.inertia) ? Number(p.inertia) * 0.5 : 0.5 }],
+      ...(hasFiniteScalar(p.x) ? { x: Number(p.x) } : {}),
+      ...(hasFiniteScalar(p.y) ? { y: Number(p.y) } : {}),
+      ...(hasFiniteScalar(p.rotate) ? { rotate: Number(p.rotate) } : {}),
+      ...(hasFiniteScalar(p.scaleX) ? { scaleX: Number(p.scaleX) } : {}),
+      ...(hasFiniteScalar(p.shearX) ? { shearX: Number(p.shearX) } : {}),
+      ...(hasFiniteScalar(p.inertia) ? { inertia: Number(p.inertia) } : {}),
+      ...(hasFiniteScalar(p.strength) ? { strength: Number(p.strength) } : {}),
+      ...(hasFiniteScalar(p.massInverse) ? { massInverse: Number(p.massInverse) } : {}),
+      ...(hasFiniteScalar(p.wind) ? { wind: Number(p.wind) } : {}),
+      ...(hasFiniteScalar(p.mix) ? { mix: clampMix(p.mix, 1) } : {}),
       ...(pOwners.length > 0 ? { skins: pOwners.slice(0, 32) } : {})
     })
   }
 
-  const ikConstraints = (Array.isArray(skeletonJson.ik) ? skeletonJson.ik : [])
-    .filter((ik) => Array.isArray(ik.bones) && ik.bones.length === 2 && boneSet.has(ik.bones[0]) && boneSet.has(ik.bones[1]))
+  const ikConstraints = rawIk
+    .filter((ik) => Array.isArray(ik.bones) && (ik.bones.length === 1 || ik.bones.length === 2) && ik.bones.every((b) => boneSet.has(b)))
     .map((ik, i) => {
       const ikId = String(ik.name || `ik_${i}`)
       const ikOwners = skinIkOwners.get(ikId) || []
       return {
         id: ikId,
-        bones: [ik.bones[0], ik.bones[1]],
+        bones: ik.bones.slice(),
         targetBoneId: boneSet.has(ik.target) ? ik.target : undefined,
         targetX: originX,
         targetY: originY,
@@ -968,9 +1016,11 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
         ...(ik.stretch === true ? { stretch: true } : {}),
         ...(ik.uniform === true ? { uniform: true } : {}),
         ...(hasFiniteScalar(ik.softness) && Number(ik.softness) > 0 ? { softness: Number(ik.softness) } : {}),
+        ...(resolveSpineOrder(ik) !== undefined ? { order: resolveSpineOrder(ik) } : {}),
         ...(ikOwners.length > 0 ? { skins: ikOwners.slice(0, 32) } : {})
       }
     })
+  const importedOneBoneIk = ikConstraints.filter((ik) => ik.bones.length === 1).length
 
   const {
     slotMap: slotAttachments,
@@ -1183,9 +1233,10 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
         const [wx, wy] = transformPoint(parentMatrix, lx, ly)
         out.push(Number.isFinite(wx) ? wx : 0, Number.isFinite(wy) ? wy : 0)
       }
-      return out
+      return { vertices: out, vertexWeights: null }
     }
     if (rawVerts.length >= 6 && vertexCount > 0 && rawVerts.length > vertexCount * 2) {
+      const vertexWeights = []
       let ptr = 0
       while (ptr < rawVerts.length) {
         const count = Math.floor(Number(rawVerts[ptr]) || 0)
@@ -1194,11 +1245,12 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
         let wx = 0
         let wy = 0
         let wSum = 0
+        const infs = []
         for (let b = 0; b < count && ptr + 3 < rawVerts.length; b += 1) {
           const boneIdx = Math.floor(Number(rawVerts[ptr]) || 0)
           const lx = Number(rawVerts[ptr + 1] || 0)
           const ly = -Number(rawVerts[ptr + 2] || 0)
-          const w = Number(rawVerts[ptr + 3] || 0)
+          const w = Math.max(0, Number(rawVerts[ptr + 3] || 0))
           ptr += 4
           const bone = bones[boneIdx]
           const m = (bone && bindWorld.get(bone.id)) || parentMatrix
@@ -1206,14 +1258,24 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
           wx += twx * w
           wy += twy * w
           wSum += w
+          if (bone && w > 0) infs.push({ boneId: bone.id, weight: w })
         }
         if (wSum > 0 && Math.abs(wSum - 1) > 1e-4) {
           wx /= wSum
           wy /= wSum
         }
+        if (wSum > 0 && infs.length > 0) {
+          for (const inf of infs) inf.weight /= wSum
+          vertexWeights.push(infs)
+        } else {
+          vertexWeights.push([{ boneId: parentBoneId, weight: 1 }])
+        }
         out.push(Number.isFinite(wx) ? wx : 0, Number.isFinite(wy) ? wy : 0)
       }
-      return out
+      return {
+        vertices: out,
+        vertexWeights: vertexWeights.length === out.length / 2 ? vertexWeights : null
+      }
     }
     for (let i = 0; i + 1 < rawVerts.length; i += 2) {
       const lx = Number(rawVerts[i] || 0)
@@ -1221,7 +1283,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       const [wx, wy] = transformPoint(parentMatrix, lx, ly)
       out.push(Number.isFinite(wx) ? wx : 0, Number.isFinite(wy) ? wy : 0)
     }
-    return out
+    return { vertices: out, vertexWeights: null }
   }
 
   rawSlots.forEach((slot, idx) => {
@@ -1239,10 +1301,11 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     const attachment = (attachmentName && attachments[attachmentName]) || {}
     if (attachment.type !== 'path') return
     const parentBoneId = boneSet.has(slot.bone) ? slot.bone : bones[0].id
-    const vertices = buildPathVertices({ attachment, parentBoneId })
+    const { vertices, vertexWeights } = buildPathVertices({ attachment, parentBoneId })
     if (vertices.length >= 6) {
       pathAttachmentBySlot.set(slotName, {
         vertices,
+        vertexWeights,
         closed: Boolean(attachment.closed),
         constantSpeed: attachment.constantSpeed !== false,
         boneId: parentBoneId
@@ -1272,6 +1335,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       bones: validBones,
       targetBoneId: pathInfo.boneId,
       vertices: pathInfo.vertices,
+      ...(pathInfo.vertexWeights ? { vertexWeights: pathInfo.vertexWeights } : {}),
       closed: pathInfo.closed,
       constantSpeed: pathInfo.constantSpeed,
       positionMode: rawPosMode === 'fixed' ? 'fixed' : 'percent',
@@ -1282,9 +1346,11 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       spacing: finiteOrZero(pc.spacing),
       rotateMix: clampMix(pc.mixRotate ?? pc.rotateMix, 1),
       translateMix: clampMix(pc.mixX ?? pc.mixY ?? pc.translateMix, 1),
+      ...(resolveSpineOrder(pc) !== undefined ? { order: resolveSpineOrder(pc) } : {}),
       ...(pcOwners.length > 0 ? { skins: pcOwners.slice(0, 32) } : {})
     })
   }
+  const importedWeightedPaths = pathConstraints.filter((pc) => Array.isArray(pc.vertexWeights) && pc.vertexWeights.length > 0).length
   if (rawPaths.length > 0 && pathConstraints.length === 0) {
     unsupportedFeatures.push('path-constraints')
   }
@@ -1997,13 +2063,19 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
               hasFiniteScalar(kf?.mixScaleX ?? kf?.mixScaleY ?? kf?.scaleMix) ||
               hasFiniteScalar(kf?.mixShearY ?? kf?.shearMix)
             )
+            const kfMixX = clampSignedMix(kf?.mixX ?? kf?.translateMix, 1)
+            const kfMixY = hasFiniteScalar(kf?.mixY) ? clampSignedMix(kf.mixY, kfMixX) : kfMixX
+            const kfScaleX = clampSignedMix(kf?.mixScaleX ?? kf?.scaleMix, 1)
+            const kfScaleY = hasFiniteScalar(kf?.mixScaleY) ? clampSignedMix(kf.mixScaleY, kfScaleX) : kfScaleX
             return {
               timeMs: Math.round(safeT * 1000),
               ...parseSpineCurve(kf, { isSpine4, t0: safeT, t1: nextKfTime(sortedTc, idx) }),
-              rotateMix: clampMix(kf?.mixRotate ?? kf?.rotateMix, 1),
-              translateMix: clampMix(kf?.mixX ?? kf?.mixY ?? kf?.translateMix, 1),
-              scaleMix: clampMix(kf?.mixScaleX ?? kf?.mixScaleY ?? kf?.scaleMix, 1),
-              shearMix: clampMix(kf?.mixShearY ?? kf?.shearMix, hasExplicitMix ? 0 : 1)
+              rotateMix: clampSignedMix(kf?.mixRotate ?? kf?.rotateMix, 1),
+              translateMix: kfMixX,
+              ...(kfMixY !== kfMixX ? { translateMixY: kfMixY } : {}),
+              scaleMix: kfScaleX,
+              ...(kfScaleY !== kfScaleX ? { scaleMixY: kfScaleY } : {}),
+              shearMix: clampSignedMix(kf?.mixShearY ?? kf?.shearMix, hasExplicitMix ? 0 : 1)
             }
           })
       }
@@ -2131,10 +2203,12 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       importedBones: bones.length,
       importedParts: parts.length,
       importedIk: ikConstraints.length,
+      importedOneBoneIk,
       importedIkTimelines,
       importedTransformConstraints: transformConstraints.length,
       importedTransformTimelines,
       importedPathConstraints: pathConstraints.length,
+      importedWeightedPaths,
       importedPathTimelines,
       importedPhysicsConstraints: importedPhysics.length,
       importedPhysicsTimelines,

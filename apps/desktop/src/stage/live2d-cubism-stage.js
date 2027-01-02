@@ -1188,6 +1188,15 @@
     let maskTex = null
     let maskWidth = 0
     let maskHeight = 0
+    let lastFboMaskKey = ''
+    let lastMaskFboDraws = 0
+    let lastMaskFboSkips = 0
+    const anisoExt = typeof gl.getExtension === 'function'
+      ? (gl.getExtension('EXT_texture_filter_anisotropic') || gl.getExtension('WEBKIT_EXT_TEXTURE_FILTER_ANISOTROPIC') || null)
+      : null
+    const maxAniso = anisoExt && typeof gl.getParameter === 'function' && anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT != null
+      ? Math.min(4, Math.max(1, Number(gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) || 1))
+      : 1
     let maskFboSupported = (
       typeof gl.createFramebuffer === 'function' &&
       typeof gl.bindFramebuffer === 'function' &&
@@ -1288,6 +1297,7 @@
       maskTex = null
       maskWidth = 0
       maskHeight = 0
+      lastFboMaskKey = ''
     }
 
     const ensureMaskFbo = (w, h) => {
@@ -1325,6 +1335,7 @@
       maskTex = nextTex
       maskWidth = targetW
       maskHeight = targetH
+      lastFboMaskKey = ''
       return true
     }
 
@@ -1343,6 +1354,7 @@
       maskTex = null
       maskWidth = 0
       maskHeight = 0
+      lastFboMaskKey = ''
       if (debugBuf) gl.deleteBuffer?.(debugBuf)
       if (debugProgram) gl.deleteProgram?.(debugProgram)
       debugProgram = null
@@ -1395,6 +1407,9 @@
         if (typeof gl.generateMipmap === 'function' && gl.LINEAR_MIPMAP_LINEAR !== undefined && (img?.width || 0) > 0 && (img?.height || 0) > 0) {
           gl.generateMipmap(gl.TEXTURE_2D)
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+          if (anisoExt && maxAniso > 1 && typeof gl.texParameterf === 'function' && anisoExt.TEXTURE_MAX_ANISOTROPY_EXT != null) {
+            gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso)
+          }
         } else {
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
         }
@@ -1533,6 +1548,10 @@
       for (let i = 0; i < drawables.count; i += 1) renderOrderScratch[i] = i
       renderOrderScratch.sort((a, b) => (drawables.renderOrders?.[a] ?? a) - (drawables.renderOrders?.[b] ?? b))
 
+      lastFboMaskKey = ''
+      lastMaskFboDraws = 0
+      lastMaskFboSkips = 0
+
       for (const idx of renderOrderScratch) {
         const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
         if ((dynFlag & 1) === 0) continue
@@ -1557,21 +1576,28 @@
           if (activeMasksScratch.length === 0) {
             if (!invertedMask) continue
           } else if (ensureMaskFbo(canvas.width, canvas.height)) {
+            const maskKey = activeMasksScratch.join(',')
             gl.disable(gl.STENCIL_TEST)
-            gl.activeTexture(gl.TEXTURE1)
-            gl.bindTexture(gl.TEXTURE_2D, null)
-            gl.activeTexture(gl.TEXTURE0)
-            gl.bindFramebuffer(gl.FRAMEBUFFER, maskFbo)
-            gl.clearColor(0, 0, 0, 0)
-            gl.clear(gl.COLOR_BUFFER_BIT)
-            gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-            if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, 0.0)
-            for (let m = 0; m < activeMasksScratch.length; m += 1) {
-              const maskIdx = activeMasksScratch[m]
-              applyCulling(drawables.constantFlags?.[maskIdx] ?? 0, isMirrored)
-              drawDrawable(drawables, maskIdx, ppu, 1.0, 0.0)
+            if (maskKey !== lastFboMaskKey) {
+              gl.activeTexture(gl.TEXTURE1)
+              gl.bindTexture(gl.TEXTURE_2D, null)
+              gl.activeTexture(gl.TEXTURE0)
+              gl.bindFramebuffer(gl.FRAMEBUFFER, maskFbo)
+              gl.clearColor(0, 0, 0, 0)
+              gl.clear(gl.COLOR_BUFFER_BIT)
+              gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+              if (useMaskTexLoc != null) gl.uniform1f(useMaskTexLoc, 0.0)
+              for (let m = 0; m < activeMasksScratch.length; m += 1) {
+                const maskIdx = activeMasksScratch[m]
+                applyCulling(drawables.constantFlags?.[maskIdx] ?? 0, isMirrored)
+                drawDrawable(drawables, maskIdx, ppu, 1.0, 0.0)
+              }
+              gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+              lastFboMaskKey = maskKey
+              lastMaskFboDraws += 1
+            } else {
+              lastMaskFboSkips += 1
             }
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
             gl.activeTexture(gl.TEXTURE1)
             gl.bindTexture(gl.TEXTURE_2D, maskTex)
             if (maskTexLoc != null && typeof gl.uniform1i === 'function') gl.uniform1i(maskTexLoc, 1)
@@ -1739,6 +1765,7 @@
       maskTex = null
       maskWidth = 0
       maskHeight = 0
+      lastFboMaskKey = ''
       debugProgram = null
       debugPosLoc = -1
       debugResLoc = null
@@ -1747,7 +1774,13 @@
       debugResourcesWanted = false
     }
 
-    return { kind: 'webgl2', render, renderPreview, dispose }
+    return {
+      kind: 'webgl2',
+      render,
+      renderPreview,
+      getRenderStats: () => ({ maskFboDraws: lastMaskFboDraws, maskFboSkips: lastMaskFboSkips }),
+      dispose
+    }
   }
 
   const createCubismCanvas2DRenderer = (canvas) => {
@@ -1774,6 +1807,10 @@
       renderOrderScratch.length = drawables.count
       for (let i = 0; i < drawables.count; i += 1) renderOrderScratch[i] = i
       renderOrderScratch.sort((a, b) => (drawables.renderOrders?.[a] ?? a) - (drawables.renderOrders?.[b] ?? b))
+
+      lastFboMaskKey = ''
+      lastMaskFboDraws = 0
+      lastMaskFboSkips = 0
 
       for (const idx of renderOrderScratch) {
         const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
@@ -4027,11 +4064,12 @@
     }
 
     const resize = (width, height, dpr = 1) => {
+      const safeDpr = clamp(Number(dpr) || 1, 1, 2)
       cssWidth = Math.max(1, Math.round(width))
       cssHeight = Math.max(1, Math.round(height))
       if (canvas) {
-        canvas.width = Math.max(1, Math.round(cssWidth * dpr))
-        canvas.height = Math.max(1, Math.round(cssHeight * dpr))
+        canvas.width = Math.max(1, Math.round(cssWidth * safeDpr))
+        canvas.height = Math.max(1, Math.round(cssHeight * safeDpr))
         if (canvas.style) {
           canvas.style.width = `${cssWidth}px`
           canvas.style.height = `${cssHeight}px`
@@ -4375,7 +4413,8 @@
           parameterGroups: { ...displayInfoLabels.parameterGroups },
           parts: { ...displayInfoLabels.parts }
         },
-        drawableUserData: drawableUserData.map((d) => ({ ...d }))
+        drawableUserData: drawableUserData.map((d) => ({ ...d })),
+        renderStats: renderer?.getRenderStats ? renderer.getRenderStats() : { maskFboDraws: 0, maskFboSkips: 0 }
       }
     }
 

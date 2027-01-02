@@ -416,12 +416,24 @@ const normalizeRigDocument = (rawRig) => {
   if (!parts.length) throw new Error('rig must include at least one part')
   if (new Set(parts.map((p) => p.id)).size !== parts.length) throw new Error('rig parts must have unique ids')
 
+  const clampSignedMix = (raw, fallback) => {
+    if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return fallback
+    const num = Number(raw)
+    return Number.isFinite(num) ? Math.min(2, Math.max(-2, num)) : fallback
+  }
+  const normalizeOrder = (raw) => {
+    if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return undefined
+    const num = Number(raw)
+    return Number.isFinite(num) ? Math.trunc(num) : undefined
+  }
+  const isOptFinite = (raw) => raw !== undefined && raw !== null && raw !== '' && typeof raw !== 'boolean' && Number.isFinite(Number(raw))
+
   const ikConstraints = (Array.isArray(rawRig.ikConstraints) ? rawRig.ikConstraints : []).map((ik, i) => {
     if (!isPlainObject(ik) || typeof ik.id !== 'string' || !ik.id.trim()) {
       throw new Error(`ikConstraints[${i}].id must be a non-empty string`)
     }
-    if (!Array.isArray(ik.bones) || ik.bones.length !== 2 || !boneIds.has(ik.bones[0]) || !boneIds.has(ik.bones[1])) {
-      throw new Error(`ikConstraints[${i}].bones must reference 2 existing bones`)
+    if (!Array.isArray(ik.bones) || (ik.bones.length !== 1 && ik.bones.length !== 2) || !ik.bones.every((b) => boneIds.has(b))) {
+      throw new Error(`ikConstraints[${i}].bones must reference 1 or 2 existing bones`)
     }
     if (ik.targetBoneId && !boneIds.has(ik.targetBoneId)) {
       throw new Error(`ikConstraints[${i}].targetBoneId references missing bone "${ik.targetBoneId}"`)
@@ -432,9 +444,10 @@ const normalizeRigDocument = (rawRig) => {
       const safeIkSkins = normalizedIkSkins.filter((s) => !FORBIDDEN_KEYS.has(s)).slice(0, 32)
       if (safeIkSkins.length > 0) ikSkins = safeIkSkins
     }
+    const ikOrder = normalizeOrder(ik.order)
     return {
       id: ik.id.trim(),
-      bones: [ik.bones[0], ik.bones[1]],
+      bones: ik.bones.slice(),
       targetX: Number(ik.targetX ?? 0) || 0,
       targetY: Number(ik.targetY ?? 0) || 0,
       ...(ik.targetBoneId ? { targetBoneId: ik.targetBoneId } : {}),
@@ -443,9 +456,10 @@ const normalizeRigDocument = (rawRig) => {
       ...(ik.compress === true ? { compress: true } : {}),
       ...(ik.stretch === true ? { stretch: true } : {}),
       ...(ik.uniform === true ? { uniform: true } : {}),
-      ...(ik.softness !== undefined && ik.softness !== null && ik.softness !== '' && typeof ik.softness !== 'boolean' && Number.isFinite(Number(ik.softness)) && Number(ik.softness) > 0
+      ...(isOptFinite(ik.softness) && Number(ik.softness) > 0
         ? { softness: Number(ik.softness) }
         : {}),
+      ...(ikOrder !== undefined ? { order: ikOrder } : {}),
       ...(ikSkins ? { skins: ikSkins } : {})
     }
   })
@@ -480,8 +494,12 @@ const normalizeRigDocument = (rawRig) => {
       }
       windScale = parsedWindScale
     }
+    const physOrder = normalizeOrder(chain.order)
+    const isSpine42Phys = chain.mode === 'spine42'
     return {
       id: chain.id.trim(),
+      ...(isSpine42Phys ? { mode: 'spine42' } : {}),
+      ...(physOrder !== undefined ? { order: physOrder } : {}),
       ...(chain.boneId ? { boneId: chain.boneId } : {}),
       ...(normalizedBoneIds.length > 0 ? { boneIds: normalizedBoneIds } : {}),
       ...(chain.partId ? { partId: String(chain.partId) } : {}),
@@ -495,6 +513,16 @@ const normalizeRigDocument = (rawRig) => {
       damping: Math.max(0.05, Math.min(1, Number(chain.damping ?? 0.35) || 0.35)),
       maxAngleDeg: Math.max(1, Math.min(85, Number(chain.maxAngleDeg ?? 25) || 25)),
       gravity: Number(chain.gravity ?? 1) || 1,
+      ...(isOptFinite(chain.x) ? { x: Number(chain.x) } : {}),
+      ...(isOptFinite(chain.y) ? { y: Number(chain.y) } : {}),
+      ...(isOptFinite(chain.rotate) ? { rotate: Number(chain.rotate) } : {}),
+      ...(isOptFinite(chain.scaleX) ? { scaleX: Number(chain.scaleX) } : {}),
+      ...(isOptFinite(chain.shearX) ? { shearX: Number(chain.shearX) } : {}),
+      ...(isOptFinite(chain.inertia) ? { inertia: Number(chain.inertia) } : {}),
+      ...(isOptFinite(chain.strength) ? { strength: Number(chain.strength) } : {}),
+      ...(isOptFinite(chain.massInverse) ? { massInverse: Number(chain.massInverse) } : {}),
+      ...(isOptFinite(chain.wind) ? { wind: Number(chain.wind) } : {}),
+      ...(isOptFinite(chain.mix) ? { mix: Math.min(1, Math.max(0, Number(chain.mix))) } : {}),
       ...(physicsSkins ? { skins: physicsSkins } : {})
     }
   })
@@ -790,15 +818,20 @@ const normalizeRigDocument = (rawRig) => {
         const safeTcSkins = normalizedTcSkins.filter((s) => !FORBIDDEN_KEYS.has(s)).slice(0, 32)
         if (safeTcSkins.length > 0) tcSkins = safeTcSkins
       }
+      const tcOrder = normalizeOrder(tc.order)
+      const tMixY = isOptFinite(tc.translateMixY) ? clampSignedMix(tc.translateMixY, 1) : undefined
+      const sMixY = isOptFinite(tc.scaleMixY) ? clampSignedMix(tc.scaleMixY, 1) : undefined
       transformConstraints.push({
         id,
         bones: tcBones,
         targetBoneId,
-        rotateMix: clampUnit(tc.rotateMix, 1),
-        translateMix: clampUnit(tc.translateMix, 1),
-        scaleMix: clampUnit(tc.scaleMix, 1),
-        shearMix: clampUnit(tc.shearMix, 0),
-        offsetRotation: finiteOrZero(tc.offsetRotation),
+        rotateMix: clampSignedMix(tc.rotateMix, 1),
+        translateMix: clampSignedMix(tc.translateMix, 1),
+        ...(tMixY !== undefined ? { translateMixY: tMixY } : {}),
+        scaleMix: clampSignedMix(tc.scaleMix, 1),
+        ...(sMixY !== undefined ? { scaleMixY: sMixY } : {}),
+        shearMix: clampSignedMix(tc.shearMix, 0),
+        offsetRotation: finiteOrZero(tc.rotation ?? tc.offsetRotation),
         offsetX: finiteOrZero(tc.offsetX),
         offsetY: finiteOrZero(tc.offsetY),
         offsetScaleX: finiteOrZero(tc.offsetScaleX),
@@ -806,6 +839,7 @@ const normalizeRigDocument = (rawRig) => {
         offsetShearY: finiteOrZero(tc.offsetShearY),
         local: Boolean(tc.local),
         relative: Boolean(tc.relative),
+        ...(tcOrder !== undefined ? { order: tcOrder } : {}),
         ...(tcSkins ? { skins: tcSkins } : {})
       })
     }
@@ -847,11 +881,42 @@ const normalizeRigDocument = (rawRig) => {
         const safePcSkins = normalizedPcSkins.filter((s) => !FORBIDDEN_KEYS.has(s)).slice(0, 32)
         if (safePcSkins.length > 0) pcSkins = safePcSkins
       }
+      const pcOrder = normalizeOrder(pc.order)
+      let vertexWeights
+      const expectedVertCount = vertices.length / 2
+      if (Array.isArray(pc.vertexWeights) && pc.vertexWeights.length === expectedVertCount) {
+        const cleaned = []
+        let validAll = true
+        for (let vi = 0; vi < expectedVertCount; vi += 1) {
+          const entry = pc.vertexWeights[vi]
+          if (!Array.isArray(entry) || entry.length === 0) {
+            validAll = false
+            break
+          }
+          const infs = []
+          let sum = 0
+          for (const inf of entry) {
+            if (!isPlainObject(inf) || typeof inf.boneId !== 'string' || !boneIds.has(inf.boneId)) continue
+            const w = Math.max(0, Number(inf.weight) || 0)
+            if (w <= 0) continue
+            infs.push({ boneId: inf.boneId, weight: w })
+            sum += w
+          }
+          if (infs.length === 0 || sum <= 0) {
+            validAll = false
+            break
+          }
+          for (const inf of infs) inf.weight /= sum
+          cleaned.push(infs)
+        }
+        if (validAll) vertexWeights = cleaned
+      }
       pathConstraints.push({
         id,
         bones: pcBones,
         ...(targetBoneId ? { targetBoneId } : {}),
         vertices,
+        ...(vertexWeights ? { vertexWeights } : {}),
         closed: Boolean(pc.closed),
         constantSpeed: pc.constantSpeed !== false,
         positionMode: posMode,
@@ -862,6 +927,7 @@ const normalizeRigDocument = (rawRig) => {
         spacing: finiteOrZero(pc.spacing),
         rotateMix: clampUnit(pc.rotateMix, 1),
         translateMix: clampUnit(pc.translateMix, 1),
+        ...(pcOrder !== undefined ? { order: pcOrder } : {}),
         ...(pcSkins ? { skins: pcSkins } : {})
       })
     }

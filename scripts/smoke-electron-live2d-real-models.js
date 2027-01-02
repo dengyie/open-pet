@@ -763,10 +763,16 @@ const run = async () => {
       checks.hiyori = { ...res, leftPixels: after.nonEmptyPixels, afterGlError: after.glError }
     } else if (entry.id === 'spineboy-pro') {
       const ir = inspected.pack && inspected.pack.rigSummary && inspected.pack.rigSummary.interopReport
+      assertCond(ir && ir.importedIk >= 7, 'spineboy-pro expected importedIk >= 7, got ' + (ir && ir.importedIk))
+      assertCond(ir && ir.importedOneBoneIk >= 5, 'spineboy-pro expected importedOneBoneIk >= 5, got ' + (ir && ir.importedOneBoneIk))
       assertCond(ir && ir.deformTimelinesCount >= 1, 'spineboy-pro expected Spine 4.2 attachments deformTimelinesCount >= 1, got ' + (ir && ir.deformTimelinesCount))
       assertCond(ir && ir.importedTransformTimelines >= 1, 'spineboy-pro expected importedTransformTimelines >= 1, got ' + (ir && ir.importedTransformTimelines))
       const hRatio = primary.bitmap.bbox ? primary.bitmap.bbox.height / Math.max(1, primary.canvasH) : 0
       assertCond(hRatio > 0.35, 'spineboy-pro expected full-body height ratio > 0.35 in idle, got ' + hRatio.toFixed(3))
+      await petWindow.webContents.executeJavaScript("window.__smokeStageController.setAction('aim');")
+      await sleep(180)
+      const aimSample = await probeAndShot('', true)
+      assertCond(aimSample.glError === 0 && aimSample.nonEmptyPixels > entry.minPixels, 'spineboy-pro aim failed')
       await petWindow.webContents.executeJavaScript("window.__smokeStageController.setAction('hoverboard');")
       await sleep(180)
       const hoverSample = await probeAndShot('', true)
@@ -784,9 +790,15 @@ const run = async () => {
         const r = canvas.getBoundingClientRect();
         return window.__smokeStageController.hitTest(r.left + r.width * 0.5, r.top + r.height * 0.55, { notify: false });
       })()\`)
-      checks.spineboy = { idleHeightRatio: Number(hRatio.toFixed(3)), hoverPixels: hoverSample.nonEmptyPixels, portalGlError: portalSample.glError, walkPixels: walkSample.nonEmptyPixels, deformTimelines: ir.deformTimelinesCount, transformTimelines: ir.importedTransformTimelines, hitCenter }
+      checks.spineboy = { idleHeightRatio: Number(hRatio.toFixed(3)), aimPixels: aimSample.nonEmptyPixels, hoverPixels: hoverSample.nonEmptyPixels, portalGlError: portalSample.glError, walkPixels: walkSample.nonEmptyPixels, importedIk: ir.importedIk, importedOneBoneIk: ir.importedOneBoneIk, deformTimelines: ir.deformTimelinesCount, transformTimelines: ir.importedTransformTimelines, hitCenter }
     } else if (entry.id === 'mix-and-match-pro') {
+      const ir = inspected.pack && inspected.pack.rigSummary && inspected.pack.rigSummary.interopReport
+      assertCond(ir && ir.importedWeightedPaths >= 4, 'mix-and-match-pro expected importedWeightedPaths >= 4, got ' + (ir && ir.importedWeightedPaths))
       assertCond(primary.inspector.activeSkin === 'full-skins/boy', 'mix-and-match-pro expected auto-selected full-skins/boy, got ' + primary.inspector.activeSkin)
+      await petWindow.webContents.executeJavaScript("window.__smokeStageController.setAction('walk');")
+      await sleep(180)
+      const walkSample = await probeAndShot('', true)
+      assertCond(walkSample.glError === 0 && walkSample.nonEmptyPixels > entry.minPixels, 'mix-and-match-pro walk failed')
       await petWindow.webContents.executeJavaScript("window.__smokeStageController.setSkin('full-skins/girl');")
       await sleep(180)
       const girlSample = await probeAndShot('05b-mix-and-match-girl.png', true)
@@ -803,6 +815,8 @@ const run = async () => {
       assertCond(customSample.inspector.activeSkins.length === 5, 'mix-and-match-pro expected 5 activeSkins, got ' + JSON.stringify(customSample.inspector.activeSkins))
       checks.mixAndMatch = {
         initialSkin: primary.inspector.activeSkin,
+        weightedPaths: ir.importedWeightedPaths,
+        walkPixels: walkSample.nonEmptyPixels,
         girlPixels: girlSample.nonEmptyPixels,
         capePixels: capeSample.nonEmptyPixels,
         customPixels: customSample.nonEmptyPixels,
@@ -854,7 +868,10 @@ const run = async () => {
       }
     } else if (entry.id === 'community-spine-42-complex') {
       const ir = inspected.pack && inspected.pack.rigSummary && inspected.pack.rigSummary.interopReport
+      assertCond(ir && ir.importedIk >= 2, 'community-spine-42-complex expected importedIk >= 2')
+      assertCond(ir && ir.importedOneBoneIk >= 1, 'community-spine-42-complex expected importedOneBoneIk >= 1')
       assertCond(ir && ir.importedPathConstraints >= 1, 'community-spine-42-complex expected pathConstraints >= 1')
+      assertCond(ir && ir.importedWeightedPaths >= 1, 'community-spine-42-complex expected importedWeightedPaths >= 1')
       assertCond(ir && ir.importedPhysicsConstraints >= 2, 'community-spine-42-complex expected physicsConstraints >= 2')
       assertCond(ir && ir.importedBoundingBoxes >= 2, 'community-spine-42-complex expected boundingBoxes >= 2')
       assertCond(ir && ir.importedClippingMasks >= 2, 'community-spine-42-complex expected clippingMasks >= 2')

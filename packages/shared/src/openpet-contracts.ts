@@ -1094,10 +1094,12 @@ export interface PetPackRigInteropReport {
   importedBones?: number
   importedParts?: number
   importedIk?: number
+  importedOneBoneIk?: number
   importedIkTimelines?: number
   importedTransformConstraints?: number
   importedTransformTimelines?: number
   importedPathConstraints?: number
+  importedWeightedPaths?: number
   importedPathTimelines?: number
   importedPhysicsConstraints?: number
   importedPhysicsTimelines?: number
