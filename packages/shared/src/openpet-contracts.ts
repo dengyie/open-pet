@@ -1106,6 +1106,7 @@ export interface PetPackRigInteropReport {
   importedLinkedMeshes?: number
   importedBoundingBoxes?: number
   importedClippingMasks?: number
+  importedSlotAttachments?: number
   importedTwoColorSlots?: number
   importedAnimations?: string[]
   warnings?: string[]
@@ -1138,7 +1139,7 @@ export interface PetPackRigSummary {
     partLabels?: Record<string, string>
   }>
   hitAreas?: Array<{ id: string; label?: string }>
-  parameters?: Array<{ id: string; label?: string; min?: number; default?: number; max?: number }>
+  parameters?: Array<{ id: string; label?: string; groupId?: string; groupLabel?: string; min?: number; default?: number; max?: number }>
   parts?: Array<{ id: string; label?: string }>
   skins?: string[]
   qaSummary?: {

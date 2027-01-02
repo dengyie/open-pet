@@ -209,17 +209,33 @@ const validatePackModelAssets = (pack) => {
     }
     const checkedImages = new Set()
     for (const part of check.rig.parts) {
-      if (checkedImages.has(part.image)) continue
-      resolveSafePackFile(pack.rootPath, part.image, `rig.part(${part.id}).image`)
-      checkedImages.add(part.image)
+      if (!checkedImages.has(part.image)) {
+        resolveSafePackFile(pack.rootPath, part.image, `rig.part(${part.id}).image`)
+        checkedImages.add(part.image)
+      }
+      if (part.attachments && typeof part.attachments === 'object') {
+        for (const [attName, att] of Object.entries(part.attachments)) {
+          if (!att?.image || checkedImages.has(att.image)) continue
+          resolveSafePackFile(pack.rootPath, att.image, `rig.part(${part.id}).attachments.${attName}.image`)
+          checkedImages.add(att.image)
+        }
+      }
     }
     if (check.rig.skins && typeof check.rig.skins === 'object') {
       for (const [skinName, slotMap] of Object.entries(check.rig.skins)) {
         if (!slotMap || typeof slotMap !== 'object') continue
         for (const [slotName, entry] of Object.entries(slotMap)) {
-          if (!entry?.image || checkedImages.has(entry.image)) continue
-          resolveSafePackFile(pack.rootPath, entry.image, `rig.skins.${skinName}.${slotName}.image`)
-          checkedImages.add(entry.image)
+          if (entry?.image && !checkedImages.has(entry.image)) {
+            resolveSafePackFile(pack.rootPath, entry.image, `rig.skins.${skinName}.${slotName}.image`)
+            checkedImages.add(entry.image)
+          }
+          if (entry?.attachments && typeof entry.attachments === 'object') {
+            for (const [attName, att] of Object.entries(entry.attachments)) {
+              if (!att?.image || checkedImages.has(att.image)) continue
+              resolveSafePackFile(pack.rootPath, att.image, `rig.skins.${skinName}.${slotName}.attachments.${attName}.image`)
+              checkedImages.add(att.image)
+            }
+          }
         }
       }
     }
@@ -572,14 +588,26 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
         if (safeName) partLabelById[pid] = safeName
       }
     }
+    const paramGroupLabelById = {}
+    if (Array.isArray(displayInfo?.ParameterGroups)) {
+      for (const grp of displayInfo.ParameterGroups) {
+        const gid = typeof grp?.Id === 'string' ? grp.Id.trim() : ''
+        if (!gid || FORBIDDEN_SUMMARY_KEYS.has(gid)) continue
+        const gLabel = sanitizeQaText(typeof grp?.Name === 'string' && grp.Name.trim() ? grp.Name : gid, 64)
+        if (gLabel) paramGroupLabelById[gid] = gLabel
+      }
+    }
     const parameters = Array.isArray(displayInfo?.Parameters)
       ? displayInfo.Parameters
         .filter((item) => item && typeof item === 'object' && typeof item.Id === 'string' && item.Id.trim() && !FORBIDDEN_SUMMARY_KEYS.has(item.Id.trim()))
-        .slice(0, 32)
+        .slice(0, 64)
         .map((item) => {
           const id = sanitizeQaText(item.Id, 64)
           const label = sanitizeQaText(typeof item.Name === 'string' && item.Name.trim() ? item.Name : item.Id, 64)
-          return id ? { id, ...(label ? { label } : {}) } : null
+          const rawGid = typeof item.GroupId === 'string' ? item.GroupId.trim() : ''
+          const groupId = rawGid && !FORBIDDEN_SUMMARY_KEYS.has(rawGid) ? sanitizeQaText(rawGid, 64) : ''
+          const groupLabel = groupId && Object.hasOwn(paramGroupLabelById, rawGid) ? paramGroupLabelById[rawGid] : ''
+          return id ? { id, ...(label ? { label } : {}), ...(groupId ? { groupId } : {}), ...(groupLabel ? { groupLabel } : {}) } : null
         })
         .filter(Boolean)
       : []
@@ -630,7 +658,7 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
     const parts = []
     if (Array.isArray(displayInfo?.Parts)) {
       for (const item of displayInfo.Parts) {
-        if (parts.length >= 24) break
+        if (parts.length >= 48) break
         const rawPid = typeof item?.Id === 'string' ? item.Id.trim() : ''
         if (!rawPid || FORBIDDEN_SUMMARY_KEYS.has(rawPid)) continue
         const id = sanitizeQaText(rawPid, 64)
@@ -641,7 +669,7 @@ const buildRigSummary = (pack, { coreAvailable } = {}) => {
     if (parts.length === 0 && poseGroups.length > 0) {
       for (const group of poseGroups) {
         for (const pid of group.partIds) {
-          if (parts.length >= 24) break
+          if (parts.length >= 48) break
           if (!parts.some((p) => p.id === pid)) {
             const label = group.partLabels?.[pid] || pid
             parts.push({ id: pid, label })

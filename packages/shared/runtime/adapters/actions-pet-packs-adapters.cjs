@@ -356,7 +356,7 @@ const createPetPackParametersView = (rawParams) => {
   if (!Array.isArray(rawParams)) return []
   const params = []
   for (const item of rawParams) {
-    if (params.length >= 32) break
+    if (params.length >= 64) break
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const param = toRecord(item)
     const rawId = typeof param.id === 'string' ? param.id.trim() : ''
@@ -364,12 +364,17 @@ const createPetPackParametersView = (rawParams) => {
     const id = sanitizeQaSummaryText(rawId, 64)
     if (!id) continue
     const label = typeof param.label === 'string' ? sanitizeQaSummaryText(param.label, 64) : ''
+    const rawGroupId = typeof param.groupId === 'string' ? param.groupId.trim() : ''
+    const groupId = rawGroupId && !FORBIDDEN_RIG_SUMMARY_KEYS.has(rawGroupId) ? sanitizeQaSummaryText(rawGroupId, 64) : ''
+    const groupLabel = typeof param.groupLabel === 'string' ? sanitizeQaSummaryText(param.groupLabel, 64) : ''
     const min = Number(param.min)
     const def = Number(param.default)
     const max = Number(param.max)
     params.push({
       id,
       ...(label ? { label } : {}),
+      ...(groupId ? { groupId } : {}),
+      ...(groupLabel ? { groupLabel } : {}),
       ...(param.min !== undefined && param.min !== null && param.min !== '' && typeof param.min !== 'boolean' && Number.isFinite(min) ? { min } : {}),
       ...(param.default !== undefined && param.default !== null && param.default !== '' && typeof param.default !== 'boolean' && Number.isFinite(def) ? { default: def } : {}),
       ...(param.max !== undefined && param.max !== null && param.max !== '' && typeof param.max !== 'boolean' && Number.isFinite(max) ? { max } : {})
@@ -386,7 +391,7 @@ const createPetPackPartsView = (rawParts) => {
   if (!Array.isArray(rawParts)) return []
   const parts = []
   for (const item of rawParts) {
-    if (parts.length >= 24) break
+    if (parts.length >= 48) break
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const part = toRecord(item)
     const rawId = typeof part.id === 'string' ? part.id.trim() : ''
@@ -417,7 +422,7 @@ const createPetPackRigSummaryView = (rigSummary) => {
   const hitAreas = createPetPackHitAreasView(input.hitAreas)
   const parameters = createPetPackParametersView(input.parameters)
   const parts = createPetPackPartsView(input.parts)
-  const skins = sanitizeSummaryStringList(input.skins, 16)
+  const skins = sanitizeSummaryStringList(input.skins, 32)
   const expressionCount = toNonNegativeInteger(input.expressionCount)
   const parameterCount = toNonNegativeInteger(input.parameterCount)
   const hitAreaCount = toNonNegativeInteger(input.hitAreaCount)

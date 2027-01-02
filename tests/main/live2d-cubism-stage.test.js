@@ -1478,6 +1478,7 @@ test('Live2DCubismStage supports Cubism 2.1 aliases, parameterMap/expressionMap,
   assert.deepEqual(inspector.displayInfoLabels, {
     parameters: { PARAM_ANGLE_X: 'Head Yaw' },
     parameterGroups: { GroupHead: 'Head Group' },
+    parameterGroupByParamId: { PARAM_ANGLE_X: 'GroupHead' },
     parts: { PartFace: 'Face Part' }
   })
 
@@ -1490,7 +1491,7 @@ test('Live2DCubismStage supports Cubism 2.1 aliases, parameterMap/expressionMap,
   fixtures['file:///c2/Model.model3.json'].FileReferences.DisplayInfo = 'missing.cdi3.json'
   const resMissingCdi = await stage.load({ model: { modelJsonUrl: 'file:///c2/Model.model3.json', baseUrl: 'file:///c2/' } })
   assert.equal(resMissingCdi.ok, true)
-  assert.deepEqual(stage.getInspectorState().displayInfoLabels, { parameters: {}, parameterGroups: {}, parts: {} })
+  assert.deepEqual(stage.getInspectorState().displayInfoLabels, { parameters: {}, parameterGroups: {}, parameterGroupByParamId: {}, parts: {} })
 
   stage.dispose()
 })
@@ -3828,7 +3829,13 @@ test('Wave 30: Soft-Alpha Mask FBO, hidden/zero-opacity mask skip, per-curve Fad
   uniform1fLog.length = 0
   stage.renderNow(Date.now() + 10)
   assert.equal(drawCount, 3, 'cached mask pass + normal & inverted clipped drawables should render when mask opacity is 0')
-  assert.deepEqual(stage.getInspectorState().renderStats, { maskFboDraws: 1, maskFboSkips: 1 })
+  const fboStats = stage.getInspectorState().renderStats
+  assert.equal(fboStats.maskFboDraws, 1)
+  assert.equal(fboStats.maskFboSkips, 1)
+  assert.equal(fboStats.drawableCount, 3)
+  assert.equal(fboStats.visibleDrawables, 2)
+  assert.equal(fboStats.maskedDrawables, 2)
+  assert.ok(fboStats.anisotropy >= 1)
   assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 1))
   assert.ok(uniform1fLog.some(([n, v]) => n === 'u_useMaskTex' && v === 2))
   opacities[0] = 1
@@ -4108,5 +4115,121 @@ test('Wave 32: Live2DCubismStage deduplicates consecutive mask FBO draws, enable
   stage.resize(100, 120, 4)
   assert.equal(canvas.width, 200, 'DPR should be capped at 2')
   assert.equal(canvas.height, 240, 'DPR should be capped at 2')
+  stage.dispose()
+})
+
+test('Wave 33: Canvas2D fallback avoids global leaks with renderStats, CDI3 ParameterGroups map to inspector parameters, and non-looping motion FadeOutTime blends tail smoothly', async () => {
+  const ctx2d = {
+    clearRect() {},
+    save() {},
+    restore() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    clip() {},
+    transform() {},
+    drawImage() {},
+    set globalAlpha(_v) {},
+    set globalCompositeOperation(_v) {}
+  }
+  const values = new Float32Array([0, 0])
+  const model = {
+    canvasinfo: { CanvasWidth: 200, CanvasHeight: 200, CanvasOriginX: 100, CanvasOriginY: 100, PixelsPerUnit: 100 },
+    parameters: {
+      count: 2,
+      ids: ['ParamAngleX', 'ParamCustomA'],
+      minimumValues: new Float32Array([-30, 0]),
+      defaultValues: new Float32Array([0, 0]),
+      maximumValues: new Float32Array([30, 1]),
+      values
+    },
+    parts: { ids: [], opacities: new Float32Array(0) },
+    drawables: {
+      count: 2,
+      ids: ['mask_d', 'body_d'],
+      textureIndices: new Int32Array([0, 0]),
+      renderOrders: new Int32Array([0, 1]),
+      dynamicFlags: new Uint8Array([1, 1]),
+      constantFlags: new Uint8Array([0, 0]),
+      opacities: new Float32Array([1, 1]),
+      maskCounts: new Int32Array([0, 1]),
+      masks: [new Int32Array([]), new Int32Array([0])],
+      vertexPositions: [
+        new Float32Array([-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5]),
+        new Float32Array([-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5])
+      ],
+      vertexUvs: [
+        new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+        new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])
+      ],
+      indices: [new Uint16Array([0, 1, 2, 0, 2, 3]), new Uint16Array([0, 1, 2, 0, 2, 3])]
+    }
+  }
+  const canvas = {
+    width: 128,
+    height: 128,
+    style: {},
+    getContext: (t) => (t === '2d' ? ctx2d : null)
+  }
+  const stage = createLive2DCubismStage({
+    canvas,
+    getCubismCore: () => ({ Moc: { fromArrayBuffer: () => ({ _release: () => {} }) }, Model: { fromMoc: () => model } }),
+    fetchJson: async (url) => {
+      if (url.endsWith('.model3.json')) {
+        return {
+          Version: 3,
+          FileReferences: {
+            Moc: 'M.moc3',
+            Textures: ['t.png'],
+            DisplayInfo: 'M.cdi3.json',
+            Motions: { Tap: [{ File: 'tap.motion3.json', FadeInTime: 0, FadeOutTime: 0.4 }] }
+          }
+        }
+      }
+      if (url.endsWith('.cdi3.json')) {
+        return {
+          ParameterGroups: [
+            { Id: 'ParamGroupFace', GroupId: '', Name: 'Face' },
+            { Id: 'ParamGroupFx', GroupId: '', Name: 'FX' }
+          ],
+          Parameters: [
+            { Id: 'ParamAngleX', GroupId: 'ParamGroupFace', Name: 'Angle X' },
+            { Id: 'ParamCustomA', GroupId: 'ParamGroupFx', Name: 'Aura' }
+          ]
+        }
+      }
+      return {
+        Meta: { Duration: 1.0, Loop: false },
+        Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 20, 0, 1.0, 20] }]
+      }
+    },
+    fetchArrayBuffer: async () => new ArrayBuffer(8),
+    loadImage: async () => ({ width: 64, height: 64 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'Tap', model: { modelJsonUrl: 'file:///w33/M.model3.json', baseUrl: 'file:///w33/' } })
+  const insp = stage.getInspectorState()
+  assert.equal(insp.rendererKind, 'canvas2d')
+  assert.deepEqual(insp.renderStats, {
+    maskFboDraws: 0,
+    maskFboSkips: 0,
+    drawableCount: 2,
+    visibleDrawables: 2,
+    maskedDrawables: 1,
+    anisotropy: 1
+  })
+  const pFace = insp.parameters.find((p) => p.id === 'ParamAngleX')
+  const pFx = insp.parameters.find((p) => p.id === 'ParamCustomA')
+  assert.equal(pFace.groupId, 'ParamGroupFace')
+  assert.equal(pFace.groupLabel, 'Face')
+  assert.equal(pFx.groupId, 'ParamGroupFx')
+  assert.equal(pFx.groupLabel, 'FX')
+  assert.equal(insp.displayInfoLabels.parameterGroupByParamId.ParamCustomA, 'ParamGroupFx')
+
+  // At t=0.8s of 1.0s non-looping clip with FadeOutTime=0.4s, tail fade weight = (1.0 - 0.8) / 0.4 = 0.5 -> ParamAngleX ~= 10
+  stage.seekMotion(800)
+  assert.ok(Math.abs(values[0] - 10) < 1.0, `expected non-looping FadeOutTime tail midpoint ~10, got ${values[0]}`)
   stage.dispose()
 })

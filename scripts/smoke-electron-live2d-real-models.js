@@ -661,7 +661,8 @@ const run = async () => {
           drawableUserDataCount: Array.isArray(insp.drawableUserData) ? insp.drawableUserData.length : 0,
           camera: insp.camera || null,
           stageTint: insp.stageTint || null,
-          facing: insp.facing ?? 1
+          facing: insp.facing ?? 1,
+          renderStats: insp.renderStats || null
         } : null,
         coreStats: window.__openpetRealCoreStats ? { ...window.__openpetRealCoreStats } : null,
         pageErrors: Array.isArray(window.__smokePageErrors) ? window.__smokePageErrors.slice() : []
@@ -724,8 +725,9 @@ const run = async () => {
       const after = await probeAndShot('', true)
       assertCond(after.glError === 0 && after.nonEmptyPixels > entry.minPixels, 'mao interactive check glError/pixels failed')
       assertCond(!expName || (res.expr && res.expr !== 'normal'), 'mao expected real expression switch to ' + expName + ', got ' + res.expr)
+      assertCond(primary.inspector.renderStats && primary.inspector.renderStats.drawableCount > 0 && primary.inspector.renderStats.maskFboSkips >= 1, 'mao expected renderStats.maskFboSkips >= 1, got ' + JSON.stringify(primary.inspector.renderStats))
       await petWindow.webContents.executeJavaScript('window.__smokeStageController.setOverlayExpressions([]);')
-      checks.mao = { ...res, afterGlError: after.glError }
+      checks.mao = { ...res, afterGlError: after.glError, renderStats: primary.inspector.renderStats }
     } else if (entry.id === 'haru') {
       hasCubismModel = true
       const texCount = Number(loadedLog.details && loadedLog.details.textureCount || 0)
@@ -765,6 +767,7 @@ const run = async () => {
       const ir = inspected.pack && inspected.pack.rigSummary && inspected.pack.rigSummary.interopReport
       assertCond(ir && ir.importedIk >= 7, 'spineboy-pro expected importedIk >= 7, got ' + (ir && ir.importedIk))
       assertCond(ir && ir.importedOneBoneIk >= 5, 'spineboy-pro expected importedOneBoneIk >= 5, got ' + (ir && ir.importedOneBoneIk))
+      assertCond(ir && ir.importedSlotAttachments >= 10, 'spineboy-pro expected importedSlotAttachments >= 10, got ' + (ir && ir.importedSlotAttachments))
       assertCond(ir && ir.deformTimelinesCount >= 1, 'spineboy-pro expected Spine 4.2 attachments deformTimelinesCount >= 1, got ' + (ir && ir.deformTimelinesCount))
       assertCond(ir && ir.importedTransformTimelines >= 1, 'spineboy-pro expected importedTransformTimelines >= 1, got ' + (ir && ir.importedTransformTimelines))
       const hRatio = primary.bitmap.bbox ? primary.bitmap.bbox.height / Math.max(1, primary.canvasH) : 0
@@ -783,14 +786,14 @@ const run = async () => {
       assertCond(portalSample.glError === 0, 'spineboy-pro portal glError !== 0')
       await petWindow.webContents.executeJavaScript("window.__smokeStageController.setAction('walk');")
       await sleep(180)
-      const walkSample = await probeAndShot('', true)
+      const walkSample = await probeAndShot('04b-spineboy-walk.png', true)
       assertCond(walkSample.glError === 0 && walkSample.nonEmptyPixels > entry.minPixels, 'spineboy-pro walk failed')
       const hitCenter = await petWindow.webContents.executeJavaScript(\`(function(){
         const canvas = document.getElementById('pet-stage-canvas');
         const r = canvas.getBoundingClientRect();
         return window.__smokeStageController.hitTest(r.left + r.width * 0.5, r.top + r.height * 0.55, { notify: false });
       })()\`)
-      checks.spineboy = { idleHeightRatio: Number(hRatio.toFixed(3)), aimPixels: aimSample.nonEmptyPixels, hoverPixels: hoverSample.nonEmptyPixels, portalGlError: portalSample.glError, walkPixels: walkSample.nonEmptyPixels, importedIk: ir.importedIk, importedOneBoneIk: ir.importedOneBoneIk, deformTimelines: ir.deformTimelinesCount, transformTimelines: ir.importedTransformTimelines, hitCenter }
+      checks.spineboy = { idleHeightRatio: Number(hRatio.toFixed(3)), aimPixels: aimSample.nonEmptyPixels, hoverPixels: hoverSample.nonEmptyPixels, portalGlError: portalSample.glError, walkPixels: walkSample.nonEmptyPixels, importedIk: ir.importedIk, importedOneBoneIk: ir.importedOneBoneIk, slotAttachments: ir.importedSlotAttachments, deformTimelines: ir.deformTimelinesCount, transformTimelines: ir.importedTransformTimelines, hitCenter }
     } else if (entry.id === 'mix-and-match-pro') {
       const ir = inspected.pack && inspected.pack.rigSummary && inspected.pack.rigSummary.interopReport
       assertCond(ir && ir.importedWeightedPaths >= 4, 'mix-and-match-pro expected importedWeightedPaths >= 4, got ' + (ir && ir.importedWeightedPaths))
@@ -826,6 +829,7 @@ const run = async () => {
     } else if (entry.id === 'celestial-circus-pro') {
       const ir = inspected.pack && inspected.pack.rigSummary && inspected.pack.rigSummary.interopReport
       assertCond(ir && ir.importedPhysicsTimelines >= 10, 'celestial-circus-pro expected importedPhysicsTimelines >= 10, got ' + (ir && ir.importedPhysicsTimelines))
+      assertCond(ir && ir.importedSlotAttachments >= 6, 'celestial-circus-pro expected importedSlotAttachments >= 6, got ' + (ir && ir.importedSlotAttachments))
       const hRatio = primary.bitmap.bbox ? primary.bitmap.bbox.height / Math.max(1, primary.canvasH) : 0
       assertCond(hRatio > 0.40, 'celestial-circus-pro expected full framing height ratio > 0.40, got ' + hRatio.toFixed(3))
       await petWindow.webContents.executeJavaScript(\`(function(){
@@ -840,7 +844,7 @@ const run = async () => {
       const swingSample = await probeAndShot('', true)
       assertCond(swingSample.glError === 0 && swingSample.nonEmptyPixels > entry.minPixels, 'celestial-circus-pro wind-idle/swing failed')
       await petWindow.webContents.executeJavaScript('window.__smokeStageController.resetStageTint();')
-      checks.celestialCircus = { heightRatio: Number(hRatio.toFixed(3)), swingPixels: swingSample.nonEmptyPixels, physicsCount: ir.importedPhysicsConstraints ?? null, physicsTimelines: ir.importedPhysicsTimelines ?? 0 }
+      checks.celestialCircus = { heightRatio: Number(hRatio.toFixed(3)), swingPixels: swingSample.nonEmptyPixels, physicsCount: ir.importedPhysicsConstraints ?? null, physicsTimelines: ir.importedPhysicsTimelines ?? 0, slotAttachments: ir.importedSlotAttachments }
     } else if (entry.id === 'live2d-open-complex-vtuber') {
       assertCond(primary.inspector.partCount >= 24, 'live2d-open-complex-vtuber expected >= 24 parts, got ' + primary.inspector.partCount)
       await petWindow.webContents.executeJavaScript(\`(function(){
@@ -872,6 +876,7 @@ const run = async () => {
       assertCond(ir && ir.importedOneBoneIk >= 1, 'community-spine-42-complex expected importedOneBoneIk >= 1')
       assertCond(ir && ir.importedPathConstraints >= 1, 'community-spine-42-complex expected pathConstraints >= 1')
       assertCond(ir && ir.importedWeightedPaths >= 1, 'community-spine-42-complex expected importedWeightedPaths >= 1')
+      assertCond(ir && ir.importedSlotAttachments >= 1, 'community-spine-42-complex expected importedSlotAttachments >= 1, got ' + (ir && ir.importedSlotAttachments))
       assertCond(ir && ir.importedPhysicsConstraints >= 2, 'community-spine-42-complex expected physicsConstraints >= 2')
       assertCond(ir && ir.importedBoundingBoxes >= 2, 'community-spine-42-complex expected boundingBoxes >= 2')
       assertCond(ir && ir.importedClippingMasks >= 2, 'community-spine-42-complex expected clippingMasks >= 2')

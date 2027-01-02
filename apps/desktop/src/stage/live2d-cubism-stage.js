@@ -742,32 +742,39 @@
   const parseDisplayInfoLabels = (cdiJson) => {
     const parameters = {}
     const parameterGroups = {}
+    const parameterGroupByParamId = {}
     const parts = {}
     if (!cdiJson || typeof cdiJson !== 'object') {
-      return { parameters, parameterGroups, parts }
+      return { parameters, parameterGroups, parameterGroupByParamId, parts }
     }
     if (Array.isArray(cdiJson.Parameters)) {
       for (const item of cdiJson.Parameters) {
         const id = typeof item?.Id === 'string' ? item.Id.trim() : ''
         const name = typeof item?.Name === 'string' ? item.Name.trim() : ''
-        if (id) parameters[id] = name || id
+        const groupId = typeof item?.GroupId === 'string' ? item.GroupId.trim() : ''
+        if (id && id !== '__proto__' && id !== 'constructor' && id !== 'prototype') {
+          parameters[id] = name || id
+          if (groupId && groupId !== '__proto__' && groupId !== 'constructor' && groupId !== 'prototype') {
+            parameterGroupByParamId[id] = groupId
+          }
+        }
       }
     }
     if (Array.isArray(cdiJson.ParameterGroups)) {
       for (const item of cdiJson.ParameterGroups) {
         const id = typeof item?.Id === 'string' ? item.Id.trim() : ''
         const name = typeof item?.Name === 'string' ? item.Name.trim() : ''
-        if (id) parameterGroups[id] = name || id
+        if (id && id !== '__proto__' && id !== 'constructor' && id !== 'prototype') parameterGroups[id] = name || id
       }
     }
     if (Array.isArray(cdiJson.Parts)) {
       for (const item of cdiJson.Parts) {
         const id = typeof item?.Id === 'string' ? item.Id.trim() : ''
         const name = typeof item?.Name === 'string' ? item.Name.trim() : ''
-        if (id) parts[id] = name || id
+        if (id && id !== '__proto__' && id !== 'constructor' && id !== 'prototype') parts[id] = name || id
       }
     }
-    return { parameters, parameterGroups, parts }
+    return { parameters, parameterGroups, parameterGroupByParamId, parts }
   }
 
   const computeModelBottomY = (model) => {
@@ -1191,6 +1198,9 @@
     let lastFboMaskKey = ''
     let lastMaskFboDraws = 0
     let lastMaskFboSkips = 0
+    let lastDrawableCount = 0
+    let lastVisibleDrawables = 0
+    let lastMaskedDrawables = 0
     const anisoExt = typeof gl.getExtension === 'function'
       ? (gl.getExtension('EXT_texture_filter_anisotropic') || gl.getExtension('WEBKIT_EXT_TEXTURE_FILTER_ANISOTROPIC') || null)
       : null
@@ -1551,6 +1561,9 @@
       lastFboMaskKey = ''
       lastMaskFboDraws = 0
       lastMaskFboSkips = 0
+      lastDrawableCount = drawables.count
+      lastVisibleDrawables = 0
+      lastMaskedDrawables = 0
 
       for (const idx of renderOrderScratch) {
         const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
@@ -1558,6 +1571,7 @@
         const rawOpacity = drawables.opacities ? drawables.opacities[idx] : 1
         const opacity = clamp(rawOpacity * modelOpacity, 0, 1)
         if (opacity <= 0) continue
+        lastVisibleDrawables += 1
 
         const maskCount = drawables.maskCounts?.[idx] ?? (drawables.masks?.[idx]?.length || 0)
         const masks = maskCount > 0 ? drawables.masks?.[idx] : null
@@ -1567,6 +1581,7 @@
         let usingStencil = false
 
         if (masks && maskCount > 0) {
+          lastMaskedDrawables += 1
           activeMasksScratch.length = 0
           for (let m = 0; m < maskCount; m += 1) {
             const maskIdx = masks[m]
@@ -1778,7 +1793,14 @@
       kind: 'webgl2',
       render,
       renderPreview,
-      getRenderStats: () => ({ maskFboDraws: lastMaskFboDraws, maskFboSkips: lastMaskFboSkips }),
+      getRenderStats: () => ({
+        maskFboDraws: lastMaskFboDraws,
+        maskFboSkips: lastMaskFboSkips,
+        drawableCount: lastDrawableCount,
+        visibleDrawables: lastVisibleDrawables,
+        maskedDrawables: lastMaskedDrawables,
+        anisotropy: maxAniso
+      }),
       dispose
     }
   }
@@ -1787,6 +1809,9 @@
     const ctx = canvas?.getContext?.('2d')
     if (!ctx) return null
     let renderOrderScratch = []
+    let lastDrawableCount = 0
+    let lastVisibleDrawables = 0
+    let lastMaskedDrawables = 0
 
     const render = (model, images, renderOpts = {}) => {
       const drawables = model?.drawables
@@ -1808,9 +1833,9 @@
       for (let i = 0; i < drawables.count; i += 1) renderOrderScratch[i] = i
       renderOrderScratch.sort((a, b) => (drawables.renderOrders?.[a] ?? a) - (drawables.renderOrders?.[b] ?? b))
 
-      lastFboMaskKey = ''
-      lastMaskFboDraws = 0
-      lastMaskFboSkips = 0
+      lastDrawableCount = drawables.count
+      lastVisibleDrawables = 0
+      lastMaskedDrawables = 0
 
       for (const idx of renderOrderScratch) {
         const dynFlag = drawables.dynamicFlags ? drawables.dynamicFlags[idx] : 1
@@ -1823,6 +1848,10 @@
         const uvs = drawables.vertexUvs?.[idx]
         const indices = drawables.indices?.[idx]
         if (!img || !(img.width > 0 && img.height > 0) || !verts || !uvs || !indices) continue
+        lastVisibleDrawables += 1
+        if ((drawables.maskCounts?.[idx] ?? (drawables.masks?.[idx]?.length || 0)) > 0) {
+          lastMaskedDrawables += 1
+        }
 
         ctx.save()
         ctx.globalAlpha = clamp(opacity, 0, 1)
@@ -1938,7 +1967,19 @@
       }
     }
 
-    return { kind: 'canvas2d', render, dispose() {} }
+    return {
+      kind: 'canvas2d',
+      render,
+      getRenderStats: () => ({
+        maskFboDraws: 0,
+        maskFboSkips: 0,
+        drawableCount: lastDrawableCount,
+        visibleDrawables: lastVisibleDrawables,
+        maskedDrawables: lastMaskedDrawables,
+        anisotropy: 1
+      }),
+      dispose() {}
+    }
   }
 
   const pointInTriangle = (px, py, ax, ay, bx, by, cx, cy) => {
@@ -2157,7 +2198,8 @@
     let hitAreas = []
     let paramIndexById = new Map()
     let modelLayout = null
-    let displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+    const displayInfoLabelsDefault = () => ({ parameters: {}, parameterGroups: {}, parameterGroupByParamId: {}, parts: {} })
+    let displayInfoLabels = displayInfoLabelsDefault()
     let drawableUserData = []
     const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
     const parameterOverrides = new Map()
@@ -2513,7 +2555,7 @@
       hitAreas = []
       paramIndexById = new Map()
       modelLayout = null
-      displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+      displayInfoLabels = { parameters: {}, parameterGroups: {}, parameterGroupByParamId: {}, parts: {} }
       drawableUserData = []
       parameterOverrides.clear()
       partOpacityOverrides.clear()
@@ -3052,9 +3094,30 @@
         }
       } else if (activeMotion) {
         const activeSample = sampleMotionCurvesAt(activeMotion, activeTSec)
+        const durSec = Number(activeMotion.Meta?.Duration)
+        const loopMotion = activeMotion.Meta?.Loop !== false
+        const activeMetaList = currentMotionGroupKey ? motionMetaByGroup.get(currentMotionGroupKey) : null
+        const activeMeta = Array.isArray(activeMetaList) && activeMetaList.length > 0 ? activeMetaList[activeIdx] : null
+        const fadeOutSec = activeMeta?.fadeOutMs != null && Number.isFinite(Number(activeMeta.fadeOutMs))
+          ? Math.max(0, Number(activeMeta.fadeOutMs) / 1000)
+          : (activeMotion.Meta?.FadeOutTime != null && Number.isFinite(Number(activeMotion.Meta.FadeOutTime))
+              ? Math.max(0, Number(activeMotion.Meta.FadeOutTime))
+              : 0)
+        const motionTailFade = (!loopMotion && fadeOutSec > 0 && Number.isFinite(durSec) && fadeOutSec < durSec && activeTSec > durSec - fadeOutSec && activeTSec < durSec)
+          ? clamp((durSec - activeTSec) / fadeOutSec, 0, 1)
+          : 1
+        const curveHasOwnFadeOut = new Map()
+        if (motionTailFade < 1) {
+          for (const c of activeMotion.Curves || []) {
+            if (!c || !c.Id) continue
+            const hasFade = c.FadeOutTime != null && Number.isFinite(Number(c.FadeOutTime)) && Number(c.FadeOutTime) > 0
+            curveHasOwnFadeOut.set(`${c.Target}\0${c.Id}`, hasFade)
+          }
+        }
         for (const [pid, targetVal] of activeSample.paramTargets.entries()) {
           motionDrivenParams.add(pid)
-          const w = activeSample.paramWeights.has(pid) ? activeSample.paramWeights.get(pid) : 1
+          let w = activeSample.paramWeights.has(pid) ? activeSample.paramWeights.get(pid) : 1
+          if (motionTailFade < 1 && !curveHasOwnFadeOut.get(`Parameter\0${pid}`)) w *= motionTailFade
           if (w >= 1) {
             setParam(pid, targetVal)
           } else {
@@ -3068,7 +3131,8 @@
           for (const [partId, targetOp] of activeSample.partTargets.entries()) {
             const pIdx = model.parts.ids.indexOf(partId)
             if (pIdx >= 0) {
-              const w = activeSample.partWeights.has(partId) ? activeSample.partWeights.get(partId) : 1
+              let w = activeSample.partWeights.has(partId) ? activeSample.partWeights.get(partId) : 1
+              if (motionTailFade < 1 && !curveHasOwnFadeOut.get(`PartOpacity\0${partId}`)) w *= motionTailFade
               model.parts.opacities[pIdx] = clamp(w >= 1 ? targetOp : lerp(model.parts.opacities[pIdx], targetOp, w), 0, 1)
             }
           }
@@ -3981,7 +4045,7 @@
             const cdiJson = await fetchJson(displayInfoUrl)
             displayInfoLabels = parseDisplayInfoLabels(cdiJson)
           } catch (_) {
-            displayInfoLabels = { parameters: {}, parameterGroups: {}, parts: {} }
+            displayInfoLabels = { parameters: {}, parameterGroups: {}, parameterGroupByParamId: {}, parts: {} }
           }
         }
 
@@ -4366,13 +4430,21 @@
       const parameters = []
       const p = model?.parameters
       if (p?.ids && Number(p.count) > 0) {
-        const limit = Math.min(64, Number(p.count))
+        const limit = Math.min(160, Number(p.count))
         for (let i = 0; i < limit; i += 1) {
           const id = String(p.ids[i] || '')
           if (!id) continue
+          const groupId = Object.hasOwn(displayInfoLabels.parameterGroupByParamId, id)
+            ? displayInfoLabels.parameterGroupByParamId[id]
+            : ''
+          const groupLabel = groupId && Object.hasOwn(displayInfoLabels.parameterGroups, groupId)
+            ? displayInfoLabels.parameterGroups[groupId]
+            : ''
           parameters.push({
             id,
             label: displayInfoLabels.parameters[id] || id,
+            ...(groupId ? { groupId } : {}),
+            ...(groupLabel ? { groupLabel } : {}),
             min: Number(p.minimumValues?.[i] ?? -1),
             default: Number(p.defaultValues?.[i] ?? 0),
             max: Number(p.maximumValues?.[i] ?? 1),
@@ -4411,10 +4483,11 @@
         displayInfoLabels: {
           parameters: { ...displayInfoLabels.parameters },
           parameterGroups: { ...displayInfoLabels.parameterGroups },
+          parameterGroupByParamId: { ...displayInfoLabels.parameterGroupByParamId },
           parts: { ...displayInfoLabels.parts }
         },
         drawableUserData: drawableUserData.map((d) => ({ ...d })),
-        renderStats: renderer?.getRenderStats ? renderer.getRenderStats() : { maskFboDraws: 0, maskFboSkips: 0 }
+        renderStats: renderer?.getRenderStats ? renderer.getRenderStats() : { maskFboDraws: 0, maskFboSkips: 0, drawableCount: 0, visibleDrawables: 0, maskedDrawables: 0, anisotropy: 1 }
       }
     }
 

@@ -4079,3 +4079,7 @@ button.creator-asset-thumb-fallback {
   color: var(--op-color-text-muted);
   font-size: var(--op-font-size-sm);
 }
+
+.rig-param-group-tabs {
+  margin-bottom: var(--op-space-1);
+}

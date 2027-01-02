@@ -360,9 +360,42 @@ const normalizePart = (part, index, boneIds, paramIds) => {
   const screenColor = normalizeColorRgba(part.screenColor, `part(${id}).screenColor`, [0, 0, 0, 0])
   const mesh = normalizeMesh(part.mesh, id, boneIds)
   const vertexCount = mesh ? mesh.vertices.length / 2 : 0
+  const attachment = typeof part.attachment === 'string' && part.attachment.trim() && !FORBIDDEN_KEYS.has(part.attachment.trim())
+    ? part.attachment.trim()
+    : undefined
+  let attachments
+  if (part.attachments !== undefined && part.attachments !== null) {
+    if (!isPlainObject(part.attachments)) {
+      throw new Error(`part(${id}).attachments must be an object`)
+    }
+    const nextAtts = {}
+    let attCount = 0
+    for (const [attKey, attVal] of Object.entries(part.attachments)) {
+      if (attCount >= 32) break
+      const safeAttKey = typeof attKey === 'string' ? attKey.trim() : ''
+      if (!safeAttKey || FORBIDDEN_KEYS.has(safeAttKey) || !isPlainObject(attVal)) continue
+      const attImage = assertSafeRelativeAssetPath(attVal.image, `part(${id}).attachments.${safeAttKey}.image`)
+      const attW = Number(attVal.width)
+      const attH = Number(attVal.height)
+      if (!Number.isFinite(attW) || attW <= 0 || !Number.isFinite(attH) || attH <= 0) {
+        throw new Error(`part(${id}).attachments.${safeAttKey} width and height must be positive numbers`)
+      }
+      const attMesh = normalizeMesh(attVal.mesh, `${id}:att:${safeAttKey}`, boneIds)
+      nextAtts[safeAttKey] = {
+        image: attImage,
+        width: attW,
+        height: attH,
+        ...(attMesh ? { mesh: attMesh } : {})
+      }
+      attCount += 1
+    }
+    if (attCount > 0) attachments = nextAtts
+  }
   return {
     id,
     slot: typeof part.slot === 'string' && part.slot.trim() ? part.slot.trim() : id,
+    ...(attachment ? { attachment } : {}),
+    ...(attachments ? { attachments } : {}),
     image,
     zIndex: Number(part.zIndex ?? index) || 0,
     opacity: Math.min(1, Math.max(0, isFiniteNumber(Number(part.opacity ?? 1)) ? Number(part.opacity ?? 1) : 1)),
@@ -959,9 +992,37 @@ const normalizeRigDocument = (rawRig) => {
           throw new Error(`skins.${safeSkin}.${safeSlot} width and height must be positive numbers`)
         }
         const mesh = normalizeMesh(entry.mesh, `skin:${safeSkin}:${safeSlot}`, boneIds)
-        const attachment = typeof entry.attachment === 'string' && entry.attachment.trim()
+        const attachment = typeof entry.attachment === 'string' && entry.attachment.trim() && !FORBIDDEN_KEYS.has(entry.attachment.trim())
           ? entry.attachment.trim()
           : undefined
+        let skinAtts
+        if (entry.attachments !== undefined && entry.attachments !== null) {
+          if (!isPlainObject(entry.attachments)) {
+            throw new Error(`skins.${safeSkin}.${safeSlot}.attachments must be an object`)
+          }
+          const nextAtts = {}
+          let attCount = 0
+          for (const [attKey, attVal] of Object.entries(entry.attachments)) {
+            if (attCount >= 32) break
+            const safeAttKey = typeof attKey === 'string' ? attKey.trim() : ''
+            if (!safeAttKey || FORBIDDEN_KEYS.has(safeAttKey) || !isPlainObject(attVal)) continue
+            const attImage = assertSafeRelativeAssetPath(attVal.image, `skins.${safeSkin}.${safeSlot}.attachments.${safeAttKey}.image`)
+            const attW = Number(attVal.width)
+            const attH = Number(attVal.height)
+            if (!Number.isFinite(attW) || attW <= 0 || !Number.isFinite(attH) || attH <= 0) {
+              throw new Error(`skins.${safeSkin}.${safeSlot}.attachments.${safeAttKey} width and height must be positive numbers`)
+            }
+            const attMesh = normalizeMesh(attVal.mesh, `skin:${safeSkin}:${safeSlot}:att:${safeAttKey}`, boneIds)
+            nextAtts[safeAttKey] = {
+              image: attImage,
+              width: attW,
+              height: attH,
+              ...(attMesh ? { mesh: attMesh } : {})
+            }
+            attCount += 1
+          }
+          if (attCount > 0) skinAtts = nextAtts
+        }
         nextSlots[safeSlot] = {
           image,
           width,
@@ -969,6 +1030,7 @@ const normalizeRigDocument = (rawRig) => {
           visible: entry.visible !== false,
           ...(typeof entry.own === 'boolean' ? { own: entry.own } : {}),
           ...(attachment ? { attachment } : {}),
+          ...(skinAtts ? { attachments: skinAtts } : {}),
           ...(mesh ? { mesh } : {})
         }
       }
