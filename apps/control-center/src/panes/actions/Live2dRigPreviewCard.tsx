@@ -614,7 +614,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     : []
   const customParams = (Array.isArray(activePack?.rigSummary?.parameters) ? activePack.rigSummary.parameters : [])
     .filter((p) => p && typeof p.id === 'string' && p.id.trim().length > 0 && !BUILTIN_PARAM_ID_SET.has(p.id.trim()))
-    .slice(0, 8)
+    .slice(0, 16)
     .map((p) => {
       const hasRange = typeof p.min === 'number' && Number.isFinite(p.min) && typeof p.max === 'number' && Number.isFinite(p.max) && p.max > p.min
       const min = hasRange ? p.min! : -1
@@ -624,9 +624,13 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
         : clamp(0, min, max)
       const step = (max - min) <= 2 ? 0.05 : 1
       const decimals = step < 1 ? 2 : 0
+      const groupId = nonEmptyText(p.groupId)
+      const groupLabel = nonEmptyText(p.groupLabel) || groupId
       return {
         id: p.id.trim(),
         label: nonEmptyText(p.label) || p.id.trim(),
+        groupId,
+        groupLabel,
         min,
         max,
         step,
@@ -634,6 +638,16 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
         decimals
       }
     })
+  const customParamGroups = (() => {
+    const counts = new Map<string, { id: string; label: string; count: number }>()
+    for (const p of customParams) {
+      if (!p.groupId) continue
+      const existing = counts.get(p.groupId)
+      if (existing) existing.count += 1
+      else counts.set(p.groupId, { id: p.groupId, label: p.groupLabel || p.groupId, count: 1 })
+    }
+    return Array.from(counts.values())
+  })()
   const defaultExpression = actionExpression || expressions[0] || ''
 
   const [selectedExpression, setSelectedExpression] = useState(defaultExpression)
@@ -667,6 +681,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   const [skinCategoryFilter, setSkinCategoryFilter] = useState('all')
   const [skinSearchQuery, setSkinSearchQuery] = useState('')
   const [customParamSearch, setCustomParamSearch] = useState('')
+  const [customParamGroupFilter, setCustomParamGroupFilter] = useState('all')
   const [partSearchQuery, setPartSearchQuery] = useState('')
   const [overlayExpressions, setOverlayExpressions] = useState<string[]>([])
   const [expressionMixMode, setExpressionMixMode] = useState(false)
@@ -924,6 +939,7 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     setSkinCategoryFilter('all')
     setSkinSearchQuery('')
     setCustomParamSearch('')
+    setCustomParamGroupFilter('all')
     setPartSearchQuery('')
     setOverlayExpressions([])
     setExpressionMixMode(false)
@@ -2865,6 +2881,31 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
               <span className="rig-workbench-sublabel">模型扩展参数</span>
               <span className="rig-workbench-count">{customParams.length}</span>
             </div>
+            {customParamGroups.length >= 2 ? (
+              <div className="rig-chip-group rig-filter-cats rig-param-group-tabs" data-testid="rig-custom-param-group-bar" role="group" aria-label="扩展参数分组筛选">
+                <button
+                  type="button"
+                  className={customParamGroupFilter === 'all' ? 'rig-chip active' : 'rig-chip'}
+                  data-testid="rig-custom-param-group-all"
+                  aria-pressed={customParamGroupFilter === 'all'}
+                  onClick={() => setCustomParamGroupFilter('all')}
+                >
+                  全部
+                </button>
+                {customParamGroups.map((grp) => (
+                  <button
+                    key={grp.id}
+                    type="button"
+                    className={customParamGroupFilter === grp.id ? 'rig-chip active' : 'rig-chip'}
+                    data-testid={`rig-custom-param-group-${grp.id}`}
+                    aria-pressed={customParamGroupFilter === grp.id}
+                    onClick={() => setCustomParamGroupFilter(grp.id)}
+                  >
+                    {`${grp.label} (${grp.count})`}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             {customParams.length > 4 ? (
               <input
                 type="search"
@@ -2879,9 +2920,15 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
             <div className="rig-param-list">
               {(() => {
                 const q = customParamSearch.trim().toLowerCase()
-                const visibleParams = customParams.length > 4 && q
-                  ? customParams.filter((spec) => spec.label.toLowerCase().includes(q) || spec.id.toLowerCase().includes(q))
-                  : customParams
+                const visibleParams = customParams.filter((spec) => {
+                  if (customParamGroups.length >= 2 && customParamGroupFilter !== 'all' && spec.groupId !== customParamGroupFilter) {
+                    return false
+                  }
+                  if (customParams.length > 4 && q) {
+                    return spec.label.toLowerCase().includes(q) || spec.id.toLowerCase().includes(q)
+                  }
+                  return true
+                })
                 if (visibleParams.length === 0) {
                   return <span className="rig-filter-empty" data-testid="rig-custom-param-filter-empty">无匹配参数</span>
                 }

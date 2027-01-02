@@ -2363,4 +2363,105 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     await expect(page.getByTestId('rig-custom-param-search')).toHaveCount(0)
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 33: CDI3 parameter group tabs combine with search filter and reset on pack switch', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'idle',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [{ id: 'idle', label: 'Idle', kind: 'idle', loop: true }]
+        },
+        petPacks: {
+          activePackId: 'wave33-pack',
+          packs: [
+            {
+              id: 'wave33-pack',
+              displayName: 'Wave33 CDI3 Hero',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave33-pack',
+              active: true,
+              renderMode: 'live2d-cubism',
+              actionCount: 1,
+              defaultAction: 'idle',
+              clickAction: 'idle',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 0,
+                ikCount: 0,
+                animationCount: 1,
+                requiresCubismCore: true,
+                coreAvailable: true,
+                hasDisplayInfo: true,
+                expressions: ['normal'],
+                parameters: [
+                  { id: 'ParamFaceGlow', label: 'Face Glow', groupId: 'grp_face', groupLabel: 'Face', min: 0, default: 0, max: 1 },
+                  { id: 'ParamFaceBlush', label: 'Face Blush', groupId: 'grp_face', groupLabel: 'Face', min: 0, default: 0, max: 1 },
+                  { id: 'ParamHairWave', label: 'Hair Wave', groupId: 'grp_hair', groupLabel: 'Hair', min: -1, default: 0, max: 1 },
+                  { id: 'ParamHairLift', label: 'Hair Lift', groupId: 'grp_hair', groupLabel: 'Hair', min: -1, default: 0, max: 1 },
+                  { id: 'ParamFxAura', label: 'FX Aura', groupId: 'grp_fx', groupLabel: 'FX', min: 0, default: 0, max: 1 }
+                ]
+              }
+            },
+            {
+              id: 'wave33-other',
+              displayName: 'Wave33 Other',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave33-other',
+              active: false,
+              renderMode: 'live2d-open',
+              actionCount: 1,
+              defaultAction: 'idle',
+              clickAction: 'idle',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 2,
+                ikCount: 0,
+                animationCount: 1,
+                requiresCubismCore: false,
+                expressions: ['normal']
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+
+    await expect(page.getByTestId('rig-custom-param-group-bar')).toBeVisible()
+    await page.getByTestId('rig-custom-param-group-grp_hair').click()
+    await expect(page.getByTestId('rig-custom-param-slider-ParamHairWave')).toBeVisible()
+    await expect(page.getByTestId('rig-custom-param-slider-ParamHairLift')).toBeVisible()
+    await expect(page.getByTestId('rig-custom-param-slider-ParamFaceGlow')).toHaveCount(0)
+
+    await page.getByTestId('rig-custom-param-search').fill('lift')
+    await expect(page.getByTestId('rig-custom-param-slider-ParamHairLift')).toBeVisible()
+    await expect(page.getByTestId('rig-custom-param-slider-ParamHairWave')).toHaveCount(0)
+
+    await page.getByTestId('rig-custom-param-search').fill('aura')
+    await expect(page.getByTestId('rig-custom-param-filter-empty')).toBeVisible()
+
+    await page.getByTestId('rig-custom-param-group-all').click()
+    await expect(page.getByTestId('rig-custom-param-slider-ParamFxAura')).toBeVisible()
+
+    const otherRow = page.locator('.pet-pack-row', { hasText: 'Wave33 Other' })
+    await otherRow.getByRole('button', { name: '启用' }).click()
+    await expect(page.getByTestId('rig-custom-param-group-bar')).toHaveCount(0)
+    expect(pageErrors).toEqual([])
+  })
 })

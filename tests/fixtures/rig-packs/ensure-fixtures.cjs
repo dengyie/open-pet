@@ -702,7 +702,10 @@ async function generateCommunitySpine42Complex() {
           portal_clip: {
             portal_poly: { type: 'clipping', end: 'orb_slot', vertexCount: 4, vertices: [60, 220, 160, 220, 160, 320, 60, 320] }
           },
-          orb_slot: { star_orb: { type: 'region', width: 68, height: 68 } },
+          orb_slot: {
+            star_orb: { type: 'region', width: 68, height: 68 },
+            star_orb_alt: { type: 'region', path: 'brooch', width: 56, height: 56 }
+          },
           head_box_slot: { head_box: { type: 'boundingbox', vertexCount: 4, vertices: [0, 56, 56, 0, 0, -56, -56, 0] } },
           body_box_slot: { body_box: { type: 'boundingbox', vertexCount: 4, vertices: [-60, 116, 60, 116, 60, -12, -60, -12] } }
         }
@@ -805,6 +808,15 @@ async function generateCommunitySpine42Complex() {
                 { time: 0.9, offset: 0, vertices: [0, 0, 0, 0, 0, 0, 0, 0] }
               ]
             }
+          }
+        },
+        slots: {
+          orb_slot: {
+            attachment: [
+              { time: 0, name: 'star_orb' },
+              { time: 0.4, name: 'star_orb_alt' },
+              { time: 0.85, name: 'star_orb' }
+            ]
           }
         },
         drawOrder: [

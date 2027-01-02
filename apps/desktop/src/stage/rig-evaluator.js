@@ -1337,7 +1337,7 @@
   const sampleAnimSlotAttachment = (targetAnim, targetClipTimeMs, part) => {
     const slotEntry = resolveSlotTimelineEntry(targetAnim, part)
     const kfs = slotEntry && Array.isArray(slotEntry.attachment) ? slotEntry.attachment : null
-    if (!kfs || kfs.length === 0) return { hasTrack: false, visible: Boolean(part.visible) }
+    if (!kfs || kfs.length === 0) return { hasTrack: false, visible: Boolean(part.visible), attachmentName: '' }
     const kfTime = (kf) => Number(kf?.timeMs ?? (kf?.time != null ? Number(kf.time) * 1000 : 0))
     let activeKf = null
     let bestTime = -Infinity
@@ -1349,11 +1349,14 @@
         activeKf = kf
       }
     }
-    if (!activeKf) return { hasTrack: false, visible: Boolean(part.visible) }
+    if (!activeKf) return { hasTrack: false, visible: Boolean(part.visible), attachmentName: '' }
     const name = Object.hasOwn(activeKf, 'name') ? activeKf.name : activeKf.attachment
+    const trimmed = typeof name === 'string' ? name.trim() : ''
+    const visible = trimmed.length > 0 && trimmed !== 'null'
     return {
       hasTrack: true,
-      visible: typeof name === 'string' && name.trim().length > 0 && name.trim() !== 'null'
+      visible,
+      attachmentName: visible ? trimmed : ''
     }
   }
 
@@ -2832,6 +2835,8 @@
         const m1 = worldMatrices.get(b1Id)
         if (!b1 || !b2 || !m1) return
         const mParent = b1.parentId ? worldMatrices.get(b1.parentId) : createMat2D()
+        const detParent = mParent[0] * mParent[3] - mParent[1] * mParent[2]
+        const isReflected = detParent < 0
         const solved = solveTwoBoneIk({
           rootX: m1[4],
           rootY: m1[5],
@@ -2839,17 +2844,24 @@
           len2: b2.length || 40,
           targetX: tx,
           targetY: ty,
-          bendDirection: effBend,
+          bendDirection: isReflected ? -effBend : effBend,
           compress: effCompress,
           stretch: effStretch,
           uniform: Boolean(ik.uniform),
           softness: effSoftness
         })
-        const parentWorldDeg = Math.atan2(mParent[1], mParent[0]) * RAD_TO_DEG
         const pose1 = boneLocalPose.get(b1Id)
         const pose2 = boneLocalPose.get(b2Id)
-        pose1.rotation = lerp(pose1.rotation, solved.parentWorldDeg - parentWorldDeg, effMix)
-        pose2.rotation = lerp(pose2.rotation, solved.childLocalDeg, effMix)
+        if (isReflected) {
+          const curB1WorldDeg = Math.atan2(m1[1], m1[0]) * RAD_TO_DEG
+          const d1 = ((((solved.parentWorldDeg - curB1WorldDeg) % 360) + 540) % 360) - 180
+          pose1.rotation += (-d1) * effMix
+          pose2.rotation = lerp(pose2.rotation, -solved.childLocalDeg, effMix)
+        } else {
+          const parentWorldDeg = Math.atan2(mParent[1], mParent[0]) * RAD_TO_DEG
+          pose1.rotation = lerp(pose1.rotation, solved.parentWorldDeg - parentWorldDeg, effMix)
+          pose2.rotation = lerp(pose2.rotation, solved.childLocalDeg, effMix)
+        }
         if (solved.scaleX1 !== 1 || solved.scaleY1 !== 1) {
           pose1.scaleX = lerp(pose1.scaleX, pose1.scaleX * solved.scaleX1, effMix)
           pose1.scaleY = lerp(pose1.scaleY, pose1.scaleY * solved.scaleY1, effMix)
@@ -3163,8 +3175,30 @@
               ? skinSlotMap[basePart.slot]
               : (Object.hasOwn(skinSlotMap, basePart.id) ? skinSlotMap[basePart.id] : null))
           : null
-        const part = skinOv ? { ...basePart, ...skinOv, id: basePart.id, slot: basePart.slot } : basePart
-        const mesh = (skinOv && skinOv.mesh) ? skinOv.mesh : baseMesh
+        const rawPart = skinOv ? { ...basePart, ...skinOv, id: basePart.id, slot: basePart.slot } : basePart
+        const rawMesh = (skinOv && skinOv.mesh) ? skinOv.mesh : baseMesh
+        const slotAtt = sampleAnimSlotAttachment(anim, clipTime, rawPart)
+        const partVisible = slotAtt.hasTrack ? slotAtt.visible : Boolean(rawPart.visible)
+        if (!partVisible) continue
+        let part = rawPart
+        let mesh = rawMesh
+        if (slotAtt.hasTrack && slotAtt.visible && slotAtt.attachmentName && !FORBIDDEN_POSE_KEYS.has(slotAtt.attachmentName)) {
+          const swappedAtt = (skinOv?.attachments && Object.hasOwn(skinOv.attachments, slotAtt.attachmentName))
+            ? skinOv.attachments[slotAtt.attachmentName]
+            : (basePart.attachments && Object.hasOwn(basePart.attachments, slotAtt.attachmentName)
+                ? basePart.attachments[slotAtt.attachmentName]
+                : null)
+          if (swappedAtt) {
+            part = {
+              ...rawPart,
+              image: swappedAtt.image || rawPart.image,
+              width: swappedAtt.width ?? rawPart.width,
+              height: swappedAtt.height ?? rawPart.height,
+              attachment: slotAtt.attachmentName
+            }
+            if (swappedAtt.mesh) mesh = swappedAtt.mesh
+          }
+        }
         const basePartOpacity = part.opacity ?? 1
         const nextAnimOp = sampleAnimPartOpacity(anim, clipTime, animInterp, part, basePartOpacity)
         let animOpacity = nextAnimOp.hasTrack ? nextAnimOp.value : basePartOpacity
@@ -3278,9 +3312,7 @@
         if (manualPartOpacity !== null) {
           opacity = manualPartOpacity
         }
-        const slotAtt = sampleAnimSlotAttachment(anim, clipTime, part)
-        const partVisible = slotAtt.hasTrack ? slotAtt.visible : Boolean(part.visible)
-        if (!partVisible || opacity <= 0) continue
+        if (opacity <= 0) continue
 
         const nextSlotRgb = sampleAnimSlotRgb(anim, clipTime, animInterp, part)
         if (prevAnim && fadeAlpha < 1) {

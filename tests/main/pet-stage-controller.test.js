@@ -3668,3 +3668,94 @@ test('Wave 32: OpenRigStage caches consecutive mask FBO draws, enables anisotrop
   assert.equal(canvas.height, 220, 'DPR should be capped at 2')
   stage.dispose()
 })
+
+test('Wave 33: OpenRigStage preloads part.attachments textures, swaps attachments during slot timeline, and reports enriched renderStats', async () => {
+  const loadedUrls = []
+  const rig = {
+    schemaVersion: 1,
+    format: 'openpet-rig-v1',
+    rigType: 'skeleton-spine',
+    canvas: { width: 128, height: 128 },
+    parameters: [],
+    bones: [{ id: 'root', parentId: null, x: 64, y: 64, rotation: 0, scaleX: 1, scaleY: 1, length: 0 }],
+    ikConstraints: [],
+    physics: [],
+    parts: [
+      {
+        id: 'orb_slot',
+        slot: 'orb_slot',
+        attachment: 'orb_a',
+        image: 'a.png',
+        zIndex: 0,
+        opacity: 1,
+        visible: true,
+        x: 64,
+        y: 64,
+        width: 32,
+        height: 32,
+        attachments: {
+          orb_a: { image: 'a.png', width: 32, height: 32 },
+          orb_b: { image: 'b.png', width: 48, height: 48 }
+        }
+      }
+    ],
+    expressions: { normal: { parameters: {} } },
+    animations: {
+      swap: {
+        durationMs: 1000,
+        loop: true,
+        slots: {
+          orb_slot: {
+            attachment: [
+              { timeMs: 0, name: 'orb_a', interpolation: 'step' },
+              { timeMs: 500, name: 'orb_b', interpolation: 'step' }
+            ]
+          }
+        }
+      }
+    },
+    hitAreas: []
+  }
+  const drawnImages = []
+  const ctx2d = {
+    clearRect() {},
+    save() {},
+    restore() {},
+    translate() {},
+    scale() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    clip() {},
+    transform() {},
+    drawImage(img) { drawnImages.push(img.url) },
+    set globalAlpha(_v) {},
+    set globalCompositeOperation(_v) {}
+  }
+  const canvas = { width: 128, height: 128, style: {}, getContext: (t) => (t === '2d' ? ctx2d : null) }
+  const stage = createOpenRigStage({
+    canvas,
+    fetchJson: async () => rig,
+    loadImage: async (url) => {
+      loadedUrls.push(url)
+      return { width: 64, height: 64, url }
+    },
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'swap', model: { rigData: rig, baseUrl: 'file:///w33/' } })
+  assert.ok(loadedUrls.includes('file:///w33/a.png'), 'should preload default attachment texture')
+  assert.ok(loadedUrls.includes('file:///w33/b.png'), 'should preload alternate attachment texture')
+  stage.seekMotion(600)
+  assert.ok(drawnImages.some((u) => u === 'file:///w33/b.png'), 'should draw swapped attachment texture b.png at t=600ms')
+  assert.deepEqual(stage.getInspectorState().renderStats, {
+    maskFboDraws: 0,
+    maskFboSkips: 0,
+    drawableCount: 1,
+    visibleDrawables: 1,
+    maskedDrawables: 0,
+    anisotropy: 1
+  })
+  stage.dispose()
+})

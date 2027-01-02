@@ -268,6 +268,9 @@
     let lastFboMaskKey = ''
     let lastMaskFboDraws = 0
     let lastMaskFboSkips = 0
+    let lastDrawableCount = 0
+    let lastVisibleDrawables = 0
+    let lastMaskedDrawables = 0
     const anisoExt = typeof gl.getExtension === 'function'
       ? (gl.getExtension('EXT_texture_filter_anisotropic') || gl.getExtension('WEBKIT_EXT_TEXTURE_FILTER_ANISOTROPIC') || null)
       : null
@@ -592,6 +595,9 @@
       lastFboMaskKey = ''
       lastMaskFboDraws = 0
       lastMaskFboSkips = 0
+      lastDrawableCount = evaluated.drawList.length
+      lastVisibleDrawables = 0
+      lastMaskedDrawables = 0
 
       for (const item of evaluated.drawList) {
         if (item.maskOnly === true) continue
@@ -602,6 +608,8 @@
           ? item.clippingMask.map((id) => drawablesById.get(id)).filter((m) => m && (m.maskOnly === true || imagesByRelPath[m.image]))
           : []
         const effectiveOpacity = (item.opacity ?? 1) * tintOpacity
+        lastVisibleDrawables += 1
+        if (maskItems.length > 0) lastMaskedDrawables += 1
 
         if (maskItems.length > 0) {
           if (ensureMaskFbo(canvas.width, canvas.height)) {
@@ -750,7 +758,14 @@
     return {
       kind: 'webgl2',
       render,
-      getRenderStats: () => ({ maskFboDraws: lastMaskFboDraws, maskFboSkips: lastMaskFboSkips }),
+      getRenderStats: () => ({
+        maskFboDraws: lastMaskFboDraws,
+        maskFboSkips: lastMaskFboSkips,
+        drawableCount: lastDrawableCount,
+        visibleDrawables: lastVisibleDrawables,
+        maskedDrawables: lastMaskedDrawables,
+        anisotropy: maxAniso
+      }),
       dispose
     }
   }
@@ -758,9 +773,15 @@
   const createCanvas2DRenderer = (canvas) => {
     const ctx = canvas?.getContext?.('2d')
     if (!ctx) return null
+    let lastDrawableCount = 0
+    let lastVisibleDrawables = 0
+    let lastMaskedDrawables = 0
 
     const render = (evaluated, imagesByRelPath, renderOpts = {}) => {
       ctx.clearRect(0, 0, canvas.width, canvas.height)
+      lastDrawableCount = evaluated.drawList.length
+      lastVisibleDrawables = 0
+      lastMaskedDrawables = 0
       const sx = canvas.width / Math.max(1, evaluated.canvas.width)
       const sy = canvas.height / Math.max(1, evaluated.canvas.height)
       const camZoom = Number.isFinite(Number(renderOpts?.camera?.zoom)) ? Math.max(0.5, Math.min(2.5, Number(renderOpts.camera.zoom))) : 1
@@ -780,6 +801,7 @@
         if (item.maskOnly === true) continue
         const img = imagesByRelPath[item.image]
         if (!img || !(img.width > 0 && img.height > 0)) continue
+        lastVisibleDrawables += 1
         const verts = item.vertices
         const uvs = item.uvs
         const tris = item.triangles
@@ -794,6 +816,7 @@
           ? item.clippingMask.map((id) => drawablesById.get(id)).filter(Boolean)
           : []
         if (maskItems.length > 0) {
+          lastMaskedDrawables += 1
           ctx.beginPath()
           if (item.invertedMask) {
             ctx.moveTo(0, 0)
@@ -928,7 +951,19 @@
       ctx.restore()
     }
 
-    return { kind: 'canvas2d', render, dispose() {} }
+    return {
+      kind: 'canvas2d',
+      render,
+      getRenderStats: () => ({
+        maskFboDraws: 0,
+        maskFboSkips: 0,
+        drawableCount: lastDrawableCount,
+        visibleDrawables: lastVisibleDrawables,
+        maskedDrawables: lastMaskedDrawables,
+        anisotropy: 1
+      }),
+      dispose() {}
+    }
   }
 
   const defaultFetchJson = async (url) => {
@@ -1611,6 +1646,12 @@
       const imageSet = new Set()
       for (const p of (loadedRig.parts || [])) {
         if (p?.image) imageSet.add(p.image)
+        if (p?.attachments && typeof p.attachments === 'object' && !Array.isArray(p.attachments)) {
+          for (const [attKey, attVal] of Object.entries(p.attachments)) {
+            if (FORBIDDEN_KEYS.has(attKey) || !attVal || typeof attVal !== 'object') continue
+            if (typeof attVal.image === 'string' && attVal.image) imageSet.add(attVal.image)
+          }
+        }
       }
       if (loadedRig.skins && typeof loadedRig.skins === 'object' && !Array.isArray(loadedRig.skins)) {
         for (const [skinName, skinSlots] of Object.entries(loadedRig.skins)) {
@@ -1618,6 +1659,12 @@
           for (const [slotId, slotDef] of Object.entries(skinSlots)) {
             if (FORBIDDEN_KEYS.has(slotId) || !slotDef || typeof slotDef !== 'object') continue
             if (typeof slotDef.image === 'string' && slotDef.image) imageSet.add(slotDef.image)
+            if (slotDef.attachments && typeof slotDef.attachments === 'object' && !Array.isArray(slotDef.attachments)) {
+              for (const [attKey, attVal] of Object.entries(slotDef.attachments)) {
+                if (FORBIDDEN_KEYS.has(attKey) || !attVal || typeof attVal !== 'object') continue
+                if (typeof attVal.image === 'string' && attVal.image) imageSet.add(attVal.image)
+              }
+            }
           }
         }
       }
@@ -2235,7 +2282,7 @@
         : [],
       bonesWorld: lastEvaluated?.bonesWorld ? { ...lastEvaluated.bonesWorld } : {},
       hitAreasWorld: Array.isArray(lastEvaluated?.hitAreasWorld) ? lastEvaluated.hitAreasWorld.map((a) => ({ ...a })) : [],
-      renderStats: renderer?.getRenderStats ? renderer.getRenderStats() : { maskFboDraws: 0, maskFboSkips: 0 }
+      renderStats: renderer?.getRenderStats ? renderer.getRenderStats() : { maskFboDraws: 0, maskFboSkips: 0, drawableCount: 0, visibleDrawables: 0, maskedDrawables: 0, anisotropy: 1 }
     })
 
     const getState = () => ({

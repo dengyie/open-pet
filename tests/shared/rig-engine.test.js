@@ -3347,3 +3347,124 @@ test('Wave 32: Spine 4.2 1-bone IK, signed/split-axis target-local transform con
   const drawFoot = stInherit.drawList.find((d) => d.id === 'foot_slot')
   assert.ok(Math.abs(drawFoot.vertices[3] - childWorldY) < 1, `evaluated vertex Y (${drawFoot.vertices[3]}) should stay horizontal at flat_child Y (${childWorldY})`)
 })
+
+test('Wave 33: 2-bone IK bendPositive sign & reflected parent safety, multi-attachment slot swapping with deform binding, and standalone alpha timelines', () => {
+  const atlasText = [
+    'sheet.png',
+    'size: 256,256',
+    'orb_a',
+    '  xy: 0, 0',
+    '  size: 32, 32',
+    'orb_b',
+    '  xy: 40, 0',
+    '  size: 48, 48'
+  ].join('\n')
+
+  // 1) 2-bone IK bendPositive true vs false (non-reflected) & reflected parent (scaleX: -1)
+  const makeIkSkel = (bendPositive, parentScaleX = 1) => ({
+    skeleton: { spine: '4.2.22', width: 256, height: 256 },
+    bones: [
+      { name: 'root', scaleX: parentScaleX },
+      { name: 'thigh', parent: 'root', x: 0, y: 100, length: 50, rotation: -90 },
+      { name: 'shin', parent: 'thigh', x: 50, y: 0, length: 50 },
+      { name: 'target', parent: 'root', x: 0, y: 20 }
+    ],
+    ik: [
+      { name: 'leg_ik', bones: ['thigh', 'shin'], target: 'target', bendPositive, mix: 1 }
+    ],
+    slots: [{ name: 's0', bone: 'thigh', attachment: 'orb_a' }],
+    skins: [{ name: 'default', attachments: { s0: { orb_a: { width: 32, height: 32 } } } }],
+    animations: { idle: {} }
+  })
+  const impPos = importSpineToOpenRig({ skeletonJson: makeIkSkel(true), atlasText })
+  const impNeg = importSpineToOpenRig({ skeletonJson: makeIkSkel(false), atlasText })
+  assert.equal(impPos.rig.ikConstraints[0].bendDirection, 1, 'Spine bendPositive:true maps to bendDirection:1')
+  assert.equal(impNeg.rig.ikConstraints[0].bendDirection, -1, 'Spine bendPositive:false maps to bendDirection:-1')
+  const stPos = createRigEvaluator(impPos.rig).step({ actionId: 'idle', timeMs: 0, dtMs: 16.67 })
+  const stNeg = createRigEvaluator(impNeg.rig).step({ actionId: 'idle', timeMs: 0, dtMs: 16.67 })
+  assert.ok(stPos.bonesWorld.shin.x < stPos.bonesWorld.thigh.x - 15, `bendPositive:true (Y-down bend=+1) knee bends left (-X), got shin.x=${stPos.bonesWorld.shin.x} thigh.x=${stPos.bonesWorld.thigh.x}`)
+  assert.ok(stNeg.bonesWorld.shin.x > stNeg.bonesWorld.thigh.x + 15, `bendPositive:false (Y-down bend=-1, forward knee) knee bends right (+X), got shin.x=${stNeg.bonesWorld.shin.x} thigh.x=${stNeg.bonesWorld.thigh.x}`)
+
+  // Reflected parent (scaleX: -1) still reaches IK target cleanly
+  const impRef = importSpineToOpenRig({ skeletonJson: makeIkSkel(false, -1), atlasText })
+  const stRef = createRigEvaluator(impRef.rig).step({ actionId: 'idle', timeMs: 0, dtMs: 16.67 })
+  assert.ok(Number.isFinite(stRef.bonesWorld.shin.x) && Number.isFinite(stRef.bonesWorld.shin.y), 'reflected 2-bone IK must remain finite')
+  const shinM = stRef.bonesWorld.shin.matrix
+  const endX = shinM[4] + shinM[0] * 50
+  const endY = shinM[5] + shinM[1] * 50
+  assert.ok(Math.hypot(endX - stRef.bonesWorld.target.x, endY - stRef.bonesWorld.target.y) < 1.5, `reflected 2-bone IK tip should hit target, err=${Math.hypot(endX - stRef.bonesWorld.target.x, endY - stRef.bonesWorld.target.y)}`)
+
+  // 2) Multi-attachment slot swapping + deform track binding + null hide + standalone alpha timeline
+  const skelSwap = {
+    skeleton: { spine: '4.2.22', width: 256, height: 256 },
+    bones: [{ name: 'root' }],
+    slots: [{ name: 'orb_slot', bone: 'root', attachment: 'orb_a' }],
+    skins: [{
+      name: 'default',
+      attachments: {
+        orb_slot: {
+          orb_a: {
+            type: 'mesh',
+            uvs: [0, 0, 1, 0, 1, 1, 0, 1],
+            triangles: [0, 1, 2, 0, 2, 3],
+            vertices: [-16, 16, 16, 16, 16, -16, -16, -16]
+          },
+          orb_b: {
+            type: 'mesh',
+            uvs: [0, 0, 1, 0, 1, 1, 0, 1],
+            triangles: [0, 1, 2, 0, 2, 3],
+            vertices: [-24, 24, 24, 24, 24, -24, -24, -24]
+          }
+        }
+      }
+    }],
+    animations: {
+      fx: {
+        slots: {
+          orb_slot: {
+            attachment: [
+              { time: 0, name: 'orb_a' },
+              { time: 0.4, name: 'orb_b' },
+              { time: 0.8, name: null }
+            ],
+            alpha: [
+              { time: 0, value: 1 },
+              { time: 0.5, value: 0.5 },
+              { time: 1.0, value: 1 }
+            ]
+          }
+        },
+        deform: {
+          default: {
+            orb_slot: {
+              orb_b: [
+                { time: 0, offset: 0, vertices: [0, 0, 0, 0, 0, 0, 0, 0] },
+                { time: 0.5, offset: 0, vertices: [10, 0, 10, 0, 10, 0, 10, 0] },
+                { time: 1.0, offset: 0, vertices: [0, 0, 0, 0, 0, 0, 0, 0] }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+  const impSwap = importSpineToOpenRig({ skeletonJson: skelSwap, atlasText })
+  assert.equal(validateRigDocument(impSwap.rig).ok, true)
+  assert.ok(impSwap.interopReport.importedSlotAttachments >= 1, 'should record imported alternate slot attachments')
+  const evSwap = createRigEvaluator(impSwap.rig)
+  const s0 = evSwap.step({ actionId: 'fx', timeMs: 0, dtMs: 16.67 })
+  const d0 = s0.drawList.find((d) => d.id === 'orb_slot')
+  assert.ok(d0 && Math.abs((d0.vertices[2] - d0.vertices[0]) - 32) < 0.5, 't=0 should render orb_a (width 32)')
+  assert.ok(Math.abs(d0.opacity - 1) < 0.05)
+
+  const s1 = evSwap.step({ actionId: 'fx', timeMs: 500, dtMs: 16.67 })
+  const d1 = s1.drawList.find((d) => d.id === 'orb_slot')
+  assert.ok(d1 && Math.abs((d1.vertices[2] - d1.vertices[0]) - 48) < 0.5, 't=500ms should swap to orb_b (width 48)')
+  assert.ok(Math.abs(d1.opacity - 0.5) < 0.05, `standalone alpha timeline should yield ~0.5 opacity at t=500ms, got ${d1.opacity}`)
+  const rootX = s1.bonesWorld.root.x
+  // orb_b vertex 0 starts at -24 and deforms +10 -> -14 relative to rootX
+  assert.ok(Math.abs((d1.vertices[0] - rootX) - (-14)) < 1.0, `deform track for orb_b should apply after swap, got ${d1.vertices[0] - rootX}`)
+
+  const s2 = evSwap.step({ actionId: 'fx', timeMs: 850, dtMs: 16.67 })
+  assert.equal(s2.drawList.find((d) => d.id === 'orb_slot'), undefined, 'attachment:null should hide slot at t=850ms')
+})

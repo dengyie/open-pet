@@ -1010,7 +1010,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
         targetBoneId: boneSet.has(ik.target) ? ik.target : undefined,
         targetX: originX,
         targetY: originY,
-        bendDirection: ik.bendPositive === false ? 1 : -1,
+        bendDirection: ik.bendPositive === false ? -1 : 1,
         mix: Number(ik.mix ?? 1),
         ...(ik.compress === true ? { compress: true } : {}),
         ...(ik.stretch === true ? { stretch: true } : {}),
@@ -1040,6 +1040,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
   let importedLinkedMeshes = 0
   let importedBoundingBoxes = 0
   let importedClippingMasks = 0
+  let importedSlotAttachments = 0
   const importedHitAreas = []
   let activeClip = null
   const pathAttachmentBySlot = new Map()
@@ -1435,6 +1436,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
         parts.push({
           id: maskPartId,
           slot: slotName,
+          ...(attachmentName && !FORBIDDEN_SKIN_KEYS.has(attachmentName) ? { attachment: attachmentName } : {}),
           image: defaultPageRel,
           zIndex: idx,
           opacity: 1,
@@ -1526,9 +1528,78 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
     const slotVisible = autoSelectedSkin
       ? (hasAttachment && Boolean(slot.attachment || (selectedOnlyEntries && Object.hasOwn(selectedOnlyEntries, attachmentName))))
       : Boolean(slot.attachment)
+    const safeDefaultAttName = typeof attachmentName === 'string' && attachmentName.trim() && !FORBIDDEN_SKIN_KEYS.has(attachmentName.trim())
+      ? attachmentName.trim()
+      : ''
+    const renderableAttEntries = Object.entries(attachments).filter(([k, v]) => (
+      k && !FORBIDDEN_SKIN_KEYS.has(k) && v && typeof v === 'object' &&
+      (!v.type || ['region', 'mesh', 'weightedmesh', 'linkedmesh'].includes(v.type))
+    ))
+    let altAttachments
+    if (renderableAttEntries.length >= 2 || (!slot.attachment && renderableAttEntries.length >= 1)) {
+      const builtAlt = {}
+      let altCount = 0
+      for (const [altName, altRaw] of renderableAttEntries) {
+        if (altCount >= 32) break
+        if (altName === safeDefaultAttName && hasAttachment) {
+          builtAlt[altName] = {
+            image: imageRel,
+            width: Math.max(1, Math.round(geom.width)),
+            height: Math.max(1, Math.round(geom.height)),
+            mesh: {
+              vertices: geom.vertices,
+              uvs: geom.uvs,
+              triangles: geom.triangles,
+              boneWeights
+            }
+          }
+          altCount += 1
+          continue
+        }
+        let altEff = altRaw
+        if (altRaw.type === 'linkedmesh') {
+          const resolvedAlt = resolveLinkedMeshAttachment(altRaw, altName, slotName, skeletonJson.skins, slotAttachments, selectedSkin)
+          if (resolvedAlt) altEff = resolvedAlt
+        }
+        const altRegionKey = altEff.path || altEff.name || altName || slotName
+        const altLookup = pageByRegion.get(altRegionKey)
+        const altPage = altLookup?.page || defaultPage
+        const altImageRel = atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), altPage.name) : altPage.name
+        let altGeom = null
+        if (altEff.type === 'mesh' || altEff.type === 'weightedmesh') {
+          altGeom = buildMeshAttachment({ attachment: altEff, region: altLookup?.region, page: altPage, bones, bindWorld, parentBoneId })
+          if (altGeom?.deformMeta) {
+            recordMeshDeformMeta(selectedSkin || 'default', slotName, altName, altGeom.deformMeta)
+          }
+        }
+        if (!altGeom) {
+          altGeom = buildRegionMesh({ attachment: altEff, region: altLookup?.region, page: altPage, boneMatrix: parentMatrix })
+        }
+        const altWeights = altGeom.boneWeights || Array.from(
+          { length: altGeom.vertices.length / 2 },
+          () => [{ boneId: parentBoneId, weight: 1 }]
+        )
+        builtAlt[altName] = {
+          image: altImageRel,
+          width: Math.max(1, Math.round(altGeom.width)),
+          height: Math.max(1, Math.round(altGeom.height)),
+          mesh: {
+            vertices: altGeom.vertices,
+            uvs: altGeom.uvs,
+            triangles: altGeom.triangles,
+            boneWeights: altWeights
+          }
+        }
+        importedSlotAttachments += 1
+        altCount += 1
+      }
+      if (altCount > 0) altAttachments = builtAlt
+    }
     parts.push({
       id: slotName,
       slot: slotName,
+      ...(safeDefaultAttName ? { attachment: safeDefaultAttName } : {}),
+      ...(altAttachments ? { attachments: altAttachments } : {}),
       image: imageRel,
       zIndex: idx,
       opacity: initialOpacity,
@@ -1645,6 +1716,69 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
           { length: geom.vertices.length / 2 },
           () => [{ boneId: parentBoneId, weight: 1 }]
         )
+        const skinRenderableEntries = Object.entries(attachments).filter(([k, v]) => (
+          k && !FORBIDDEN_SKIN_KEYS.has(k) && v && typeof v === 'object' &&
+          (!v.type || ['region', 'mesh', 'weightedmesh', 'linkedmesh'].includes(v.type))
+        ))
+        let skinAltAttachments
+        if (skinRenderableEntries.length >= 2) {
+          const builtSkinAlt = {}
+          let sAltCount = 0
+          for (const [altName, altRaw] of skinRenderableEntries) {
+            if (sAltCount >= 32) break
+            if (altName === attachmentName) {
+              builtSkinAlt[altName] = {
+                image: imageRel,
+                width: Math.max(1, Math.round(geom.width)),
+                height: Math.max(1, Math.round(geom.height)),
+                mesh: {
+                  vertices: geom.vertices,
+                  uvs: geom.uvs,
+                  triangles: geom.triangles,
+                  boneWeights
+                }
+              }
+              sAltCount += 1
+              continue
+            }
+            let altEff = altRaw
+            if (altRaw.type === 'linkedmesh') {
+              const resolvedAlt = resolveLinkedMeshAttachment(altRaw, altName, slotName, skeletonJson.skins, mergedBySlot, sName)
+              if (resolvedAlt) altEff = resolvedAlt
+            }
+            const altRegionKey = altEff.path || altEff.name || altName || slotName
+            const altLookup = pageByRegion.get(altRegionKey)
+            const altPage = altLookup?.page || defaultPage
+            const altImageRel = atlasDirRelative ? path.posix.join(atlasDirRelative.replace(/\\/g, '/'), altPage.name) : altPage.name
+            let altGeom = null
+            if (altEff.type === 'mesh' || altEff.type === 'weightedmesh') {
+              altGeom = buildMeshAttachment({ attachment: altEff, region: altLookup?.region, page: altPage, bones, bindWorld, parentBoneId })
+              if (altGeom?.deformMeta) {
+                recordMeshDeformMeta(sName, slotName, altName, altGeom.deformMeta)
+              }
+            }
+            if (!altGeom) {
+              altGeom = buildRegionMesh({ attachment: altEff, region: altLookup?.region, page: altPage, boneMatrix: parentMatrix })
+            }
+            const altWeights = altGeom.boneWeights || Array.from(
+              { length: altGeom.vertices.length / 2 },
+              () => [{ boneId: parentBoneId, weight: 1 }]
+            )
+            builtSkinAlt[altName] = {
+              image: altImageRel,
+              width: Math.max(1, Math.round(altGeom.width)),
+              height: Math.max(1, Math.round(altGeom.height)),
+              mesh: {
+                vertices: altGeom.vertices,
+                uvs: altGeom.uvs,
+                triangles: altGeom.triangles,
+                boneWeights: altWeights
+              }
+            }
+            sAltCount += 1
+          }
+          if (sAltCount > 0) skinAltAttachments = builtSkinAlt
+        }
         slotEntries[slotName] = {
           image: imageRel,
           width: Math.max(1, Math.round(geom.width)),
@@ -1652,6 +1786,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
           visible: Boolean(slot.attachment || (sName !== 'default' && chosenOnly && Object.hasOwn(chosenOnly, attachmentName))),
           own: isOwnSlotEntry,
           ...(attachmentName ? { attachment: attachmentName } : {}),
+          ...(skinAltAttachments ? { attachments: skinAltAttachments } : {}),
           mesh: {
             vertices: geom.vertices,
             uvs: geom.uvs,
@@ -2036,7 +2171,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
             }
             if (hasFiniteScalar(kf?.mix)) entry.mix = Math.min(1, Math.max(0, Number(kf.mix)))
             if (hasFiniteScalar(kf?.softness)) entry.softness = Math.max(0, Number(kf.softness))
-            if (typeof kf?.bendPositive === 'boolean') entry.bendDirection = kf.bendPositive === false ? 1 : -1
+            if (typeof kf?.bendPositive === 'boolean') entry.bendDirection = kf.bendPositive === false ? -1 : 1
             if (typeof kf?.compress === 'boolean') entry.compress = kf.compress
             if (typeof kf?.stretch === 'boolean') entry.stretch = kf.stretch
             return entry
@@ -2216,6 +2351,7 @@ const importSpineToOpenRig = ({ skeletonJson, atlasText, atlasDirRelative = '', 
       importedLinkedMeshes,
       importedBoundingBoxes,
       importedClippingMasks,
+      importedSlotAttachments,
       importedTintedSlots,
       importedTwoColorSlots,
       rotatedRegions,
