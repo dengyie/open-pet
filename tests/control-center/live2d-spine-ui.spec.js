@@ -2233,4 +2233,134 @@ test.describe('OpenPet 2.0 Live2D & Spine UI', () => {
     expect(importPlaybacks.at(-1)?.options?.timeScale).toBe(1.5)
     expect(pageErrors).toEqual([])
   })
+
+  test('Wave 32: skin category tabs/search, extended parameter filter, part opacity filter, and pack-switch reset', async ({ page }) => {
+    const pageErrors = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    await page.addInitScript(({ previewUrl }) => {
+      const existing = window.sessionStorage.getItem('openpet.controlCenter.demoState')
+      if (existing) return
+      window.sessionStorage.setItem('openpet.controlCenter.demoState', JSON.stringify({
+        actionsConfig: {
+          defaultAction: 'idle',
+          clickAction: 'idle',
+          triggerProposalInbox: [],
+          triggerRules: [],
+          actions: [{ id: 'idle', label: 'Idle', kind: 'idle', loop: true }]
+        },
+        petPacks: {
+          activePackId: 'wave32-pack',
+          packs: [
+            {
+              id: 'wave32-pack',
+              displayName: 'Wave32 Filter Hero',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave32-pack',
+              active: true,
+              renderMode: 'skeleton-spine',
+              actionCount: 1,
+              defaultAction: 'idle',
+              clickAction: 'idle',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 7,
+                boneCount: 8,
+                ikCount: 2,
+                animationCount: 1,
+                requiresCubismCore: false,
+                expressions: ['normal'],
+                skins: [
+                  'full-skins/boy',
+                  'full-skins/girl',
+                  'hair/pink',
+                  'hair/blue',
+                  'clothes/dress-green',
+                  'accessories/hat',
+                  'accessories/bag'
+                ],
+                parameters: [
+                  { id: 'ParamExtraA', label: 'Aura Glow', min: 0, default: 0, max: 1 },
+                  { id: 'ParamExtraB', label: 'Cape Sway', min: -1, default: 0, max: 1 },
+                  { id: 'ParamExtraC', label: 'Ear Tilt', min: -1, default: 0, max: 1 },
+                  { id: 'ParamExtraD', label: 'Tail Curl', min: 0, default: 0, max: 1 },
+                  { id: 'ParamExtraE', label: 'Wing Fold', min: 0, default: 0, max: 1 }
+                ],
+                parts: [
+                  { id: 'part_head', label: 'Head' },
+                  { id: 'part_torso', label: 'Torso' },
+                  { id: 'part_cape', label: 'Cape' },
+                  { id: 'part_scarf', label: 'Scarf' },
+                  { id: 'part_arm_l', label: 'Arm L' },
+                  { id: 'part_arm_r', label: 'Arm R' },
+                  { id: 'part_hat', label: 'Hat' }
+                ]
+              }
+            },
+            {
+              id: 'wave32-other',
+              displayName: 'Wave32 Other',
+              version: '1.0.0',
+              source: 'local',
+              rootPath: '/demo/packs/wave32-other',
+              active: false,
+              renderMode: 'live2d-open',
+              actionCount: 1,
+              defaultAction: 'idle',
+              clickAction: 'idle',
+              previewSprite: previewUrl,
+              previewAction: null,
+              rigSummary: {
+                partCount: 2,
+                boneCount: 2,
+                ikCount: 0,
+                animationCount: 1,
+                requiresCubismCore: false,
+                expressions: ['normal']
+              }
+            }
+          ]
+        }
+      }))
+    }, { previewUrl: DEMO_PNG_DATA_URL })
+
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+
+    // Skin category tabs + search
+    await expect(page.getByTestId('rig-skin-filter-bar')).toBeVisible()
+    await page.getByTestId('rig-skin-cat-hair').click()
+    await expect(page.getByTestId('rig-skin-btn-hair/pink')).toBeVisible()
+    await expect(page.getByTestId('rig-skin-btn-hair/blue')).toBeVisible()
+    await expect(page.getByTestId('rig-skin-btn-full-skins/boy')).toHaveCount(0)
+
+    await page.getByTestId('rig-skin-search-input').fill('pink')
+    await expect(page.getByTestId('rig-skin-btn-hair/pink')).toBeVisible()
+    await expect(page.getByTestId('rig-skin-btn-hair/blue')).toHaveCount(0)
+
+    await page.getByTestId('rig-skin-search-input').fill('zzzz')
+    await expect(page.getByTestId('rig-skin-filter-empty')).toBeVisible()
+
+    // Extended parameter filter
+    await expect(page.getByTestId('rig-custom-param-search')).toBeVisible()
+    await page.getByTestId('rig-custom-param-search').fill('wing')
+    await expect(page.getByTestId('rig-custom-param-slider-ParamExtraE')).toBeVisible()
+    await expect(page.getByTestId('rig-custom-param-slider-ParamExtraA')).toHaveCount(0)
+
+    // Part opacity filter
+    await page.getByTestId('rig-part-opacity-toggle').click()
+    await expect(page.getByTestId('rig-part-opacity-search')).toBeVisible()
+    await page.getByTestId('rig-part-opacity-search').fill('scarf')
+    await expect(page.getByTestId('rig-part-opacity-slider-part_scarf')).toBeVisible()
+    await expect(page.getByTestId('rig-part-opacity-slider-part_head')).toHaveCount(0)
+
+    // Switch pack resets filters cleanly
+    const otherRow = page.locator('.pet-pack-row', { hasText: 'Wave32 Other' })
+    await otherRow.getByRole('button', { name: '启用' }).click()
+    await expect(page.getByTestId('rig-skin-filter-bar')).toHaveCount(0)
+    await expect(page.getByTestId('rig-custom-param-search')).toHaveCount(0)
+    expect(pageErrors).toEqual([])
+  })
 })

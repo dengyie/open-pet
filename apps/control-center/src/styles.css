@@ -4052,3 +4052,30 @@ button.creator-asset-thumb-fallback {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+
+.rig-filter-bar {
+  display: grid;
+  gap: var(--op-space-2);
+}
+
+.rig-filter-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--op-space-1);
+}
+
+.rig-filter-input {
+  width: 100%;
+  min-height: 28px;
+  padding: var(--op-space-1) var(--op-space-2);
+  font-size: var(--op-font-size-sm);
+  border: 1px solid var(--op-color-border-soft);
+  border-radius: var(--op-radius-sm);
+  background: var(--op-color-surface);
+  color: var(--op-color-text);
+}
+
+.rig-filter-empty {
+  color: var(--op-color-text-muted);
+  font-size: var(--op-font-size-sm);
+}

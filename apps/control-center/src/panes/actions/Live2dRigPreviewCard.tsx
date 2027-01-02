@@ -664,6 +664,10 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
   const [selectedSkin, setSelectedSkin] = useState(skins[0] || '')
   const [selectedSkins, setSelectedSkins] = useState<string[]>(skins[0] ? [skins[0]] : [])
   const [skinMixMode, setSkinMixMode] = useState(false)
+  const [skinCategoryFilter, setSkinCategoryFilter] = useState('all')
+  const [skinSearchQuery, setSkinSearchQuery] = useState('')
+  const [customParamSearch, setCustomParamSearch] = useState('')
+  const [partSearchQuery, setPartSearchQuery] = useState('')
   const [overlayExpressions, setOverlayExpressions] = useState<string[]>([])
   const [expressionMixMode, setExpressionMixMode] = useState(false)
   const [presetJsonOpen, setPresetJsonOpen] = useState(false)
@@ -726,6 +730,10 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     } else if (typeof preset.skin === 'string' && preset.skin.trim()) {
       setSelectedSkins([preset.skin.trim()])
       setSkinMixMode(false)
+    setSkinCategoryFilter('all')
+    setSkinSearchQuery('')
+    setCustomParamSearch('')
+    setPartSearchQuery('')
     }
     if (typeof preset.soundVolume === 'number' && Number.isFinite(preset.soundVolume)) {
       setSoundVolume(clamp(preset.soundVolume, 0, 1))
@@ -913,6 +921,10 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
     setSelectedSkin(skins[0] || '')
     setSelectedSkins(skins[0] ? [skins[0]] : [])
     setSkinMixMode(false)
+    setSkinCategoryFilter('all')
+    setSkinSearchQuery('')
+    setCustomParamSearch('')
+    setPartSearchQuery('')
     setOverlayExpressions([])
     setExpressionMixMode(false)
     setPresetJsonOpen(false)
@@ -2311,24 +2323,89 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
               </span>
             </div>
           </div>
+          {skins.length > 6 ? (() => {
+            const skinCategories: string[] = []
+            const seenCats = new Set<string>()
+            for (const s of skins) {
+              const slashIdx = s.indexOf('/')
+              if (slashIdx > 0) {
+                const prefix = s.slice(0, slashIdx)
+                if (!seenCats.has(prefix)) {
+                  seenCats.add(prefix)
+                  skinCategories.push(prefix)
+                }
+              }
+            }
+            return (
+              <div className="rig-filter-bar" data-testid="rig-skin-filter-bar">
+                {skinCategories.length >= 2 ? (
+                  <div className="rig-chip-group rig-filter-cats" role="group" aria-label="皮肤分类筛选">
+                    <button
+                      type="button"
+                      className={skinCategoryFilter === 'all' ? 'rig-chip active' : 'rig-chip'}
+                      data-testid="rig-skin-cat-all"
+                      aria-pressed={skinCategoryFilter === 'all'}
+                      onClick={() => setSkinCategoryFilter('all')}
+                    >
+                      全部
+                    </button>
+                    {skinCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        className={skinCategoryFilter === cat ? 'rig-chip active' : 'rig-chip'}
+                        data-testid={`rig-skin-cat-${cat}`}
+                        aria-pressed={skinCategoryFilter === cat}
+                        onClick={() => setSkinCategoryFilter(cat)}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <input
+                  type="search"
+                  className="text-input rig-filter-input"
+                  data-testid="rig-skin-search-input"
+                  placeholder="筛选皮肤..."
+                  aria-label="筛选皮肤"
+                  value={skinSearchQuery}
+                  onChange={(event) => setSkinSearchQuery(event.target.value)}
+                />
+              </div>
+            )
+          })() : null}
           <div className="rig-chip-group" role="group" aria-label="外观皮肤切换">
-            {skins.map((skinName) => {
-              const isSelected = skinMixMode
-                ? selectedSkins.includes(skinName)
-                : (selectedSkin || skins[0]) === skinName
-              return (
-                <button
-                  key={skinName}
-                  type="button"
-                  className={isSelected ? 'rig-chip active' : 'rig-chip'}
-                  data-testid={`rig-skin-btn-${skinName}`}
-                  aria-pressed={isSelected}
-                  onClick={() => handleSelectSkin(skinName)}
-                >
-                  {skinName}
-                </button>
-              )
-            })}
+            {(() => {
+              const normalizedQuery = skinSearchQuery.trim().toLowerCase()
+              const visibleSkins = skins.length > 6
+                ? skins.filter((skinName) => {
+                    if (skinCategoryFilter !== 'all' && !skinName.startsWith(`${skinCategoryFilter}/`)) return false
+                    if (normalizedQuery && !skinName.toLowerCase().includes(normalizedQuery)) return false
+                    return true
+                  })
+                : skins
+              if (visibleSkins.length === 0) {
+                return <span className="rig-filter-empty" data-testid="rig-skin-filter-empty">无匹配皮肤</span>
+              }
+              return visibleSkins.map((skinName) => {
+                const isSelected = skinMixMode
+                  ? selectedSkins.includes(skinName)
+                  : (selectedSkin || skins[0]) === skinName
+                return (
+                  <button
+                    key={skinName}
+                    type="button"
+                    className={isSelected ? 'rig-chip active' : 'rig-chip'}
+                    data-testid={`rig-skin-btn-${skinName}`}
+                    aria-pressed={isSelected}
+                    onClick={() => handleSelectSkin(skinName)}
+                  >
+                    {skinName}
+                  </button>
+                )
+              })
+            })()}
           </div>
         </div>
       ) : null}
@@ -2788,39 +2865,59 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
               <span className="rig-workbench-sublabel">模型扩展参数</span>
               <span className="rig-workbench-count">{customParams.length}</span>
             </div>
+            {customParams.length > 4 ? (
+              <input
+                type="search"
+                className="text-input rig-filter-input"
+                data-testid="rig-custom-param-search"
+                placeholder="筛选参数..."
+                aria-label="筛选扩展参数"
+                value={customParamSearch}
+                onChange={(event) => setCustomParamSearch(event.target.value)}
+              />
+            ) : null}
             <div className="rig-param-list">
-              {customParams.map((spec) => {
-                const currentValue = customParamValues[spec.id] ?? spec.defaultValue
-                const inputId = `rig-custom-param-input-${spec.id}`
-                const formattedValue = spec.decimals === 0
-                  ? String(Math.round(currentValue))
-                  : (Math.abs(currentValue) < 1e-9 ? 0 : currentValue).toFixed(spec.decimals)
-                return (
-                  <div key={spec.id} className="rig-param-row">
-                    <div className="rig-param-row-head">
-                      <label className="rig-param-label" htmlFor={inputId}>
-                        <span>{spec.label}</span>
-                        <code className="rig-param-code">{spec.id}</code>
-                      </label>
-                      <span className="rig-param-value" data-testid={`rig-custom-param-value-${spec.id}`}>
-                        {formattedValue}
-                      </span>
+              {(() => {
+                const q = customParamSearch.trim().toLowerCase()
+                const visibleParams = customParams.length > 4 && q
+                  ? customParams.filter((spec) => spec.label.toLowerCase().includes(q) || spec.id.toLowerCase().includes(q))
+                  : customParams
+                if (visibleParams.length === 0) {
+                  return <span className="rig-filter-empty" data-testid="rig-custom-param-filter-empty">无匹配参数</span>
+                }
+                return visibleParams.map((spec) => {
+                  const currentValue = customParamValues[spec.id] ?? spec.defaultValue
+                  const inputId = `rig-custom-param-input-${spec.id}`
+                  const formattedValue = spec.decimals === 0
+                    ? String(Math.round(currentValue))
+                    : (Math.abs(currentValue) < 1e-9 ? 0 : currentValue).toFixed(spec.decimals)
+                  return (
+                    <div key={spec.id} className="rig-param-row">
+                      <div className="rig-param-row-head">
+                        <label className="rig-param-label" htmlFor={inputId}>
+                          <span>{spec.label}</span>
+                          <code className="rig-param-code">{spec.id}</code>
+                        </label>
+                        <span className="rig-param-value" data-testid={`rig-custom-param-value-${spec.id}`}>
+                          {formattedValue}
+                        </span>
+                      </div>
+                      <input
+                        id={inputId}
+                        type="range"
+                        className="rig-param-slider"
+                        data-testid={`rig-custom-param-slider-${spec.id}`}
+                        min={spec.min}
+                        max={spec.max}
+                        step={spec.step}
+                        value={currentValue}
+                        aria-label={`${spec.label} ${spec.id}`}
+                        onChange={(event) => handleCustomParamChange(spec, Number(event.target.value))}
+                      />
                     </div>
-                    <input
-                      id={inputId}
-                      type="range"
-                      className="rig-param-slider"
-                      data-testid={`rig-custom-param-slider-${spec.id}`}
-                      min={spec.min}
-                      max={spec.max}
-                      step={spec.step}
-                      value={currentValue}
-                      aria-label={`${spec.label} ${spec.id}`}
-                      onChange={(event) => handleCustomParamChange(spec, Number(event.target.value))}
-                    />
-                  </div>
-                )
-              })}
+                  )
+                })
+              })()}
             </div>
           </div>
         ) : null}
@@ -2863,37 +2960,57 @@ export function Live2dRigPreviewCard({ action, activePack, onPlayLiveAction, sav
               role="region"
               aria-label="部件透明度调节"
             >
-              {rigParts.map((part) => {
-                const currentValue = Object.prototype.hasOwnProperty.call(partOpacityOverrides, part.id)
-                  ? partOpacityOverrides[part.id]
-                  : 1
-                const inputId = `rig-part-opacity-input-${part.id}`
-                return (
-                  <div key={part.id} className="rig-param-row">
-                    <div className="rig-param-row-head">
-                      <label className="rig-param-label" htmlFor={inputId}>
-                        <span>{part.label}</span>
-                        <code className="rig-param-code">{part.id}</code>
-                      </label>
-                      <span className="rig-param-value" data-testid={`rig-part-opacity-value-${part.id}`}>
-                        {`${Math.round(currentValue * 100)}%`}
-                      </span>
+              {rigParts.length > 6 ? (
+                <input
+                  type="search"
+                  className="text-input rig-filter-input"
+                  data-testid="rig-part-opacity-search"
+                  placeholder="筛选部件..."
+                  aria-label="筛选部件透明度"
+                  value={partSearchQuery}
+                  onChange={(event) => setPartSearchQuery(event.target.value)}
+                />
+              ) : null}
+              {(() => {
+                const q = partSearchQuery.trim().toLowerCase()
+                const visibleParts = rigParts.length > 6 && q
+                  ? rigParts.filter((part) => part.label.toLowerCase().includes(q) || part.id.toLowerCase().includes(q))
+                  : rigParts
+                if (visibleParts.length === 0) {
+                  return <span className="rig-filter-empty" data-testid="rig-part-opacity-filter-empty">无匹配部件</span>
+                }
+                return visibleParts.map((part) => {
+                  const currentValue = Object.prototype.hasOwnProperty.call(partOpacityOverrides, part.id)
+                    ? partOpacityOverrides[part.id]
+                    : 1
+                  const inputId = `rig-part-opacity-input-${part.id}`
+                  return (
+                    <div key={part.id} className="rig-param-row">
+                      <div className="rig-param-row-head">
+                        <label className="rig-param-label" htmlFor={inputId}>
+                          <span>{part.label}</span>
+                          <code className="rig-param-code">{part.id}</code>
+                        </label>
+                        <span className="rig-param-value" data-testid={`rig-part-opacity-value-${part.id}`}>
+                          {`${Math.round(currentValue * 100)}%`}
+                        </span>
+                      </div>
+                      <input
+                        id={inputId}
+                        type="range"
+                        className="rig-param-slider"
+                        data-testid={`rig-part-opacity-slider-${part.id}`}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={currentValue}
+                        aria-label={`${part.label} ${part.id}`}
+                        onChange={(event) => handlePartOpacityChange(part.id, Number(event.target.value))}
+                      />
                     </div>
-                    <input
-                      id={inputId}
-                      type="range"
-                      className="rig-param-slider"
-                      data-testid={`rig-part-opacity-slider-${part.id}`}
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={currentValue}
-                      aria-label={`${part.label} ${part.id}`}
-                      onChange={(event) => handlePartOpacityChange(part.id, Number(event.target.value))}
-                    />
-                  </div>
-                )
-              })}
+                  )
+                })
+              })()}
             </div>
           ) : null}
         </div>

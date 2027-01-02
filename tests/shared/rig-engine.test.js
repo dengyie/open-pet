@@ -2915,9 +2915,11 @@ test('Wave 30: combinatorial multi-skin own-slot merging, IK softness/compress/s
   })
   assert.equal(imported.rig.skins['acc/star-brooch'].brooch_slot.own, true)
   assert.equal(imported.rig.skins['acc/star-brooch'].torso_slot.own, false)
-  assert.equal(imported.rig.ikConstraints[0].softness, 8)
-  assert.equal(imported.rig.ikConstraints[0].compress, true)
-  assert.equal(imported.rig.ikConstraints[0].stretch, true)
+  const armIk = imported.rig.ikConstraints.find((ik) => ik.id === 'arm_ik')
+  assert.ok(armIk)
+  assert.equal(armIk.softness, 8)
+  assert.equal(armIk.compress, true)
+  assert.equal(armIk.stretch, true)
   assert.ok(Array.isArray(imported.rig.animations.casting.ik.arm_ik))
 
   // Combinatorial multi-skin keeps torso (from starlight) AND shows brooch (from acc/star-brooch) without clobbering!
@@ -3124,4 +3126,224 @@ test('Spine 4.2 absolute Bezier curves within [0,1] time span evaluate smoothly 
   const bump = ev.step({ timeMs: 666, dtMs: 16.67, actionId: 'hoverboard' })
   const bumpAngleDeg = Math.atan2(bump.bonesWorld['hoverboard-controller'].matrix[1], bump.bonesWorld['hoverboard-controller'].matrix[0]) * (180 / Math.PI)
   assert.ok(bumpAngleDeg < -32 && bumpAngleDeg > -45, `expected y0===y1 curved bump angle in (-45, -32), got ${bumpAngleDeg}`)
+})
+
+test('Wave 32: Spine 4.2 1-bone IK, signed/split-axis target-local transform constraints, weighted paths, interleaved order, and spine42 multi-DOF physics', () => {
+  const atlasText = [
+    'sheet.png',
+    'size: 256,256',
+    'part',
+    '  xy: 0, 0',
+    '  size: 32, 32'
+  ].join('\n')
+
+  // 1) 1-bone IK aiming + stretch + reflection guard
+  const skelIk1 = {
+    skeleton: { spine: '4.2.22', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'aim', parent: 'root', x: 0, y: 0, length: 50 },
+      { name: 'target', parent: 'root', x: 0, y: 100 }
+    ],
+    ik: [
+      { name: 'aim_ik', bones: ['aim'], target: 'target', mix: 1, stretch: true }
+    ],
+    slots: [{ name: 's0', bone: 'aim', attachment: 'part' }],
+    skins: [{ name: 'default', attachments: { s0: { part: { width: 32, height: 32 } } } }],
+    animations: { idle: {} }
+  }
+  const resIk1 = importSpineToOpenRig({ skeletonJson: skelIk1, atlasText })
+  assert.equal(validateRigDocument(resIk1.rig).ok, true)
+  assert.equal(resIk1.interopReport.importedIk, 1)
+  assert.equal(resIk1.interopReport.importedOneBoneIk, 1)
+  const evIk1 = createRigEvaluator(resIk1.rig)
+  const stIk1 = evIk1.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  const aimM = stIk1.bonesWorld.aim.matrix
+  const aimDeg = Math.atan2(aimM[1], aimM[0]) * (180 / Math.PI)
+  assert.ok(Math.abs(aimDeg - (-90)) < 0.5, `expected 1-bone IK aim straight up (-90deg), got ${aimDeg}`)
+  const aimScaleX = Math.hypot(aimM[0], aimM[1])
+  assert.ok(Math.abs(aimScaleX - 2.0) < 0.05, `expected stretch scaleX=2.0 for dist 100 / len 50, got ${aimScaleX}`)
+
+  // 2) Signed negative mix + split-axis mixY + target-local rotated offset
+  const skelTc = {
+    skeleton: { spine: '4.2.22', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'target', parent: 'root', x: 0, y: 0, rotation: 90 },
+      { name: 'follower', parent: 'root', x: 10, y: 0 }
+    ],
+    transform: [
+      { name: 'rot_off', bones: ['follower'], target: 'target', x: 40, y: 0, mixRotate: 0, mixX: 1, mixY: 0, mixScaleX: 0, mixScaleY: 0, mixShearY: 0 }
+    ],
+    slots: [{ name: 's0', bone: 'follower', attachment: 'part' }],
+    skins: [{ name: 'default', attachments: { s0: { part: { width: 32, height: 32 } } } }],
+    animations: { idle: {} }
+  }
+  const resTc = importSpineToOpenRig({ skeletonJson: skelTc, atlasText })
+  assert.equal(resTc.rig.transformConstraints[0].translateMix, 1)
+  assert.equal(resTc.rig.transformConstraints[0].translateMixY, 0)
+  const evTc = createRigEvaluator(resTc.rig)
+  const stTc = evTc.step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  // Rotated target (90deg Spine CCW = -90deg canvas) maps local (40, 0) to world delta (0, -40)
+  assert.ok(Math.abs(stTc.bonesWorld.follower.x - stTc.bonesWorld.root.x) < 0.5, 'target-local rotated offset X should equal root X')
+  assert.ok(Math.abs(stTc.bonesWorld.follower.y - stTc.bonesWorld.root.y) < 0.5, 'mixY=0 keeps follower Y unchanged')
+
+  // Negative mixX = -0.5 drives opposite direction
+  const skelNeg = structuredClone(skelTc)
+  skelNeg.bones[1].rotation = 0
+  skelNeg.transform[0] = { name: 'neg', bones: ['follower'], target: 'target', x: 30, y: 0, mixRotate: 0, mixX: -0.5, mixY: 0, mixScaleX: 0, mixScaleY: 0, mixShearY: 0 }
+  const resNeg = importSpineToOpenRig({ skeletonJson: skelNeg, atlasText })
+  assert.equal(resNeg.rig.transformConstraints[0].translateMix, -0.5)
+  const stNeg = createRigEvaluator(resNeg.rig).step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  assert.ok(Math.abs((stNeg.bonesWorld.follower.x - stNeg.bonesWorld.root.x) - 0) < 0.5, '10 + (30 - 10) * (-0.5) = 0')
+
+  // 3) Weighted path constraint bends dynamically with driving bone + interleaved constraint order + spine42 physics
+  const skelWPath = {
+    skeleton: { spine: '4.2.22', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'driver', parent: 'root', x: 0, y: 0 },
+      { name: 'seg', parent: 'root', x: 0, y: 0, length: 40 },
+      { name: 'phys_bone', parent: 'driver', x: 0, y: 10, length: 30 }
+    ],
+    path: [
+      { name: 'wp', bones: ['seg'], target: 'wp_slot', positionMode: 'percent', spacingMode: 'fixed', rotateMode: 'tangent', position: 0.9, spacing: 20, order: 1 }
+    ],
+    physics: [
+      { name: 'sway', bone: 'phys_bone', x: 0.6, y: 0.4, rotate: 1, inertia: 1, strength: 80, damping: 0.85, wind: 2, order: 2 }
+    ],
+    slots: [
+      { name: 'wp_slot', bone: 'root', attachment: 'curve' },
+      { name: 's0', bone: 'phys_bone', attachment: 'part' }
+    ],
+    skins: [{
+      name: 'default',
+      attachments: {
+        wp_slot: {
+          curve: {
+            type: 'path',
+            vertexCount: 6,
+            vertices: [
+              1, 0, 0, 0, 1,
+              1, 0, 20, 0, 1,
+              1, 0, 40, 0, 1,
+              1, 1, 60, 0, 1,
+              1, 1, 80, 0, 1,
+              1, 1, 100, 0, 1
+            ]
+          }
+        },
+        s0: { part: { width: 32, height: 32 } }
+      }
+    }],
+    animations: {
+      shift: {
+        bones: {
+          driver: { translate: [{ time: 0, x: 0, y: 0 }, { time: 0.5, x: 0, y: 40 }, { time: 1.0, x: 0, y: 0 }] }
+        }
+      }
+    }
+  }
+  const resWPath = importSpineToOpenRig({ skeletonJson: skelWPath, atlasText })
+  assert.equal(validateRigDocument(resWPath.rig).ok, true)
+  assert.equal(resWPath.interopReport.importedWeightedPaths, 1)
+  assert.equal(resWPath.rig.physics[0].mode, 'spine42')
+  assert.equal(resWPath.rig.pathConstraints[0].order, 1)
+  assert.equal(resWPath.rig.physics[0].order, 2)
+  const evWPath = createRigEvaluator(resWPath.rig)
+  const w0 = evWPath.step({ timeMs: 0, dtMs: 16.67, actionId: 'shift' })
+  const w1 = evWPath.step({ timeMs: 500, dtMs: 16.67, actionId: 'shift' })
+  assert.ok(w1.bonesWorld.seg.y < w0.bonesWorld.seg.y - 20, 'weighted path constraint should bend upward with driver bone')
+  assert.ok(Number.isFinite(w1.physicsState.sway.swayX) && Math.abs(w1.physicsState.sway.swayX) > 0, 'spine42 multi-DOF physics should produce finite swayX')
+
+  // 4) Omitted Spine constraint order defaults to 0 (runs before order: 1)
+  const skelOrder0 = {
+    skeleton: { spine: '4.2.22', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'thigh', parent: 'root', x: 0, y: 80, length: 40, rotation: -90 },
+      { name: 'shin', parent: 'thigh', x: 40, y: 0, length: 40 },
+      { name: 'ik_target', parent: 'root', x: 40, y: 40 },
+      { name: 'follower', parent: 'root', x: 0, y: 0, length: 20 }
+    ],
+    ik: [
+      // order omitted -> defaults to 0 in Spine JSON
+      { name: 'leg_ik', bones: ['thigh', 'shin'], target: 'ik_target', mix: 1 }
+    ],
+    path: [
+      { name: 'follow_shin', bones: ['follower'], target: 'p_slot', positionMode: 'percent', spacingMode: 'fixed', rotateMode: 'tangent', position: 0.9, spacing: 10, order: 1 }
+    ],
+    slots: [
+      { name: 'p_slot', bone: 'root', attachment: 'p' },
+      { name: 's0', bone: 'follower', attachment: 'part' }
+    ],
+    skins: [{
+      name: 'default',
+      attachments: {
+        p_slot: {
+          p: {
+            type: 'path',
+            vertexCount: 6,
+            vertices: [
+              1, 2, 0, 0, 1,
+              1, 2, 10, 0, 1,
+              1, 2, 20, 0, 1,
+              1, 2, 30, 0, 1,
+              1, 2, 40, 0, 1,
+              1, 2, 40, 0, 1
+            ]
+          }
+        },
+        s0: { part: { width: 16, height: 16 } }
+      }
+    }],
+    animations: { idle: {} }
+  }
+  const resOrder0 = importSpineToOpenRig({ skeletonJson: skelOrder0, atlasText })
+  assert.equal(validateRigDocument(resOrder0.rig).ok, true)
+  assert.equal(resOrder0.rig.ikConstraints[0].order, 0, 'omitted IK order must default to 0 when other constraints specify order')
+  const stOrder0 = createRigEvaluator(resOrder0.rig).step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  // With leg_ik (order 0) running before follow_shin (order 1), follower tracks the IK-solved shin tip (x ~ root.x + 40, y ~ root.y - 40)
+  const expectedTipX = stOrder0.bonesWorld.ik_target.x
+  const expectedTipY = stOrder0.bonesWorld.ik_target.y
+  assert.ok(Math.abs(stOrder0.bonesWorld.follower.x - expectedTipX) < 6, `follower X (${stOrder0.bonesWorld.follower.x}) should track IK-solved target X (${expectedTipX})`)
+  assert.ok(Math.abs(stOrder0.bonesWorld.follower.y - expectedTipY) < 6, `follower Y (${stOrder0.bonesWorld.follower.y}) should track IK-solved target Y (${expectedTipY})`)
+
+  // 5) bone.inherit = 'noRotationOrReflection' bind-pose parity in spine-importer.cjs
+  const skelInherit = {
+    skeleton: { spine: '4.2.22', width: 256, height: 256 },
+    bones: [
+      { name: 'root' },
+      { name: 'parent_rot', parent: 'root', x: 0, y: 0, rotation: -45, length: 40 },
+      { name: 'flat_child', parent: 'parent_rot', x: 40, y: 0, rotation: 0, length: 60, inherit: 'noRotationOrReflection' }
+    ],
+    slots: [{ name: 'foot_slot', bone: 'flat_child', attachment: 'foot_mesh' }],
+    skins: [{
+      name: 'default',
+      attachments: {
+        foot_slot: {
+          foot_mesh: {
+            type: 'mesh',
+            uvs: [0, 0, 1, 0, 1, 1],
+            triangles: [0, 1, 2],
+            vertices: [
+              1, 2, 0, 0, 1,
+              1, 2, 60, 0, 1,
+              1, 2, 30, 0, 1
+            ]
+          }
+        }
+      }
+    }],
+    animations: { idle: {} }
+  }
+  const resInherit = importSpineToOpenRig({ skeletonJson: skelInherit, atlasText })
+  assert.equal(validateRigDocument(resInherit.rig).ok, true)
+  const footPart = resInherit.rig.parts.find((p) => p.id === 'foot_slot')
+  const stInherit = createRigEvaluator(resInherit.rig).step({ timeMs: 0, dtMs: 16.67, actionId: 'idle' })
+  const childWorldY = stInherit.bonesWorld.flat_child.y
+  // Vertex 1 (local 60,0) must sit horizontally aligned with flat_child Y, not tilted 45deg down
+  assert.ok(Math.abs(footPart.mesh.vertices[3] - childWorldY) < 1, `bind vertex Y (${footPart.mesh.vertices[3]}) should match horizontal flat_child Y (${childWorldY})`)
+  const drawFoot = stInherit.drawList.find((d) => d.id === 'foot_slot')
+  assert.ok(Math.abs(drawFoot.vertices[3] - childWorldY) < 1, `evaluated vertex Y (${drawFoot.vertices[3]}) should stay horizontal at flat_child Y (${childWorldY})`)
 })

@@ -111,6 +111,15 @@
   ],
   "ik": [
     {
+      "name": "arm_aim_ik",
+      "bones": [
+        "arm_u"
+      ],
+      "target": "arm_target",
+      "mix": 0.35,
+      "order": 0
+    },
+    {
       "name": "arm_ik",
       "bones": [
         "arm_u",
@@ -121,7 +130,8 @@
       "mix": 0.7,
       "softness": 8,
       "compress": true,
-      "stretch": true
+      "stretch": true,
+      "order": 1
     }
   ],
   "transform": [
@@ -137,7 +147,24 @@
       "mixX": 0.5,
       "mixY": 0.5,
       "mixScaleX": 0,
-      "mixScaleY": 0
+      "mixScaleY": 0,
+      "order": 3
+    },
+    {
+      "name": "head_parallax",
+      "bones": [
+        "eye_bone"
+      ],
+      "target": "head",
+      "x": 12,
+      "y": 16,
+      "mixRotate": 0,
+      "mixX": -0.2,
+      "mixY": 0,
+      "mixScaleX": 0,
+      "mixScaleY": 0,
+      "mixShearY": 0,
+      "order": 4
     }
   ],
   "path": [
@@ -152,7 +179,8 @@
       "spacingMode": "fixed",
       "rotateMode": "tangent",
       "position": 0,
-      "spacing": 46
+      "spacing": 46,
+      "order": 2
     }
   ],
   "physics": [
@@ -164,7 +192,10 @@
       "damping": 0.45,
       "gravity": 1,
       "wind": 0.2,
-      "rotate": 1
+      "x": 0.25,
+      "y": 0.15,
+      "rotate": 1,
+      "order": 5
     },
     {
       "name": "cape_tip_phys",
@@ -174,7 +205,8 @@
       "damping": 0.4,
       "gravity": 1,
       "wind": 0.35,
-      "rotate": 1
+      "rotate": 1,
+      "order": 6
     }
   ],
   "slots": [
@@ -278,18 +310,44 @@
             "type": "path",
             "vertexCount": 6,
             "vertices": [
+              1,
+              2,
               -40,
               106,
+              1,
+              1,
+              2,
               -12,
               108,
+              1,
+              1,
+              2,
               18,
               102,
+              1,
+              1,
+              2,
               54,
               96,
+              1,
+              2,
+              2,
               86,
               98,
+              0.7,
+              10,
+              120,
+              8,
+              0.3,
+              2,
+              2,
               112,
-              104
+              104,
+              0.6,
+              10,
+              146,
+              14,
+              0.4
             ]
           }
         },

@@ -3594,3 +3594,77 @@ test('Wave 31: OpenRigStage WebGL2 soft-alpha mask FBO (solid maskOnly + inverte
   assert.deepEqual(controller.setOverlayExpressions(['shy']), ['shy'])
   controller.dispose()
 })
+
+test('Wave 32: OpenRigStage caches consecutive mask FBO draws, enables anisotropic filtering, and caps DPR at 2', async () => {
+  const { createOpenRigStage } = require('../../apps/desktop/src/stage/open-rig-stage.js')
+  const anisoCalls = []
+  const anisoExt = { TEXTURE_MAX_ANISOTROPY_EXT: 0x84fe, MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84ff }
+  const gl = {
+    ARRAY_BUFFER: 0x8892, ELEMENT_ARRAY_BUFFER: 0x8893, STATIC_DRAW: 0x88e4, DYNAMIC_DRAW: 0x88e8,
+    VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1, TEXTURE0: 0x84c0, TEXTURE1: 0x84c1, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800, CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601, LINEAR_MIPMAP_LINEAR: 0x2703, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
+    COLOR_BUFFER_BIT: 0x4000, STENCIL_BUFFER_BIT: 0x0400, BLEND: 0x0be2, STENCIL_TEST: 0x0b90,
+    FRAMEBUFFER: 0x8d40, COLOR_ATTACHMENT0: 0x8ce0, FRAMEBUFFER_COMPLETE: 0x8cd5,
+    FUNC_ADD: 0x8006, ONE: 1, ONE_MINUS_SRC_ALPHA: 0x0303, SRC_ALPHA: 0x0302,
+    FLOAT: 0x1406, TRIANGLES: 0x0004, UNSIGNED_SHORT: 0x1403,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    getExtension: (n) => (n === 'EXT_texture_filter_anisotropic' ? anisoExt : null),
+    getParameter: (p) => (p === anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT ? 8 : 0),
+    createShader: () => ({}), shaderSource: () => {}, compileShader: () => {},
+    getShaderParameter: () => true, deleteShader: () => {},
+    createProgram: () => ({}), attachShader: () => {}, linkProgram: () => {},
+    getProgramParameter: () => true, deleteProgram: () => {},
+    getAttribLocation: () => 0, getUniformLocation: (_p, name) => ({ name }),
+    createBuffer: () => ({}), deleteBuffer: () => {},
+    createTexture: () => ({}), deleteTexture: () => {},
+    createFramebuffer: () => ({}), deleteFramebuffer: () => {},
+    bindFramebuffer: () => {}, framebufferTexture2D: () => {},
+    checkFramebufferStatus: () => 0x8cd5,
+    bindTexture: () => {}, activeTexture: () => {}, pixelStorei: () => {},
+    texParameteri: () => {},
+    texParameterf: (_t, p, v) => anisoCalls.push([p, v]),
+    texImage2D: () => {}, generateMipmap: () => {},
+    viewport: () => {}, clearColor: () => {}, clearStencil: () => {}, clear: () => {},
+    enable: () => {}, disable: () => {}, colorMask: () => {},
+    stencilFunc: () => {}, stencilOp: () => {}, blendEquation: () => {}, blendFuncSeparate: () => {},
+    useProgram: () => {}, uniform1f: () => {}, uniform1i: () => {}, uniform2f: () => {}, uniform3f: () => {}, uniform4f: () => {},
+    bindBuffer: () => {}, bufferData: () => {}, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {}, drawElements: () => {}
+  }
+  const rig = {
+    schemaVersion: 1,
+    format: 'openpet-rig-v1',
+    rigType: 'live2d-open',
+    canvas: { width: 128, height: 128 },
+    parameters: [],
+    bones: [{ id: 'root', parentId: null, x: 64, y: 64, rotation: 0, scaleX: 1, scaleY: 1, length: 0 }],
+    ikConstraints: [],
+    physics: [],
+    parts: [
+      { id: 'mask_poly', image: 't.png', zIndex: 0, opacity: 1, visible: true, maskOnly: true, x: 64, y: 64, width: 64, height: 64 },
+      { id: 'clipped_a', image: 't.png', zIndex: 1, opacity: 1, visible: true, clippingMask: ['mask_poly'], x: 64, y: 64, width: 64, height: 64 },
+      { id: 'clipped_inv', image: 't.png', zIndex: 2, opacity: 1, visible: true, clippingMask: ['mask_poly'], invertedMask: true, x: 64, y: 64, width: 64, height: 64 }
+    ],
+    expressions: { normal: { parameters: {} } },
+    animations: { idle: { durationMs: 1000, loop: true } },
+    hitAreas: []
+  }
+  const canvas = { width: 128, height: 128, style: {}, getContext: (t) => (t === 'webgl2' ? gl : null) }
+  const stage = createOpenRigStage({
+    canvas,
+    fetchJson: async () => rig,
+    loadImage: async () => ({ width: 64, height: 64 }),
+    scheduleFrame: () => 1,
+    cancelScheduledFrame: () => {}
+  })
+  await stage.load({ defaultAction: 'idle', model: { rigData: rig, baseUrl: 'file:///' } })
+  assert.ok(anisoCalls.some(([p, v]) => p === anisoExt.TEXTURE_MAX_ANISOTROPY_EXT && v === 4), 'expected anisotropic filtering capped at 4x')
+  const stats = stage.getInspectorState().renderStats
+  assert.equal(stats.maskFboDraws, 1, 'two consecutive drawables sharing mask_poly should draw mask FBO once')
+  assert.equal(stats.maskFboSkips, 1, 'second drawable should reuse cached mask FBO texture')
+  stage.resize(100, 110, 3)
+  assert.equal(canvas.width, 200, 'DPR should be capped at 2')
+  assert.equal(canvas.height, 220, 'DPR should be capped at 2')
+  stage.dispose()
+})

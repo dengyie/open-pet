@@ -616,17 +616,19 @@ async function generateCommunitySpine42Complex() {
       { name: 'eye_bone', parent: 'head', x: 12, y: 16 }
     ],
     ik: [
-      { name: 'arm_ik', bones: ['arm_u', 'arm_l'], target: 'arm_target', bendPositive: false, mix: 0.7, softness: 8, compress: true, stretch: true }
+      { name: 'arm_aim_ik', bones: ['arm_u'], target: 'arm_target', mix: 0.35, order: 0 },
+      { name: 'arm_ik', bones: ['arm_u', 'arm_l'], target: 'arm_target', bendPositive: false, mix: 0.7, softness: 8, compress: true, stretch: true, order: 1 }
     ],
     transform: [
-      { name: 'orb_follow', bones: ['orb_bone'], target: 'head', x: 96, y: 16, mixRotate: 0.5, mixX: 0.5, mixY: 0.5, mixScaleX: 0, mixScaleY: 0 }
+      { name: 'orb_follow', bones: ['orb_bone'], target: 'head', x: 96, y: 16, mixRotate: 0.5, mixX: 0.5, mixY: 0.5, mixScaleX: 0, mixScaleY: 0, order: 3 },
+      { name: 'head_parallax', bones: ['eye_bone'], target: 'head', x: 12, y: 16, mixRotate: 0, mixX: -0.2, mixY: 0, mixScaleX: 0, mixScaleY: 0, mixShearY: 0, order: 4 }
     ],
     path: [
-      { name: 'scarf_path', bones: ['scarf_1', 'scarf_2'], target: 'scarf_path_slot', positionMode: 'percent', spacingMode: 'fixed', rotateMode: 'tangent', position: 0, spacing: 46 }
+      { name: 'scarf_path', bones: ['scarf_1', 'scarf_2'], target: 'scarf_path_slot', positionMode: 'percent', spacingMode: 'fixed', rotateMode: 'tangent', position: 0, spacing: 46, order: 2 }
     ],
     physics: [
-      { name: 'cape_phys', bone: 'cape_1', inertia: 0.7, strength: 60, damping: 0.45, gravity: 1, wind: 0.2, rotate: 1 },
-      { name: 'cape_tip_phys', bone: 'cape_2', inertia: 0.9, strength: 45, damping: 0.4, gravity: 1, wind: 0.35, rotate: 1 }
+      { name: 'cape_phys', bone: 'cape_1', inertia: 0.7, strength: 60, damping: 0.45, gravity: 1, wind: 0.2, x: 0.25, y: 0.15, rotate: 1, order: 5 },
+      { name: 'cape_tip_phys', bone: 'cape_2', inertia: 0.9, strength: 45, damping: 0.4, gravity: 1, wind: 0.35, rotate: 1, order: 6 }
     ],
     slots: [
       { name: 'cape_slot', bone: 'cape_1', attachment: 'cape', color: 'f5f0ffff', dark: '1e1b4b' },
@@ -652,7 +654,18 @@ async function generateCommunitySpine42Complex() {
         name: 'default',
         attachments: {
           scarf_path_slot: {
-            scarf_curve: { type: 'path', vertexCount: 6, vertices: [-40, 106, -12, 108, 18, 102, 54, 96, 86, 98, 112, 104] }
+            scarf_curve: {
+              type: 'path',
+              vertexCount: 6,
+              vertices: [
+                1, 2, -40, 106, 1,
+                1, 2, -12, 108, 1,
+                1, 2, 18, 102, 1,
+                1, 2, 54, 96, 1,
+                2, 2, 86, 98, 0.7, 10, 120, 8, 0.3,
+                2, 2, 112, 104, 0.6, 10, 146, 14, 0.4
+              ]
+            }
           },
           cape_slot: {
             cape: {
